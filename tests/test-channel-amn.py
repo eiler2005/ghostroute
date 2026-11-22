@@ -28,6 +28,23 @@ profiles = load('amn_profiles', 'modules/routing-core/bin/channel-amn-profile')
 fixtures = runpy.run_path(str(ROOT / 'tests/test-sensitive-sites.py'))
 
 
+class RecoveryTests(unittest.TestCase):
+    def test_reconcile_leaves_disabled_lane_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(runtime, 'BASE', Path(directory)), patch.object(runtime, 'start') as start:
+                self.assertEqual(runtime.reconcile(), {'enabled': False})
+                start.assert_not_called()
+
+    def test_reconcile_runs_normal_preflight_path_for_enabled_lane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / 'enabled').touch()
+            with patch.object(runtime, 'BASE', base), patch.object(runtime, 'RUN', base), \
+                 patch.object(runtime, 'settings', return_value={}), patch.object(runtime, 'start') as start:
+                self.assertEqual(runtime.reconcile(), {'enabled': True, 'restarted': True})
+                start.assert_called_once_with({})
+
+
 def fixture_bundle(out):
     options = {'endpoint': 'home.example.invalid', 'port': 12021, 'subnet': '10.203.44.0/24', 'table': 20310, 'priority': 20310}
     profiles.create(options, out)

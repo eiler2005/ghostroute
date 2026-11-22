@@ -165,11 +165,11 @@ documented `guard-only` recovery after reviewing ordering; do not bypass preflig
 or flush shared chains. Durable readiness/order fixes remain tracked under
 [RA-09](../../../docs/routing-assurance-roadmap.md#ra-04ra-06--плановое-укрепление-эксплуатации).
 
-This first lab has no boot hook/watchdog and deliberately does not modify
-`services-start`, `firewall-start` or existing supervisors. Reboot ends the lab;
-after a router firewall rebuild, stop/start Amn before further testing. A policy
-change also requires stop/start to regenerate the isolated projection. Promotion
-requires proving automatic reconciliation separately. The first peer is IPv4;
+The existing runtime supervisor restores Amn at boot and checks it every minute
+when the controller's `enable` action has persisted the operator's choice.
+Use `disable` for a persistent stop. After a firewall rebuild, verify the
+owned Amn rules before further testing. Refresh the isolated projection after
+a policy change. The first peer is IPv4;
 IPv6 and payload UDP/443 are rejected within Amn only. Router/LAN management
 access through the new peer is blocked; DNS is the explicit loopback exception.
 
@@ -253,11 +253,10 @@ the lock, logs and the active ownership snapshot live under
 `/tmp/ghostroute-amn/` in RAM. The private control-Mac bundle holds the server
 identity and every recoverable client key as well as the generated imports.
 
-Start validates policy inputs and resource ownership before opening ingress.
-The current lab has no boot or firewall-rebuild reconciliation. Automatic
-startup/reconciliation is a future promotion gate and must restore only
-Amn-owned rules, while containing Amn traffic during startup and failure.
-Existing A/B/C/D/M recovery ownership stays intact.
+Start and automatic recovery validate policy inputs and resource ownership
+before opening ingress. Recovery requires a current `policy.source.sha256`
+and uses the normal preflight. Check actual application availability separately
+from engine and policy process status.
 
 Store real endpoints and keys in Vault or ignored local files; new Amn profiles
 are local credential material. There is no migration of existing client imports.

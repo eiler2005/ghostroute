@@ -22,6 +22,10 @@ CHANNEL_C_ACME_RENEW=${GHOSTROUTE_CHANNEL_C_ACME_RENEW:-/jffs/scripts/channel-c-
 CHANNEL_ANYT=${GHOSTROUTE_CHANNEL_ANYT_CONTROLLER:-/opt/etc/ghostroute-anytls/channel-anytls.py}
 CHANNEL_ANYT_ENABLED=${GHOSTROUTE_CHANNEL_ANYT_ENABLED_FILE:-/opt/etc/ghostroute-anytls/enabled}
 CHANNEL_ANYT_PYTHON=${GHOSTROUTE_CHANNEL_ANYT_PYTHON:-/opt/bin/python3}
+CHANNEL_SNELL=/opt/etc/ghostroute-snell/channel-snell.py
+CHANNEL_SNELL_ENABLED=/opt/etc/ghostroute-snell/enabled
+CHANNEL_AMN=/opt/etc/ghostroute-amn/channel-amn.py
+CHANNEL_AMN_ENABLED=/opt/etc/ghostroute-amn/enabled
 
 log() {
   mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
@@ -87,15 +91,25 @@ cron_set() {
   cru a "$name" "$schedule $command" 2>/dev/null || true
 }
 
+isolated_channels() {
+  "$1" ChannelAnyT "$CHANNEL_ANYT_PYTHON" "$CHANNEL_ANYT" "$CHANNEL_ANYT_ENABLED"
+  "$1" ChannelSnell /opt/bin/python3 "$CHANNEL_SNELL" "$CHANNEL_SNELL_ENABLED"
+  "$1" ChannelAmn /opt/bin/python3 "$CHANNEL_AMN" "$CHANNEL_AMN_ENABLED"
+}
+
+register_isolated_channel() {
+  if [ -f "$4" ] && [ -f "$3" ]; then
+    cron_set "$1" "* * * * *" "$2 $3 reconcile"
+  else
+    cru d "$1" 2>/dev/null || true
+  fi
+}
+
 register_crons() {
   if [ -f /opt/etc/ghostroute-egress-emergency/enabled ]; then
     cron_set EgressEmergency "*/5 * * * *" "/opt/bin/python3 /opt/etc/ghostroute-egress-emergency/controller.py run"
   fi
-  if [ -f "$CHANNEL_ANYT_ENABLED" ] && [ -x "$CHANNEL_ANYT" ]; then
-    cron_set ChannelAnyT "* * * * *" "$CHANNEL_ANYT_PYTHON $CHANNEL_ANYT reconcile"
-  else
-    cru d ChannelAnyT 2>/dev/null || true
-  fi
+  isolated_channels register_isolated_channel
   cru l >/dev/null 2>&1 || return 0
   [ -x /jffs/scripts/cron-save-ipset ] && cron_set SaveIPSet "0 */6 * * *" "/jffs/scripts/cron-save-ipset"
   [ -x /jffs/scripts/cron-traffic-snapshot ] && cron_set TrafficSnapshot "0 */6 * * *" "/jffs/scripts/cron-traffic-snapshot"
@@ -317,12 +331,12 @@ recover_runtime() {
   ensure_channel_b
   ensure_channel_d
   ensure_channel_m_reverse
-  ensure_channel_anyt
+  isolated_channels ensure_isolated_channel
 }
 
-ensure_channel_anyt() {
-  [ -f "$CHANNEL_ANYT_ENABLED" ] && [ -x "$CHANNEL_ANYT" ] || return 0
-  "$CHANNEL_ANYT_PYTHON" "$CHANNEL_ANYT" reconcile >/dev/null 2>&1 || log "Channel anyT recovery needs attention"
+ensure_isolated_channel() {
+  [ -f "$4" ] && [ -f "$3" ] || return 0
+  "$2" "$3" reconcile >/dev/null 2>&1 || log "$1 recovery needs attention"
 }
 
 status_runtime() {

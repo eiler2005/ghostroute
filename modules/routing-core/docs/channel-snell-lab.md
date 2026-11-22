@@ -35,10 +35,16 @@ their existing sing-box ownership and reload behavior.
 Firewall ownership is limited to `GR_SNELL_IN` and three TCP port-scoped INPUT
 jumps. No Channel A/B/C/D/M or anyT chains, REDIRECT, OUTPUT, DNS settings or
 client artifacts are changed. `stop` removes the owned jumps and accept rules.
-The lab currently requires manual start after reboot; it is not a production
-channel and has no production boot/cron contract. A running watcher repairs its
-own rules after a firewall rebuild. Settings are immutable during an experiment;
+Use `enable` to persist the operator's choice and register minute recovery.
+The runtime supervisor restores enabled Snell at boot. Use `disable` to
+clear that intent and stop the lane. Plain `stop` is temporary and is used
+by the emergency egress controller during guarded transitions.
+A running watcher repairs its own rules after a firewall rebuild. Settings are immutable during an experiment;
 stop and review before changing listener assignments.
+
+The controller records bounded lifecycle events in `lifecycle.jsonl` under
+the persistent Snell directory. A recent policy check indicates that the
+watcher applied policy and rules. An authenticated probe is separate evidence.
 
 ## Policy and security
 
@@ -109,8 +115,8 @@ regression can affect a Snell client even when its ShadowTLS handshake succeeds.
 The [software compatibility matrix](../../../docs/software-compatibility.md)
 records the sensitive-egress core hold and the distinction between tested paths
 and installed versions. A working anyT or router loopback probe is not cellular
-acceptance of Snell. The lab remains manual-start after router reboot, with three
-experimental profiles; it has not acquired anyT's production recovery contract.
+acceptance of Snell. The three experimental profiles retain their lab status.
+Enable boot recovery with the controller's `enable` action.
 
 Keep the proven Entware binary and configuration before updating any shared
 runtime. A package upgrade can replace `/opt/etc/init.d/S99sing-box`; restore

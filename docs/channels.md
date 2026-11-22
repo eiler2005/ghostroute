@@ -1,7 +1,7 @@
 # GhostRoute Channels A / B / C / D / M, anyT, Amn and Snell lab
 
 The additive [Snell + ShadowTLS lab](../modules/routing-core/docs/channel-snell-lab.md)
-has three experimental identities, manual start after reboot and pending
+has three experimental identities, opt-in boot and minute recovery, and pending
 physical-client/cellular acceptance. It shares selected-client routing policy
 without replacing production channels. See the
 [compatibility matrix](software-compatibility.md) for ingress and backend version
@@ -23,7 +23,8 @@ resolver geography is a secondary fingerprint-consistency signal.
 
 Amn is an opt-in home-first AmneziaWG compatibility lab outside this production
 matrix. Its path is client -> home router -> managed policy -> VPS or home WAN.
-It has a separate manual start/stop playbook and no boot autostart. See the
+It has a separate start/stop playbook. Boot recovery is available with explicit
+operator opt-in and requires a current, validated Amn policy projection. See the
 [compatibility research and isolation design](../modules/routing-core/docs/channel-amn-research.md).
 It is retained but disabled in steady state; its diagrams describe the optional
 runtime when explicitly started, not an active dependency of anyT.
@@ -33,6 +34,13 @@ without restarting the running channels.
 The Amn diagram set ([English](assets/diagrams/channel-amn-architecture-en.html),
 [Русский](assets/diagrams/channel-amn-architecture.html)) shows its traffic path,
 runtime ownership and profile registration flow.
+
+The runtime supervisor handles the main sing-box and its A/C listeners, the B
+relay, the D listener and the optional M reverse tunnel. The isolated anyT,
+Snell and Amn controllers share the supervisor's boot and minute recovery
+mechanism. The respective persistent enable marker controls recovery for each
+isolated channel. A missing marker leaves that channel out of automatic
+recovery. An application timeout alone does not trigger a restart.
 
 The shared routing principles for all channels are documented in
 [routing-policy-principles.md](routing-policy-principles.md). In short:

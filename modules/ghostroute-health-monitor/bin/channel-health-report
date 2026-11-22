@@ -50,13 +50,14 @@ def observe():
         pass
     engine = any(argv(p.name)[:4] == [str(base / 'sing-box-snell').encode(), b'run', b'-c', str(base / 'policy.json').encode()]
                  for p in Path('/proc').iterdir() if p.name.isdigit())
-    snell = {'channel': 'Snell', 'installed': (base / 'settings.json').is_file(), 'enabled': None,
+    snell = {'channel': 'Snell', 'installed': (base / 'settings.json').is_file(),
+             'enabled': (base / 'enabled').is_file() or watch,
              'policy_running': engine, 'watch_running': watch, 'policy_current': recent,
              'application_probe': 'not observed'}
     base = Path('/opt/etc/ghostroute-amn')
     run = Path('/tmp/ghostroute-amn')
     amn = {'channel': 'Amn', 'installed': (base / 'settings.json').is_file(),
-           'enabled': (run / 'owned.json').is_file(),
+           'enabled': (base / 'enabled').is_file() or (run / 'owned.json').is_file(),
            'policy_running': owned(run, 'policy', [str(base / 'sing-box-amn'), 'run', '-c', str(base / 'policy.json')]),
            'ingress_running': owned(run, 'engine', [str(base / 'amneziawg-go'), '-f', 'gr-amn']),
            'policy_current': current(base) if (run / 'owned.json').is_file() else None,
