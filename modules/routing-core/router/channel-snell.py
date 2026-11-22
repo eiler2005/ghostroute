@@ -13,6 +13,21 @@ import time
 BASE = Path('/opt/etc/ghostroute-snell')
 RUN = Path('/tmp/ghostroute-snell')
 BINARY = BASE / 'sing-box-snell'
+EVENTS = BASE / 'lifecycle.jsonl'
+
+
+def record_event(event, reason=None):
+    try:
+        if EVENTS.exists() and EVENTS.stat().st_size >= 16384:
+            EVENTS.replace(EVENTS.with_suffix('.previous.jsonl'))
+        record = {'timestamp': int(time.time()), 'event': event}
+        if reason:
+            record['reason'] = reason
+        with EVENTS.open('a') as stream:
+            stream.write(json.dumps(record) + '\n')
+    except OSError:
+        # Telemetry must not interrupt the data plane.
+        pass
 
 
 def load(name, path):
@@ -45,12 +60,14 @@ def watch():
     with (RUN / 'lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         (RUN / 'watch.pid').write_text(str(os.getpid()))
+        record_event('watch_started')
         anyt = load('anyt', '/opt/etc/ghostroute-anytls/channel-anytls-policy.py')
         snell = load('snell', BASE / 'channel-snell-policy.py')
         child = None
         previous = None
         child_stats_listen = None
         suspended_stats_listen = None
+        last_failure = None
         def halt(*_):
             raise SystemExit()
         signal.signal(signal.SIGTERM, halt)
@@ -84,6 +101,8 @@ def watch():
                     fingerprint = hashlib.sha256(raw).hexdigest()
                     # Stop stale policy before accepting a changed configuration.
                     if child and (fingerprint != previous or child.poll() is not None):
+                        if child.poll() is not None:
+                            record_event('engine_exited', str(child.returncode))
                         child.terminate(); child.wait(timeout=10); child = None; child_stats_listen = None
                     if child is None:
                         path = BASE / 'policy.json'
@@ -104,7 +123,14 @@ def watch():
                         if subprocess.run(['iptables', '-C'] + rule, capture_output=True).returncode:
                             subprocess.run(['iptables', '-I'] + rule, check=True, capture_output=True)
                     (RUN / 'healthy').write_text(str(time.time()))
-                except Exception:
+                    if last_failure:
+                        record_event('policy_recovered')
+                        last_failure = None
+                except Exception as exc:
+                    failure = type(exc).__name__
+                    if last_failure != failure:
+                        record_event('policy_failed', failure)
+                    last_failure = failure
                     import traceback
                     (RUN / 'last-error.private.log').write_text(traceback.format_exc())
                     if child:
@@ -118,6 +144,14 @@ def watch():
                 child.terminate(); child.wait(timeout=10)
             (RUN / 'watch.pid').unlink(missing_ok=True)
             (RUN / 'healthy').unlink(missing_ok=True)
+            record_event('watch_stopped')
+
+
+def start_watcher():
+    if owned_pid():
+        return
+    with (RUN / 'watch.log').open('ab') as log:
+        subprocess.Popen(['/opt/bin/python3', str(BASE / 'channel-snell.py'), 'watch'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
 def main():
@@ -130,11 +164,21 @@ def main():
     pid = owned_pid()
     if action == 'watch':
         watch()
-    elif action == 'start':
-        if not pid:
-            with (RUN / 'watch.log').open('ab') as log:
-                subprocess.Popen(['/opt/bin/python3', str(BASE / 'channel-snell.py'), 'watch'], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    elif action == 'stop':
+    elif action in ('start', 'enable', 'reconcile'):
+        if action == 'enable':
+            (BASE / 'enabled').touch()
+            record_event('enabled')
+            subprocess.run(['cru', 'a', 'ChannelSnell', '* * * * * /opt/bin/python3 /opt/etc/ghostroute-snell/channel-snell.py reconcile'], check=True)
+        if action == 'reconcile' and not (BASE / 'enabled').is_file():
+            return
+        if action == 'reconcile' and not pid:
+            record_event('watch_recovery_requested')
+        start_watcher()
+    elif action in ('stop', 'disable'):
+        if action == 'disable':
+            (BASE / 'enabled').unlink(missing_ok=True)
+            record_event('disabled')
+            subprocess.run(['cru', 'd', 'ChannelSnell'], capture_output=True)
         if pid:
             os.kill(pid, signal.SIGTERM)
             for _ in range(100):
@@ -149,9 +193,9 @@ def main():
         subprocess.run(['iptables', '-X', 'GR_SNELL_IN'], capture_output=True)
     elif action == 'status':
         healthy = RUN / 'healthy'
-        print(json.dumps({'watch_running': bool(pid), 'recent_policy_check': bool(healthy.exists() and time.time()-float(healthy.read_text()) < 10)}))
+        print(json.dumps({'watch_running': bool(pid), 'enabled': (BASE / 'enabled').is_file(), 'recent_policy_check': bool(healthy.exists() and time.time()-float(healthy.read_text()) < 10)}))
     else:
-        raise ValueError('Expected start/stop/watch/status')
+        raise ValueError('Expected start/stop/enable/disable/reconcile/watch/status')
 
 
 if __name__ == '__main__':

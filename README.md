@@ -126,7 +126,8 @@ cold emergency controller changes their shared egress backend, preserving the ch
 
 The optional [Amn compatibility lab](modules/routing-core/docs/channel-amn-research.md)
 retains a manually selected AmneziaWG ingress on the home router. It is disabled
-in steady state, outside the production matrix, with no boot autostart or automatic failover.
+in steady state. The shared supervisor can restore it after boot when the
+operator enables recovery and its validated policy projection is current.
 Its [eight named QR profiles](modules/client-profile-factory/docs/client-profiles.md#channel-amn-eight-named-clients)
 use **Channel Amn 01–08**; existing bootstrap credentials are preserved.
 Architecture diagrams: [English](docs/assets/diagrams/channel-amn-architecture-en.html)

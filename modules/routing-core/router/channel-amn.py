@@ -1,5 +1,5 @@
 #!/opt/bin/python3
-"""Explicit, non-boot-persistent Amn lab. Own only gr-amn* interfaces and GR_AMN* chains."""
+"""Opt-in Amn lab. Own only gr-amn* interfaces and GR_AMN* chains."""
 import argparse
 import base64
 import fcntl
@@ -317,7 +317,7 @@ def start(s):
 
 
 def status():
-    result = {'engine_running': bool(owned_pid('engine')), 'policy_running': bool(owned_pid('policy')), 'boot_persistent': False}
+    result = {'engine_running': bool(owned_pid('engine')), 'policy_running': bool(owned_pid('policy')), 'boot_persistent': (BASE / 'enabled').is_file()}
     if result['engine_running']:
         raw = uapi('get=1\n\n')
         handshakes = [int(line.split('=')[1]) for line in raw.splitlines() if line.startswith('last_handshake_time_sec=')]
@@ -326,12 +326,26 @@ def status():
     return result
 
 
+def reconcile():
+    if not (BASE / 'enabled').is_file():
+        return {'enabled': False}
+    owned = RUN / 'owned.json'
+    if owned.exists():
+        current = hashlib.sha256(SOURCE.read_bytes()).hexdigest() == (BASE / 'policy.source.sha256').read_text().strip()
+        if current and owned_pid('engine') and owned_pid('policy'):
+            return {'enabled': True, 'restarted': False}
+        stop(json.loads(owned.read_text()))
+    # start runs preflight, including policy freshness and ownership checks.
+    start(settings())
+    return {'enabled': True, 'restarted': True}
+
+
 def main():
     guard = Path('/opt/etc/ghostroute-egress-emergency/guard.py')
     if guard.exists() and os.environ.get('GR_EGRESS_GUARD_WRAPPED') != '1':
         os.execv('/opt/bin/python3', ['/opt/bin/python3', str(guard), '--', '/opt/bin/python3', __file__, *sys.argv[1:]])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['preflight', 'start', 'stop', 'status', 'sync-peers'])
+    parser.add_argument('action', choices=['preflight', 'start', 'stop', 'status', 'sync-peers', 'enable', 'disable', 'reconcile'])
     args = parser.parse_args()
     os.umask(0o077)
     RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -340,12 +354,20 @@ def main():
     try:
         if args.action == 'status':
             result = status()
-        elif args.action == 'stop':
+        elif args.action in ('stop', 'disable'):
+            if args.action == 'disable':
+                (BASE / 'enabled').unlink(missing_ok=True)
+                call('cru', 'd', 'ChannelAmn', check=False)
             if (RUN / 'owned.json').exists():
                 stop(json.loads((RUN / 'owned.json').read_text()))
             result = {'stopped': True}
         elif args.action == 'sync-peers':
             result = sync_peers(settings())
+        elif args.action in ('enable', 'reconcile'):
+            if args.action == 'enable':
+                call('cru', 'a', 'ChannelAmn', '* * * * * /opt/bin/python3 /opt/etc/ghostroute-amn/channel-amn.py reconcile')
+                (BASE / 'enabled').touch()
+            result = reconcile()
         else:
             s = settings()
             (preflight if args.action == 'preflight' else start)(s)

@@ -3,7 +3,8 @@ import copy
 import importlib.util
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from tempfile import TemporaryDirectory
 
 spec = importlib.util.spec_from_file_location('snell', Path(__file__).resolve().parents[1] / 'modules/routing-core/router/channel-snell-policy.py')
 module = importlib.util.module_from_spec(spec)
@@ -11,6 +12,24 @@ spec.loader.exec_module(module)
 runtime_spec = importlib.util.spec_from_file_location('snell_runtime', Path(__file__).resolve().parents[1] / 'modules/routing-core/router/channel-snell.py')
 runtime = importlib.util.module_from_spec(runtime_spec)
 runtime_spec.loader.exec_module(runtime)
+
+
+class RuntimeRecoveryTests(unittest.TestCase):
+    def test_reconcile_respects_operator_intent_and_journals_recovery(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            events = base / 'lifecycle.jsonl'
+            with patch.object(runtime, 'BASE', base), patch.object(runtime, 'RUN', base), \
+                 patch.object(runtime, 'EVENTS', events), patch.object(runtime.sys, 'argv', ['snell', 'reconcile']), \
+                 patch.dict(runtime.os.environ, {'GR_EGRESS_GUARD_WRAPPED': '1'}), \
+                 patch.object(runtime, 'owned_pid', return_value=None), patch.object(runtime, 'start_watcher') as start:
+                runtime.main()
+                start.assert_not_called()
+                self.assertFalse(events.exists())
+                (base / 'enabled').touch()
+                runtime.main()
+                start.assert_called_once()
+                self.assertIn('watch_recovery_requested', events.read_text())
 
 
 class PolicyTests(unittest.TestCase):
