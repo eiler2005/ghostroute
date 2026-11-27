@@ -85,10 +85,12 @@ Optional hardened management is installed by
 `playbooks/26-router-management-access.yml` after local fixture/syntax checks and
 operator authorization. It stages private Mac profiles from Vault, provisions a
 forwarding-only account on `hermes_vps`, proves a fresh SSH session, and then
-restricts router SSH to LAN and approved fixed VPS sources with rollback.
-Client channels and managed routing stay unchanged. See
-[the management runbook](../docs/router-management-access.md). The router
-inventory uses Vault-backed bastion settings when this mode is enabled.
+applies the router SSH guard with rollback. The guard admits the LAN and
+approved fixed WAN sources. With `vault_router_management_tailnet_admin_source`
+set, it also admits router SSH from the operator Mac on `tailscale0` and blocks
+forwarding from that interface. Enroll Tailscale and verify its firewall mode
+as a separate step. The Ansible inventory uses Vault-backed bastion settings.
+[Private SSH, recovery paths and verification](../docs/router-management-access.md)
 
 `playbooks/27-router-management-backup.yml` optionally installs an independent
 forwarding-only management path through `primary_vps`. It requires explicit

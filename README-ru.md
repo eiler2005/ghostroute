@@ -205,37 +205,15 @@ Caddy/VPS или Reality data plane.
 
 ## Операторский доступ к роутеру
 
-Для SSH-доступа к роутеру есть два штатных пути:
+- **Обычный вход с Mac.** Включите Tailscale и выберите в конфигурации SSH на Mac приватный профиль роутера. Роутер допускает SSH с закреплённого за этим Mac приватного IPv4-адреса. Mac проверяет ключ сервера Dropbear и входит по ключу оператора.
+- **Локальный резерв.** Дома профиль LAN подключается к SSH прошивки по кабелю или Wi-Fi. Он работает и при отказе Tailscale или Entware.
+- **Удалённый резерв.** `ssh ghostroute-router` подключается через `hermes_vps`. Независимый вход `ssh ghostroute-router-backup` использует выделенный публичный порт на `primary_vps` и работает без Tailscale. Оба бастиона разрешают пересылку только к SSH роутера. На WAN роутер принимает SSH только от разрешённых фиксированных источников. Проверьте резерв из той внешней сети, где он понадобится.
 
-- **Домашняя LAN/Wi-Fi:** можно использовать LAN-адрес роутера, например
-  `ROUTER_LAN=<router_lan_ip>` и `ROUTER_LAN_PORT=22`, только когда control
-  machine реально находится в домашней сети.
-- **Удалённо / не из домашней сети:** при включённом защищённом управлении
-  команда `ssh ghostroute-router` проходит через ограниченную учётную запись
-  `hermes_vps`. Роутер принимает SSH только из LAN и от разрешённых VPS.
-  Дополнительный путь `ssh ghostroute-router-backup` использует `primary_vps`
-  после отдельной установки и проверки. Это резерв управления, он не меняет
-  выход сайтов. Параметры хранятся в Vault и локальном gitignored профиле;
-  административный приватный ключ остаётся на Mac. Подробнее —
-  [доступ через bastion](docs/router-management-access.md).
+![Пути SSH к роутеру, ключ чтения отчётов Console и приватный архив журналов](docs/assets/diagrams/ghostroute-management-ru.png)
 
-Для Console используется отдельный ключ с ограничением команд на самом роутере;
-административный ключ остаётся на Mac. См.
-[разделение ключей и откат](docs/console-router-ssh-access.md).
+У Console отдельный ключ, которому роутер разрешает только читать отчёты. Системные события Merlin отправляет через Tailscale в приватный архив на VPS. [Вход, проверка журналов и восстановление](docs/router-management-access.md) · [Ограничения ключа Console](docs/console-router-ssh-access.md)
 
-Общий helper по умолчанию работает в `ROUTER_ACCESS_MODE=auto`: если маршрут от
-control machine к `ROUTER_LAN` идет через обычный LAN-интерфейс, используется
-`ROUTER_LAN:22`; если маршрут идет через VPN-интерфейс вроде `utun`, `tun`,
-`wg` или Tailscale, helper оставляет WAN/remote `ROUTER:ROUTER_WAN_PORT` из
-  `secrets/router.env` с bastion-настройками из `secrets/router-management.env`.
-  `ROUTER_PORT` остается legacy fallback для старых local
-env files. Поэтому `./verify.sh`, `live-check`, health reports и read-only
-diagnostics автоматически выбирают правильный SSH-путь. Реальный host, port и
-ключ не фиксируются в tracked docs и не коммитятся.
-
-В `auto` режиме helper делает короткий SSH-preflight, а не только TCP port
-probe. Если WAN endpoint принимает TCP, но не отдает SSH banner, helper пробует
-direct LAN/Wi-Fi fallback и только потом возвращает transport diagnostic.
+Для `deploy.sh`, `./verify.sh` и сбора отчётов действует `ROUTER_ACCESS_MODE=auto`. При маршруте через физический интерфейс домашней сети скрипты выбирают прямой SSH. В остальных случаях они проверяют удалённый адрес из `secrets/router.env` с параметрами бастиона из `secrets/router-management.env`. Если SSH-проверка не прошла, скрипты пробуют LAN. Для ручного входа по Tailscale указывайте его SSH-профиль явно.
 
 ---
 
@@ -328,11 +306,10 @@ fallback на другой IP. [Контракт, ограничения и пр
 
 ### Память роутера: основной и временный режим
 
-Безопасный операторский доступ описан в
-[инструкции SSH через bastion](docs/router-management-access.md): реальные
-параметры берутся из Vault, приватные ключи остаются на Mac, а SSH роутера
-ограничивается домашней сетью и разрешёнными VPS. Для нового накопителя есть
-[процедура переноса Entware](modules/recovery-verification/docs/usb-replacement.md).
+Dropbear работает из прошивки, а постоянные правила доступа хранятся в JFFS.
+Для приватного пути SSH нужен также Tailscale из Entware. Перед извлечением
+накопителя проверьте вход по LAN. [Доступ к роутеру](docs/router-management-access.md) ·
+[Перенос Entware](modules/recovery-verification/docs/usb-replacement.md)
 
 В **основном режиме** программы Entware и `/opt/etc` лежат на writable USB/ext4;
 внутренняя JFFS хранит hooks, конфиги dnsmasq и ключи, а RAM — работающие процессы

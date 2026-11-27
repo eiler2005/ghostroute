@@ -19,7 +19,7 @@ Channel M, GhostRoute Console and routing/app surfaces lives in
 
 ![GhostRoute lifecycle and ownership](assets/diagrams/ghostroute-lifecycle-en.png)
 
-[Editable lifecycle, routing and recovery diagrams](assets/diagrams/ghostroute-platform-en.html)
+[Editable platform diagrams](assets/diagrams/ghostroute-platform-en.html) · [Router SSH and security log paths](assets/diagrams/ghostroute-management-en.png)
 · [Русские схемы](assets/diagrams/ghostroute-platform-ru.html).
 
 The lifecycle figure shows control relationships. Packets do not pass through
@@ -134,40 +134,22 @@ sites mode is a separate routing policy and can operate in either storage mode.
 | Channel M reverse lane | `/jffs/keys/channel-m-reverse-key`, `/jffs/scripts/channel-m-reverse-tunnel.sh`, supervisor-owned cron, supervisor `channel-m-recover`/`channel-m-status` | `23-channel-m-reverse.yml`, runtime supervisor | local router ingress, `ChannelMReverse` cron, on-demand Channel M control and VPS reverse listener validation |
 | Recovery supervisor/watchdogs | `/jffs/scripts/ghostroute-runtime-supervisor.sh`, `/jffs/scripts/singbox-watchdog.sh`, `/jffs/scripts/dnscrypt-watchdog.sh`, Channel M reverse watchdog cron | `stealth_routing`, `singbox_client`, `dnscrypt_proxy`, `23-channel-m-reverse.yml` | `services-start` single-owner bootstrap, delayed LAN REDIRECT / UDP/443 DROP stabilization, minute-level listener probes, Channel M on-demand recovery and targeted restarts or stale tunnel replacement |
 | Health monitor | `/jffs/scripts/health-monitor/run-probes`, `aggregate`, `daily-digest`, `lib.sh` | `health_monitor` | hourly probes, aggregate state and daily digest cron jobs |
+| Operator SSH | Firmware Dropbear, Entware Tailscale, `/jffs/scripts/router-management-ssh` and its private JFFS config | Merlin, operator enrollment, `26-router-management-access.yml` and `firewall-start` | Fresh private SSH from the registered Mac, another tailnet peer denied, physical LAN and independent bastion checked separately |
 | Console router SSH boundary | `/jffs/addons/ghostroute-console-readonly/` gate/policy, live authorized keys and persistent `sshd_authkeys` | staged `29-console-router-access.yml` | dedicated service key accepts reports and rejects shell/uploads/forwarding; operator key is separate |
+| Security log forwarding | Native Merlin syslog sender over Tailscale, private rsyslog archive on VPS | Merlin logging settings on the router, companion VPS project on the receiver | After rotation an earlier marker is in the rotated file and a new one reaches the active file |
 | Cold fallback | preserved `wgc1_*` NVRAM and `/jffs/scripts/emergency-enable-wgc1.sh` | recovery tooling | WireGuard disabled in steady state; emergency script is manual only |
 
 ## Installed Software Versions
 
-Last read-only router snapshot: 2026-06-13, collected through Ansible raw
-commands with the same inventory and Vault vars used by `99-verify.yml`.
-This table intentionally records only software identity and version data; it
-does not include endpoints, listener numbers, credentials or traffic evidence.
+The [firmware and package inventory reviewed on 2026-11-27](runtime-inventory.md#router-management-baseline-reviewed-on-2026-11-27)
+records the versions used to verify private access, LAN recovery and log delivery.
+Use Merlin build fields for firmware and `opkg list-installed` for Entware packages.
 
-| Component | Router-observed version | Source |
-|---|---|---|
-| Router model | `RT-AX88U_PRO` | `nvram get productid` |
-| Asuswrt-Merlin firmware | train `3_0_0_6`, build `102.7`, extend `2` | `nvram get firmver/buildno/extendno`; dots replaced with underscores to avoid IPv4 scanner false positives |
-| Linux kernel | `4.19.183` | `uname -r` |
-| BusyBox | `1.25.1` | `busybox` banner |
-| Entware `opkg` | `80503d94e356476250adaf1f669ee955ec26de76` (`2025-11-05`) | `opkg --version` |
-| `sing-box` | Entware package `sing-box-go 1.14.4-1`; init script rejects zombie pids before reporting running or blocking startup | `opkg list-installed`; `/opt/etc/init.d/S99sing-box status`; listener checks |
-| `dnscrypt-proxy` | Entware package `dnscrypt-proxy2 2.1.20-1`; init/boot guard sets `vm.overcommit_memory=1` for Go runtime startup | `opkg list-installed`; `cat /proc/sys/vm/overcommit_memory` |
-| Xray | Entware package `xray-core 26.10.29-1` | `opkg list-installed` |
-| Channel D Caddy | custom repo-built binary, installed at `/opt/bin/caddy-channel-d-naiveproxy` | local binary managed by `24-channel-d-router.yml`; verify module support via `99-verify.yml` |
-| dnsmasq | `2.93-test2` | `dnsmasq --version` |
-| iptables | `1.4.15` | `iptables --version` |
-| ipset | `7.6`; router prints kernel/userspace protocol warning `6-6` vs `6-7` | `ipset --version` |
-| Dropbear SSH | `2025.89` | `dropbear -V` |
-| OpenSSL | `3.5.9` | `/opt/bin/openssl version` / `openssl-util 3.5.9-3` |
-| Python | `3.14.7` / Entware package `python3 3.14.7-2` | `/opt/bin/python3 --version`, `opkg list-installed` |
-| Bash | Entware package `bash 5.3-5` | `/opt/bin/bash --version`, `opkg list-installed` |
-
-Go-based router binaries can be memory-sensitive when invoked only to print
-their embedded version string. Prefer `opkg list-installed` for Entware-managed
-`sing-box`, `dnscrypt-proxy` and Xray versions, and use `99-verify.yml` for
-Channel D Caddy module/config proof instead of repeatedly calling the Caddy
-binary directly on the router.
+After a change, check the running services as well as the installed versions.
+The sing-box init script rejects zombie processes. The dnscrypt startup guard
+sets `vm.overcommit_memory=1`; read `/proc/sys/vm/overcommit_memory` to confirm.
+Use `99-verify.yml` for the custom Channel D Caddy module and configuration.
+Reading the installed package list avoids starting another Go process on the router.
 
 ## Channel Data Planes
 
@@ -317,6 +299,7 @@ material and must stay out of shareable documentation.
 
 | Symbolic listener | Owner | Bind scope | Exposure model |
 |---|---|---|---|
+| Firmware SSH (`ROUTER_LAN_PORT`, `ROUTER_WAN_PORT` in client profiles) | `router_firmware_ssh` | LAN, WAN and `tailscale0` access the firmware service | Direct from home LAN, approved fixed WAN sources, or the operator Mac's private IPv4 on Tailscale. Other new tailnet connections are dropped. |
 | `singbox_redirect_port` | `router_sing_box` | router interfaces | LAN transparent REDIRECT |
 | `home_reality_ingress` | `router_sing_box` | router WAN / selected ingress | selected remote clients |
 | `channel_b_home_ingress_port` | `router_channel_b_xray_relay` | router WAN / selected ingress | selected Channel B clients |
@@ -359,13 +342,18 @@ Use read-only checks before and after router changes:
 
 ```bash
 ./verify.sh --verbose
-cd ansible
-ansible-playbook playbooks/99-verify.yml --limit router-home
 ./tests/test-runtime-inventory.sh
+(cd ansible && ansible-playbook playbooks/99-verify.yml --limit router-home)
 ```
 
 Expected healthy signals:
 
+- On the operator Mac, a fresh pinned SSH session works over Tailscale from
+  home and an independent network. Another tailnet device is denied before
+  Dropbear. With inbound Tailscale blocked, check LAN and the dedicated public
+  backup separately. Record which external networks reached the backup.
+- Merlin's test log arrives in the private archive after rotation.
+  [Management checks and archive location](router-management-access.md)
 - `sing-box` REDIRECT, Home Reality, router DNS-forward and dnscrypt SOCKS
   listeners are present.
 - `STEALTH_DOMAINS` exists and managed DNS includes route through local

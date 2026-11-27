@@ -21,7 +21,8 @@ local runbooks or historical planning notes.
 - [praefectus-ai/docs/vps-runtime-map.md](https://github.com/eiler2005/praefectus-ai/blob/main/docs/vps-runtime-map.md) - companion VPS-side runtime map for Channel M, Console and routing/app surfaces.
 - [channels.md](channels.md) - channel handoff, Channel anyT and optional Amn lab status.
 - [Channel anyT runbook and diagrams](../modules/routing-core/docs/channel-anytls-lab.md) - production AnyTLS, eight protected imports and automatic scoped recovery.
-- Platform diagrams: [English](assets/diagrams/ghostroute-platform-en.html) / [Русский](assets/diagrams/ghostroute-platform-ru.html) — routing, lifecycle ownership and recovery assets.
+- Platform diagrams cover routing, lifecycle, recovery and administration. [English](assets/diagrams/ghostroute-platform-en.html) · [Русский](assets/diagrams/ghostroute-platform-ru.html)
+- Router SSH, recovery paths and private syslog storage. [Operator guide](router-management-access.md) · [English diagram](assets/diagrams/ghostroute-management-en.png) · [Схема на русском](assets/diagrams/ghostroute-management-ru.png)
 - [Channel Amn runbook](../modules/routing-core/docs/channel-amn-research.md) - isolated home-first AmneziaWG lab, eight client profiles and manual recovery.
 - Channel Amn diagrams: [English](assets/diagrams/channel-amn-architecture-en.html) / [Русский](assets/diagrams/channel-amn-architecture.html).
 - [dns-policy.md](dns-policy.md) - DNS leak and fingerprint policy for Channel A/B/C proofs.

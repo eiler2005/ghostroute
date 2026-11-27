@@ -30,9 +30,9 @@ components:
       - dropbear
       - openssh-compatible server
     version_policy:
-      proven_good: Router firmware SSH service with key-based operator access.
-      minimum_required: Must support LAN and approved WAN operator paths.
-      candidate: Firmware SSH changes require router access preflight from LAN and WAN profiles.
+      proven_good: Firmware Dropbear with a pinned host key, operator key and source guard. The approved Mac connects over Tailscale.
+      minimum_required: Preserve direct LAN access and the approved forwarding-only WAN recovery paths when Tailscale is unavailable.
+      candidate: After a firmware change, check fresh private SSH, denial from a different tailnet node, direct LAN SSH and the independent public backup.
       known_problematic:
         - TCP-open WAN SSH can still fail before authentication if the SSH banner never arrives.
         - A stale LAN-only firewall-start DROP ahead of Merlin's SSH ACCEPT blocks WAN SSH even when firmware SSH is set to LAN and WAN.
@@ -41,10 +41,12 @@ components:
       - provides_operator_router_access
     runtime_checks:
       - router_ssh preflight through shared helper
-      - external WAN TCP probe from a non-home host when validating remote access
+      - fresh end-to-end SSH via the dedicated public backup from the intended external network
+      - pinned SSH from the registered Mac over tailscale0 and a rejected new connection from another tailnet device
     compatibility_notes:
       - Allow SSH port forwarding is unrelated to normal operator login.
       - Routing Core firewall-start must not install a LAN-only SSH DROP when the approved WAN SSH profile is in use.
+      - The router guard admits overlay SSH only from the pinned private IPv4 source. It blocks forwarding from tailscale0 and incoming IPv6 on that interface.
 
   - id: router_sing_box
     component_name: sing-box
@@ -552,11 +554,11 @@ ports:
     owner_component: router_firmware_ssh
     protocol: tcp
     bind_scope: router_wan
-    exposure: operator_remote
+    exposure: approved_fixed_wan_sources
     source_var: ROUTER_WAN_PORT
     conflict_group: router_admin_access
     iana_range: system
-    runtime_check: ssh preflight to ROUTER when off-LAN
+    runtime_check: fresh SSH through each approved bastion and a denied connection from an unapproved source
 
   - id: singbox_redirect_in
     owner_component: router_sing_box

@@ -249,6 +249,86 @@ main{max-width:1360px;margin:0 auto;padding:32px}h1{font-size:32px;line-height:1
 </div>
 <p class="caption">Это схема recovery-процесса, а не утверждение, что каждая внешняя копия уже проверена. Включайте server settings anyT, выданные импорты, approval manifest, совместимый runtime и зависимости TLS/hooks. Клиентский ZIP не восстанавливает сервер. Сверяйте выданные файлы с приватным утверждённым набором, не генерируйте замену. Точные locations, хеши и результаты хранятся приватно. Чтение архивов и восстановление на запасном роутере — отдельные доказательства. Доступ к паролю должен переживать потерю Mac.</p>
 </section>
+<section id="management">
+<h2>Управление роутером и журналы</h2>
+<div class="diagram-container">
+<svg id="ghostroute-management-ru" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="ghostroute-management-ru-title ghostroute-management-ru-desc">
+<title id="ghostroute-management-ru-title">Доступ к роутеру и журналы безопасности</title>
+<desc id="ghostroute-management-ru-desc">Mac оператора подключается к Dropbear через Tailscale. Резервные пути ведут из домашней сети и через два фиксированных WAN-источника. Остальные устройства Tailscale блокирует межсетевой экран. Console читает отчёты отдельным ключом. Merlin отправляет syslog по Tailscale в приватный архив на VPS.</desc>
+<defs>
+<marker id="ghostroute-management-ru-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M 0 0 L 10 5 L 0 10 Z" fill="#475569"/>
+</marker>
+<marker id="ghostroute-management-ru-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+<path d="M 0 0 L 10 5 L 0 10 Z" fill="#1d4ed8"/>
+</marker>
+</defs>
+<rect class="paper" width="1280" height="720"/>
+<text x="48" y="44" class="eyebrow">GHOSTROUTE / УПРАВЛЕНИЕ</text>
+<text x="48" y="92" class="heading">Доступ к роутеру и журналы безопасности</text>
+<text x="48" y="128" class="subtitle">Откуда доступен SSH, какие права даёт каждый ключ и куда поступают системные события.</text>
+<rect class="zone" x="472" y="158" width="416" height="456" rx="12"/>
+<text x="494" y="188" class="tag zone-name">РОУТЕР MERLIN</text>
+<path class="edge focal" data-from="mac" data-to="ssh" d="M368 225 H496" marker-end="url(#ghostroute-management-ru-blue)"/>
+<path class="edge optional" data-from="lan" data-to="ssh" d="M368 320 H496" marker-end="url(#ghostroute-management-ru-arrow)"/>
+<path class="edge optional" data-from="bastions" data-to="ssh" d="M368 416 H496" marker-end="url(#ghostroute-management-ru-arrow)"/>
+<path class="edge" data-from="untrusted" data-to="deny" d="M368 548 H431"/>
+<line data-terminal="deny" x1="431" y1="534" x2="431" y2="562" stroke="#475569" stroke-width="4"/>
+<text x="431" y="521" class="tag" text-anchor="middle">DROP</text>
+<path class="edge" data-from="console" data-to="ssh" d="M944 320 H864" marker-end="url(#ghostroute-management-ru-arrow)"/>
+<path class="edge" data-from="logger" data-to="archive" d="M864 548 H944" marker-end="url(#ghostroute-management-ru-arrow)"/>
+<g class="node" data-node="mac">
+<rect x="48" y="182" width="320" height="83" rx="8"/>
+<text x="66" y="215" class="node-name">Mac оператора</text>
+<text x="66" y="246" class="body">Tailscale · закреплённый IPv4</text>
+</g>
+<g class="node" data-node="lan">
+<rect x="48" y="277" width="320" height="83" rx="8"/>
+<text x="66" y="310" class="node-name">Домашняя сеть</text>
+<text x="66" y="341" class="body">Прямой SSH к прошивке</text>
+</g>
+<g class="node" data-node="bastions">
+<rect x="48" y="372" width="320" height="102" rx="8"/>
+<text x="66" y="405" class="node-name">Два бастиона на VPS</text>
+<text x="66" y="434" class="body">Фиксированные IP на WAN</text>
+<text x="66" y="459" class="fine">Пересылка только к SSH роутера</text>
+</g>
+<g class="node" data-node="untrusted">
+<rect x="48" y="504" width="320" height="88" rx="8"/>
+<text x="66" y="538" class="node-name">Другие узлы Tailscale</text>
+<text x="66" y="568" class="body">Новые входящие соединения</text>
+</g>
+<g class="node focal" data-node="ssh">
+<rect x="496" y="205" width="368" height="244" rx="8"/>
+<text x="514" y="245" class="node-name">Dropbear</text>
+<text x="514" y="282" class="body">SSH в прошивке</text>
+<text x="514" y="338" class="body">Ключ оператора хранится на Mac</text>
+<text x="514" y="374" class="body">Mac проверяет ключ сервера</text>
+<text x="514" y="410" class="body">Вход по паролю отключён</text>
+</g>
+<g class="node" data-node="console">
+<rect x="944" y="261" width="288" height="118" rx="8"/>
+<text x="962" y="295" class="node-name">Сборщик Console</text>
+<text x="962" y="326" class="body">Отдельный ключ</text>
+<text x="962" y="354" class="body">Только чтение отчётов</text>
+</g>
+<g class="node" data-node="logger">
+<rect x="496" y="504" width="368" height="88" rx="8"/>
+<text x="514" y="538" class="node-name">Syslog Merlin</text>
+<text x="514" y="568" class="body">UDP через Tailscale</text>
+</g>
+<g class="node" data-node="archive">
+<rect x="944" y="504" width="288" height="88" rx="8"/>
+<text x="962" y="538" class="node-name">Приватный архив VPS</text>
+<text x="962" y="568" class="body">Доступ у root · до 30 дней</text>
+</g>
+<line class="rule" x1="48" y1="648" x2="1232" y2="648"/>
+<text x="48" y="678" class="legend">Сплошные стрелки показывают штатные пути, пунктирные — резервный SSH. Поперечная черта означает отказ.</text>
+<text x="48" y="704" class="fine">Роутер не объявляет в Tailscale маршруты в LAN или интернет. Выделенный публичный резерв на VPS работает и без Tailscale.</text>
+</svg>
+</div>
+<p class="caption">Публичный резерв допускает пересылку только к SSH роутера. Разрешённые для Console команды ограничивает сам роутер. Архив принимает события только с приватного адреса роутера. Тестовая запись в новом журнале после ротации подтверждает доставку на момент проверки.</p>
+</section>
 <p class="caption">Local Arial/Helvetica and Menlo/Consolas font fallbacks. No external fonts or runtime scripts. Public role names only.</p>
 </main>
 </body>

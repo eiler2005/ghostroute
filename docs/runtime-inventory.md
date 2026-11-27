@@ -38,12 +38,16 @@ private SSH, LAN recovery and remote syslog checks.
 
 | Component | Version |
 |---|---|
+| Router model | `RT-AX88U_PRO` |
 | Asuswrt-Merlin / running kernel | `3006.102.9_0` / `4.19.183` |
 | Dropbear | `2026.94` |
 | iptables / dnsmasq / BusyBox | `1.4.15` / `2.93` / `1.25.1` |
+| ipset | `7.6` (userspace supports protocols 6–7, kernel reports 6) |
 | Entware release / Tailscale package | `2026.11-1` / `1.104.4-1` |
-| Entware sing-box / Xray | `1.14.4-1` / `26.10.29-1` |
-| Entware dnscrypt-proxy2 / OpenSSL library / Python | `2.1.20-1` / `3.5.9-3` / `3.14.7-2` |
+| Entware opkg / Bash package | `80503d94e356476250adaf1f669ee955ec26de76` (2025-11-05) / `5.3-5` |
+| Entware routing engines | `sing-box-go 1.14.4-1`, `xray-core 26.10.29-1` |
+| Entware DNS and Python | `dnscrypt-proxy2 2.1.20-1`, `python3 3.14.7-2` |
+| Entware OpenSSL library and CLI | `libopenssl 3.5.9-3`, `openssl-util 3.5.9-3` |
 
 For the next review, read the firmware build from Merlin, the running kernel
 with `uname -r`, and installed package revisions with `opkg list-installed`.

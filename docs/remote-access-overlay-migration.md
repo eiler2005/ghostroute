@@ -4,7 +4,8 @@
 > mobile egress now uses Home Reality as described in
 > [modules/routing-core/docs/network-flow-and-observer-model.md](../modules/routing-core/docs/network-flow-and-observer-model.md). This
 > document is retained only as historical planning context for a future remote
-> LAN access project.
+> LAN access project. For the deployed router-only Tailscale access, firewall
+> policy and independent SSH recovery, see the [current operator guide](router-management-access.md).
 
 Этот документ фиксирует historical варианты замены публичного ingress для `wgs1` на альтернативный remote-access слой.
 

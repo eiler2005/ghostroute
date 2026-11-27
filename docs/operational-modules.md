@@ -103,7 +103,7 @@ capability descriptions here and deployment-specific acceptance in private repor
 | Operate Channel Amn or export its eight profiles | `modules/routing-core/docs/channel-amn-research.md`; diagrams under `docs/assets/diagrams/` in RU and EN |
 | Prepare or audit secrets | `modules/secrets-management/docs/secrets-management.md` |
 | Recover from incidents | `modules/recovery-verification/docs/failure-modes.md`, `troubleshooting.md` and `managed-egress-vps-boot-recovery.md` |
-| Configure primary/backup operator SSH access | `docs/router-management-access.md`; Ansible playbooks `26-router-management-access.yml` and `27-router-management-backup.yml` |
+| Use private operator SSH, test LAN/bastion recovery or review router logins | [Router access and log archive](router-management-access.md) · [Access diagram](assets/diagrams/ghostroute-management-en.png) · Ansible playbooks `26-router-management-access.yml` and `27-router-management-backup.yml` |
 | Separate Console and operator router credentials | `docs/console-router-ssh-access.md`; staged playbook `29-console-router-access.yml` |
 | Replace Entware USB and retire temporary RAM recovery | `modules/recovery-verification/docs/usb-replacement.md` |
 | Check component versions and port ownership | `docs/runtime-inventory.md` |
