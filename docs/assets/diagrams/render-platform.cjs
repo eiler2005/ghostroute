@@ -4,7 +4,7 @@ const {pathToFileURL} = require('node:url');
 const root = path.resolve(__dirname, '../../..');
 const {chromium} = require(path.join(root, 'modules/ghostroute-console/app/node_modules/@playwright/test'));
 const assets = path.join(root, 'docs/assets/diagrams');
-const kinds = ['routing', 'lifecycle', 'recovery'];
+const kinds = ['routing', 'lifecycle', 'recovery', 'management'];
 let browser;
 
 function assert(ok, message) { if (!ok) throw Error(message); }
@@ -26,6 +26,35 @@ function assert(ok, message) { if (!ok) throw Error(message); }
     for (const svg of document.querySelectorAll('svg')) {
       const nodes = [...svg.querySelectorAll('[data-node]')].map(g => ({key: g.dataset.node, group: g, rect: g.querySelector('rect').getBBox()}));
       const edges = [...svg.querySelectorAll('path[data-from]')];
+      const title = svg.querySelector('title'), desc = svg.querySelector('desc');
+      if (!title?.textContent.trim() || !desc?.textContent.trim() || svg.getAttribute('aria-labelledby') !== `${title.id} ${desc.id}`) {
+        errors.push(`${svg.id}: missing accessible title or description`);
+      }
+      if (svg.closest('section').id === 'management') {
+        const expected = ['bastions:ssh', 'console:ssh', 'lan:ssh', 'logger:archive', 'mac:ssh', 'untrusted:deny'];
+        const links = edges.map(edge => edge.dataset.from + ':' + edge.dataset.to).sort();
+        if (links.join() !== expected.join()) errors.push(`${svg.id}: management or syslog path changed`);
+        const touchesNode = (point, key) => {
+          const rect = nodes.find(node => node.key === key)?.rect;
+          return rect && point.x >= rect.x - 1 && point.x <= rect.x + rect.width + 1 &&
+            point.y >= rect.y - 1 && point.y <= rect.y + rect.height + 1;
+        };
+        for (const edge of edges) {
+          const {from, to} = edge.dataset;
+          const end = edge.getPointAtLength(edge.getTotalLength());
+          if (!touchesNode(edge.getPointAtLength(0), from) ||
+              (to !== 'deny' && (!touchesNode(end, to) || !edge.hasAttribute('marker-end')))) {
+            errors.push(`${svg.id}: visible connector does not follow ${from} to ${to}`);
+          }
+        }
+        const denied = edges.find(edge => edge.dataset.to === 'deny');
+        const stop = svg.querySelector('line[data-terminal="deny"]');
+        const end = denied?.getPointAtLength(denied.getTotalLength());
+        if (!end || !stop || denied.hasAttribute('marker-end') || end.x !== stop.x1.baseVal.value ||
+            end.y < stop.y1.baseVal.value || end.y > stop.y2.baseVal.value) {
+          errors.push(`${svg.id}: rejected path must end at the firewall stop bar`);
+        }
+      }
       for (const node of nodes) {
         for (const label of node.group.querySelectorAll('text')) {
           const b = label.getBBox(), r = node.rect;
@@ -89,5 +118,5 @@ function assert(ok, message) { if (!ok) throw Error(message); }
   fs.mkdirSync(reportDir, {recursive: true});
   fs.writeFileSync(path.join(reportDir, 'platform.json'), JSON.stringify(results, null, 2));
   await browser.close();
-  console.log('PASS: six platform RU/EN diagrams rendered; labels, paths, legends, budgets, mobile scrolling and print layout checked');
+  console.log(`PASS: ${kinds.length * 2} platform RU/EN diagrams rendered; accessibility, labels, paths, legends, budgets, mobile scrolling and print layout checked`);
 })().catch(async error => { if (browser) await browser.close(); console.error(error.message); process.exitCode = 1; });

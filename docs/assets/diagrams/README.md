@@ -18,6 +18,7 @@ The Mac application has its own [visual guide](ghostroute-guard-en.html)
 | Routing | [RU](ghostroute-routing-ru.png) | [EN](ghostroute-routing-en.png) | Home-first ingress including eight approved anyT imports; separate main/anyT processes, sensitive precedence, managed and home-WAN exits. Amn/legacy WireGuard are retained but disabled; M is separate. |
 | Lifecycle | [RU](ghostroute-lifecycle-ru.png) | [EN](ghostroute-lifecycle-en.png) | Merlin/supervisor ownership and anyT's own boot/firewall/minute reconciliation; control arrows are distinct from packet paths; manual Amn and read-only Console boundaries. |
 | Recovery | [RU](ghostroute-recovery-ru.png) | [EN](ghostroute-recovery-en.png) | Public code, private settings/issued QR/approval manifest, encrypted archives and independent download/hash/decrypt verification; client ZIP is not server recovery. |
+| Management | [RU](ghostroute-management-ru.png) | [EN](ghostroute-management-en.png) | Operator SSH over Tailscale, LAN and bastion recovery, denial of other tailnet peers, the Console report key and outbound syslog to a private VPS archive. |
 
 These describe implemented mechanisms and their supported scope, not a live
 deployment snapshot. Remaining acceptance work is tracked separately in the
@@ -115,15 +116,16 @@ containers. Keep normal horizontal scrolling in the source page.
 The repository's existing Playwright dependency and a compatible local browser
 are sufficient. No router/VPS access is required.
 
-For the six platform figures, run from the repository root after the Console's
+For the platform figures, run from the repository root after the Console's
 existing development dependencies and local Chrome are available:
 
 ```bash
 node docs/assets/diagrams/render-platform.cjs
 ```
 
-The renderer exports the PNGs and checks label bounds, connector clearance,
-legend overlap, complexity budgets, mobile scrolling and print sizing. Its
+The renderer exports the PNGs and checks accessible labels, text bounds, connector clearance,
+legend overlap, complexity budgets, mobile scrolling and print sizing. It also checks
+the direction of the management and log paths and where the rejected connection stops. Its
 local report is ignored under `reports/diagram-checks/`. Visually inspect the
 rendered figures as well; geometry checks do not establish routing correctness.
 

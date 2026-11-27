@@ -5,7 +5,9 @@ The operator private key stays on the control Mac. The Console private key is a
 runtime secret on its VPS and in the encrypted local Vault; the router restricts
 its public key with a forced report command and disables PTY, agent/X11 and port
 forwarding for that key. The main and backup bastions retain their separate
-forwarding credentials and verified host pins.
+forwarding credentials and verified host pins. The Mac uses its own router
+key over Tailscale, the home LAN and the bastion paths.
+[Router access diagram and recovery](router-management-access.md)
 
 The read-only Console container-to-VPS account and this VPS-to-router service
 credential are separate boundaries. A read-only GUI or VPS wrapper alone does
@@ -111,9 +113,10 @@ remain separate from both new router identities.
    `stage` installs the reviewed gate and adds both new public keys while keeping
    legacy access. It updates live `authorized_keys` and Merlin's persistent
    `sshd_authkeys`; it checks the firmware startup size limit before writing.
-2. Prove the new operator key through both primary and backup bastions using fresh
-   sessions with no old-key or agent fallback. Prove the service key accepts a
-   report and rejects a harmless arbitrary command and forwarding request.
+2. Prove the new operator key in fresh sessions through the Mac's private
+   Tailscale profile, the home LAN and both bastions. Use only the candidate key
+   and disable agent fallback. Prove the service key accepts a report and
+   rejects a harmless arbitrary command and forwarding request.
 3. `activate` installs only the dedicated Console key, pinned known-hosts and
    service environment on the VPS. Validate all full/light/live collector sources
    and Console database freshness without rebuilding or restarting the app.
@@ -149,7 +152,8 @@ ansible-playbook playbooks/29-console-router-access.yml -e console_ssh_action=co
 Publish the proven path in `vault_router_management_operator_key_path`, the
 router entries in the private management `ssh_config`, and `SSH_IDENTITY_FILE`
 in the local `secrets/router.env` / `secrets/router-management.env` profiles where
-present. Keep bastion identity files, both host pins and the backup path intact.
+present. Update the Tailscale profile on the Mac separately. Keep bastion
+identity files, both host pins and the backup path intact.
 The existing `router_management` local/publish tasks render these profiles for
 subsequent management deployments. Service activation does not publish the Mac
 profile automatically.

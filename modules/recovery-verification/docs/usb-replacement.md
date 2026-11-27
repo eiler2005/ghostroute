@@ -4,7 +4,9 @@ The main storage mode uses writable Linux ext4 USB for Entware programs,
 `/opt/etc` and persistent service directories. The
 [read-only recovery bridge](readonly-entware-boot-recovery.md) is temporary;
 disable it only after a replacement is verified. Router management SSH runs
-from firmware/JFFS and must remain accessible independently of USB applications.
+from firmware/JFFS. The Tailscale client is installed on Entware. Before
+disconnecting USB, open a fresh SSH session through LAN or an approved WAN
+bastion and keep it available. [Management and recovery paths](../../../docs/router-management-access.md)
 
 ## Preparation
 

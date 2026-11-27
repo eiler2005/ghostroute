@@ -222,39 +222,15 @@ Caddy/VPS, or the Reality data plane is broken.
 
 ## Operator Router Access
 
-Router SSH has two supported operator paths:
+- **Daily access from the operator Mac.** Connect Tailscale and select the private router profile in the Mac's SSH configuration. The router admits SSH from that Mac's registered private IPv4 address. The Mac checks the pinned Dropbear host key and authenticates with its operator key.
+- **Local recovery.** On the home LAN or Wi-Fi, the private LAN profile reaches firmware SSH even when Tailscale or Entware is unavailable.
+- **Remote recovery.** `ssh ghostroute-router` forwards through `hermes_vps`. The independent `ssh ghostroute-router-backup` reaches a dedicated public listener on `primary_vps` without Tailscale. Both bastions can forward only to router SSH. The router admits only the approved fixed sources on its WAN interface. Test the backup from the external network where it will be needed.
 
-- **Home LAN:** use the router LAN address, for example
-  `ROUTER_LAN=<router_lan_ip>` with `ROUTER_LAN_PORT=22`, only when the control
-  machine is actually on the home LAN/Wi-Fi.
-- **Remote/off-LAN:** when hardened management is enabled,
-  `ssh ghostroute-router` uses the forwarding-only account on `hermes_vps`.
-  Router SSH accepts only LAN and approved fixed VPS sources. The optional
-  `ssh ghostroute-router-backup` path uses `primary_vps` after separate setup
-  and verification. This management reserve does not change site egress.
-  Deployment values stay in Vault and gitignored local profiles; private keys
-  operator keys stay on the workstation. See the
-  [bastion management procedure](docs/router-management-access.md).
+![Router SSH paths, the Console report key and the private syslog archive](docs/assets/diagrams/ghostroute-management-en.png)
 
-Console uses a separate router service key constrained by a router-side report
-allowlist; the administrative key stays on the Mac. See the
-[credential separation and rollback procedure](docs/console-router-ssh-access.md).
+Console uses a separate service key that the router restricts to reading reports. Merlin sends system events over Tailscale to a private VPS archive. [Router access, log review and recovery](docs/router-management-access.md) · [Console key restrictions](docs/console-router-ssh-access.md)
 
-The shared router helper defaults to `ROUTER_ACCESS_MODE=auto`: if the control
-machine's route to `ROUTER_LAN` is through a normal LAN interface it uses
-`ROUTER_LAN:22`; if the route goes through a VPN-style interface such as
-`utun`, `tun`, `wg` or Tailscale, it keeps the WAN/remote
-`ROUTER:ROUTER_WAN_PORT` profile from `secrets/router.env`, with the bastion
-settings from `secrets/router-management.env`. `ROUTER_PORT`
-remains a legacy fallback for older local env files. This keeps `deploy.sh`,
-`./verify.sh`, `live-check`, router health reports and traffic/catalog
-diagnostics on the intended SSH path; keep the remote host, port and key out of
-tracked docs and commits.
-
-In `auto` mode the helper performs a short SSH preflight, not just a TCP port
-probe. If the WAN endpoint accepts TCP but does not send an SSH banner, the
-helper tries the direct LAN/Wi-Fi fallback before failing with a transport
-diagnostic.
+For `deploy.sh`, `./verify.sh` and health reports, the shared helper uses `ROUTER_ACCESS_MODE=auto`. It selects direct SSH when the control machine has a physical LAN route. Otherwise it tries the configured remote endpoint from `secrets/router.env` with bastion settings from `secrets/router-management.env`. If the remote SSH preflight fails, it tries the LAN fallback. The interactive Tailscale alias is selected explicitly.
 
 ---
 
@@ -358,10 +334,9 @@ It requires observation on real clients before promotion to a permanent policy.
 The [protocol/component matrix](docs/channels.md#protocols-and-implementations)
 separates each channel's client ingress from its shared managed VPS egress.
 
-For optional management hardening, use the
-[restricted SSH bastion procedure](docs/router-management-access.md). It keeps
-operator access separate from client channels, stores real parameters in Vault
-and private local profiles, and restricts router SSH to approved sources.
+Dropbear and its persistent access rules live in firmware and JFFS. The private
+SSH route also needs the Entware Tailscale service. Check the LAN recovery
+profile before removing the Entware volume. [Router access guide](docs/router-management-access.md)
 
 The **main mode** keeps Entware programs and `/opt/etc` on writable USB/ext4,
 router-owned hooks/configuration in JFFS, and volatile runtime in RAM. Optional

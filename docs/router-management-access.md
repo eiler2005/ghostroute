@@ -5,26 +5,40 @@ The Mac pins the router's host key and authenticates with its operator key.
 Direct LAN SSH and the approved bastions provide recovery. The WAN source
 list also covers the Console collector, which uses its own restricted key.
 
-```text
-Operator Mac -> Tailscale -> router SSH
-Operator Mac -> management LAN -> router SSH
-Operator Mac -> restricted SSH forwarding account on hermes_vps -> router SSH
-Operator Mac -> dedicated forwarding-only listener on primary_vps -> router SSH
-Console VPS -------------------------------------------------> router SSH
-Management LAN ----------------------------------------------> router SSH
-Other internet sources --------------------------------------> DROP
-```
+![Operator and Console SSH paths and outbound Merlin syslog](assets/diagrams/ghostroute-management-en.png)
+
+| When | Path to firmware SSH |
+|---|---|
+| Daily administration | Enable Tailscale on the operator Mac and use its pinned private router SSH profile. |
+| Tailscale or Entware is down at home | Use the pinned LAN profile from home Ethernet or Wi-Fi. |
+| Remote recovery | `ssh ghostroute-router` uses the restricted bastion on `hermes_vps`. The independent `ssh ghostroute-router-backup` uses the dedicated public listener on `primary_vps` without Tailscale. Test it from the network where recovery is needed. |
+
+[Editable diagram in English](assets/diagrams/ghostroute-platform-en.html#management) · [Схема на русском](assets/diagrams/ghostroute-management-ru.png)
 
 ## Router security settings
 
-The router runs Merlin with AiProtection and Two-Way IPS enabled. UPnP and
-SSH password login are disabled. After a change to UPnP, verify the actual
-sync peer and any service previously using a dynamic mapping. The native
-Merlin system logger sends events over Tailscale to a private VPS receiver.
-Verify receipt of a marker after rotation and review the router's own
-AiProtection history for detections recorded there. Exact endpoints and raw
-events belong in the private operator records.
+The router runs Merlin with AiProtection and Two-Way IPS enabled. UPnP/NAT-PMP
+and SSH password login are disabled. After changing port mapping, test the
+actual sync peer and any service that previously requested a dynamic mapping.
 [Firmware and package versions](runtime-inventory.md#router-management-baseline-reviewed-on-2026-11-27)
+
+### Reviewing a suspected login
+
+Merlin sends native syslog over UDP inside Tailscale. The VPS firewall and
+dedicated rsyslog receiver accept the router's private sender address. The
+root-only archive is `/var/log/praefectus-router-syslog/router.log`, rotated
+daily and retained for up to 30 days.
+
+1. Check the time range in the active and rotated files. Match successful
+   Dropbear logins to an operator session or a scheduled Console report.
+2. Compare failed logins with the router's firewall counters and AiProtection
+   history. Packets dropped before authentication never reach Dropbear. Firewall
+   counters can reset on reload. AiProtection entries reach the archive when
+   Merlin emits them to syslog.
+3. After a change or rotation, send a unique, harmless `logger` marker from
+   the router. Confirm the new marker in the active file and an earlier marker
+   in the rotated file. UDP can lose messages. Record gaps and investigation
+   results privately. [Archive commands and scheduled VPS audits](https://github.com/eiler2005/praefectus-ai/blob/main/docs/runbooks/security-audit.md)
 
 ## Bastion keys and forwarding
 
@@ -52,7 +66,8 @@ key files remain local and must not enter Git.
 
 `26-router-management-access.yml` renders a private `ssh_config`, pinned
 `known_hosts`, and `secrets/router-management.env`. The local SSH configuration
-includes a generic `~/.ssh/ghostroute-management.conf` link. Operator commands:
+includes a generic `~/.ssh/ghostroute-management.conf` link. To select the
+`hermes_vps` bastion explicitly, use the following command.
 
 ```sh
 ssh ghostroute-router
@@ -134,7 +149,7 @@ and IPv6 filters and the `firewall-start` hook before switching Tailscale
 to `--netfilter-mode=off` so its own chains cannot precede the router guard.
 Then disable Shields Up and test a fresh SSH session using the router host
 key pinned through LAN. Restore Shields Up if verification fails.
-The operator Mac uses the local alias `ssh ghostroute-router-tailnet`.
+Keep the private Tailscale SSH profile in the operator Mac's local configuration.
 Repeat that check from a second network and verify denial from another
 tailnet device before changing the WAN source policy.
 
@@ -165,7 +180,8 @@ forwarding-only account and proves a fresh Mac -> bastion -> router session
 before restricting the router. A separate router management-only rollback is
 armed before applying the source guard. Fresh-session proof confirms the guard,
 then the private workstation environment and SSH alias are published. Routers
-use the existing firmware SSH daemon; this path does not require Entware to run.
+use the existing firmware SSH daemon. LAN and WAN recovery operate independently
+of Entware. Private SSH also needs the Entware Tailscale service.
 
 `router-management-ssh` builds an unreferenced chain before switching the INPUT
 jump, alternates its two owned chains on refresh, and never flushes other
@@ -183,7 +199,10 @@ separate and needs independent internet and an operator nearby.
 
 ## Recovery and residual risk
 
-Router emergency rollback, from an approved existing session:
+For a router guard rollback, open a trusted LAN session first. If private
+Tailscale administration is enabled, set Shields Up from that session and
+verify new inbound tailnet SSH is blocked. Review the WAN policy that Merlin
+will restore. To disable the router guard from the LAN session, run the command below.
 
 ```sh
 /jffs/scripts/router-management-ssh disable
