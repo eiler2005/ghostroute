@@ -19,6 +19,9 @@ The [VPS software inventory](configs/vps-software-versions.json) records the
 per-role deployed baseline and explicit compatibility holds.
 The [compatibility matrix](docs/software-compatibility.md) explains tested
 combinations, retained versions and client acceptance boundaries.
+For Mac SSH over Tailscale and recovery over LAN or a bastion, see the
+[router access guide](docs/router-management-access.md). The archive and
+rotation checks are in the [VPS audit runbook](https://github.com/eiler2005/praefectus-ai/blob/main/docs/runbooks/security-audit.md).
 
 ---
 

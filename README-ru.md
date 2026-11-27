@@ -24,6 +24,9 @@ watchdog'ами и схемами каналов:
 [`docs/router-runtime-map.md`](docs/router-runtime-map.md).
 [Версии ПО и правила обновления](docs/runtime-inventory.md) отдельно учитывают
 проверенные runtime-версии, зависимости репозитория и цели будущего деплоя.
+Для входа с Mac через Tailscale и восстановления по LAN или через бастион
+см. [инструкцию по SSH](docs/router-management-access.md). Порядок проверки
+событий входа и ротации описан в [регламенте аудита VPS](https://github.com/eiler2005/praefectus-ai/blob/main/docs/runbooks/security-audit.md).
 [Инвентаризация ПО VPS](configs/vps-software-versions.json) фиксирует версии
 по ролям и явно отмечает ограничения совместимости.
 [Матрица совместимости](docs/software-compatibility.md) описывает проверенные

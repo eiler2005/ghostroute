@@ -1,19 +1,32 @@
-# Restricted router management through a bastion
+# Router SSH access and recovery
 
-Optional management hardening keeps SSH separate from the A/B/C/D client data
-plane. The operator connects from any network through the owned `hermes_vps`
-bastion; router SSH accepts only the management LAN, loopback and explicitly
-approved fixed VPS sources. The Console collector's source must be included.
-No client ingress endpoint, QR/profile, managed egress, DNS or Channel M policy
-changes as part of this migration.
+The approved operator Mac reaches the router's Dropbear server over Tailscale.
+The Mac pins the router's host key and authenticates with its operator key.
+Direct LAN SSH and the approved bastions provide recovery. The WAN source
+list also covers the Console collector, which uses its own restricted key.
 
 ```text
+Operator Mac -> Tailscale -> router SSH
+Operator Mac -> management LAN -> router SSH
 Operator Mac -> restricted SSH forwarding account on hermes_vps -> router SSH
 Operator Mac -> dedicated forwarding-only listener on primary_vps -> router SSH
 Console VPS -------------------------------------------------> router SSH
 Management LAN ----------------------------------------------> router SSH
 Other internet sources --------------------------------------> DROP
 ```
+
+## Router security settings
+
+The router runs Merlin with AiProtection and Two-Way IPS enabled. UPnP and
+SSH password login are disabled. After a change to UPnP, verify the actual
+sync peer and any service previously using a dynamic mapping. The native
+Merlin system logger sends events over Tailscale to a private VPS receiver.
+Verify receipt of a marker after rotation and review the router's own
+AiProtection history for detections recorded there. Exact endpoints and raw
+events belong in the private operator records.
+[Firmware and package versions](runtime-inventory.md#router-management-baseline-reviewed-on-2026-11-27)
+
+## Bastion keys and forwarding
 
 The bastion account has no shell, agent forwarding, TTY or reverse forwarding.
 `PermitOpen` and authorized-key restrictions permit only the router SSH

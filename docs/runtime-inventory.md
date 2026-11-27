@@ -30,6 +30,27 @@ The fast suite rejects source-pin/lockfile drift. This is a consistency gate,
 not an automatic upstream updater: recheck official release channels at each
 maintenance window and update the review date only after reviewing them.
 
+## Router management baseline reviewed on 2026-11-27
+
+The firmware maintenance window covered Merlin `3006.102.7_2` to
+`3006.102.9_0`. The versions below identify the combination used for the
+private SSH, LAN recovery and remote syslog checks.
+
+| Component | Version |
+|---|---|
+| Asuswrt-Merlin / running kernel | `3006.102.9_0` / `4.19.183` |
+| Dropbear | `2026.94` |
+| iptables / dnsmasq / BusyBox | `1.4.15` / `2.93` / `1.25.1` |
+| Entware release / Tailscale package | `2026.11-1` / `1.104.4-1` |
+| Entware sing-box / Xray | `1.14.4-1` / `26.10.29-1` |
+| Entware dnscrypt-proxy2 / OpenSSL library / Python | `2.1.20-1` / `3.5.9-3` / `3.14.7-2` |
+
+For the next review, read the firmware build from Merlin, the running kernel
+with `uname -r`, and installed package revisions with `opkg list-installed`.
+After a firmware change, verify the SSH guard, writable Entware mount, DNS,
+routing probes and receipt of a router log message on the archive host.
+[Router management and recovery](router-management-access.md)
+
 ## Stable software review — 2026-11-14
 
 Repository-tested control targets are Node LTS 26.13.1, Python 3.15.2 and
@@ -250,10 +271,10 @@ production Ansible port variable; its private value and conflict checks remain
 in the controller. Reboot/firewall reconciliation is a promotion gate, not an
 existing capability.
 
-Router SSH has two supported operator paths: direct LAN/Wi-Fi and the approved
-WAN SSH profile stored outside git. A LAN-only firewall DROP in `firewall-start`
-is considered configuration drift because it can shadow Merlin's own SSH ACCEPT
-rule and make the WAN profile fail from an external host.
+Remote administration uses the approved Mac over Tailscale. Direct LAN SSH
+and the source-restricted bastion paths provide recovery. The persistent
+filter in `firewall-start` must preserve each approved source. Validate a
+new session on each path after changing it. [Access policy](router-management-access.md)
 
 ## Port Registry Rules
 
