@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "checked_on": "2026-11-15",
+  "checked_on": "2026-11-27",
   "scope": "Owned host and routing software; application-owned images require their own maintenance",
   "hosts": [
     {
