@@ -143,7 +143,8 @@ assert_contains "ansible/roles/stealth_routing/tasks/main.yml" 'Install Channel 
 assert_contains_fixed "ansible/roles/stealth_routing/templates/channel-a-selected-full-vps-dnsmasq.conf.j2" 'dhcp-option=tag:{{ channel_a_selected_full_vps_dnsmasq_tag'
 assert_contains_fixed "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'FULL_VPS_MARK={{ channel_a_selected_full_vps_fwmark'
 assert_contains "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'modprobe xt_TPROXY'
-assert_contains "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'ip rule add fwmark "\$FULL_VPS_MARK" table "\$FULL_VPS_TABLE"'
+assert_contains_fixed "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'ip rule add iif "{{ iface }}" fwmark "$FULL_VPS_MARK" table "$FULL_VPS_TABLE"'
+assert_not_contains "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'ip rule add fwmark "\$FULL_VPS_MARK" table "\$FULL_VPS_TABLE"'
 assert_contains "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" '-j TPROXY --on-port "\$FULL_VPS_TPROXY_PORT" --tproxy-mark "\$FULL_VPS_MARK"'
 assert_contains_fixed "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'ipset add "$FULL_VPS_IPSET" "{{ client.ip }}" -exist'
 assert_contains_fixed "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" 'for DNS_LOCAL_CIDR in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do'
@@ -153,6 +154,13 @@ assert_not_contains "ansible/roles/stealth_routing/templates/stealth-route-init.
 assert_contains_fixed "ansible/roles/stealth_routing/templates/stealth-route-init.sh.j2" '-i br0 -m set --match-set "$FULL_VPS_IPSET" src -j RETURN'
 assert_contains_fixed "ansible/roles/singbox_client/templates/config.json.j2" '"override_address": "{{ (channel_a_selected_full_vps_dns_servers | default([]) | first) }}"'
 assert_contains_fixed "ansible/roles/singbox_client/templates/config.json.j2" '{ "inbound": "{{ channel_a_selected_full_vps_inbound_tag | default('\''channel-a-selected-lan-full-vps-in'\'') }}", "port": 53, "outbound": "reality-out" }'
+
+PYTHON=python3
+if command -v ansible >/dev/null 2>&1; then
+  ansible_python="$(head -1 "$(command -v ansible)" | sed -n 's/^#!//p' | awk '{print $1}')"
+  [ -x "$ansible_python" ] && PYTHON="$ansible_python"
+fi
+"$PYTHON" tests/test-channel-a-full-vps-render.py
 
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT

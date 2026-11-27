@@ -80,6 +80,29 @@ flows away from the full-VPS TPROXY path.
 After enabling or changing a home Wi-Fi/LAN client, renew that device's DHCP
 lease or toggle Wi-Fi so it receives the reserved IP and strict DNS option.
 
+### Selected client loses DNS and HTTPS
+
+A selected Wi-Fi client such as an iPad can stay connected to the LAN while
+Safari fails to open both ordinary HTTPS sites and YouTube. Start by verifying
+that the DHCP reservation is in the full-VPS source set. Then compare an
+application probe from the router through the active VPS with a browser
+request from the selected device. The router-originated probe bypasses the
+LAN TPROXY rules.
+
+When `net.ipv4.conf.all.src_valid_mark=1`, Linux includes the packet mark in
+its reverse lookup for the source address. An unscoped TPROXY policy rule
+can send that lookup to the proxy's `local default dev lo` table. Linux then
+treats the client's source IP as local and can reject the packet before
+sing-box receives it. DNS requests arriving on the LAN without replies and a
+failed marked ingress route lookup together point to this failure. A VPN
+daemon can enable the global setting. For example, Tailscale 1.104.4 enables
+it when its Linux netfilter mode is on. [Linux IPv4 sysctl documentation](https://docs.kernel.org/networking/ip-sysctl.html#ip-variables) · [Tailscale routing code](https://github.com/tailscale/tailscale/blob/v1.104.4/wgengine/router/osrouter/router_linux.go#L511-L548)
+
+The routing template installs one policy rule per TPROXY ingress interface,
+matching both the interface and packet mark. Marked inbound packets still
+reach sing-box, and reverse lookup for the client follows the LAN route. The
+firewall and startup recovery hooks rebuild the same scoped rules.
+
 ## Channel A Home Reality Behavior
 
 For remote Channel A clients, traffic is already inside sing-box on
@@ -112,7 +135,7 @@ ipset list GR_A_FULL_VPS
 iptables -t mangle -S GR_A_FULL_VPS
 iptables -t mangle -S GR_A_FULL_VPS | grep -- '--dport 53 .*TPROXY'
 iptables -t nat -S PREROUTING | grep 'GR_A_FULL_VPS.*src.*RETURN'
-ip rule show | grep '<full_vps_fwmark>'
+ip rule show | grep 'from all iif <lan_interface> fwmark <full_vps_fwmark>'
 ip route show table <full_vps_route_table>
 netstat -nlp 2>/dev/null | grep ':<full_vps_tproxy_port> '
 grep 'channel-a-selected-lan-full-vps-in' /opt/etc/sing-box/config.json
@@ -132,6 +155,25 @@ Expected behavior:
 - local/private destinations remain direct;
 - non-selected home devices and non-selected Home Reality profiles keep the
   managed-domain split.
+
+After updating the router, or following a planned reboot or firewall rebuild,
+check the forward and reverse lookups with the reserved client IP and a
+public resolver address:
+
+```sh
+ip route get "$strict_dns_resolver_ip" from "$selected_lan_ip" iif "$lan_interface" mark "$full_vps_fwmark"
+ip route get "$selected_lan_ip" mark "$full_vps_fwmark"
+```
+
+The ingress lookup should return a local route through `lo`. The reverse
+lookup should return a route through the client's LAN bridge. From the
+selected device, confirm DNS replies and open
+an ordinary HTTPS site such as `example.com` and YouTube in Safari or the
+device's browser. Check a non-selected device against the ordinary split policy.
+
+Run `bash tests/test-channel-a-deploy-static.sh` for the offline regression.
+It checks the rendered policy with selection disabled, with a single LAN
+interface, and with configured and per-client interfaces combined.
 
 ## Limits
 

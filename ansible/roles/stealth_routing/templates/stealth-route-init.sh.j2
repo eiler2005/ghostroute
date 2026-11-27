@@ -160,8 +160,11 @@ if [ "$CHANNEL_A_SELECTED_FULL_VPS_LAN_ENABLED" = "1" ]; then
   iptables -t mangle -A "$FULL_VPS_CHAIN" -i "{{ iface }}" -m set --match-set "$FULL_VPS_IPSET" src -p udp -j TPROXY --on-port "$FULL_VPS_TPROXY_PORT" --tproxy-mark "$FULL_VPS_MARK"
 {% endfor %}
   iptables -t mangle -A "$FULL_VPS_CHAIN" -j RETURN
-  ip rule add fwmark "$FULL_VPS_MARK" table "$FULL_VPS_TABLE"
   ip route add local 0.0.0.0/0 dev lo table "$FULL_VPS_TABLE"
+  # Keep the local table out of reverse source lookups with src_valid_mark=1.
+{% for iface in full_vps_interfaces %}
+  ip rule add iif "{{ iface }}" fwmark "$FULL_VPS_MARK" table "$FULL_VPS_TABLE"
+{% endfor %}
   iptables -t mangle -I PREROUTING 1 -j "$FULL_VPS_CHAIN"
 fi
 
