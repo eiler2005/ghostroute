@@ -104,6 +104,32 @@ key scan as independent identity verification. Do not enable agent forwarding.
 
 ## Safe migration
 
+### Stage private Tailscale administration
+
+Use `vault_router_management_tailnet_admin_source` to add the registered Mac's
+private Tailscale IPv4 as a single `/32`. The guard permits new IPv4
+connections from that source to the router's SSH port on `tailscale0`.
+It permits replies to established IPv4 flows and drops other inbound traffic
+and forwarding from that interface. Outbound private syslog is independent
+of the administrative allowlist.
+IPv6 ingress and forwarding on `tailscale0` are blocked. The approved LAN and
+bastion routes provide independent recovery.
+
+Enroll with Tailscale Shields Up enabled. This policy assumes the router is
+a regular tailnet node with no subnet or exit routes. Verify the live IPv4
+and IPv6 filters and the `firewall-start` hook before switching Tailscale
+to `--netfilter-mode=off` so its own chains cannot precede the router guard.
+Then disable Shields Up and test a fresh SSH session using the router host
+key pinned through LAN. Restore Shields Up if verification fails.
+The operator Mac uses the local alias `ssh ghostroute-router-tailnet`.
+Repeat that check from a second network and verify denial from another
+tailnet device before changing the WAN source policy.
+
+Closing direct WAN SSH also affects the Console collector and any bastion that
+forwards to the router WAN address. Move and verify those dependencies before
+retiring the existing rules. Keep an independent recovery route until the
+operator verifies and accepts its replacement.
+
 The operator must authorize deployment. Before applying the migration:
 
 1. Back up encrypted Vault, existing SSH configuration and router hooks.

@@ -5,19 +5,57 @@ CONFIG=${GHOSTROUTE_MANAGEMENT_SSH_CONFIG:-/jffs/configs/router-management-ssh.c
 LOCK=${GHOSTROUTE_MANAGEMENT_SSH_LOCK:-/tmp/ghostroute-management-ssh.lock}
 ENABLED=0
 ALLOWED_SOURCES=
+TAILNET_ADMIN_SOURCE=
+TAILNET_BLOCK_CHAIN=GR_TAILNET_BLOCK
 [ ! -r "$CONFIG" ] || . "$CONFIG"
 PORT=$(nvram get sshd_port 2>/dev/null || true)
 PORT=${PORT:-22}
+
+valid_ipv4_host() {
+    printf '%s\n' "$1" | awk -F '[./]' '
+        NF != 5 || $5 != 32 { exit 1 }
+        { for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i+0>255) exit 1 }
+    '
+}
 
 check() {
     [ "$ENABLED" = 1 ] || return 0
     [ -n "$ALLOWED_SOURCES" ] || return 1
     case "$(nvram get ipv6_service 2>/dev/null || true)" in ''|disabled) ;; *) return 1 ;; esac
     for source in $ALLOWED_SOURCES; do
-        printf '%s\n' "$source" | awk -F '[./]' '
-          NF != 5 || $5 != 32 { exit 1 }
-          { for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i+0>255) exit 1 }
-        ' || return 1
+        valid_ipv4_host "$source" || return 1
+    done
+    if [ -n "$TAILNET_ADMIN_SOURCE" ]; then
+        valid_ipv4_host "$TAILNET_ADMIN_SOURCE" || return 1
+        printf '%s\n' "$TAILNET_ADMIN_SOURCE" | awk -F '[./]' '$1 != 100 || $2 < 64 || $2 > 127 { exit 1 }' || return 1
+        ip6tables -S INPUT >/dev/null 2>&1 || return 1
+        ip6tables -S FORWARD >/dev/null 2>&1 || return 1
+    fi
+}
+
+block_tailnet() {
+    filter=$1
+    table_chain=$2
+    "$filter" -N "$TAILNET_BLOCK_CHAIN" 2>/dev/null || true
+    "$filter" -C "$TAILNET_BLOCK_CHAIN" -j DROP 2>/dev/null ||
+        "$filter" -I "$TAILNET_BLOCK_CHAIN" 1 -j DROP
+    "$filter" -C "$table_chain" -i tailscale0 -j "$TAILNET_BLOCK_CHAIN" 2>/dev/null ||
+        "$filter" -I "$table_chain" 1 -i tailscale0 -j "$TAILNET_BLOCK_CHAIN"
+}
+
+remove_tailnet_block() {
+    filter=$1
+    table_chain=$2
+    while "$filter" -D "$table_chain" -i tailscale0 -j "$TAILNET_BLOCK_CHAIN" 2>/dev/null; do :; done
+}
+
+remove_tailnet_blocks() {
+    remove_tailnet_block iptables FORWARD
+    remove_tailnet_block ip6tables INPUT
+    remove_tailnet_block ip6tables FORWARD
+    for filter in iptables ip6tables; do
+        "$filter" -F "$TAILNET_BLOCK_CHAIN" 2>/dev/null || true
+        "$filter" -X "$TAILNET_BLOCK_CHAIN" 2>/dev/null || true
     done
 }
 
@@ -48,11 +86,24 @@ apply() {
     iptables -F "$next"
     iptables -A "$next" -i lo -j ACCEPT
     iptables -A "$next" -i br0 -j ACCEPT
+    if [ -n "$TAILNET_ADMIN_SOURCE" ]; then
+        block_tailnet iptables FORWARD
+        block_tailnet ip6tables INPUT
+        block_tailnet ip6tables FORWARD
+        iptables -A "$next" -i tailscale0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        iptables -A "$next" -i tailscale0 -s "$TAILNET_ADMIN_SOURCE" -p tcp --dport "$PORT" -j ACCEPT
+        iptables -A "$next" -i tailscale0 -j DROP
+    fi
     for source in $ALLOWED_SOURCES; do
         iptables -A "$next" -s "$source" -j ACCEPT
     done
     iptables -A "$next" -j DROP
     iptables -I INPUT 1 -p tcp --dport "$PORT" -j "$next"
+    if [ -n "$TAILNET_ADMIN_SOURCE" ]; then
+        iptables -I INPUT 1 -i tailscale0 -j "$next"
+    else
+        remove_tailnet_blocks
+    fi
     for old in GR_SSH_ADMIN_A GR_SSH_ADMIN_B; do
         [ "$old" != "$next" ] || continue
         remove_jumps "$old"
@@ -69,6 +120,7 @@ disable() {
         iptables -F "$chain" 2>/dev/null || true
         iptables -X "$chain" 2>/dev/null || true
     done
+    remove_tailnet_blocks
     if [ "$(nvram get sshd_enable 2>/dev/null || true)" = 1 ]; then
         while iptables -D INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null; do :; done
         iptables -I INPUT 1 -p tcp --dport "$PORT" -j ACCEPT
