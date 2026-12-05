@@ -31,7 +31,7 @@ type Config struct {
     Endpoint string `json:"endpoint"`
     Port int `json:"port"`
     MTU int `json:"mtu"`
-    Obfuscation map[string]int `json:"obfuscation"`
+    Obfuscation map[string]json.RawMessage `json:"obfuscation"`
 }
 
 func key(value string) string {
@@ -64,7 +64,22 @@ func run() error {
     lines = append(lines, "private_key=" + key(c.PrivateKey))
     var keys []string
     for k := range c.Obfuscation { keys = append(keys, k) }; sort.Strings(keys)
-    for _, k := range keys { lines = append(lines, fmt.Sprintf("%s=%d", k, c.Obfuscation[k])) }
+    for _, k := range keys {
+        var value string
+        switch k {
+        case "header_protection_key", "content_padding_addition":
+            if err := json.Unmarshal(c.Obfuscation[k], &value); err != nil { return err }
+            if k == "header_protection_key" { value = key(value) }
+        case "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "random_trailers":
+            var n uint32
+            if err := json.Unmarshal(c.Obfuscation[k], &n); err != nil { return err }
+            value = fmt.Sprint(n)
+        default:
+            return fmt.Errorf("unknown Amn transport field")
+        }
+        if strings.ContainsAny(value, "\r\n") { return fmt.Errorf("invalid Amn transport parameter") }
+        lines = append(lines, k + "=" + value)
+    }
     lines = append(lines, "public_key=" + key(c.PublicKey), "preshared_key=" + key(c.PresharedKey),
         "allowed_ip=0.0.0.0/0", fmt.Sprintf("endpoint=%s:%d", c.Endpoint, c.Port), "persistent_keepalive_interval=25")
     if err = dev.IpcSet(strings.Join(lines, "\n") + "\n"); err != nil { return err }

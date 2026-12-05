@@ -1,9 +1,9 @@
 # Channel Amn: home-first AmneziaWG lab
 
-Status: opt-in home-first compatibility lab implemented and live-verified on
-2026-11-04; not a production channel. Shadowrocket 2.2.93 was operator-tested on
-iPhone over mobile data with web access and Telegram photos. This establishes
-the tested AWG 2 wire profile only, not AWG 3.1 interoperability.
+Status: opt-in home-first lab. New bundles use AWG 3.1. The earlier AWG 2 lab
+was operator-tested with Shadowrocket 2.2.93 on an iPhone over mobile data,
+including web access and Telegram photos. AWG 3.1 mobile acceptance is a separate
+test. Keep the prior private bundle as a rollback asset until that test passes.
 
 The editable diagram pages ([English](../../../docs/assets/diagrams/channel-amn-architecture-en.html),
 [Русский](../../../docs/assets/diagrams/channel-amn-architecture.html)) contain the
@@ -60,6 +60,13 @@ the pinned 3.1 userspace engine. Header protection and other AWG 3-only features
 are not claimed. This is a transport/integration test for Shadowrocket, not a
 production recommendation to downgrade AmneziaWG.
 
+The AWG 3.1 profile adds a shared header-protection key, bounded content padding
+and random trailers. It keeps the WireGuard-derived session cryptography and
+per-peer PSKs. It can help where UDP reaches the home router and the network
+classifies tunnels by packet characteristics. An address allowlist can still
+block the home endpoint, and an operator can still block UDP. This self-hosted
+layout requires no Amnezia subscription or extra VPS service.
+
 ## First lab operation
 
 Build with `bash modules/routing-core/bin/build-channel-amn`. The upstream revision
@@ -74,6 +81,33 @@ refuses to overwrite an existing identity and creates distinct iPhone/probe peer
 It requires the control Python's `cryptography` package.
 
 ## Eight named client profiles
+
+### Upgrade an issued bundle
+
+Prepare a separate private bundle and one pilot QR. The original bundle stays
+available for rollback. The candidate reuses server and client identities,
+endpoint, peer addresses and per-peer PSKs. The new wire parameters require
+updating the Amn client profile. Old Amn imports cannot connect during a 3.1 run.
+This procedure applies only to Amn.
+
+```bash
+./modules/routing-core/bin/channel-amn-profile --stage-upgrade ansible/out/channel-amn ansible/out/channel-amn/awg31
+cp ansible/out/channel-amn/amneziawg-go-linux-arm64 ansible/out/channel-amn/awg31/
+cd ansible
+ansible-playbook playbooks/28-channel-amn-lab.yml -e channel_amn_action=start -e channel_amn_local_dir="$PWD/out/channel-amn/awg31"
+```
+
+Use the status action before starting. Start requires the prior Amn instance
+stopped and its recovery disabled. The candidate directory contains
+`Amn-iphone.png`, its corresponding `.conf`, and the separate private probe.
+On the same handset and mobile network, test the official AWG 3.1 client,
+then Shadowrocket. Check handshake, DNS, a multi-packet transfer, managed and
+sensitive egress, and ordinary home-WAN egress. Repeat after Wi-Fi → cellular.
+If Shadowrocket drops a field or fails the handshake, record the client version
+and use the verified compatible app. Export all eight only after pilot
+acceptance, using `--export-eight` on the **candidate** directory. To roll back,
+stop the 3.1 lab and start with the original directory. If Amn was cold before
+the test, a stop restores the prior service posture.
 
 The public channel name is **Channel Amn**. Its client slots are **Channel Amn
 01** through **Channel Amn 08**, each intended for one device. They are eight
@@ -157,13 +191,10 @@ for this playbook; other warnings and every critical failure still stop the lab.
 The general platform deploy gate is unchanged.
 
 Post-start acceptance must also verify that the policy TUN is UP, both Amn
-processes run and the LAN managed egress guard remains first in FORWARD. The
-controller currently waits for TUN existence before route-add; a TUN-before-UP
-race can reject startup. Amn's inserted FORWARD rules can also displace the LAN
-guard. Keep failed startup contained, inspect the owned error and use the
-documented `guard-only` recovery after reviewing ordering; do not bypass preflight
-or flush shared chains. Durable readiness/order fixes remain tracked under
-[RA-09](../../../docs/routing-assurance-roadmap.md#ra-04ra-06--плановое-укрепление-эксплуатации).
+processes run and the LAN managed egress guard remains first in IPv4 FORWARD.
+The controller waits for the administrative UP flag before adding its default
+route, inserts Amn jumps under the first IPv4 FORWARD rule, and reads back the
+engine's live profile and peers before opening ingress.
 
 The existing runtime supervisor restores Amn at boot and checks it every minute
 when the controller's `enable` action has persisted the operator's choice.
@@ -258,10 +289,10 @@ before opening ingress. Recovery requires a current `policy.source.sha256`
 and uses the normal preflight. Check actual application availability separately
 from engine and policy process status.
 
-Store real endpoints and keys in Vault or ignored local files; new Amn profiles
-are local credential material. There is no migration of existing client imports.
-No additional VPS service, public VPS listener or new hardware is needed for
-this design. A new authenticated UDP listener is required on the home router.
+Store real endpoints and keys in Vault or ignored local files. The wire-profile
+upgrade changes Amn imports only. No additional VPS service, public VPS
+listener or new hardware is needed. The home router owns the authenticated
+UDP listener.
 
 Rollback closes Amn ingress, stops only Amn processes, and removes only its
 owned rules/interfaces after peer traffic is contained. A failed Amn experiment

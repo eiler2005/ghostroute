@@ -15,6 +15,7 @@ fi
 (
   cd "$OUT/upstream"
   go mod verify
+  go test -count=1 "$ROOT/modules/routing-core/amn-probe/main.go" "$ROOT/modules/routing-core/amn-probe/main_test.go"
   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -o "$OUT/amneziawg-go-linux-arm64" .
   go build -buildvcs=false -trimpath -o "$OUT/amn-probe" "$ROOT/modules/routing-core/amn-probe/main.go"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -o "$OUT/amn-probe-linux-amd64" "$ROOT/modules/routing-core/amn-probe/main.go"

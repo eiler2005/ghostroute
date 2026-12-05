@@ -106,8 +106,10 @@
           delegate_to: localhost
           no_log: true
 
-        - name: Require stopped lab before replacing its files
-          ansible.builtin.raw: test ! -f /tmp/ghostroute-amn/owned.json
+        - name: Require stopped lab and suspended Amn recovery before replacing its files
+          ansible.builtin.raw: >-
+            test ! -f /tmp/ghostroute-amn/owned.json &&
+            test ! -f /opt/etc/ghostroute-amn/enabled
           changed_when: false
 
         - name: Create private lab directory on writable Entware
@@ -148,6 +150,7 @@
 
         - name: Start only Amn processes and scoped rules
           ansible.builtin.raw: /opt/bin/python3 /opt/etc/ghostroute-amn/channel-amn.py start
+          register: channel_amn_started
           no_log: true
 
         - name: Health gate after adding isolated ingress
@@ -159,6 +162,7 @@
               /opt/bin/python3 /opt/etc/ghostroute-amn/channel-amn.py stop;
             fi
           no_log: true
+          when: channel_amn_started is defined and channel_amn_started is succeeded
         - name: Report lab failure
           ansible.builtin.fail:
             msg: Amn lab failed and was stopped; inspect the local private deploy log.

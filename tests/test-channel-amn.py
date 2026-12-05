@@ -57,7 +57,7 @@ def fake_qr(payload, path):
 
 def ipc_state(settings):
     lines = ['private_key=' + runtime.keyhex(settings['private_key']), 'listen_port=' + str(settings['port'])]
-    lines += [k + '=' + str(v) for k, v in settings['obfuscation'].items()]
+    lines += [k + '=' + str(v) for k, v in runtime.transport_values(settings).items()]
     for peer in settings['peers']:
         lines += ['public_key=' + runtime.keyhex(peer['public_key']), 'preshared_key=' + runtime.keyhex(peer['preshared_key']), 'allowed_ip=' + peer['address'] + '/32']
     return '\n'.join(lines) + '\nerrno=0\n\n'
@@ -162,11 +162,64 @@ class AmnTests(unittest.TestCase):
             self.assertNotIn('PREROUTING', command)
             self.assertNotIn('-F', command)
         self.assertIn(('ip6tables', '-A', 'GR_AMN_FWD', '-j', 'DROP'), calls)
+        self.assertIn(('iptables', '-I', 'FORWARD', '2', '-i', runtime.IFACE, '-j', 'GR_AMN_FWD'), calls)
+        self.assertIn(('iptables', '-I', 'FORWARD', '2', '-i', runtime.TUN, '-j', 'GR_AMN_FWD'), calls)
+
+    def test_awg31_transport_requires_matching_live_extensions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = fixture_bundle(Path(temp))
+            self.assertEqual(settings['wire_profile'], 'awg3.1')
+            raw = ipc_state(settings)
+            runtime.verify_transport(settings, raw)
+            with self.assertRaises(ValueError):
+                runtime.verify_transport(settings, raw.replace('random_trailers=1', 'random_trailers=0'))
+            for key in profiles.AWG31_FIELDS.values():
+                candidate = copy.deepcopy(settings)
+                del candidate['obfuscation'][key]
+                with self.assertRaises(ValueError):
+                    runtime.validate_settings(candidate)
+
+    def test_stage_upgrade_preserves_peers_and_exports_only_pilot(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(profiles, 'encode_qr', side_effect=fake_qr):
+            root = Path(temp)
+            old = root / 'old'
+            old.mkdir()
+            settings = fixture_bundle(old)
+            paths = [old / name for name in ('settings.json', 'iphone.private.json', 'probe.private.json')]
+            for path in paths:
+                record = json.loads(path.read_text())
+                record['wire_profile'] = 'awg2-compatibility-lab'
+                for key in profiles.AWG31_FIELDS.values():
+                    del record['obfuscation'][key]
+                path.write_text(json.dumps(record))
+            profiles.export_eight(old)
+            before = {p: p.read_bytes() for p in paths + list((old / 'clients').glob('*'))}
+            new = root / 'new'
+            profiles.stage_upgrade(old, new)
+            migrated = json.loads((new / 'settings.json').read_text())
+            self.assertEqual(migrated['peers'], json.loads(before[paths[0]])['peers'])
+            self.assertEqual(migrated['private_key'], settings['private_key'])
+            self.assertEqual(list(new.rglob('*.png')), [new / 'Amn-iphone.png'])
+            conf = (new / 'Amn-iphone.conf').read_text()
+            for field in profiles.AWG31_FIELDS:
+                self.assertIn(field + ' = ', conf)
+            self.assertEqual({p: p.read_bytes() for p in before}, before)
+            with self.assertRaises(ValueError):
+                profiles.stage_upgrade(old, new)
+            profiles.export_eight(new)
+            self.assertEqual(json.loads((new / 'settings.json').read_text())['peers'], migrated['peers'])
 
     def test_merlin_firewall_cli_does_not_require_modern_wait_option(self):
         with patch.object(runtime, 'call') as call:
             runtime.ipt('iptables', '-S')
             call.assert_called_once_with('iptables', '-S', check=True)
+
+    def test_amnezia_requires_the_production_guard_first(self):
+        guard = '-A FORWARD -i br0 -j GR_A_EGRESS_GUARD'
+        other = '-A FORWARD -j DROP'
+        self.assertTrue(runtime.lan_guard_is_first(guard + '\n' + other))
+        self.assertFalse(runtime.lan_guard_is_first(other + '\n' + guard))
+        self.assertFalse(runtime.lan_guard_is_first(''))
 
     def test_lab_binary_name_is_outside_production_killall_ownership(self):
         source = (ROOT / 'modules/routing-core/router/channel-amn.py').read_text()
