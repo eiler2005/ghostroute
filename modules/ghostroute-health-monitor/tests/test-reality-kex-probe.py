@@ -39,8 +39,8 @@ class ObservationTests(unittest.TestCase):
         self.assertIsNone(server_group(record(hello(4588)[:-1])))
         self.assertIsNone(server_group(b"HTTP/1.1 200 OK\r\n\r\n"))
 
-    def test_loopback_relay_reports_its_own_server_hello(self):
-        response = record(hello(4588))
+    def run_relay(self, group, require_hybrid):
+        response = record(hello(group))
         observed = []
         with socket.socket() as upstream, socket.socket() as listener:
             for server in (upstream, listener):
@@ -55,16 +55,23 @@ class ObservationTests(unittest.TestCase):
                     peer.sendall(response[9:])
 
             origin = threading.Thread(target=upstream_reply, daemon=True)
-            relay = threading.Thread(target=probe["relay"], args=(listener, upstream.getsockname(), observed), daemon=True)
+            relay = threading.Thread(target=probe["relay"], args=(listener, upstream.getsockname(), observed, require_hybrid), daemon=True)
             origin.start()
             relay.start()
             with socket.create_connection(listener.getsockname(), timeout=3) as client:
                 client.sendall(b"canary")
                 with client.makefile("rb") as stream:
-                    self.assertEqual(stream.read(len(response)), response)
+                    forwarded = stream.read(len(response))
             origin.join(timeout=3)
             relay.join(timeout=3)
-        self.assertEqual(observed, ["X25519MLKEM768"])
+        return forwarded, observed
+
+    def test_loopback_relay_reports_its_own_server_hello(self):
+        self.assertEqual(self.run_relay(4588, False), (record(hello(4588)), ["X25519MLKEM768"]))
+
+    def test_strict_relay_forwards_hybrid_and_rejects_classical(self):
+        self.assertEqual(self.run_relay(4588, True), (record(hello(4588)), ["X25519MLKEM768"]))
+        self.assertEqual(self.run_relay(29, True), (b"", ["X25519"]))
 
 
 if __name__ == "__main__":

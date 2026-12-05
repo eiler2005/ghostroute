@@ -3,13 +3,16 @@
 
 import argparse
 import copy
+import errno
 import fcntl
 import json
+import os
 import select
 import shutil
 import signal
 import socket
 import struct
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -17,6 +20,7 @@ import time
 from pathlib import Path
 
 ROLES = ("reality-out", "sensitive-out", "reality-out-d")
+CANARY = "example.com"
 GROUPS = {29: "X25519", 4588: "X25519MLKEM768"}
 HELLO_RETRY_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
 
@@ -61,38 +65,80 @@ def server_group(records):
     return None
 
 
-def relay(listener, target, observed):
+def relay(listener, target, observed, require_hybrid=False, connection=None):
     with listener:
         try:
             client, _ = listener.accept()
+            if connection is not None:
+                connection.append("downstream-connected")
             with client, socket.create_connection(target, timeout=6) as server:
+                if connection is not None:
+                    connection.append("upstream-connected")
                 client.settimeout(8)
                 server.settimeout(8)
                 sample = bytearray()
                 deadline = time.monotonic() + 22
+                approved = not require_hybrid
                 while time.monotonic() < deadline:
                     ready, _, _ = select.select([client, server], [], [], 1)
                     for peer in ready:
                         chunk = peer.recv(8192)
                         if not chunk:
                             return
-                        if peer is server and not observed and len(sample) < 32768:
-                            sample.extend(chunk)
-                            group = server_group(sample)
-                            if group is not None:
-                                observed.append(group)
+                        if peer is server and not observed:
+                            if len(sample) + len(chunk) > 32768:
+                                if not approved:
+                                    return
+                            else:
+                                sample.extend(chunk)
+                                group = server_group(sample)
+                                if group is not None:
+                                    observed.append(group)
+                                if not approved:
+                                    if group is None:
+                                        continue
+                                    if group != "X25519MLKEM768":
+                                        return
+                                    approved = True
+                                    chunk = bytes(sample)
                         (client if peer is server else server).sendall(chunk)
         except OSError:
             return
 
 
-def probe(outbound, binary):
+def authenticated_https(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=12) as raw:
+        with raw.makefile("rb") as response:
+            raw.sendall(b"\x05\x01\x00")
+            if response.read(2) != b"\x05\x00":
+                return False
+            host = CANARY.encode("ascii")
+            raw.sendall(b"\x05\x01\x00\x03" + bytes([len(host)]) + host + b"\x01\xbb")
+            reply = response.read(4)
+            if len(reply) != 4 or reply[:3] != b"\x05\x00\x00":
+                return False
+            length = {1: 4, 4: 16}.get(reply[3])
+            if reply[3] == 3:
+                size = response.read(1)
+                length = size[0] if size else None
+            if length is None or len(response.read(length + 2)) != length + 2:
+                return False
+        context = ssl.create_default_context()
+        with context.wrap_socket(raw, server_hostname=CANARY) as secured:
+            secured.sendall(b"GET / HTTP/1.1\r\nHost: " + host + b"\r\nConnection: close\r\n\r\n")
+            with secured.makefile("rb") as response:
+                header = response.readline(1024)
+                return header.startswith(b"HTTP/1.1 200 ") and b"Example Domain" in response.read(32768)
+
+
+def probe(outbound, binary, require_hybrid=False):
     tag = outbound["tag"]
     tls = outbound.get("tls", {})
     if not tls.get("reality", {}).get("enabled") or not tls.get("server_name") or outbound.get("detour"):
         raise ValueError("Only direct REALITY outbounds with an explicit server name are supported")
     target = (outbound["server"], outbound["server_port"])
     observed = []
+    connection = []
     with socket.socket() as listener, tempfile.TemporaryDirectory(prefix="ghostroute-reality-kex-", dir="/tmp") as directory:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
@@ -104,16 +150,31 @@ def probe(outbound, binary):
         candidate.update(server="127.0.0.1", server_port=listener.getsockname()[1])
         path = Path(directory) / "probe.json"
         engine_binary = Path(directory) / "sing-box-pq-probe"
-        shutil.copy2(binary, engine_binary)
+        try:
+            os.link(Path(binary).resolve(strict=True), engine_binary)
+        except OSError as exc:
+            if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP):
+                raise
+            shutil.copy2(binary, engine_binary)
         path.write_text(json.dumps({
             "log": {"disabled": True},
             "inbounds": [{"type": "socks", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": socks_port}],
             "outbounds": [candidate],
             "route": {"final": tag},
         }))
+        checked = subprocess.run([str(engine_binary), "check", "-c", str(path)], stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=10)
+        if checked.returncode:
+            message = checked.stderr.lower()
+            kinds = (b"unknown field", b"legacy", b"not included", b"unknown transport", b"unsupported", b"permission denied",
+                     b"invalid", b"no space", b"panic", b"glibc", b"reality", b"grpc")
+            failure = next((kind.decode("ascii") for kind in kinds if kind in message), "engine-config")
+            if checked.returncode < 0:
+                failure = f"engine-signal-{abs(checked.returncode)}"
+            return {"role": tag, "group": None, "authenticated_https": False, "failure": failure}
         with subprocess.Popen([str(engine_binary), "run", "-c", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL) as engine:
-            worker = threading.Thread(target=relay, args=(listener, target, observed), daemon=True)
+            worker = threading.Thread(target=relay, args=(listener, target, observed, require_hybrid, connection), daemon=True)
             try:
                 for _ in range(50):
                     if engine.poll() is not None:
@@ -128,13 +189,17 @@ def probe(outbound, binary):
                 if engine.poll() is not None:
                     raise RuntimeError("Isolated engine exited")
                 worker.start()
-                response = subprocess.run(
-                    ["curl", "--silent", "--fail", "--connect-timeout", "6", "--max-time", "14", "--max-filesize", "32768",
-                     "--socks5-hostname", f"127.0.0.1:{socks_port}", "https://example.com/"],
-                    capture_output=True, timeout=17,
-                )
+                try:
+                    accepted = authenticated_https(socks_port)
+                    failure = None if accepted else "socks-or-http"
+                except ssl.SSLError:
+                    accepted, failure = False, "tls"
+                except OSError:
+                    accepted, failure = False, "network"
                 return {"role": tag, "group": observed[0] if observed else None,
-                        "authenticated_https": response.returncode == 0 and b"Example Domain" in response.stdout}
+                        "hybrid_required_in_probe": require_hybrid,
+                        "connection": connection[-1] if connection else "no-outbound-connection",
+                        "failure": failure, "authenticated_https": accepted}
             finally:
                 if engine.poll() is None:
                     engine.terminate()
@@ -154,6 +219,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=ROLES)
     parser.add_argument("--binary", default="/opt/bin/sing-box")
+    parser.add_argument("--require-hybrid", action="store_true",
+                        help="Fail closed in the isolated relay before forwarding a non-hybrid ServerHello")
     args = parser.parse_args()
     try:
         with Path("/tmp/ghostroute-egress-emergency.lock").open("a") as lease:
@@ -164,9 +231,11 @@ def main():
             candidate = next((entry for entry in source["outbounds"] if entry.get("tag") == args.role), None)
             if candidate is None:
                 parser.exit(2, "Requested role is unavailable\n")
-            result = probe(candidate, args.binary)
+            result = probe(candidate, args.binary, args.require_hybrid)
     except BlockingIOError:
         parser.exit(2, "Emergency egress transition holds the lock\n")
+    except PermissionError:
+        parser.exit(2, "Isolated candidate cannot be executed\n")
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
         parser.exit(2, "Isolated proof could not complete\n")
     print(json.dumps(result))
