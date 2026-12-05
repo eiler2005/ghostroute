@@ -7,6 +7,33 @@ MONITOR_DIR="${PROJECT_ROOT}/modules/ghostroute-health-monitor/router"
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
+# Test the exact router-side parser with reordered fields and array inbounds.
+python3 - "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/live-check" "$TMPDIR" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+source = Path(sys.argv[1]).read_text()
+parser = source.split("<<'POLICY_CHECKS'\n", 1)[1].split("\nPOLICY_CHECKS", 1)[0]
+fixture = Path(sys.argv[2]) / "singbox.json"
+inbound = ["reality-in"]
+rules = [
+    {"outbound": "reality-out", "action": "route", "rule_set": ["stealth-static", "stealth-domains"], "inbound": inbound},
+    {"outbound": "direct-out", "inbound": inbound},
+]
+config = {"route": {"default_domain_resolver": "cover-dns-server", "rules": rules},
+          "dns": {"servers": [{"server_port": 53, "type": "udp", "server": "127.0.0.1",
+                              "tag": "cover-dns-server"}], "rules": [{"server": "cover-dns-server"}]}}
+def accepted():
+    fixture.write_text(json.dumps(config))
+    return subprocess.check_output([sys.executable, "-c", parser, str(fixture)], text=True).splitlines()
+assert accepted() == ["reality-in", "cover-dns-server"]
+rules[0]["outbound"] = "direct-out"
+config["dns"]["servers"][0]["server_port"] = 5353
+assert accepted() == []
+PY
+
 export HEALTH_MONITOR_LOG_DIR="$TMPDIR/health-monitor"
 export HEALTH_MONITOR_ALERT_COOLDOWN_SECONDS=3600
 export HEALTH_MONITOR_REDIRECT_PORT=61001

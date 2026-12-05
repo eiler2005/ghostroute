@@ -88,7 +88,7 @@ assert_contains_fixed "modules/ghostroute-health-monitor/bin/live-check" 'all|ch
 assert_contains "modules/ghostroute-health-monitor/bin/live-check" 'split_ok_d'
 assert_contains "modules/ghostroute-health-monitor/bin/live-check" 'channel_d_chain'
 assert_contains "modules/ghostroute-health-monitor/bin/live-check" 'GHOSTROUTE_CHANNEL_D_NAIVEPROXY_SOCKS_PORT'
-assert_contains_fixed "modules/ghostroute-health-monitor/bin/live-check" 'reality-out(-d)?'
+assert_contains_fixed "modules/ghostroute-health-monitor/bin/live-check" '"channel-d-naiveproxy-socks-in": {"reality-out", "reality-out-d"}'
 assert_contains "modules/ghostroute-health-monitor/bin/managed-egress-check" 'active_mode_d'
 assert_contains "modules/ghostroute-health-monitor/bin/managed-egress-check" 'vault_channel_d_managed_egress_mode'
 

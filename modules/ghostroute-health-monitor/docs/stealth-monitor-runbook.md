@@ -71,6 +71,9 @@ managed-path, если strict config, DNS и HTTP 204 checks зелёные.
 Если Channel A ingress виден в логах, но там `lookup gateway.icloud.com:
 SERVFAIL`, смотри `reality_cover_dns_rule`: sing-box должен резолвить cover SNI
 через router-local dnsmasq, а не через managed DNS final.
+Проверки split и cover DNS разбирают JSON действующей конфигурации с помощью
+Entware Python. Порядок полей и одиночный inbound в массиве не меняют результат.
+Отсутствующее правило, неверная цель или ошибка разбора оставляют gate закрытым.
 
 Если Dashboard показывает `STALE`, а A/B/C с клиентов работают, смотри checks
 `console_vps_router_profile` и `console_vps_router_tcp`. `WARN` там означает,
