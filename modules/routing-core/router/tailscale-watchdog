@@ -1,0 +1,25 @@
+#!/bin/sh
+# Recover the existing Entware daemon without changing tailnet state or routes.
+set -eu
+PATH="${PATH:-/bin:/sbin}:/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+init=${GHOSTROUTE_TAILSCALE_INIT:-/opt/etc/init.d/S06tailscaled}
+pause=${GHOSTROUTE_TAILSCALE_PAUSE:-/jffs/scripts/tailscale-watchdog.disabled}
+lock=${GHOSTROUTE_TAILSCALE_LOCK:-/tmp/ghostroute-tailscale-watchdog.lock}
+
+[ ! -e "$pause" ] && [ -x "$init" ] || exit 0
+pidof tailscaled >/dev/null 2>&1 && exit 0
+
+# The package may be intentionally disabled. Let its existing init owner
+# decide whether the daemon is enabled, and defer during storage congestion.
+awk '/^MemAvailable:/{ok=$2>=102400} END{exit !ok}' "${GHOSTROUTE_TAILSCALE_MEMINFO:-/proc/meminfo}" || exit 0
+awk '/^procs_blocked /{ok=$2<=4} END{exit !ok}' "${GHOSTROUTE_TAILSCALE_PROCSTAT:-/proc/stat}" || exit 0
+mkdir "$lock" 2>/dev/null || exit 0
+trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+trap 'exit 1' HUP INT TERM
+pidof tailscaled >/dev/null 2>&1 && exit 0
+if "$init" start >/dev/null 2>&1; then
+    logger -t ghostroute-tailscale "Requested Entware tailscaled recovery"
+else
+    logger -t ghostroute-tailscale "Entware tailscaled recovery failed"
+    exit 1
+fi

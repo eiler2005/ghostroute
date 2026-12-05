@@ -143,6 +143,14 @@ of the administrative allowlist.
 IPv6 ingress and forwarding on `tailscale0` are blocked. The approved LAN and
 bastion routes provide independent recovery.
 
+The router supervisor registers `TailscaleWatchdog` every two minutes. If
+`tailscaled` is absent, the watchdog calls the existing Entware init script.
+It preserves the registered node and defers while storage I/O is congested or
+memory is low. It leaves a running daemon alone even if a peer is offline.
+For intentional maintenance, create `/jffs/scripts/tailscale-watchdog.disabled`
+before stopping the daemon. Remove the marker when maintenance is complete.
+Verify both the watchdog's cron entry and a fresh tailnet session after work.
+
 Enroll with Tailscale Shields Up enabled. This policy assumes the router is
 a regular tailnet node with no subnet or exit routes. Verify the live IPv4
 and IPv6 filters and the `firewall-start` hook before switching Tailscale
