@@ -27,6 +27,16 @@ The private operator runbook owns exact commands, resource identities and
 credentials. Public source-level interfaces retain compatibility; this overview
 does not rename runtime fields or migrate client profiles.
 
+The reverse SSH client can enforce hybrid-only key exchange independently
+of public HTTPS. Verify the ARM64 OpenSSH client against the package index
+before staging it, convert the existing reverse identity on the router, and
+pin the VPS host key from an independently trusted management connection.
+Set `vault_channel_m_reverse_strict_kex` only after a parallel SSH probe
+negotiates an allowed hybrid and authenticates. The strict client rejects
+classical-only KEX and does not fall back to the firmware client. Verify
+authenticated HTTPS through the existing reverse listener after replacement.
+The host signature and the client identity remain Ed25519.
+
 See [routing policy principles](routing-policy-principles.md),
 [channel boundaries](channels.md) and the
 [egress qualification rule](../modules/ghostroute-health-monitor/docs/egress-qualification.md).

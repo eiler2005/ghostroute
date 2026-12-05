@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
@@ -30,7 +31,21 @@ def call(*args, check=True):
 
 
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as binary:
+        return hashlib.file_digest(binary, 'sha256').hexdigest()
+
+
+def policy_environment():
+    env = dict(os.environ, GOMAXPROCS='2', GOMEMLIMIT='64MiB')
+    try:
+        pin = (BASE / 'strict-reality.sha256').read_text().strip()
+    except FileNotFoundError:
+        return env
+    with (BASE / 'sing-box-atls').open('rb') as binary:
+        if not re.fullmatch(r'[a-f0-9]{64}', pin) or hashlib.file_digest(binary, 'sha256').hexdigest() != pin:
+            raise ValueError('Channel anyT strict REALITY artifact digest mismatch')
+    env['GHOSTROUTE_REQUIRE_REALITY_HYBRID'] = '1'
+    return env
 
 
 def input_signature():
@@ -41,6 +56,8 @@ def input_signature():
     observability = BASE / 'observability.json'
     if observability.exists():
         files.append(observability)
+    if (BASE / 'strict-reality.sha256').is_file():
+        files.extend((BASE / 'strict-reality.sha256', BASE / 'sing-box-atls'))
     for item in source['route'].get('rule_set', []):
         if item.get('type') != 'local' or not item.get('path'):
             raise ValueError('Channel anyT requires explicit local rule-set ownership')
@@ -173,7 +190,8 @@ def stop():
 def spawn(name, argv):
     with (RUN / (name + '.log')).open('ab' if name == 'policy' else 'wb') as log:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                             env=dict(os.environ, GOMAXPROCS='2', GOMEMLIMIT='64MiB'), start_new_session=True)
+                             env=policy_environment() if name == 'policy' else dict(os.environ, GOMAXPROCS='2', GOMEMLIMIT='64MiB'),
+                             start_new_session=True)
     (RUN / (name + '.pid')).write_text(str(p.pid))
     return p
 

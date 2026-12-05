@@ -28,6 +28,17 @@ def settings():
                                {'name': 'lab-probe', 'password': 'fixture-probe-' * 4}])
 
 
+class StrictEgressTests(unittest.TestCase):
+    def test_strict_pin_matches_engine_and_sets_process_policy(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(runtime, 'BASE', Path(temp)):
+            (Path(temp) / 'sing-box-atls').write_bytes(b'tested fixture')
+            pin = Path(temp) / 'strict-reality.sha256'
+            pin.write_text(hashlib.sha256(b'tested fixture').hexdigest())
+            self.assertEqual(runtime.policy_environment()['GHOSTROUTE_REQUIRE_REALITY_HYBRID'], '1')
+            pin.write_text('0' * 64)
+            with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                runtime.policy_environment()
+
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         self.source = fixtures['render']()
