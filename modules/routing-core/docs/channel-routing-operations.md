@@ -102,6 +102,35 @@ jump and restore the previous routing-init script from the local deployment
 backup. Do not flush global NAT or restart DNS. Local regression coverage:
 `python3 tests/test-channel-c-lan.py`.
 
+### Strict Client TLS for C and anyT
+
+The strict ingress mode accepts only TLS 1.3 with `X25519MLKEM768`. It
+does not change endpoint names, certificate validation, accounts, or profile
+payloads. Clients unable to negotiate the hybrid will fail to connect with
+their existing import. Test the actual client implementation before enforcing
+the restriction on a shared listener.
+
+- Set `vault_channel_c_home_tls_strict_hybrid` and
+  `vault_channel_c_shadowrocket_tls_strict_hybrid` independently for the
+  Naive and HTTPS CONNECT listeners. The default is compatibility mode.
+  Validate the rendered config with the installed binary and reserve a
+  maintenance window for the shared sing-box restart. Restore the previous
+  config and flags on rollback.
+- Channel anyT uses the server-only `strict-tls-hybrid` marker beside its
+  runtime files on persistent storage. It is included in the watcher's policy
+  fingerprint. Preserve the marker separately when restoring onto new storage.
+  To roll back, remove that marker and reconcile the existing enabled service.
+  Leave the protected settings bundle, credentials, certificate, firewall
+  contract and recovery hooks unchanged.
+
+After each change, verify certificate name and chain, an authenticated
+application request over the existing import, successful hybrid TLS 1.3, and
+an explicit handshake rejection with classical X25519 only. Check both anyT
+processes and recovery after restarting the shared runtime. Local coverage
+runs through `bash tests/test-sensitive-sites.sh` and `bash tests/test-channel-anytls.sh`.
+An HTTP/1.1 CONNECT probe validates the C1-Shadowrocket listener only. Native
+Naive requires a compatible client for application-level acceptance.
+
 ### Channel A REDIRECT
 
 ```sh

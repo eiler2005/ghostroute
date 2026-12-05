@@ -80,7 +80,7 @@ def compact_connection_log(path):
     return True
 
 
-def project(source, settings):
+def project(source, settings, *, strict_hybrid=False):
     s = validate_settings(settings)
     if not any(i.get('tag') == REFERENCE for i in source['inbounds']):
         raise ValueError('Selected-client reference inbound is absent')
@@ -119,13 +119,16 @@ def project(source, settings):
     route['rules'] = dns + [{'ip_cidr': PRIVATE, 'action': 'reject'},
                             {'network': 'udp', 'port': 443, 'action': 'reject'}] + rules
     route['final'] = 'direct-out'
+    tls = {'enabled': True, 'server_name': s['server_name'],
+           'certificate_path': s['certificate_path'], 'key_path': s['key_path']}
+    if strict_hybrid:
+        tls.update(min_version='1.3', curve_preferences=['X25519MLKEM768'])
     return {
         'log': {'level': 'warn', 'output': str(RUN / 'policy.log'), 'timestamp': True},
         'dns': copy.deepcopy(source['dns']),
         'inbounds': [{'type': 'anytls', 'tag': TAG, 'listen': '0.0.0.0',
                       'listen_port': s['port'], 'users': copy.deepcopy(s['users']),
-                      'tls': {'enabled': True, 'server_name': s['server_name'],
-                              'certificate_path': s['certificate_path'], 'key_path': s['key_path']}}],
+                      'tls': tls}],
         'outbounds': outbounds, 'route': route,
     }
 
