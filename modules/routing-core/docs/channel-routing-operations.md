@@ -166,6 +166,11 @@ separate REALITY session to a retired backend during emergency switching.
 To roll back the added paths, remove the migration controller's `enabled`
 marker and run its `stop` action. Do not interrupt existing B or Snell.
 
+After confirming migration of all clients, retire only the legacy
+listeners. The main runtime's local B SOCKS relay remains in service
+for strict XHTTP and AnyTLS. Do not stop Xray by executable name:
+the strict XHTTP listener uses a separate Xray process.
+
 ### Channel A REDIRECT
 
 ```sh

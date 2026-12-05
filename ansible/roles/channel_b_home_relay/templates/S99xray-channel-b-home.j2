@@ -19,9 +19,15 @@ pid_is_live() {
   return 0
 }
 
+owned_pid() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  pid_is_live "$1" || return 1
+  [ "$(tr '\000' '\n' < "/proc/$1/cmdline" 2>/dev/null | sed -n '1,4p')" = "$(printf '%s\n' "$BIN" run -config "$CONFIG")" ]
+}
+
 live_pidof() {
   for pid in $(pidof "$PROCS" 2>/dev/null); do
-    if pid_is_live "$pid"; then
+    if owned_pid "$pid"; then
       echo "$pid"
       return 0
     fi
@@ -35,7 +41,7 @@ start() {
   [ -f "$CONFIG" ] || return 1
   PID=""
   [ -f "$PIDFILE" ] && PID="$(cat "$PIDFILE" 2>/dev/null || true)"
-  if pid_is_live "$PID"; then
+  if owned_pid "$PID"; then
     return 0
   fi
   [ -n "$PID" ] && rm -f "$PIDFILE"
@@ -45,28 +51,31 @@ start() {
 }
 
 stop() {
-  if [ -f "$PIDFILE" ]; then
-    kill "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null || true
-    rm -f "$PIDFILE"
+  PID=""
+  [ -f "$PIDFILE" ] && PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+  owned_pid "$PID" || PID="$(live_pidof || true)"
+  if owned_pid "$PID"; then
+    kill "$PID" 2>/dev/null || true
   fi
-  killall -q xray 2>/dev/null || true
   for _ in 1 2 3 4 5; do
-    live_pidof >/dev/null 2>&1 || break
+    if ! owned_pid "$PID"; then
+      rm -f "$PIDFILE"
+      return 0
+    fi
     sleep 1
   done
+  return 1
 }
 
 restart() {
-  stop
-  sleep 1
-  start
+  stop && start
 }
 
 case "$1" in
   status)
     PID=""
     [ -f "$PIDFILE" ] && PID="$(cat "$PIDFILE" 2>/dev/null || true)"
-    pid_is_live "$PID" && echo "running" || echo "stopped"
+    owned_pid "$PID" && echo "running" || echo "stopped"
     ;;
   start|stop|restart)
     "$1"
