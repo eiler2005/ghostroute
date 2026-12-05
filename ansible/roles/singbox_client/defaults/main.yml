@@ -2,6 +2,8 @@
 # Router sing-box defaults. Real ports and keys are supplied by vault/group_vars.
 singbox_tun_name: singbox0
 singbox_bin_path: /opt/bin/sing-box
+singbox_strict_reality_bin_path: /opt/libexec/ghostroute/reality-strict/sing-box
+singbox_strict_reality_sha256: ""
 singbox_log_path: /opt/var/log/sing-box.log
 singbox_log_rotate_path: /jffs/scripts/rotate-singbox-log
 singbox_config_path: /opt/etc/sing-box/config.json

@@ -6,6 +6,7 @@ command -v rg >/dev/null 2>&1 || { echo "run-fast: ripgrep (rg) is required" >&2
 
 "${PROJECT_ROOT}/tests/check-shell-syntax.sh"
 "${PROJECT_ROOT}/tests/test-singbox-init-static.sh"
+python3 "${PROJECT_ROOT}/tests/test-singbox-strict-init.py"
 "${PROJECT_ROOT}/tests/test-vps-deploy-static.sh"
 "${PROJECT_ROOT}/tests/test-runtime-supervisor-static.sh"
 bash "${PROJECT_ROOT}/tests/test-tailscale-watchdog.sh"

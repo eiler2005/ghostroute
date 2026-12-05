@@ -1,3 +1,20 @@
+- name: Validate opt-in strict REALITY release configuration
+  ansible.builtin.assert:
+    that:
+      - singbox_strict_reality_sha256 is match('^[a-f0-9]{64}$')
+      - singbox_strict_reality_bin_path is match('^/opt/[a-zA-Z0-9_./-]+/sing-box$')
+  when: singbox_strict_reality_sha256 | length > 0
+
+- name: Check staged strict REALITY binary before changing router state
+  ansible.builtin.raw: |
+    set -e
+    test -x {{ singbox_strict_reality_bin_path | quote }}
+    result="$(/bin/busybox sha256sum {{ singbox_strict_reality_bin_path | quote }})"
+    test "${result%% *}" = {{ singbox_strict_reality_sha256 | quote }}
+  check_mode: false
+  changed_when: false
+  when: singbox_strict_reality_sha256 | length > 0
+
 - name: Ensure sing-box installed via Entware
   ansible.builtin.raw: |
     if ! /opt/bin/opkg list-installed | grep -Eq '^sing-box(-go)? '; then

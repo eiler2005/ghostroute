@@ -151,6 +151,23 @@ For intentional maintenance, create `/jffs/scripts/tailscale-watchdog.disabled`
 before stopping the daemon. Remove the marker when maintenance is complete.
 Verify both the watchdog's cron entry and a fresh tailnet session after work.
 
+For an ARM64 Tailscale update while Entware is behind the vendor release, verify
+the official archive and stage both executables in a versioned directory on the
+Entware volume. Keep the existing init script, daemon arguments, state file and
+local control socket. Some upstream builds use a different default socket.
+Verify that their CLI can read the existing node before switching both binaries.
+Keep an encrypted backup of state and a rollback to the original binaries.
+Suspend the watchdog only during the switch and use independent firmware SSH
+throughout. Verify the same node identity and fresh tailnet connectivity after
+the update. The Entware package database may still show the older package;
+check the version of the active CLI and daemon and recheck after package updates.
+
+Tailscale uses hybrid device-to-device handshakes when both endpoints run
+compatible versions from 1.106 onward. This is separate from SSH key exchange,
+SSH host signatures and Tailscale control-plane cryptography. Verify both
+endpoints' versions and a fresh application or tailnet probe.
+[Tailscale post-quantum cryptography](https://tailscale.com/docs/concepts/post-quantum-cryptography)
+
 Enroll with Tailscale Shields Up enabled. This policy assumes the router is
 a regular tailnet node with no subnet or exit routes. Verify the live IPv4
 and IPv6 filters and the `firewall-start` hook before switching Tailscale
