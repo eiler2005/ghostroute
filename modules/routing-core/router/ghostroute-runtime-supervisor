@@ -121,6 +121,7 @@ register_crons() {
   [ -x /jffs/scripts/rotate-singbox-log ] && cron_set RotateSingBoxLog "17 * * * *" "/jffs/scripts/rotate-singbox-log"
   [ -x "${GHOSTROUTE_SINGBOX_WATCHDOG:-/jffs/scripts/singbox-watchdog.sh}" ] && cron_set SingBoxWatchdog "* * * * *" "${GHOSTROUTE_SINGBOX_WATCHDOG:-/jffs/scripts/singbox-watchdog.sh}"
   [ -x "${GHOSTROUTE_DNSCRYPT_WATCHDOG:-/jffs/scripts/dnscrypt-watchdog.sh}" ] && cron_set DnscryptWatchdog "* * * * *" "${GHOSTROUTE_DNSCRYPT_WATCHDOG:-/jffs/scripts/dnscrypt-watchdog.sh}"
+  [ -x /jffs/scripts/tailscale-watchdog.sh ] && cron_set TailscaleWatchdog "*/2 * * * *" "/jffs/scripts/tailscale-watchdog.sh"
   [ -x "$CHANNEL_C_TLS_SYNC" ] && cron_set ChannelCTlsSync "17 */6 * * *" "$CHANNEL_C_TLS_SYNC sync"
   [ -x "$CHANNEL_C_ACME_RENEW" ] && cron_set ChannelCAcmeRenew "43 3 * * *" "$CHANNEL_C_ACME_RENEW renew"
   [ -x /jffs/scripts/health-monitor/run-probes ] && cron_set HealthMonitorProbes "0 * * * *" "/jffs/scripts/health-monitor/run-probes"
