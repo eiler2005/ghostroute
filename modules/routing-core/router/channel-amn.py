@@ -5,6 +5,7 @@ import base64
 import fcntl
 import hashlib
 import ipaddress
+import re
 import json
 import os
 from pathlib import Path
@@ -35,6 +36,7 @@ def ipt(family, *args, check=True):
 
 
 def validate_settings(s):
+    transport_values(s)
     net = ipaddress.ip_network(s['subnet'])
     address = ipaddress.ip_interface(s['server_address'])
     policy = ipaddress.ip_interface(s['policy_address'])
@@ -82,12 +84,35 @@ def keyhex(value):
     return data.hex()
 
 
+def transport_values(s):
+    fields = {'jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4', 'h1', 'h2', 'h3', 'h4'}
+    extensions = {'header_protection_key', 'content_padding_addition', 'random_trailers'}
+    obfuscation = s['obfuscation']
+    version = s['wire_profile']
+    if version not in ('awg3.1', 'awg2-compatibility-lab'):
+        raise ValueError('Unknown Amn wire profile')
+    if obfuscation.keys() != (fields | extensions if version == 'awg3.1' else fields):
+        raise ValueError('Amn transport fields do not match the wire profile')
+    if any(type(obfuscation[k]) is not int or obfuscation[k] < 0 for k in fields):
+        raise ValueError('Invalid Amn transport parameter')
+    values = dict(obfuscation)
+    if version == 'awg3.1':
+        key = keyhex(values['header_protection_key'])
+        padding = values['content_padding_addition']
+        if (key == '0' * 64 or type(values['random_trailers']) is not int
+                or values['random_trailers'] != 1 or not isinstance(padding, str)
+                or not re.fullmatch(r'[1-9][0-9]?-[1-9][0-9]?', padding)):
+            raise ValueError('Invalid AWG 3.1 transport parameters')
+        low, high = map(int, padding.split('-'))
+        if low >= high:
+            raise ValueError('Invalid AWG 3.1 padding range')
+        values['header_protection_key'] = key
+    return values
+
+
 def configure(s):
     lines = ['set=1', 'private_key=' + keyhex(s['private_key']), 'listen_port=' + str(s['port'])]
-    for k, v in s['obfuscation'].items():
-        assert k in {'jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4', 'h1', 'h2', 'h3', 'h4'}
-        assert str(v).isdigit()
-        lines.append(k + '=' + str(v))
+    lines.extend(f'{key}={value}' for key, value in transport_values(s).items())
     for peer in s['peers']:
         lines += ['public_key=' + keyhex(peer['public_key']), 'preshared_key=' + keyhex(peer['preshared_key']), 'replace_allowed_ips=true', 'allowed_ip=' + peer['address'] + '/32']
     uapi('\n'.join(lines) + '\n\n')
@@ -129,7 +154,7 @@ def verify_transport(s, raw):
         if '=' in line:
             key, value = line.split('=', 1)
             device[key] = value
-    expected = dict(s['obfuscation'])
+    expected = transport_values(s)
     expected['private_key'] = keyhex(s['private_key'])
     expected['listen_port'] = s['port']
     if any(device.get(key) != str(value) for key, value in expected.items()):
@@ -204,11 +229,18 @@ def preflight(s):
         rules = call(family + '-save').stdout
         assert 'GR_AMN_' not in rules, 'Amn chain name already occupied'
         assert '--dport ' + str(s['port']) + ' ' not in rules, 'Port already referenced by firewall'
+        if family == 'iptables' and not lan_guard_is_first(rules):
+            raise ValueError('Channel A LAN guard must be first in IPv4 FORWARD')
     for line in call('netstat', '-ln').stdout.splitlines():
         if line.startswith(('tcp', 'udp')):
             assert line.split()[3].rsplit(':', 1)[-1] != str(s['port']), 'Listener already occupied'
     memory = {line.split(':')[0]: line.split(':')[1].strip().split()[0] for line in Path('/proc/meminfo').read_text().splitlines()}
     assert int(memory['MemAvailable']) >= 150 * 1024, 'Insufficient free memory for lab'
+
+
+def lan_guard_is_first(rules):
+    first = next((line for line in rules.splitlines() if line.startswith('-A FORWARD ')), '')
+    return first == '-A FORWARD -i br0 -j GR_A_EGRESS_GUARD'
 
 
 def guards(s):
@@ -224,7 +256,8 @@ def guards(s):
         ipt(family, '-I', 'INPUT', '1', '-i', IFACE, '-j', 'GR_AMN_LOCAL')
         ipt(family, '-I', 'INPUT', '1', '-p', 'udp', '--dport', str(s['port']), '-j', 'GR_AMN_UDP')
         for iface in (IFACE, TUN):
-            ipt(family, '-I', 'FORWARD', '1', '-i', iface, '-j', 'GR_AMN_FWD')
+            position = '2' if family == 'iptables' else '1'
+            ipt(family, '-I', 'FORWARD', position, '-i', iface, '-j', 'GR_AMN_FWD')
 
 
 def spawn(name, argv):
@@ -244,6 +277,13 @@ def wait_for(predicate):
             return
         time.sleep(.2)
     raise RuntimeError('Amn startup timed out')
+
+
+def link_is_up(interface):
+    try:
+        return bool(int((Path('/sys/class/net') / interface / 'flags').read_text(), 16) & 1)
+    except FileNotFoundError:
+        return False
 
 
 def owned_pid(name):
@@ -297,11 +337,14 @@ def start(s):
         call('ip', 'route', 'add', 'unreachable', 'default', 'metric', '32760', 'table', str(s['table']))
         call('ip', 'rule', 'add', 'pref', str(s['priority']), 'iif', IFACE, 'lookup', str(s['table']))
         spawn('policy', [str(BASE / 'sing-box-amn'), 'run', '-c', str(BASE / 'policy.json')])
-        wait_for(lambda: Path('/sys/class/net/' + TUN).exists())
+        wait_for(lambda: link_is_up(TUN))
         call('ip', 'route', 'add', 'default', 'dev', TUN, 'metric', '10', 'table', str(s['table']))
         spawn('engine', [str(BASE / 'amneziawg-go'), '-f', IFACE])
         wait_for(lambda: Path('/var/run/amneziawg/' + IFACE + '.sock').exists())
         configure(s)
+        raw = uapi('get=1\n\n')
+        verify_transport(s, raw)
+        verify_peer_state(s, peer_state(raw))
         call('ip', 'address', 'add', s['server_address'], 'dev', IFACE)
         call('ip', 'link', 'set', 'dev', IFACE, 'mtu', str(s['mtu']), 'up')
         for iface in (IFACE, TUN):
@@ -320,6 +363,9 @@ def status():
     result = {'engine_running': bool(owned_pid('engine')), 'policy_running': bool(owned_pid('policy')), 'boot_persistent': (BASE / 'enabled').is_file()}
     if result['engine_running']:
         raw = uapi('get=1\n\n')
+        active = validate_settings(json.loads((RUN / 'owned.json').read_text()))
+        verify_transport(active, raw)
+        result['wire_profile'] = active['wire_profile']
         handshakes = [int(line.split('=')[1]) for line in raw.splitlines() if line.startswith('last_handshake_time_sec=')]
         result['peers_with_handshake'] = sum(t > 0 for t in handshakes)
         result['configured_peers'] = len(peer_state(raw))
