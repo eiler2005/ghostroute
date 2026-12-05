@@ -88,7 +88,9 @@ This project does **not** attempt to address:
 - Browser fingerprinting / behavioral correlation regardless of network path.
 - Classification of unknown or hidden destinations before they enter the managed
   ipsets; app-owned encrypted DNS and non-443 UDP need separate client evidence.
-- Quantum-resistant cryptography or future cryptanalytic breaks of Reality.
+- End-to-end post-quantum protection of every hop or future cryptanalytic breaks
+  of Reality. See the [post-quantum migration runbook](docs/post-quantum-migration.md)
+  for the evidence and rollout requirements of individual paths.
 - Active state-level traffic correlation with side-channels (timing, volume).
 - Multi-operator authorization and role separation.
 - Automatic high-availability VPS failover. Alternate egress roles are selected

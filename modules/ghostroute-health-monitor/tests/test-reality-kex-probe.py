@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+import runpy
+import socket
+import struct
+import threading
+import unittest
+from pathlib import Path
+
+probe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "router/reality-kex-probe.py"))
+server_group = probe["server_group"]
+
+
+def record(message):
+    return b"\x16\x03\x03" + struct.pack("!H", len(message)) + message
+
+
+def hello(group, retry=False):
+    nonce = probe["HELLO_RETRY_RANDOM"] if retry else b"r" * 32
+    share = struct.pack("!H", group)
+    if not retry:
+        share += b"\x00\x01x"
+    extension = struct.pack("!HH", 51, len(share)) + share
+    body = b"\x03\x03" + nonce + b"\x00\x13\x01\x00" + struct.pack("!H", len(extension)) + extension
+    return b"\x02" + len(body).to_bytes(3, "big") + body
+
+
+class ObservationTests(unittest.TestCase):
+    def test_distinguishes_hybrid_from_classical(self):
+        self.assertEqual(server_group(record(hello(4588))), "X25519MLKEM768")
+        self.assertEqual(server_group(record(hello(29))), "X25519")
+
+    def test_reads_split_record_and_ignores_retry(self):
+        final = hello(4588)
+        wire = record(hello(4588, retry=True)) + record(final[:10]) + record(final[10:])
+        self.assertIsNone(server_group(wire[:-1]))
+        self.assertEqual(server_group(wire), "X25519MLKEM768")
+
+    def test_incomplete_or_plaintext_stays_unclassified(self):
+        self.assertIsNone(server_group(record(hello(4588)[:-1])))
+        self.assertIsNone(server_group(b"HTTP/1.1 200 OK\r\n\r\n"))
+
+    def test_loopback_relay_reports_its_own_server_hello(self):
+        response = record(hello(4588))
+        observed = []
+        with socket.socket() as upstream, socket.socket() as listener:
+            for server in (upstream, listener):
+                server.bind(("127.0.0.1", 0))
+                server.listen(1)
+                server.settimeout(3)
+
+            def upstream_reply():
+                with upstream.accept()[0] as peer:
+                    peer.recv(8)
+                    peer.sendall(response[:9])
+                    peer.sendall(response[9:])
+
+            origin = threading.Thread(target=upstream_reply, daemon=True)
+            relay = threading.Thread(target=probe["relay"], args=(listener, upstream.getsockname(), observed), daemon=True)
+            origin.start()
+            relay.start()
+            with socket.create_connection(listener.getsockname(), timeout=3) as client:
+                client.sendall(b"canary")
+                with client.makefile("rb") as stream:
+                    self.assertEqual(stream.read(len(response)), response)
+            origin.join(timeout=3)
+            relay.join(timeout=3)
+        self.assertEqual(observed, ["X25519MLKEM768"])
+
+
+if __name__ == "__main__":
+    unittest.main()
