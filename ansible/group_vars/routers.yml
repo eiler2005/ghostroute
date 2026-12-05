@@ -107,6 +107,7 @@ channel_d_naiveproxy_caddy_log_path: "{{ vault_channel_d_naiveproxy_caddy_log_pa
 channel_d_naiveproxy_caddy_pid_path: "{{ vault_channel_d_naiveproxy_caddy_pid_path | default('/opt/var/run/caddy-channel-d-naiveproxy.pid') }}"
 channel_d_naiveproxy_www_root: "{{ vault_channel_d_naiveproxy_www_root | default('/opt/share/channel-d-naiveproxy') }}"
 channel_d_naiveproxy_local_binary_path: "{{ vault_channel_d_naiveproxy_local_binary_path | default(playbook_dir ~ '/../out/channel-d-naiveproxy/caddy-channel-d-naiveproxy-linux-arm64') }}"
+channel_d_naiveproxy_tls_strict_hybrid: "{{ vault_channel_d_naiveproxy_tls_strict_hybrid | default(false) }}"
 
 # Channel M: service-to-home MAX egress lane for maxtg_bridge. This is not a
 # user/device channel and must not participate in Channel A/B/C managed split.

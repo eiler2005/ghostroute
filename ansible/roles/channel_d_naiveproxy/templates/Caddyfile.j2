@@ -1,5 +1,6 @@
 {
   admin off
+  grace_period 5s
   auto_https disable_redirects
   order forward_proxy before file_server
 {% if channel_d_traffic_observability_enabled | default(false) %}
@@ -11,7 +12,14 @@
 }
 
 :{{ channel_d_naiveproxy_ingress_port }} {
+{% if channel_d_naiveproxy_tls_strict_hybrid | default(false) | bool %}
+  tls {{ channel_d_naiveproxy_tls_cert_path }} {{ channel_d_naiveproxy_tls_key_path }} {
+    protocols tls1.3 tls1.3
+    curves x25519mlkem768
+  }
+{% else %}
   tls {{ channel_d_naiveproxy_tls_cert_path }} {{ channel_d_naiveproxy_tls_key_path }}
+{% endif %}
   encode gzip zstd
 {% if channel_d_traffic_observability_enabled | default(false) %}
   log_append method {http.request.method}

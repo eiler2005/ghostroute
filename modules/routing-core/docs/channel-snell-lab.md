@@ -1,9 +1,8 @@
 # Channel Snell lab
 
-This additive home-first experiment uses stable sing-box 1.14.4, Snell v4
-client semantics (the server calls the compatible implementation v5), and an
-outer **ShadowTLS v3** transport in strict mode. Snell v6 is not selected:
-its upstream protocol documentation still labels it beta. Three independent
+This additive home-first experiment uses Snell v4 client semantics (the server
+calls the compatible implementation v5) and an outer **ShadowTLS v3** transport
+in strict mode. Snell v6 is not selected. Three independent
 listeners each have distinct Snell and ShadowTLS credentials. The inner Snell
 inbounds have no listening socket; only the ShadowTLS listeners are public.
 
@@ -60,6 +59,23 @@ protection must still be understood; use end-to-end HTTPS for application data.
 Never use `unsafe-raw`, disable certificate verification, expose a naked Snell
 listener, or replace a production anyT profile for this experiment.
 
+ShadowTLS `strict_mode` is part of ShadowTLS v3 authentication. It does not
+require `X25519MLKEM768` and does not turn the separate Snell stream into
+end-to-end TLS. For a strict client-to-router hybrid handshake, use a separate
+TLS-based ingress with its own profile. Keep the existing Snell imports
+unchanged unless a migration is approved.
+
+The Snell watcher can separately enforce hybrid REALITY on router-to-VPS
+connections. Install the qualified patched engine as `strict/sing-box-snell`
+under the Snell runtime directory, with its SHA-256 in
+`strict-reality.sha256`. Build with the current Snell policy's features,
+including `with_v2ray_api` when statistics are enabled. The watcher checks the
+digest before starting a child and does not fall back if the pinned artifact
+is missing or invalid. Restart only the Snell watcher, then verify every
+existing slot and its managed and direct paths. Removing the pin and restoring
+the previous watcher state rolls back this egress change without changing the
+client transports, rules, or credentials.
+
 ## Private profiles and acceptance
 
 Three private slots live under ignored `ansible/out/channel-snell/`. Each has
@@ -103,7 +119,8 @@ do not establish cellular reachability or censorship resistance.
 
 ### Version boundaries
 
-The separate lab binary is pinned to sing-box **1.14.4**. Its server-side Snell
+The compatibility binary is sing-box **1.14.4**. The separately pinned
+strict-REALITY egress engine uses patched sing-box **1.14.7**. The server-side Snell
 implementation/version label must not be confused with the **v4 client profile**;
 the outer transport is **ShadowTLS v3**, not REALITY. The three existing QR
 payloads encode that combination and must retain both authentication layers.

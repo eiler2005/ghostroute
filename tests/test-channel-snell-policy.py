@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import copy
 import importlib.util
+import hashlib
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,26 @@ runtime_spec.loader.exec_module(runtime)
 
 
 class RuntimeRecoveryTests(unittest.TestCase):
+    def test_strict_egress_selects_only_a_pinned_engine(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            with patch.object(runtime, 'BASE', base):
+                self.assertEqual(runtime.select_engine()[0], runtime.BINARY)
+                artifact = base / 'strict' / 'sing-box-snell'
+                artifact.parent.mkdir()
+                pin = base / 'strict-reality.sha256'
+                pin.write_text(hashlib.sha256(b'candidate').hexdigest())
+                with self.assertRaises(ValueError):
+                    runtime.select_engine()
+                artifact.write_bytes(b'candidate')
+                artifact.chmod(0o700)
+                chosen, env = runtime.select_engine()
+                self.assertEqual(chosen, artifact)
+                self.assertEqual(env['GHOSTROUTE_REQUIRE_REALITY_HYBRID'], '1')
+                artifact.write_bytes(b'unreviewed')
+                with self.assertRaises(ValueError):
+                    runtime.select_engine()
+
     def test_reconcile_respects_operator_intent_and_journals_recovery(self):
         with TemporaryDirectory() as directory:
             base = Path(directory)
