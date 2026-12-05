@@ -139,13 +139,21 @@ def resource_ready(memory_info, cpu_info, binary_size):
     return blocked is not None and blocked <= 4 and available >= 150 * 1024 * 1024 + binary_size
 
 
-def probe(outbound, binary, require_hybrid=False):
+def staged_engine(binary):
+    binary = Path(binary).resolve(strict=True)
+    if not binary.is_relative_to(Path("/tmp").resolve()) or binary.name == "sing-box" or not binary.is_file():
+        raise ValueError("The staged probe requires a dedicated executable under /tmp")
+    return binary
+
+
+def probe(outbound, binary, require_hybrid=False, use_staged_binary=False):
     tag = outbound["tag"]
     tls = outbound.get("tls", {})
     if not tls.get("reality", {}).get("enabled") or not tls.get("server_name") or outbound.get("detour"):
         raise ValueError("Only direct REALITY outbounds with an explicit server name are supported")
-    binary = Path(binary).resolve(strict=True)
-    if not resource_ready(Path("/proc/meminfo").read_text(), Path("/proc/stat").read_text(), binary.stat().st_size):
+    binary = staged_engine(binary) if use_staged_binary else Path(binary).resolve(strict=True)
+    copy_reserve = 0 if use_staged_binary else binary.stat().st_size
+    if not resource_ready(Path("/proc/meminfo").read_text(), Path("/proc/stat").read_text(), copy_reserve):
         return {"role": tag, "group": None, "authenticated_https": False, "failure": "router-resource-pressure"}
     target = (outbound["server"], outbound["server_port"])
     observed = []
@@ -160,13 +168,16 @@ def probe(outbound, binary, require_hybrid=False):
         candidate = copy.deepcopy(outbound)
         candidate.update(server="127.0.0.1", server_port=listener.getsockname()[1])
         path = Path(directory) / "probe.json"
-        engine_binary = Path(directory) / "sing-box-pq-probe"
-        try:
-            os.link(binary, engine_binary)
-        except OSError as exc:
-            if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP):
-                raise
-            shutil.copy2(binary, engine_binary)
+        if use_staged_binary:
+            engine_binary = binary
+        else:
+            engine_binary = Path(directory) / "sing-box-pq-probe"
+            try:
+                os.link(binary, engine_binary)
+            except OSError as exc:
+                if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP):
+                    raise
+                shutil.copy2(binary, engine_binary)
         path.write_text(json.dumps({
             "log": {"disabled": True},
             "inbounds": [{"type": "socks", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": socks_port}],
@@ -230,6 +241,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=ROLES)
     parser.add_argument("--binary", default="/opt/bin/sing-box")
+    parser.add_argument("--use-staged-binary", action="store_true",
+                        help="Use a dedicated binary already staged in /tmp without a second copy")
     parser.add_argument("--require-hybrid", action="store_true",
                         help="Fail closed in the isolated relay before forwarding a non-hybrid ServerHello")
     args = parser.parse_args()
@@ -242,7 +255,7 @@ def main():
             candidate = next((entry for entry in source["outbounds"] if entry.get("tag") == args.role), None)
             if candidate is None:
                 parser.exit(2, "Requested role is unavailable\n")
-            result = probe(candidate, args.binary, args.require_hybrid)
+            result = probe(candidate, args.binary, args.require_hybrid, args.use_staged_binary)
     except BlockingIOError:
         parser.exit(2, "Emergency egress transition holds the lock\n")
     except PermissionError:
