@@ -17,6 +17,7 @@ BASE = Path('/opt/etc/ghostroute-anytls')
 RUN = Path('/tmp/ghostroute-anytls')
 SOURCE = Path('/opt/etc/sing-box/config.json')
 CHAIN = 'GR_ATLS_IN'
+STRICT_HYBRID_MARKER = 'strict-tls-hybrid'
 INPUT_CACHE = {}
 
 
@@ -44,7 +45,7 @@ def input_signature():
         if item.get('type') != 'local' or not item.get('path'):
             raise ValueError('Channel anyT requires explicit local rule-set ownership')
         files.append(Path(item['path']))
-    values = []
+    values = [('strict_tls_hybrid', True)] if (BASE / STRICT_HYBRID_MARKER).is_file() else []
     for path in files:
         try:
             stat = path.stat()
@@ -70,7 +71,7 @@ def refresh_policy():
     module = policy_module()
     raw = SOURCE.read_bytes()
     settings = json.loads((BASE / 'settings.json').read_text())
-    config = module.project(json.loads(raw), settings)
+    config = module.project(json.loads(raw), settings, strict_hybrid=(BASE / STRICT_HYBRID_MARKER).is_file())
     observability = BASE / 'observability.json'
     try:
         options = json.loads(observability.read_text()) if observability.exists() else {}

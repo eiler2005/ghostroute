@@ -87,6 +87,44 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(projected['route'], self.cfg['route'])
             self.assertEqual(projected['experimental']['v2ray_api']['listen'], '127.0.0.1:12099')
 
+    def test_strict_tls_marker_preserves_the_approved_identity_and_flushes_policy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / 'source.json'
+            fixtures_source = copy.deepcopy(self.source)
+            for entry in fixtures_source['route'].get('rule_set', []):
+                path = base / entry['tag']
+                path.touch()
+                entry['path'] = str(path)
+            source.write_text(json.dumps(fixtures_source))
+            settings_path = base / 'settings.json'
+            settings_path.write_text(json.dumps(settings()))
+            original = settings_path.read_bytes()
+            (base / 'channel-anytls-policy.py').write_bytes((ROOT / 'modules/routing-core/router/channel-anytls-policy.py').read_bytes())
+            compatibility = policy.project(fixtures_source, settings())
+            expected = copy.deepcopy(compatibility)
+            expected['inbounds'][0]['tls'].update(min_version='1.3', curve_preferences=['X25519MLKEM768'])
+            for name in ('cert.pem', 'key.pem'):
+                (base / name).touch()
+
+            def runtime_path(value):
+                path = Path(value)
+                return base / path.name if path.parent == Path('/opt/etc/example') else path
+
+            with patch.object(runtime, 'BASE', base), patch.object(runtime, 'SOURCE', source), \
+                    patch.object(runtime, 'call'), patch.object(runtime, 'Path', side_effect=runtime_path):
+                before = runtime.input_signature()
+                marker = base / runtime.STRICT_HYBRID_MARKER
+                marker.touch()
+                self.assertNotEqual(runtime.input_signature(), before)
+                runtime.refresh_policy()
+                self.assertEqual(json.loads((base / 'policy.json').read_text()), expected)
+                marker.unlink()
+                self.assertEqual(runtime.input_signature(), before)
+                runtime.refresh_policy()
+                self.assertEqual(json.loads((base / 'policy.json').read_text()), compatibility)
+            self.assertEqual(settings_path.read_bytes(), original)
+
     def test_occupied_or_invalid_stats_listener_does_not_change_ingress(self):
         with tempfile.TemporaryDirectory() as temporary, socket.socket() as occupied:
             base = Path(temporary)

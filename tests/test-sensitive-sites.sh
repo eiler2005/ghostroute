@@ -7,3 +7,4 @@ if command -v ansible >/dev/null 2>&1; then
   [ -x "$ansible_python" ] && PYTHON="$ansible_python"
 fi
 "$PYTHON" "${PROJECT_ROOT}/tests/test-sensitive-sites.py"
+"$PYTHON" "${PROJECT_ROOT}/tests/test-channel-tls-policy.py"
