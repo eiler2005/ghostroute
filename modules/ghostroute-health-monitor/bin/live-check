@@ -352,6 +352,39 @@ filter_input="$(iptables -S INPUT 2>/dev/null || true)"
 filter_forward="$(iptables -S FORWARD 2>/dev/null || true)"
 singbox_config="$(cat /opt/etc/sing-box/config.json 2>/dev/null || true)"
 singbox_compact="$(printf '%s\n' "$singbox_config" | awk '{ gsub(/[[:space:]]/, ""); printf "%s", $0 }')"
+policy_checks="$(/opt/bin/python3 -I -B - /opt/etc/sing-box/config.json <<'POLICY_CHECKS'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    config = json.load(source)
+route = config.get("route", {})
+managed_sets = {"stealth-domains", "stealth-static"}
+lanes = {
+    "reality-in": {"reality-out"},
+    "channel-b-relay-socks": {"reality-out"},
+    "channel-c-shadowrocket-http-in": {"reality-out"},
+    "channel-c-naive-in": {"reality-out"},
+    "channel-d-naiveproxy-socks-in": {"reality-out", "reality-out-d"},
+}
+for inbound, outbounds in lanes.items():
+    rules = [rule for rule in route.get("rules", []) if rule.get("inbound") in (inbound, [inbound])]
+    managed = any(rule.get("action", "route") == "route" and rule.get("outbound") in outbounds
+                  and isinstance(rule.get("rule_set"), list) and set(rule["rule_set"]) == managed_sets
+                  and set(rule) <= {"inbound", "action", "rule_set", "outbound"} for rule in rules)
+    direct = any(rule.get("action", "route") == "route" and rule.get("outbound") == "direct-out"
+                 and set(rule) <= {"inbound", "action", "outbound"} for rule in rules)
+    if managed and direct:
+        print(inbound)
+dns = config.get("dns", {})
+cover = "cover-dns-server"
+if (any(s.get("tag") == cover and s.get("server") == "127.0.0.1" and s.get("server_port", 53) == 53
+        and s.get("type", "udp") == "udp" for s in dns.get("servers", []))
+        and any(rule.get("server") == cover for rule in dns.get("rules", []))
+        and route.get("default_domain_resolver") == cover):
+    print(cover)
+POLICY_CHECKS
+)" || policy_checks=
 log="/opt/var/log/sing-box.log"
 tmp="/tmp/ghostroute-live-check.$$"
 trap 'rm -f "$tmp"' EXIT
@@ -373,17 +406,13 @@ redirect_unique_ok() {
 }
 lan_redirect_ok() { printf '%s\n' "$nat_prerouting" | grep -F -- "-i br0" | grep -F -- "--to-ports $1" >/dev/null 2>&1; }
 split_ok() {
-  inbound="$1"
-  printf '%s\n' "$singbox_compact" | grep -Fq "\"inbound\":\"$inbound\",\"rule_set\":[\"stealth-domains\",\"stealth-static\"],\"outbound\":\"reality-out\"" &&
-    printf '%s\n' "$singbox_compact" | grep -Fq "\"inbound\":\"$inbound\",\"outbound\":\"direct-out\""
+  printf '%s\n' "$policy_checks" | grep -Fxq "$1"
 }
 
 # Channel D managed split may exit via reality-out (follow A/B/C) or reality-out-d
 # (pinned to its own backend), so accept either managed outbound tag.
 split_ok_d() {
-  inbound="$1"
-  printf '%s\n' "$singbox_compact" | grep -Eq "\"inbound\":\"$inbound\",\"rule_set\":\[\"stealth-domains\",\"stealth-static\"\],\"outbound\":\"reality-out(-d)?\"" &&
-    printf '%s\n' "$singbox_compact" | grep -Fq "\"inbound\":\"$inbound\",\"outbound\":\"direct-out\""
+  split_ok "$1"
 }
 
 tls_listener_state() {
@@ -539,7 +568,7 @@ if [ "$filter" = all ]; then
   grep -q "^ipset=/$managed_domain/STEALTH_DOMAINS\$" /jffs/configs/dnsmasq-stealth.conf.add 2>/dev/null && grep -q "\"$managed_domain\"" /opt/etc/sing-box/rule-sets/stealth-domains.json 2>/dev/null && emit managed_domain_sanity OK "DNS/catalog" "Managed checker domain is present in dnsmasq catalog and sing-box rule-set" "domain=$managed_domain" "No action." || emit managed_domain_sanity CRIT "DNS/catalog" "Managed checker domain is missing from catalog or rule-set" "domain=$managed_domain" "Run catalog review/sync dry-run before applying changes."
   grep -Eq "^[[:space:]]*$direct_domain([[:space:]]*(#.*)?)?$" /jffs/configs/domains-no-vpn.txt 2>/dev/null && emit direct_domain_sanity OK "DNS/catalog" "Direct checker domain is present in domains-no-vpn" "domain=$direct_domain expected_route=direct" "No action." || emit direct_domain_sanity WARN "DNS/catalog" "Direct checker domain is missing from domains-no-vpn" "domain=$direct_domain" "Review direct-domain policy before changing catalog."
   ! grep -q "^server=/$direct_domain/" /jffs/configs/dnsmasq-vps-managed.conf.add 2>/dev/null && ! grep -q "\"$direct_domain\"" /opt/etc/sing-box/rule-sets/stealth-domains.json 2>/dev/null && emit direct_domain_not_managed OK "DNS/catalog" "Direct checker domain is absent from managed DNS include and sing-box managed rule-set" "domain=$direct_domain expected_route=direct" "No action." || emit direct_domain_not_managed WARN "DNS/catalog" "Direct checker domain is present in managed DNS or sing-box rule-set" "domain=$direct_domain" "Remove the direct checker from managed catalogs before deploying."
-  printf '%s\n' "$singbox_compact" | grep -Fq '"tag":"cover-dns-server","server":"127.0.0.1","server_port":53' && printf '%s\n' "$singbox_compact" | grep -Fq '"server":"cover-dns-server"' && printf '%s\n' "$singbox_compact" | grep -Fq '"default_domain_resolver":"cover-dns-server"' && emit reality_cover_dns_rule OK "Reality SNI" "Router sing-box resolves Reality cover SNI through router-local dnsmasq" "server=cover-dns-server resolver=default_domain_resolver" "No action." || emit reality_cover_dns_rule CRIT "Reality SNI" "Router sing-box cover SNI DNS rule is missing" "server=cover-dns-server" "Restore the cover DNS rule before troubleshooting client profiles."
+  printf '%s\n' "$policy_checks" | grep -Fxq 'cover-dns-server' && emit reality_cover_dns_rule OK "Reality SNI" "Router sing-box resolves Reality cover SNI through router-local dnsmasq" "server=cover-dns-server resolver=default_domain_resolver" "No action." || emit reality_cover_dns_rule CRIT "Reality SNI" "Router sing-box cover SNI DNS rule is missing" "server=cover-dns-server" "Restore the cover DNS rule before troubleshooting client profiles."
   if printf '%s\n' "$singbox_compact" | grep -Fq "\"server_name\":\"$cover_sni\"" &&
     { printf '%s\n' "$singbox_compact" | grep -Fq "\"handshake\":{\"server\":\"$cover_sni\",\"server_port\":443}" || printf '%s\n' "$singbox_compact" | grep -Fq "\"handshake\":{\"server\":\"$cover_target\",\"server_port\":443}"; }; then
     emit reality_cover_sni OK "Reality SNI" "Router sing-box uses expected client SNI and approved cover handshake target" "sni=$cover_sni target=${cover_target:-$cover_sni}" "No action."
