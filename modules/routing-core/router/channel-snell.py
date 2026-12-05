@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -14,6 +15,21 @@ BASE = Path('/opt/etc/ghostroute-snell')
 RUN = Path('/tmp/ghostroute-snell')
 BINARY = BASE / 'sing-box-snell'
 EVENTS = BASE / 'lifecycle.jsonl'
+
+
+def select_engine():
+    pin_file = BASE / 'strict-reality.sha256'
+    try:
+        pin = pin_file.read_text().strip()
+    except FileNotFoundError:
+        return BINARY, os.environ.copy()
+    strict = BASE / 'strict' / 'sing-box-snell'
+    if not re.fullmatch(r'[a-f0-9]{64}', pin) or not os.access(strict, os.X_OK):
+        raise ValueError('Snell strict REALITY artifact is missing or pin is invalid')
+    with strict.open('rb') as binary:
+        if hashlib.file_digest(binary, 'sha256').hexdigest() != pin:
+            raise ValueError('Snell strict REALITY artifact digest mismatch')
+    return strict, dict(os.environ, GHOSTROUTE_REQUIRE_REALITY_HYBRID='1')
 
 
 def record_event(event, reason=None):
@@ -105,11 +121,12 @@ def watch():
                             record_event('engine_exited', str(child.returncode))
                         child.terminate(); child.wait(timeout=10); child = None; child_stats_listen = None
                     if child is None:
+                        engine, engine_env = select_engine()
                         path = BASE / 'policy.json'
                         path.write_bytes(raw)
-                        subprocess.run([str(BINARY), 'check', '-c', str(path)], check=True, capture_output=True, timeout=20)
+                        subprocess.run([str(engine), 'check', '-c', str(path)], env=engine_env, check=True, capture_output=True, timeout=20)
                         with (RUN / 'engine.log').open('ab') as log:
-                            child = subprocess.Popen([str(BINARY), 'run', '-c', str(path)], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                            child = subprocess.Popen([str(engine), 'run', '-c', str(path)], env=engine_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
                         child_stats_listen = listen if stats else None
                         previous = fingerprint
                     if events:

@@ -70,6 +70,22 @@ blocker before Caddy can accept the authenticated Naive connection, so it is
 not evidence of a mobile-provider block. The legacy Vault PEM source remains
 available only as an explicit recovery path and is rejected if expired.
 
+Set `vault_channel_d_naiveproxy_tls_strict_hybrid` to enforce TLS 1.3 and
+`X25519MLKEM768` on Caddy's Channel D listener without changing the
+certificate, authenticated profile, endpoints or relay. Validate the candidate
+with the installed Caddy, then prove a successful hybrid handshake with
+hostname verification, a rejected classic-only handshake, and an authenticated
+HTTP/2 CONNECT. Verify the existing Karing profile on its working network
+before accepting the change. To roll back, restore the previous Caddyfile and
+Vault flag and restart only Channel D. The TLS policy has no effect on the
+shared sing-box listener or egress selection.
+
+Channel D bounds graceful Caddy shutdown to five seconds. On restart, the
+init script verifies the old process belongs to this Caddyfile, waits for it
+to exit and stops that same owned process if a CONNECT session keeps it alive.
+A process that has stopped admitting connections is not readiness evidence.
+Confirm TLS and authenticated CONNECT after each restart.
+
 ## Naive Compatibility And DPI Reality
 
 Channel D is real on the router-server side in the practical sense that the
