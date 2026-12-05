@@ -205,6 +205,10 @@
       "tls": {
         "enabled": true,
         "server_name": "{{ home_reality_server_names[0] }}",
+{% if home_reality_tls_strict_hybrid | default(false) | bool %}
+        "min_version": "1.3",
+        "curve_preferences": ["X25519MLKEM768"],
+{% endif %}
         "reality": {
           "enabled": true,
           "handshake": {
@@ -295,7 +299,9 @@
         "enabled": true,
         "server_name": "{{ channel_m_maxtg_public_host }}",
         "certificate_path": "{{ channel_m_maxtg_tls_cert_path }}",
-        "key_path": "{{ channel_m_maxtg_tls_key_path }}"
+        "key_path": "{{ channel_m_maxtg_tls_key_path }}"{% if channel_m_maxtg_tls_strict_hybrid | default(false) | bool %},
+        "min_version": "1.3",
+        "curve_preferences": ["X25519MLKEM768"]{% endif %}
       }
     }
 {% if channel_m_maxtg_reverse_enabled | default(false) | bool %},

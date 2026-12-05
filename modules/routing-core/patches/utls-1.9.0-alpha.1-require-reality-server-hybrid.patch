@@ -1,0 +1,30 @@
+--- a/reality.go
++++ b/reality.go
+@@ -109,6 +109,8 @@
+ 	MaxTimeDiff  time.Duration
+ 	ShortIds     map[[8]byte]bool
+ 
++	RequireHybrid bool
++
+ 	LimitFallbackUpload   RealityLimitFallback
+ 	LimitFallbackDownload RealityLimitFallback
+ 
+@@ -128,6 +130,7 @@
+ 		MaxClientVer:          a.MaxClientVer,
+ 		MaxTimeDiff:           a.MaxTimeDiff,
+ 		ShortIds:              a.ShortIds,
++		RequireHybrid:         a.RequireHybrid,
+ 		LimitFallbackUpload:   a.LimitFallbackUpload,
+ 		LimitFallbackDownload: a.LimitFallbackDownload,
+ 		Config:                *a.Config.Clone(),
+@@ -227,6 +230,10 @@
+ 	{
+ 		if config.Log != nil {
+ 			config.Log("REALITY remoteAddr: %v using X25519MLKEM768: %v", c.RemoteAddr().String(), hs.hello.serverShare.group == X25519MLKEM768)
++		}
++
++		if config.RequireHybrid && hs.hello.serverShare.group != X25519MLKEM768 {
++			return errors.New("REALITY requires X25519MLKEM768")
+ 		}
+ 
+ 		hs.suite = cipherSuiteTLS13ByID(hs.hello.cipherSuite)

@@ -182,8 +182,18 @@ status() {
         echo "stopped"
     fi
 }
+check_config() {
+    strict_preflight || return 1
+    if [ -n "$STRICT_SHA256" ]; then
+        "$STRICT_DAEMON" check -c "${1:-$CONFIG}"
+    else
+        "$DAEMON" check -c "${1:-$CONFIG}"
+    fi
+}
+
 case "$1" in
   start|stop|restart|status) $1 ;;
   strict-preflight) strict_preflight ;;
-  *) echo "usage: $0 {start|stop|restart|status|strict-preflight}"; exit 1 ;;
+  check-config) check_config "${2:-}" ;;
+  *) echo "usage: $0 {start|stop|restart|status|strict-preflight|check-config [FILE]}"; exit 1 ;;
 esac

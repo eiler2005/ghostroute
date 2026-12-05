@@ -77,7 +77,9 @@ class Runtime:
     def validate(self, config):
         with tempfile.TemporaryDirectory(prefix='gr-egress-check-', dir='/tmp') as folder:
             path = Path(folder)/'config.json'; atomic(path, config)
-            self.command(['/opt/bin/sing-box','check','-c',str(path)], 30)
+            self.command(['/bin/sh','-c','. /jffs/scripts/ghostroute-runtime.env; '
+                          '"${GHOSTROUTE_SINGBOX_INIT:-/opt/etc/init.d/S99sing-box}" check-config "$1"',
+                          'check-config',str(path)], 30)
 
     def snapshot(self):
         # Fail before stopping anything if the source was changed outside this controller.

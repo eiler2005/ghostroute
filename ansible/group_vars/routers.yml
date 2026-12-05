@@ -28,6 +28,7 @@ home_reality_dest_port: "{{ home_reality_dest.split(':')[1] | int }}"
 home_reality_server_names:
   - "gateway.icloud.com"
 home_reality_handshake_host: "{{ vault_home_reality_handshake_host | default('setup.icloud.com') }}"
+home_reality_tls_strict_hybrid: "{{ vault_home_reality_tls_strict_hybrid | default(false) }}"
 
 # Channel B home-first relay: mobile clients connect to a dedicated home
 # XHTTP+TLS ingress on router, then router forwards upstream through local
@@ -120,6 +121,7 @@ channel_m_maxtg_connlimit_above: "{{ vault_channel_m_maxtg_connlimit_above | def
 channel_m_maxtg_mss: "{{ vault_channel_m_maxtg_mss | default(1360) }}"
 channel_m_maxtg_tls_cert_path: "{{ vault_channel_m_maxtg_tls_cert_path | default('/opt/etc/sing-box/channel-m-maxtg-fullchain.pem') }}"
 channel_m_maxtg_tls_key_path: "{{ vault_channel_m_maxtg_tls_key_path | default('/opt/etc/sing-box/channel-m-maxtg-privkey.pem') }}"
+channel_m_maxtg_tls_strict_hybrid: "{{ vault_channel_m_maxtg_tls_strict_hybrid | default(false) }}"
 channel_m_maxtg_tls_cert_pem: "{{ vault_channel_m_maxtg_tls_cert_pem | default('') }}"
 channel_m_maxtg_tls_key_pem: "{{ vault_channel_m_maxtg_tls_key_pem | default('') }}"
 channel_m_maxtg_reverse_enabled: "{{ vault_channel_m_maxtg_reverse_enabled | default(false) }}"

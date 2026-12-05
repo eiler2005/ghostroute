@@ -453,6 +453,12 @@
     mode: "0600"
   register: singbox_config_render
 
+- name: Install stable sing-box init script
+  ansible.builtin.template:
+    src: S99singbox.j2
+    dest: "{{ singbox_init_path }}"
+    mode: "0755"
+
 - name: Validate changed sing-box config before restart
   block:
     - name: Stop Channel D Caddy before sing-box config check when active
@@ -464,7 +470,7 @@
       when: channel_d_naiveproxy_enabled | default(false) | bool
 
     - name: Validate sing-box config before restart
-      ansible.builtin.raw: "{{ singbox_bin_path }} check -C {{ singbox_config_path | dirname }}"
+      ansible.builtin.raw: "{{ singbox_init_path | quote }} check-config {{ singbox_config_path | quote }}"
       changed_when: false
   always:
     - name: Restart Channel D Caddy after sing-box config check
@@ -475,12 +481,6 @@
       changed_when: false
       when: channel_d_naiveproxy_enabled | default(false) | bool
   when: singbox_config_render.changed | default(true)
-
-- name: Install stable sing-box init script
-  ansible.builtin.template:
-    src: S99singbox.j2
-    dest: "{{ singbox_init_path }}"
-    mode: "0755"
 
 - name: Install sing-box watchdog
   ansible.builtin.template:

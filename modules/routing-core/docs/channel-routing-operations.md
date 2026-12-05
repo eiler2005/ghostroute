@@ -131,6 +131,25 @@ runs through `bash tests/test-sensitive-sites.sh` and `bash tests/test-channel-a
 An HTTP/1.1 CONNECT probe validates the C1-Shadowrocket listener only. Native
 Naive requires a compatible client for application-level acceptance.
 
+### Strict Client TLS for A and M
+
+The Home REALITY ingress for A accepts `X25519MLKEM768` only when
+`vault_home_reality_tls_strict_hybrid` is enabled and the running sing-box
+contains the paired server-side patches. Keep the existing outbound REALITY
+patch and verify both directions independently. The authenticated server
+handshake checks the actual group copied from the cover server. Requiring a
+hybrid on unrelated client HTTPS listeners does not harden Home REALITY.
+Validate the new artifact with the current cover and the existing import.
+For rollback, restore the previous pinned artifact and init configuration
+with the previous ingress flag, then check both C and anyT.
+[Build and qualification](../../ghostroute-health-monitor/docs/egress-qualification.md)
+
+For M, `vault_channel_m_maxtg_tls_strict_hybrid` limits only its public HTTPS
+listener. It leaves the source admission rules, reverse SSH tunnel and
+local HTTP listener unchanged. Validate the existing hostname and chain,
+authenticated CONNECT and a classical-only rejection from an authorized
+source. Restore the previous renderer flag and live config to roll back.
+
 ### Channel A REDIRECT
 
 ```sh
