@@ -50,7 +50,8 @@ def validate_settings(s):
         if address not in net or address in reserved:
             raise ValueError('Peer address is outside the usable client slots')
         keyhex(peer['public_key'])
-        keyhex(peer['preshared_key'])
+        if keyhex(peer['preshared_key']) == '0' * 64:
+            raise ValueError('Each Amn peer requires a nonzero preshared key')
     keyhex(s['private_key'])
     for field in ('address', 'public_key', 'preshared_key'):
         if len({p[field] for p in s['peers']}) != len(s['peers']):
@@ -266,9 +267,22 @@ def spawn(name, argv):
         path.unlink()
     with path.open('ab') as log:
         env = dict(os.environ, GOMAXPROCS='2', GOMEMLIMIT='64MiB', LOG_LEVEL='error')
+        if name == 'policy':
+            env = policy_environment(env)
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, start_new_session=True)
     (RUN / (name + '.pid')).write_text(str(proc.pid))
     return proc
+
+
+def policy_environment(env):
+    try:
+        pin = (BASE / 'strict-reality.sha256').read_text().strip()
+    except FileNotFoundError:
+        return env
+    with (BASE / 'sing-box-amn').open('rb') as binary:
+        if not re.fullmatch(r'[a-f0-9]{64}', pin) or hashlib.file_digest(binary, 'sha256').hexdigest() != pin:
+            raise ValueError('Amn strict REALITY artifact digest mismatch')
+    return dict(env, GHOSTROUTE_REQUIRE_REALITY_HYBRID='1')
 
 
 def wait_for(predicate):

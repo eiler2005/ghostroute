@@ -150,6 +150,22 @@ local HTTP listener unchanged. Validate the existing hostname and chain,
 authenticated CONNECT and a classical-only rejection from an authorized
 source. Restore the previous renderer flag and live config to roll back.
 
+### Strict B and Snell migration lanes
+
+The parallel B XHTTP and Snell replacement AnyTLS listeners use TLS 1.3
+with only `X25519MLKEM768` and the trusted router certificate. The private
+packages contain QR images, matching URIs and an offline index. Import
+B in an XHTTP-capable client and the Snell replacement as AnyTLS. Do not
+disable certificate checks. Keep working legacy imports until each device
+has confirmed the replacement, then retire the legacy listeners separately.
+
+The migration controller is registered with the existing boot and cron
+supervisor. It owns only the two migration listeners and their INPUT rules.
+The new paths use the shared selected-client relay, so they cannot keep a
+separate REALITY session to a retired backend during emergency switching.
+To roll back the added paths, remove the migration controller's `enabled`
+marker and run its `stop` action. Do not interrupt existing B or Snell.
+
 ### Channel A REDIRECT
 
 ```sh

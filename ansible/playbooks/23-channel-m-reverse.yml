@@ -318,6 +318,15 @@
     - ../group_vars/routers.yml
     - ../secrets/stealth.yml
   tasks:
+    - name: Require provisioned strict Channel M SSH client and trust material
+      ansible.builtin.raw: >-
+        test -x /opt/etc/ghostroute-m-ssh/ssh &&
+        test -s /opt/etc/ghostroute-m-ssh/channel_m_reverse_drop.openssh &&
+        test -s /opt/etc/ghostroute-m-ssh/known_hosts
+      when: vault_channel_m_reverse_strict_kex | default(false) | bool
+      changed_when: false
+      no_log: true
+
     - name: Install Channel M reverse tunnel script
       ansible.builtin.copy:
         dest: "{{ channel_m_maxtg_reverse_script_path }}"
@@ -335,7 +344,22 @@
           LOCK_DIR="/tmp/channel-m-reverse-tunnel.lock"
           SSH_MARKER="channel_m_reverse_drop"
           SSH_BIN="/usr/bin/ssh"
+          STRICT_KEX="{{ (vault_channel_m_reverse_strict_kex | default(false) | bool) | ternary('1', '0') }}"
+          STRICT_SSH_DIR="/opt/etc/ghostroute-m-ssh"
           LOG_TAG="channel-m-reverse"
+
+          m_ssh() {
+            if [ "$STRICT_KEX" = 1 ]; then
+              "$STRICT_SSH_DIR/ssh" -F /dev/null -i "$STRICT_SSH_DIR/channel_m_reverse_drop.openssh" \
+                -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=8 \
+                -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+                -o UserKnownHostsFile="$STRICT_SSH_DIR/known_hosts" -o HostKeyAlgorithms=ssh-ed25519 \
+                -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com \
+                -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes "$@"
+            else
+              "$SSH_BIN" -y -i "$KEY" -K 30 -I 0 "$@"
+            fi
+          }
 
           log() {
             logger -t "$LOG_TAG" "$*"
@@ -400,19 +424,19 @@
           }
 
           remote_listener_ok() {
-            "$SSH_BIN" -y -i "$KEY" -T "$VPS" \
+            m_ssh -T "$VPS" \
               "ss -ltn 2>/dev/null | grep -q '${LISTEN_HOST}:${LISTEN_PORT}'" \
               >/dev/null 2>&1
           }
 
           remote_proxy_ok() {
-            "$SSH_BIN" -y -i "$KEY" -T "$VPS" \
+            m_ssh -T "$VPS" \
               "printf 'CONNECT api.oneme.ru:443 HTTP/1.1\r\nHost: api.oneme.ru:443\r\n\r\n' | timeout 7 nc -w 6 '${LISTEN_HOST}' '${LISTEN_PORT}' 2>/dev/null | sed -n '1p' | grep -q '^HTTP/'" \
               >/dev/null 2>&1
           }
 
           tunnel_pids() {
-            ps | grep "$SSH_MARKER" | grep ssh | grep -v grep |
+            ps w | grep "$SSH_MARKER" | grep ssh | grep -v grep |
               sed "s/^ *//" | cut -d" " -f1 || true
           }
 
@@ -460,9 +484,9 @@
             kill_tunnel
           fi
 
-          "$SSH_BIN" -y -i "$KEY" -N -T -f -K 30 -I 0 \
+          m_ssh -N -T -f \
             -R "$LISTEN_HOST:$LISTEN_PORT:$TARGET_HOST:$TARGET_PORT" \
-            "$VPS"
+            "$VPS" </dev/null >/dev/null 2>&1
 
           sleep 3
           if ! tunnel_running; then

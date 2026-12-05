@@ -85,3 +85,4 @@ modules/ghostroute-console/data/
 *.orig
 .vscode/
 .idea/
+/ansible/out/strict-ingress-pilots/

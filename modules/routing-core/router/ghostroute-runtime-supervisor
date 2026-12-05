@@ -95,6 +95,7 @@ isolated_channels() {
   "$1" ChannelAnyT "$CHANNEL_ANYT_PYTHON" "$CHANNEL_ANYT" "$CHANNEL_ANYT_ENABLED"
   "$1" ChannelSnell /opt/bin/python3 "$CHANNEL_SNELL" "$CHANNEL_SNELL_ENABLED"
   "$1" ChannelAmn /opt/bin/python3 "$CHANNEL_AMN" "$CHANNEL_AMN_ENABLED"
+  "$1" ChannelStrictIngress /opt/bin/python3 /opt/etc/ghostroute-strict-ingress/channel-strict-ingress.py /opt/etc/ghostroute-strict-ingress/enabled
 }
 
 register_isolated_channel() {

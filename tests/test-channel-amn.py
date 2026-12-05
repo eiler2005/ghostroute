@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline Amn policy equivalence, containment, and credential isolation checks."""
 import copy
+import base64
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -29,6 +31,17 @@ fixtures = runpy.run_path(str(ROOT / 'tests/test-sensitive-sites.py'))
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_strict_egress_engine_must_match_its_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            with patch.object(runtime, 'BASE', base):
+                (base / 'sing-box-amn').write_bytes(b'tested fixture')
+                pin = base / 'strict-reality.sha256'
+                pin.write_text(hashlib.sha256(b'tested fixture').hexdigest())
+                self.assertEqual(runtime.policy_environment({})['GHOSTROUTE_REQUIRE_REALITY_HYBRID'], '1')
+                pin.write_text('0' * 64)
+                with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                    runtime.policy_environment({})
     def test_reconcile_leaves_disabled_lane_alone(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(runtime, 'BASE', Path(directory)), patch.object(runtime, 'start') as start:
@@ -91,6 +104,14 @@ class AmnTests(unittest.TestCase):
     def setUp(self):
         self.source = fixtures['render']()
         self.config = policy.project(self.source, {'policy_address': '10.203.44.253/30', 'mtu': 1280})
+
+    def test_zero_preshared_key_is_never_an_admitted_peer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            settings = fixture_bundle(Path(temp))
+            runtime.validate_settings(settings)
+            settings['peers'][0]['preshared_key'] = base64.b64encode(bytes(32)).decode()
+            with self.assertRaisesRegex(ValueError, 'nonzero preshared key'):
+                runtime.validate_settings(settings)
 
     def test_selected_client_policy_equivalence(self):
         for host in ('claude.ai', 'api.anthropic.com', 'chatgpt.com', 'api.openai.com', 'gemini.google.com', 'notebooklm.google.com', 'youtube.com', 'evilclaude.ai', 'claude.ai.attacker.invalid', 'unmanaged.example.invalid'):

@@ -67,6 +67,14 @@ classifies tunnels by packet characteristics. An address allowlist can still
 block the home endpoint, and an operator can still block UDP. This self-hosted
 layout requires no Amnezia subscription or extra VPS service.
 
+Every Amn peer must have a distinct nonzero 256-bit PSK. It is not a
+negotiated ML-KEM exchange. The separate router-to-VPS REALITY policy can
+require hybrid key exchange using the pinned Amn engine and
+`strict-reality.sha256`. Build the engine with `with_gvisor` for the
+existing policy TUN. Check its digest before startup and verify both a direct
+and a managed destination with the existing diagnostic peer. This does not
+change the AWG transport, peer identities, or import payloads.
+
 ## First lab operation
 
 Build with `bash modules/routing-core/bin/build-channel-amn`. The upstream revision
