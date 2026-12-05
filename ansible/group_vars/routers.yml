@@ -3,6 +3,7 @@ singbox_tun_name: singbox0
 singbox_tun_addr_v4: "172.19.0.1/30"
 singbox_tun_mtu: 1400
 singbox_bin_path: /opt/bin/sing-box
+singbox_strict_reality_sha256: "{{ vault_router_strict_reality_sha256 | default('') }}"
 singbox_log_path: /opt/var/log/sing-box.log
 singbox_config_path: /opt/etc/sing-box/config.json
 singbox_init_path: /opt/etc/init.d/S99sing-box

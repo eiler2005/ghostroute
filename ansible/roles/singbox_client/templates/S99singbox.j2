@@ -5,10 +5,58 @@ if [ -f /opt/etc/ghostroute-egress-emergency/guard.py ] && [ "${GR_EGRESS_GUARD_
 fi
 NAME="sing-box"
 DAEMON="{{ singbox_bin_path }}"
+STRICT_DAEMON="{{ singbox_strict_reality_bin_path | default('/opt/libexec/ghostroute/reality-strict/sing-box') }}"
+STRICT_SHA256="{{ singbox_strict_reality_sha256 | default('') }}"
 CONFIG="{{ singbox_config_path }}"
 PIDFILE="/opt/var/run/sing-box.pid"
 WORKDIR="/opt/var/lib/sing-box"
 LOCKDIR="/opt/var/run/sing-box.lock"
+MOUNTS="/proc/mounts"
+
+strict_error() {
+    echo "$NAME: $1" >&2
+    logger -t singbox-init "$1" 2>/dev/null || true
+    return 1
+}
+
+strict_preflight() {
+    [ -n "$STRICT_SHA256" ] || return 0
+    case "$STRICT_SHA256" in
+        *[!0-9a-f]*) strict_error "invalid strict REALITY digest"; return 1 ;;
+    esac
+    if [ "${#STRICT_SHA256}" -ne 64 ] || [ ! -x "$STRICT_DAEMON" ]; then
+        strict_error "strict REALITY artifact missing or digest invalid"
+        return 1
+    fi
+    resolved="$(readlink -f "$STRICT_DAEMON")" || return 1
+    mount_type="$(awk -v path="$resolved" '
+      ($2 == "/" || path == $2 || index(path, $2 "/") == 1) && length($2) > longest {
+        longest=length($2); kind=$3
+      }
+      END {print kind}
+    ' "$MOUNTS")"
+    case "$mount_type" in
+        ext4|jffs2|ubifs) ;;
+        *) strict_error "strict REALITY artifact is not on router persistent storage"; return 1 ;;
+    esac
+    if command -v sha256sum >/dev/null 2>&1; then
+        result="$(sha256sum "$STRICT_DAEMON")" || return 1
+    else
+        result="$(/bin/busybox sha256sum "$STRICT_DAEMON")" || return 1
+    fi
+    [ "${result%% *}" = "$STRICT_SHA256" ] || {
+        strict_error "strict REALITY artifact digest mismatch"
+        return 1
+    }
+}
+
+strict_owner() {
+    [ -n "$STRICT_SHA256" ] || return 0
+    actual="$(readlink "/proc/$1/exe" 2>/dev/null)" || return 1
+    expected="$(readlink -f "$STRICT_DAEMON" 2>/dev/null)" || return 1
+    [ "$actual" = "$expected" ] || return 1
+    tr '\000' '\n' < "/proc/$1/environ" | grep -Fxq 'GHOSTROUTE_REQUIRE_REALITY_HYBRID=1'
+}
 
 lock() {
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -66,9 +114,11 @@ live_pidof() {
 
 start() {
     lock || return 1
+    strict_preflight || { unlock; return 1; }
     PID=""
     [ -f "$PIDFILE" ] && PID="$(cat "$PIDFILE" 2>/dev/null || true)"
     if pid_is_live "$PID"; then
+        strict_owner "$PID" || { unlock; strict_error "running process has no verified strict REALITY policy"; return 1; }
         echo "$NAME already running"
         unlock
         return 0
@@ -77,6 +127,7 @@ start() {
 
     EXISTING_PID="$(live_pidof || true)"
     if [ -n "$EXISTING_PID" ]; then
+        strict_owner "$EXISTING_PID" || { unlock; strict_error "existing process has no verified strict REALITY policy"; return 1; }
         echo "$EXISTING_PID" > "$PIDFILE"
         echo "$NAME already running (pid $EXISTING_PID)"
         unlock
@@ -87,11 +138,21 @@ start() {
         sleep 2
     fi
     mkdir -p /opt/var/run /opt/var/log "$WORKDIR"
-    nohup "$DAEMON" run -D "$WORKDIR" -c "$CONFIG" >> "{{ singbox_log_path }}" 2>&1 </dev/null &
+    if [ -n "$STRICT_SHA256" ]; then
+        GHOSTROUTE_REQUIRE_REALITY_HYBRID=1 nohup "$STRICT_DAEMON" run -D "$WORKDIR" -c "$CONFIG" >> "{{ singbox_log_path }}" 2>&1 </dev/null &
+    else
+        nohup "$DAEMON" run -D "$WORKDIR" -c "$CONFIG" >> "{{ singbox_log_path }}" 2>&1 </dev/null &
+    fi
     echo $! > "$PIDFILE"
     sleep 5
-    pid_is_live "$(cat "$PIDFILE" 2>/dev/null || true)" && echo "$NAME started (pid $(cat $PIDFILE))" || echo "failed to start"
+    PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+    if pid_is_live "$PID" && strict_owner "$PID"; then
+        echo "$NAME started (pid $PID)"
+        unlock
+        return 0
+    fi
     unlock
+    strict_error "failed to start sing-box with the configured policy"
 }
 stop() {
     lock || return 1
@@ -110,13 +171,19 @@ stop() {
     echo "$NAME stopped"
     unlock
 }
-restart() { stop; sleep 3; start; }
+restart() { strict_preflight && stop && sleep 3 && start; }
 status() {
     PID=""
     [ -f "$PIDFILE" ] && PID="$(cat "$PIDFILE" 2>/dev/null || true)"
-    pid_is_live "$PID" && echo "running" || echo "stopped"
+    if pid_is_live "$PID"; then
+        strict_owner "$PID" || { strict_error "running process has no verified strict REALITY policy"; return 1; }
+        echo "running"
+    else
+        echo "stopped"
+    fi
 }
 case "$1" in
   start|stop|restart|status) $1 ;;
-  *) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
+  strict-preflight) strict_preflight ;;
+  *) echo "usage: $0 {start|stop|restart|status|strict-preflight}"; exit 1 ;;
 esac
