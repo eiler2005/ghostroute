@@ -129,7 +129,7 @@ assert_contains "configs/runtime-inventory.yml" 'channel_d_naiveproxy_upstream_s
 assert_contains "docs/runtime-inventory.md" 'Channel D is represented as an experimental router-native Caddy'
 assert_contains "docs/deployment-and-rollback.md" '24-channel-d-router.yml'
 assert_contains_fixed "docs/channel-d.md" 'cert common name invalid'
-assert_contains_fixed "docs/channel-d.md" 'GhostRoute Console was not updated for Channel D'
+assert_contains_fixed "docs/channel-d.md" 'Console can show Channel D inventory and read-only runtime observations.'
 assert_contains_fixed "docs/future-improvements-backlog.md" 'Channel D Console integration debt'
 assert_contains_fixed "docs/ghostroute-console-post-mvp-roadmap.md" 'Channel D Console Integration Debt'
 

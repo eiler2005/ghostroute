@@ -12,6 +12,7 @@ import datetime
 import hashlib
 import json
 from pathlib import Path
+import re
 import time
 
 def argv(pid):
@@ -31,6 +32,36 @@ def current(base):
         return (base / 'policy.source.sha256').read_text().strip() == hashlib.sha256(Path('/opt/etc/sing-box/config.json').read_bytes()).hexdigest()
     except OSError:
         return None
+
+def strict_main():
+    try:
+        init = Path('/opt/etc/init.d/S99sing-box').read_text()
+    except OSError:
+        return None
+    digest = re.search(r'^STRICT_SHA256="([^"\n]*)"$', init, re.MULTILINE)
+    if not digest or not digest.group(1):
+        return None
+    daemon = re.search(r'^STRICT_DAEMON="(/[^"\n]+)"$', init, re.MULTILINE)
+    return daemon.group(1) if daemon and re.fullmatch(r'[0-9a-f]{64}', digest.group(1)) else ''
+
+def main_process(pid, strict):
+    args = argv(pid)
+    if args[1:] not in (
+        [b'run', b'-c', b'/opt/etc/sing-box/config.json', b''],
+        [b'run', b'-D', b'/opt/var/lib/sing-box', b'-c', b'/opt/etc/sing-box/config.json', b''],
+    ):
+        return False
+    if strict is None:
+        return args[0] == b'/opt/bin/sing-box'
+    if args[0] != strict.encode():
+        return False
+    proc = Path('/proc/' + str(int(pid)))
+    try:
+        return (proc / 'exe').readlink() == Path(strict).resolve(strict=True) and (
+            b'GHOSTROUTE_REQUIRE_REALITY_HYBRID=1' in (proc / 'environ').read_bytes().split(b'\0')
+        )
+    except OSError:
+        return False
 
 def observe():
     base = Path('/opt/etc/ghostroute-anytls')
@@ -82,12 +113,8 @@ def observe():
     d_process = any(argv(p.name)[:4] == [binary.encode(), b'run', b'--config', config.encode()]
                     for p in Path('/proc').iterdir() if p.name.isdigit())
     d_enabled = runtime.get('GHOSTROUTE_CHANNEL_D_NAIVEPROXY_ENABLED')
-    def main_process(pid):
-        args = argv(pid)
-        return args[:2] == [b'/opt/bin/sing-box', b'run'] and (
-            args[2:4] == [b'-c', b'/opt/etc/sing-box/config.json'] or
-            args[2:6] == [b'-D', b'/opt/var/lib/sing-box', b'-c', b'/opt/etc/sing-box/config.json'])
-    main = any(main_process(p.name) for p in Path('/proc').iterdir() if p.name.isdigit())
+    strict = strict_main()
+    main = any(main_process(p.name, strict) for p in Path('/proc').iterdir() if p.name.isdigit())
     d = {'channel': 'D', 'installed': d_installed, 'enabled': d_enabled == '1' if d_enabled in ('0', '1') else None,
          'policy_running': main if d_installed else False, 'ingress_running': d_process, 'watch_running': None, 'policy_current': None,
          'application_probe': 'not observed'}
