@@ -8,6 +8,7 @@ Host ghostroute-hermes-jump
     ForwardAgent no
     BatchMode yes
     StrictHostKeyChecking yes
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
     UserKnownHostsFile {{ vault_router_management_local_known_hosts_path | to_json }}
     ConnectTimeout 10
     ControlMaster no
@@ -23,6 +24,7 @@ Host ghostroute-router
     ForwardAgent no
     BatchMode yes
     StrictHostKeyChecking yes
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
     UserKnownHostsFile {{ vault_router_management_local_known_hosts_path | to_json }}
     HostKeyAlgorithms +ssh-rsa
     PubkeyAcceptedAlgorithms +ssh-rsa
@@ -37,6 +39,7 @@ Host ghostroute-primary-jump
     ForwardAgent no
     BatchMode yes
     StrictHostKeyChecking yes
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
     UserKnownHostsFile {{ vault_router_management_local_known_hosts_path | to_json }}
     ConnectTimeout 10
     ControlMaster no
@@ -50,6 +53,7 @@ Host ghostroute-router-backup
     ForwardAgent no
     BatchMode yes
     StrictHostKeyChecking yes
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
     UserKnownHostsFile {{ vault_router_management_local_known_hosts_path | to_json }}
     HostKeyAlgorithms +ssh-rsa
     PubkeyAcceptedAlgorithms +ssh-rsa

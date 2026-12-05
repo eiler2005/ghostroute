@@ -35,7 +35,9 @@ Set `vault_channel_m_reverse_strict_kex` only after a parallel SSH probe
 negotiates an allowed hybrid and authenticates. The strict client rejects
 classical-only KEX and does not fall back to the firmware client. Verify
 authenticated HTTPS through the existing reverse listener after replacement.
-The host signature and the client identity remain Ed25519.
+The running application environment can also be probed using its configured
+proxy without sending messages or changing application data. The host signature
+and the client identity remain Ed25519.
 
 See [routing policy principles](routing-policy-principles.md),
 [channel boundaries](channels.md) and the

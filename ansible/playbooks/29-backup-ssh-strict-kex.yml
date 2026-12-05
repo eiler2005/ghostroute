@@ -1,0 +1,91 @@
+---
+- name: Enforce hybrid KEX on the dedicated recovery bastion only
+  hosts: vps_stealth
+  become: true
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+    - ../secrets/stealth.yml
+  vars:
+    config: /etc/ssh/sshd_config_ghostroute_backup
+    service_name: ghostroute-management-backup-ssh
+    algo: sntrup761x25519-sha512@openssh.com
+    ansible_host_key_checking: true
+  tasks:
+    - name: Require existing independent forwarding listener
+      ansible.builtin.command: "systemctl is-active {{ service_name }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Confirm independent firmware access before applying
+      ansible.builtin.command:
+        argv: [ssh, -o, BatchMode=yes, -o, StrictHostKeyChecking=yes, -o, ConnectTimeout=8, ghostroute-router-backup, "true"]
+      become: false
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Apply only the backup daemon's KEX allowlist
+      block:
+        - name: Insert hybrid-only exchange with validation and backup
+          ansible.builtin.lineinfile:
+            path: "{{ config }}"
+            insertafter: "^HostKey "
+            regexp: '^KexAlgorithms '
+            line: "KexAlgorithms {{ algo }}"
+            validate: /usr/sbin/sshd -t -f %s
+            backup: true
+          register: strict_backup
+          no_log: true
+
+        - name: Reload only the forwarding daemon
+          ansible.builtin.command:
+            argv: [systemctl, kill, --kill-whom=main, --signal=HUP, "{{ service_name }}"]
+          when:
+            - strict_backup.changed
+            - not ansible_check_mode
+
+        - name: Verify the independent path after reload
+          ansible.builtin.command:
+            argv: [ssh, -o, BatchMode=yes, -o, StrictHostKeyChecking=yes, -o, ConnectTimeout=8, ghostroute-router-backup, "true"]
+          become: false
+          delegate_to: localhost
+          register: fresh_session
+          retries: 4
+          delay: 2
+          until: fresh_session is succeeded
+          changed_when: false
+          no_log: true
+          when: not ansible_check_mode
+
+        - name: Prove the bastion rejects classical-only exchange
+          ansible.builtin.command:
+            argv: [ssh, -v, -o, BatchMode=yes, -o, StrictHostKeyChecking=yes, -o, ConnectTimeout=8,
+                   -o, KexAlgorithms=curve25519-sha256, ghostroute-primary-jump, "true"]
+          become: false
+          delegate_to: localhost
+          register: classical
+          failed_when: classical.rc == 0 or 'no matching key exchange method' not in classical.stderr
+          changed_when: false
+          no_log: true
+          when: not ansible_check_mode
+
+      rescue:
+        - name: Restore dedicated SSH configuration, leaving primary SSH untouched
+          ansible.builtin.copy:
+            remote_src: true
+            src: "{{ strict_backup.backup }}"
+            dest: "{{ config }}"
+            mode: "0600"
+            validate: /usr/sbin/sshd -t -f %s
+          when: strict_backup.backup is defined
+          no_log: true
+
+        - name: Reload the restored isolated daemon
+          ansible.builtin.command:
+            argv: [systemctl, kill, --kill-whom=main, --signal=HUP, "{{ service_name }}"]
+          when: strict_backup.backup is defined
+
+        - ansible.builtin.fail:
+            msg: The strict backup KEX gate failed. The prior dedicated daemon configuration was restored if changed.

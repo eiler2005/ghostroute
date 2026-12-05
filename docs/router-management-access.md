@@ -130,6 +130,21 @@ Strict host-key checking uses pins obtained through an existing verified access
 path. Do not replace it with `StrictHostKeyChecking=no` or trust a fresh network
 key scan as independent identity verification. Do not enable agent forwarding.
 
+The generated operator profile accepts only hybrid KEX for both bastion
+and router hops. The isolated backup daemon also enforces hybrid KEX
+and rejects a classical-only client. Use the narrow
+`29-backup-ssh-strict-kex.yml` playbook on the existing backup service.
+It preserves the main administrative SSH daemon, proves fresh access
+before and after changing the isolated service, and restores the
+previous configuration if proof fails. Host and user signatures are
+separate from KEX. The installed Dropbear and VPS daemons do not
+negotiate the final `ssh-mldsa44-ed25519` signature algorithm.
+The portable 10.6p2 build negotiated a hybrid host signature in an isolated
+loopback test on the VPS. The temporary server then rejected the locked
+account, so that test does not qualify composite user authentication or
+authorize replacing the stock daemon. Keep the firmware recovery server
+independent of packages on Entware.
+
 ## Safe migration
 
 ### Stage private Tailscale administration

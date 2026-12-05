@@ -7,6 +7,13 @@ import subprocess
 import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
+templates = ROOT / 'ansible/roles/router_management/templates'
+client = (templates / 'ssh_config.j2').read_text()
+server = (templates / 'backup_sshd_config.j2').read_text()
+assert client.count('    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com\n') == 4
+assert 'KexAlgorithms sntrup761x25519-sha512@openssh.com\n' in server
+legacy = (ROOT / 'ansible/roles/channel_b_home_relay/templates/S99xray-channel-b-home.j2').read_text()
+assert 'killall' not in legacy and 'owned_pid' in legacy
 with tempfile.TemporaryDirectory() as tmp:
     work=Path(tmp)
     binaries=work/'bin'; binaries.mkdir()
