@@ -193,7 +193,7 @@ The general platform deploy gate is unchanged.
 Post-start acceptance must also verify that the policy TUN is UP, both Amn
 processes run and the LAN managed egress guard remains first in IPv4 FORWARD.
 The controller waits for the administrative UP flag before adding its default
-route, inserts Amn jumps under the first IPv4 FORWARD rule, and reads back the
+route, inserts Amn jumps under the first IPv4 filter/FORWARD rule, and reads back the
 engine's live profile and peers before opening ingress.
 
 The existing runtime supervisor restores Amn at boot and checks it every minute

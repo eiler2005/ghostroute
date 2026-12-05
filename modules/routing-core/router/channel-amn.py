@@ -229,8 +229,8 @@ def preflight(s):
         rules = call(family + '-save').stdout
         assert 'GR_AMN_' not in rules, 'Amn chain name already occupied'
         assert '--dport ' + str(s['port']) + ' ' not in rules, 'Port already referenced by firewall'
-        if family == 'iptables' and not lan_guard_is_first(rules):
-            raise ValueError('Channel A LAN guard must be first in IPv4 FORWARD')
+    if not lan_guard_is_first(call('iptables', '-S', 'FORWARD').stdout):
+        raise ValueError('Channel A LAN guard must be first in filter/FORWARD')
     for line in call('netstat', '-ln').stdout.splitlines():
         if line.startswith(('tcp', 'udp')):
             assert line.split()[3].rsplit(':', 1)[-1] != str(s['port']), 'Listener already occupied'
