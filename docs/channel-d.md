@@ -175,6 +175,11 @@ approved Channel D restart to enable; the default remains off. The log excludes
 request and response-header objects and is bounded on the router. No passwords,
 destinations or source addresses are exported to Console.
 
+The read-only status check recognizes the main sing-box in either packaged
+mode or the configured strict REALITY mode. A running policy and a running
+Caddy listener do not establish reachability from the client network. Verify
+the public endpoint with the issued name and a real client separately.
+
 Only completed authenticated HTTP/2 or HTTP/3 CONNECT streams are counted. A
 long-running session appears when it ends, and HTTP/1 hijacked streams are a
 coverage gap. Caddy counts stream bytes, including Naive padding, which is not
