@@ -29,6 +29,7 @@ local runbooks or historical planning notes.
 - [privacy-assurance.md](privacy-assurance.md) - exit-identity acceptance, LAN guard limits and controlled recovery checks.
 - [channel-c.md](channel-c.md) - detailed Channel C C1 native Naive and Shadowrocket compatibility status.
 - [SECURITY.md](../SECURITY.md) - threat model, protected assets, non-goals and security workflow.
+- [Post-quantum verification status](post-quantum-status.md) - checked deployment and remaining boundaries for REALITY, management access, and client TLS (Russian operator record).
 - [console-router-ssh-access.md](console-router-ssh-access.md) - separate operator/service credentials, fixed router report permissions and staged retirement.
 - [ansible/README.md](../ansible/README.md) - deployment, Vault, profile generation and verification control plane.
 - [getting-started.md](getting-started.md) - first deploy and local setup workflow.
