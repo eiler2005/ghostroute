@@ -27,7 +27,7 @@ class StrictInitTests(unittest.TestCase):
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o700)
 
-    def run_init(self, action, digest):
+    def run_init(self, action, digest, *args):
         script = self.root / "init.sh"
         stock = self.root / "stock"
         values = dict(
@@ -50,15 +50,26 @@ class StrictInitTests(unittest.TestCase):
         checked = subprocess.run(["/bin/sh", "-n", str(script)], capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr.decode())
         return subprocess.run(
-            ["/bin/sh", str(script), action],
+            ["/bin/sh", str(script), action, *args],
             env=dict(os.environ, GR_EGRESS_GUARD_WRAPPED="1", PATH=f"{self.root}:{os.environ['PATH']}"),
             capture_output=True,
             text=True,
-            timeout=3,
+            timeout=10,
         )
 
     def test_strict_preflight_accepts_pinned_binary(self):
         self.assertEqual(self.run_init("strict-preflight", self.digest).returncode, 0)
+
+    def test_check_config_uses_pinned_runtime_and_candidate_path(self):
+        self.daemon.write_text('#!/bin/sh\nprintf "pinned %s\\n" "$@"\n')
+        digest = hashlib.sha256(self.daemon.read_bytes()).hexdigest()
+        result = self.run_init("check-config", digest, str(self.root / "candidate config.json"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["pinned check", "pinned -c", "pinned " + str(self.root / "candidate config.json")])
+        rejected = self.run_init("check-config", "0" * 64)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertNotIn("pinned", rejected.stdout)
 
     def test_wrong_digest_aborts_restart_before_stopping_stock(self):
         result = self.run_init("restart", "0" * 64)

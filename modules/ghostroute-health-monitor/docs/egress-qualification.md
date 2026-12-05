@@ -49,6 +49,18 @@ router_ssh '/opt/bin/python3 -I -B - reality-out' \
 выданные клиентские профили. Не заменяйте эту проверку настройкой предпочтения
 групп или флагом фильтра диагностического реле.
 
+Строгий вход Home REALITY требует двух дополнительных патчей, [sing-box](../../routing-core/patches/sing-box-1.14.7-require-home-reality-hybrid.patch)
+и [uTLS](../../routing-core/patches/utls-1.9.0-alpha.1-require-reality-server-hybrid.patch).
+Примените их к отдельным рабочим копиям соответствующих версий. При сборке
+sing-box укажите локальную копию uTLS через `go mod edit -replace
+github.com/metacubex/utls=<patched-utls-dir>`. Не заменяйте подписанные файлы
+в кэше модулей. Патч исходящих соединений остаётся обязательным.
+Для локальной приёмки запустите
+`python3 tests/test-home-reality-ingress-hybrid.py <patched-sing-box>`.
+Для общего Ansible-конфига и аварийного переключения используйте
+`check-config` штатного init, который проверяет хеш и использует именно
+рабочий бинарник. Пакетный sing-box такой вход не поддерживает.
+
 Кандидат ARM64 собирайте с функциями действующего конфига. Для профиля с
 REALITY/gRPC и Naive-входом проверялась статическая сборка с
 `with_utls,with_grpc,with_quic,with_acme`. Это не универсальная замена

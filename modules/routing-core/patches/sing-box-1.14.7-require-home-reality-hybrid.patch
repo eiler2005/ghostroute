@@ -1,0 +1,14 @@
+--- a/common/tls/reality_server.go
++++ b/common/tls/reality_server.go
+@@ -74,7 +74,10 @@
+ 		}
+ 	}
+ 	if len(options.CurvePreferences) > 0 {
+-		return nil, E.New("curve preferences is unavailable in reality")
++		if len(options.CurvePreferences) != 1 || utls.CurveID(options.CurvePreferences[0]) != utls.X25519MLKEM768 {
++			return nil, E.New("REALITY strict mode requires only X25519MLKEM768")
++		}
++		tlsConfig.RequireHybrid = true
+ 	}
+ 	if len(options.Certificate) > 0 || options.CertificatePath != "" || len(options.ClientCertificatePublicKeySHA256) > 0 {
+ 		return nil, E.New("certificate is unavailable in reality")
