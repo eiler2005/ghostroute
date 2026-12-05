@@ -131,11 +131,22 @@ def authenticated_https(port):
                 return header.startswith(b"HTTP/1.1 200 ") and b"Example Domain" in response.read(32768)
 
 
+def resource_ready(memory_info, cpu_info, binary_size):
+    fields = dict(line.split(":", 1) for line in memory_info.splitlines() if ":" in line)
+    available = int(fields.get("MemAvailable", "0").split()[0]) * 1024
+    blocked = next((int(line.split()[1]) for line in cpu_info.splitlines()
+                    if line.startswith("procs_blocked ")), None)
+    return blocked is not None and blocked <= 4 and available >= 150 * 1024 * 1024 + binary_size
+
+
 def probe(outbound, binary, require_hybrid=False):
     tag = outbound["tag"]
     tls = outbound.get("tls", {})
     if not tls.get("reality", {}).get("enabled") or not tls.get("server_name") or outbound.get("detour"):
         raise ValueError("Only direct REALITY outbounds with an explicit server name are supported")
+    binary = Path(binary).resolve(strict=True)
+    if not resource_ready(Path("/proc/meminfo").read_text(), Path("/proc/stat").read_text(), binary.stat().st_size):
+        return {"role": tag, "group": None, "authenticated_https": False, "failure": "router-resource-pressure"}
     target = (outbound["server"], outbound["server_port"])
     observed = []
     connection = []
@@ -151,7 +162,7 @@ def probe(outbound, binary, require_hybrid=False):
         path = Path(directory) / "probe.json"
         engine_binary = Path(directory) / "sing-box-pq-probe"
         try:
-            os.link(Path(binary).resolve(strict=True), engine_binary)
+            os.link(binary, engine_binary)
         except OSError as exc:
             if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP):
                 raise

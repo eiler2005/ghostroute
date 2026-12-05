@@ -25,6 +25,15 @@ def hello(group, retry=False):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_defers_a_probe_on_memory_or_io_pressure(self):
+        ready = probe["resource_ready"]
+        disk_pressure = "procs_blocked 42\n"
+        normal = "procs_blocked 0\n"
+        self.assertFalse(ready("MemAvailable: 30000 kB\n", normal, 60000000))
+        self.assertFalse(ready("MemAvailable: 400000 kB\n", disk_pressure, 60000000))
+        self.assertFalse(ready("MemAvailable: 400000 kB\n", "", 60000000))
+        self.assertTrue(ready("MemAvailable: 400000 kB\n", normal, 60000000))
+
     def test_distinguishes_hybrid_from_classical(self):
         self.assertEqual(server_group(record(hello(4588))), "X25519MLKEM768")
         self.assertEqual(server_group(record(hello(29))), "X25519")
