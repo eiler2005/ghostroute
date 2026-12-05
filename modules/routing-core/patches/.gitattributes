@@ -1,0 +1,2 @@
+# Preserve the verified upstream diff's prefixes and line endings.
+sing-box-1.14.7-require-reality-hybrid.patch text eol=lf -whitespace

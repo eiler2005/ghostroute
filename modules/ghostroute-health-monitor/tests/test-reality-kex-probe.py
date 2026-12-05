@@ -2,6 +2,7 @@
 import runpy
 import socket
 import struct
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -37,6 +38,28 @@ class ObservationTests(unittest.TestCase):
     def test_distinguishes_hybrid_from_classical(self):
         self.assertEqual(server_group(record(hello(4588))), "X25519MLKEM768")
         self.assertEqual(server_group(record(hello(29))), "X25519")
+
+    def test_staged_probe_keeps_the_memory_and_io_floor(self):
+        ready = probe["resource_ready"]
+        memory = "MemAvailable: 153600 kB\n"
+        self.assertTrue(ready(memory, "procs_blocked 0\n", 0))
+        self.assertFalse(ready(memory, "procs_blocked 0\n", 1))
+        self.assertFalse(ready(memory, "procs_blocked 5\n", 0))
+
+    def test_staged_probe_requires_a_dedicated_tmp_binary(self):
+        staged = probe["staged_engine"]
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+            engine = Path(folder) / "sing-box-probe"
+            engine.touch()
+            self.assertEqual(staged(engine), engine.resolve())
+            stock_name = Path(folder) / "sing-box"
+            stock_name.touch()
+            with self.assertRaises(ValueError):
+                staged(stock_name)
+            outside = Path(folder) / "outside-probe"
+            outside.symlink_to("/etc/hosts")
+            with self.assertRaises(ValueError):
+                staged(outside)
 
     def test_reads_split_record_and_ignores_retry(self):
         final = hello(4588)

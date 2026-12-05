@@ -1,0 +1,25 @@
+--- a/common/tls/reality_client.go
++++ b/common/tls/reality_client.go
+@@ -3,6 +3,7 @@
+ package tls
+ 
+ import (
++	"os"
+ 	"bytes"
+ 	"context"
+ 	"crypto/aes"
+@@ -201,6 +202,14 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if os.Getenv("GHOSTROUTE_REQUIRE_REALITY_HYBRID") == "1" {
++		hello := uConn.HandshakeState.ServerHello
++		if hello == nil || hello.ServerShare.Group != utls.X25519MLKEM768 {
++			_ = uConn.Close()
++			return nil, E.New("REALITY requires X25519MLKEM768")
++		}
++	}
++
+ 
+ 	if debug.Enabled {
+ 		fmt.Printf("REALITY Conn.Verified: %v\n", verifier.verified)
