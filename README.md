@@ -65,6 +65,8 @@ The [privacy assurance checklist](docs/privacy-assurance.md) records what the
 managed guard proves, what requires a real client and how to check recovery.
 External [egress profile rotation](modules/routing-core/docs/managed-egress-profile-rotation.md)
 supports TCP or gRPC with Reality while preserving existing client imports.
+The [post-quantum migration runbook](docs/post-quantum-migration.md) tracks
+proof of hybrid key exchange, certificate trust and staged management upgrades.
 For the companion VPS-side runtime map used by Channel M, GhostRoute Console
 and the routing/app surfaces, see
 [`praefectus-ai/docs/vps-runtime-map.md`](https://github.com/eiler2005/praefectus-ai/blob/main/docs/vps-runtime-map.md).

@@ -5,6 +5,30 @@ from the actual router succeed. An open TCP port, a certificate, a generic
 TLS handshake or a healthy VPS process is insufficient. The qualification
 command never selects a backend or changes a production route.
 
+## Проверка группы в TLS-сеансе REALITY
+
+В доверенном операторском checkout сначала проверить холодный аварийный
+контроллер через `modules/routing-core/bin/emergency-egress status`. Затем
+запускать по одной рабочей роли с общей блокировкой контроллера.
+
+```bash
+. modules/shared/lib/router-health-common.sh
+router_health_load_env
+router_ssh '/opt/bin/python3 -I -B - reality-out' \
+  < modules/ghostroute-health-monitor/router/reality-kex-probe.py
+```
+
+Для проверки чувствительного выхода передать `sensitive-out`. Для отдельного
+выхода D, если он настроен, передать `reality-out-d`. Проба копирует
+выбранный рабочий outbound в отдельный временный процесс. Локальный TCP-релей
+смотрит группу в итоговом `ServerHello` и не сохраняет байты сессии на диск.
+Он использует существующий сервер назначения, явный SNI и учётные данные
+выбранного outbound. Результат с успешным авторизованным HTTPS-запросом
+характеризует этот запуск и путь. Политика допуска классической группы
+проверяется отдельным отрицательным тестом. Если релей, транспорт или тестовый
+сайт недоступны, результат не считается доказательством отказа от классики.
+См. [план миграции](../../../docs/post-quantum-migration.md).
+
 ## Repeatable Telegram comparison
 
 ```bash
