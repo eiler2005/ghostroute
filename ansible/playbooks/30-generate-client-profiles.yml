@@ -29,6 +29,14 @@
     channel_d_profile_public_port: "{{ channel_d_naiveproxy_karing_trial_public_port | default(vault_channel_d_naiveproxy_karing_trial_public_port | default(channel_d_naiveproxy_public_port), true) if (channel_d_karing_trial_enabled | bool) else channel_d_naiveproxy_public_port }}"
     channel_d_profile_clients: "{{ channel_d_naiveproxy_karing_trial_clients | default(vault_channel_d_naiveproxy_karing_trial_clients | default(channel_d_karing_trial_clients), true) if (channel_d_karing_trial_enabled | bool) else (channel_d_naiveproxy_clients | default([])) }}"
   tasks:
+    - name: Refuse issuing profiles for the retired Channel B home relay
+      ansible.builtin.assert:
+        that: not (channel_b_home_relay_enabled | default(false) | bool)
+        fail_msg: Use the approved private B Strict bundle for the working home channel.
+      when: channel_b_xhttp_enabled | default(false) | bool
+      tags:
+        - channel_b_clients_only
+
     - name: Ensure router output dir
       ansible.builtin.file:
         path: "{{ out_dir }}"
@@ -514,7 +522,7 @@
         mode: "0600"
         content: |
           {% if channel_b_home_relay_enabled | default(false) | bool %}
-          vless://{{ item.uuid }}@{{ channel_b_home_xhttp_host }}:{{ channel_b_home_ingress_port }}?encryption=none&security=tls&sni={{ channel_b_home_xhttp_host }}&host={{ channel_b_home_xhttp_host }}&alpn=h2&fp=chrome&type=xhttp&path={{ channel_b_home_xhttp_path | replace('/', '%2F') }}&mode={{ channel_b_home_xhttp_mode | default('packet-up') }}&allowInsecure=1#{{ item.name }}-channel-b-home
+          vless://{{ item.uuid }}@{{ channel_b_home_xhttp_host }}:{{ channel_b_home_ingress_port }}?encryption=none&security=tls&sni={{ channel_b_home_xhttp_host }}&host={{ channel_b_home_xhttp_host }}&alpn=h2&fp=chrome&type=xhttp&path={{ channel_b_home_xhttp_path | replace('/', '%2F') }}&mode={{ channel_b_home_xhttp_mode | default('packet-up') }}#{{ item.name }}-channel-b-home
           {% else %}
           vless://{{ item.uuid }}@{{ channel_b_xhttp_public_host }}:443?encryption=none&security=tls&sni={{ channel_b_xhttp_public_host }}&host={{ channel_b_xhttp_public_host }}&alpn=h2&fp=chrome&type=xhttp&path={{ channel_b_xhttp_path | replace('/', '%2F') }}&mode={{ channel_b_xhttp_mode | default('packet-up') }}#{{ item.name }}-xhttp
           {% endif %}
@@ -530,7 +538,7 @@
         mode: "0600"
         content: |
           {% if channel_b_home_relay_enabled | default(false) | bool %}
-          vless://{{ item.uuid }}@{{ channel_b_home_xhttp_host }}:{{ channel_b_home_ingress_port }}?encryption=none&security=tls&sni={{ channel_b_home_xhttp_host }}&host={{ channel_b_home_xhttp_host }}&alpn=h2&fp=chrome&type=xhttp&path={{ channel_b_home_xhttp_path | replace('/', '%2F') }}&mode={{ channel_b_home_xhttp_mode | default('packet-up') }}&allowInsecure=1#{{ item.name }}-channel-b-home
+          vless://{{ item.uuid }}@{{ channel_b_home_xhttp_host }}:{{ channel_b_home_ingress_port }}?encryption=none&security=tls&sni={{ channel_b_home_xhttp_host }}&host={{ channel_b_home_xhttp_host }}&alpn=h2&fp=chrome&type=xhttp&path={{ channel_b_home_xhttp_path | replace('/', '%2F') }}&mode={{ channel_b_home_xhttp_mode | default('packet-up') }}#{{ item.name }}-channel-b-home
           {% else %}
           vless://{{ item.uuid }}@{{ channel_b_xhttp_public_host }}:443?encryption=none&security=tls&sni={{ channel_b_xhttp_public_host }}&host={{ channel_b_xhttp_public_host }}&alpn=h2&fp=chrome&type=xhttp&path={{ channel_b_xhttp_path | replace('/', '%2F') }}&mode={{ channel_b_xhttp_mode | default('packet-up') }}#{{ item.name }}-xhttp
           {% endif %}

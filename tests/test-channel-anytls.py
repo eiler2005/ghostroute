@@ -29,10 +29,26 @@ def settings():
 
 
 class StrictEgressTests(unittest.TestCase):
+    def test_playbooks_gate_runtime_updates_before_stopping_or_replacing_files(self):
+        ansible = ROOT / 'ansible'
+        gate = (ansible / 'tasks/check-strict-channel-engine.yml').read_text()
+        self.assertIn('sha256sum -c -', gate)
+        self.assertIn('check -c', gate)
+        for path, mutation in (
+            ('31-channel-anytls-lab.yml', 'Mark the beginning of scoped runtime changes'),
+            ('28-channel-amn-lab.yml', 'Create private lab directory on writable Entware'),
+        ):
+            playbook = (ansible / 'playbooks' / path).read_text()
+            self.assertLess(playbook.index('include_tasks: ../tasks/check-strict-channel-engine.yml'),
+                            playbook.index(mutation))
+            self.assertNotIn('src: /opt/bin/sing-box', playbook)
+
     def test_strict_pin_matches_engine_and_sets_process_policy(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(runtime, 'BASE', Path(temp)):
             (Path(temp) / 'sing-box-atls').write_bytes(b'tested fixture')
             pin = Path(temp) / 'strict-reality.sha256'
+            with self.assertRaisesRegex(ValueError, 'requires the strict REALITY artifact pin'):
+                runtime.policy_environment()
             pin.write_text(hashlib.sha256(b'tested fixture').hexdigest())
             self.assertEqual(runtime.policy_environment()['GHOSTROUTE_REQUIRE_REALITY_HYBRID'], '1')
             pin.write_text('0' * 64)
@@ -90,11 +106,12 @@ class PolicyTests(unittest.TestCase):
             settings_path.write_text(json.dumps(settings()))
             original = settings_path.read_bytes()
             (base / 'observability.json').write_text(json.dumps({'stats_listen': '127.0.0.1:12099'}))
+            (base / runtime.STRICT_HYBRID_MARKER).touch()
             with patch.object(runtime, 'BASE', base), patch.object(runtime, 'SOURCE', source), patch.object(runtime, 'call'):
                 runtime.refresh_policy()
             projected = json.loads((base / 'policy.json').read_text())
             self.assertEqual(settings_path.read_bytes(), original)
-            self.assertEqual(projected['inbounds'], self.cfg['inbounds'])
+            self.assertEqual(projected['inbounds'], policy.project(self.source, settings(), strict_hybrid=True)['inbounds'])
             self.assertEqual(projected['route'], self.cfg['route'])
             self.assertEqual(projected['experimental']['v2ray_api']['listen'], '127.0.0.1:12099')
 
@@ -132,8 +149,9 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(json.loads((base / 'policy.json').read_text()), expected)
                 marker.unlink()
                 self.assertEqual(runtime.input_signature(), before)
-                runtime.refresh_policy()
-                self.assertEqual(json.loads((base / 'policy.json').read_text()), compatibility)
+                with self.assertRaisesRegex(ValueError, 'requires the strict TLS policy marker'):
+                    runtime.refresh_policy()
+                self.assertEqual(json.loads((base / 'policy.json').read_text()), expected)
             self.assertEqual(settings_path.read_bytes(), original)
 
     def test_occupied_or_invalid_stats_listener_does_not_change_ingress(self):
@@ -143,6 +161,7 @@ class PolicyTests(unittest.TestCase):
             source.write_text(json.dumps(self.source))
             (base / 'channel-anytls-policy.py').write_bytes((ROOT / 'modules/routing-core/router/channel-anytls-policy.py').read_bytes())
             (base / 'settings.json').write_text(json.dumps(settings()))
+            (base / runtime.STRICT_HYBRID_MARKER).touch()
             occupied.bind(('127.0.0.1', 0))
             address = '127.0.0.1:' + str(occupied.getsockname()[1])
             for content in (json.dumps({'stats_listen': address}), '{not-json'):
@@ -151,7 +170,7 @@ class PolicyTests(unittest.TestCase):
                     runtime.refresh_policy()
                 projected = json.loads((base / 'policy.json').read_text())
                 self.assertNotIn('experimental', projected)
-                self.assertEqual(projected['inbounds'], self.cfg['inbounds'])
+                self.assertEqual(projected['inbounds'], policy.project(self.source, settings(), strict_hybrid=True)['inbounds'])
                 self.assertEqual(projected['route'], self.cfg['route'])
 
     def test_unknown_policy_and_egress_dependencies_are_rejected(self):
@@ -356,8 +375,15 @@ class LifecycleTests(unittest.TestCase):
             (Path(temp) / 'source').write_bytes(b'changed')
             (Path(temp) / 'settings.json').write_text(json.dumps(s))
             (Path(temp) / 'policy.json').write_text(json.dumps(policy.project(fixtures['render'](),s)))
+            (Path(temp) / runtime.STRICT_HYBRID_MARKER).touch()
+            binary = Path(temp) / 'sing-box-atls'
+            binary.write_bytes(b'fixture')
+            (Path(temp) / 'strict-reality.sha256').write_text(hashlib.sha256(binary.read_bytes()).hexdigest())
             (Path(temp) / 'policy.source.sha256').write_text(hashlib.sha256(b'original').hexdigest())
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'Production policy changed'):
+                runtime.preflight()
+            (Path(temp) / 'policy.source.sha256').write_text(hashlib.sha256(b'changed').hexdigest())
+            with self.assertRaisesRegex(ValueError, 'requires TLS 1.3 with X25519MLKEM768 only'):
                 runtime.preflight()
             call.assert_not_called()
 

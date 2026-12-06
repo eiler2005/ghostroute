@@ -140,7 +140,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     raw = args.source.read_bytes()
-    result = project(json.loads(raw), json.loads(args.settings.read_text()))
+    result = project(json.loads(raw), json.loads(args.settings.read_text()), strict_hybrid=True)
     args.output.write_text(json.dumps(result, indent=2) + '\n')
     args.output.with_suffix('.source.sha256').write_text(hashlib.sha256(raw).hexdigest() + '\n')
 

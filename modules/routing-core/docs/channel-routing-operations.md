@@ -81,6 +81,14 @@ only for an HTTP-01 attempt near certificate expiry and removes its temporary
 rules before it exits. It does not change the managed egress, LAN REDIRECT,
 DNS policy or Channel A/B/M ownership.
 
+TLS sync validates the candidate name, chain and private-key match before
+restarting its owner. On strict listeners it verifies a trusted hybrid TLS
+session and requires an explicit handshake rejection with only X25519.
+The router needs an OpenSSL build with `X25519MLKEM768` and the public trust
+store. If live verification fails, sync restores the previous pair and
+restarts the owner again. If rollback fails, check the supervisor log for
+the location of the retained private rollback files.
+
 If a client times out before it appears in the Channel C HTTP or Channel D
 SOCKS logs, verify this certificate state first. A stale PEM from the legacy
 Vault source is deployment-blocking and must not be copied back over the ACME
@@ -116,12 +124,13 @@ the restriction on a shared listener.
   Validate the rendered config with the installed binary and reserve a
   maintenance window for the shared sing-box restart. Restore the previous
   config and flags on rollback.
-- Channel anyT uses the server-only `strict-tls-hybrid` marker beside its
-  runtime files on persistent storage. It is included in the watcher's policy
-  fingerprint. Preserve the marker separately when restoring onto new storage.
-  To roll back, remove that marker and reconcile the existing enabled service.
-  Leave the protected settings bundle, credentials, certificate, firewall
-  contract and recovery hooks unchanged.
+- Channel anyT requires the server-only `strict-tls-hybrid` marker and a
+  matching `strict-reality.sha256` for its dedicated REALITY engine. Restore
+  both files and the pinned binary from the private deployment backup before
+  starting the channel. The playbook checks the installed binary and staged
+  policy before stopping the listener. If the deployment fails, restore the
+  previous verified strict release and reconcile. Leave the protected
+  settings bundle, credentials, certificate and recovery hooks in place.
 
 After each change, verify certificate name and chain, an authenticated
 application request over the existing import, successful hybrid TLS 1.3, and
@@ -158,6 +167,8 @@ packages contain QR images, matching URIs and an offline index. Import
 B in an XHTTP-capable client and the Snell replacement as AnyTLS. Do not
 disable certificate checks. Keep working legacy imports until each device
 has confirmed the replacement, then retire the legacy listeners separately.
+The general profile playbook refuses to issue profiles for the retired B home
+relay. Use the approved private B Strict bundle for existing devices.
 
 The migration controller is registered with the existing boot and cron
 supervisor. It owns only the two migration listeners and their INPUT rules.

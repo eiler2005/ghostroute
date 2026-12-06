@@ -46,7 +46,9 @@ assert_contains "ansible/roles/stealth_routing/templates/ghostroute-runtime.env.
 
 assert_contains "$TLS_SYNC" 'copy_atomic\(\)'
 assert_contains "$TLS_SYNC" 'certificate_expires_soon\(\)'
-assert_contains "$TLS_SYNC" 'Channel D TLS changed but Caddy restart failed'
+assert_contains "$TLS_SYNC" 'restored the previous pair'
+assert_contains "$TLS_SYNC" 'verify -purpose sslserver -verify_hostname'
+assert_contains "$TLS_SYNC" 'alert handshake failure\|no suitable key share'
 assert_not_contains "$TLS_SYNC" 'iptables '
 assert_contains "$ACME_RENEW" 'iptables -t nat -I PREROUTING'
 assert_contains "$ACME_RENEW" 'cleanup\(\)'
@@ -77,4 +79,5 @@ assert_contains "docs/channel-c.md" '## TLS Lifecycle'
 assert_contains "docs/channel-d.md" '## Shared TLS Lifecycle'
 assert_contains "modules/routing-core/docs/channel-routing-operations.md" '### Channel C/D TLS Renewal'
 
-echo "channel TLS renewal static tests passed"
+python3 "${PROJECT_ROOT}/tests/test-channel-tls-renewal.py"
+echo "channel TLS renewal tests passed"

@@ -31,6 +31,11 @@ by date under **Unreleased** as they land on `master`.
 - Refreshed the contributor review gate and repository conventions framing.
 
 ### Security
+- Preserve the digest-pinned anyT and Amn engines during deployment. Block
+  startup when strict policy files are missing, and validate staged policy
+  before replacing a listener. Block generation of retired B home imports.
+- Validate the name, trust chain and key pair before renewing C/D TLS, then
+  check the running listener and restore the previous pair if verification fails.
 - Recorded [the post-quantum rollout decision](docs/adr/0012-separate-post-quantum-transport-and-identity.md),
   with distinct gates for hybrid key exchange, certificate validation and
   composite SSH authentication. Strict REALITY and TLS run in the verified

@@ -37,6 +37,8 @@ class RecoveryTests(unittest.TestCase):
             with patch.object(runtime, 'BASE', base):
                 (base / 'sing-box-amn').write_bytes(b'tested fixture')
                 pin = base / 'strict-reality.sha256'
+                with self.assertRaisesRegex(ValueError, 'requires the strict REALITY artifact pin'):
+                    runtime.policy_environment({})
                 pin.write_text(hashlib.sha256(b'tested fixture').hexdigest())
                 self.assertEqual(runtime.policy_environment({})['GHOSTROUTE_REQUIRE_REALITY_HYBRID'], '1')
                 pin.write_text('0' * 64)
