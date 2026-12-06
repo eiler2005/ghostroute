@@ -1,0 +1,17 @@
+# This instance is launched via inetd mode over the pinned firmware session.
+HostKey /opt/etc/ghostroute-asus-ssh/host
+SshdSessionPath /opt/etc/ghostroute-asus-ssh/sshd-session
+SshdAuthPath /opt/etc/ghostroute-asus-ssh/sshd-auth
+AuthorizedKeysFile .ssh/ghostroute_composite_authorized_keys
+StrictModes yes
+AllowUsers {{ ghostroute_router_remote_user }}
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+KexAlgorithms mlkem768x25519-sha256
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+DisableForwarding yes
+AllowAgentForwarding no
+X11Forwarding no

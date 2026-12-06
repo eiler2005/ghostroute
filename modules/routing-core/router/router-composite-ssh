@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+root=/opt/etc/ghostroute-asus-ssh
+account='grsshpriv:!:62293:62293:GhostRoute SSH separation:/var/empty:/bin/false'
+lock=/tmp/ghostroute-asus-ssh-passwd.lock
+umask 077
+case "$#:$*" in
+    0:|1:--check) ;;
+    *) exit 2 ;;
+esac
+
+# Fail closed if Entware is absent or the installed artifacts have changed.
+test -r "$root/SHA256SUMS"
+(cd "$root" && sha256sum -c SHA256SUMS) >/dev/null
+
+# OpenSSH checks the key path up to the operator's home. The firmware's
+# Entware mount has writable ancestors, so publish just the verified key
+# under the existing secure home without modifying the firmware key file.
+operator="$(awk '$1=="AllowUsers" && NF==2 { print $2 }' "$root/sshd_config")"
+case "$operator" in
+    ''|*[!A-Za-z0-9._-]*) exit 1 ;;
+esac
+home="$(awk -F: -v user="$operator" '$1==user && $3==0 { print $6 }' /etc/passwd)"
+case "$home" in
+    /*) ;;
+    *) exit 1 ;;
+esac
+test -d "$home/.ssh" && test ! -L "$home/.ssh"
+keyfile="$home/.ssh/ghostroute_composite_authorized_keys"
+test ! -L "$keyfile"
+if ! cmp -s "$root/authorized_keys" "$keyfile"; then
+    keydir="$home/.ssh/.ghostroute-composite.$$"
+    keytmp="$keydir/key"
+    mkdir "$keydir"
+    trap 'rm -f -- "$keytmp"; rmdir "$keydir"' EXIT HUP INT TERM
+    cat "$root/authorized_keys" > "$keytmp"
+    chmod 600 "$keytmp"
+    mv -f "$keytmp" "$keyfile"
+    rmdir "$keydir"
+    trap - EXIT HUP INT TERM
+fi
+
+if ! grep -Fxq "$account" /etc/passwd; then
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"' EXIT HUP INT TERM
+    if ! grep -Fxq "$account" /etc/passwd; then
+        state="$(awk -F: '$1=="grsshpriv" || $3==62293 || $4==62293 { conflict=1 } END { print (conflict ? "occupied" : "free") }' /etc/passwd)"
+        if [ "$state" != free ]; then
+            echo 'GhostRoute composite SSH privilege account conflicts with firmware' >&2
+            exit 1
+        fi
+        printf '%s\n' "$account" >> /etc/passwd
+    fi
+    rmdir "$lock"
+    trap - EXIT HUP INT TERM
+fi
+
+if [ "$#" -eq 1 ]; then
+    exec "$root/sshd" -t -f "$root/sshd_config"
+fi
+exec "$root/sshd" -i -e -f "$root/sshd_config"

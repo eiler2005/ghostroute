@@ -154,3 +154,21 @@ for lane in ('admin','channel-m'):
     else:
         assert parsed['DisableForwarding']==['yes'] and 'PermitListen' not in parsed
 print('composite primary: independent keys and listeners with no admin forwarding and no Channel M shell')
+asus=env.from_string((role/'templates/composite_asus_sshd_config.j2').read_text()).render(**values)
+directives={t[0]:t[1:] for l in asus.splitlines() if (t:=shlex.split(l,comments=True))}
+assert 'ListenAddress' not in directives and 'Port' not in directives and 'Include' not in directives
+assert directives['KexAlgorithms']==['mlkem768x25519-sha256']
+assert directives['HostKeyAlgorithms']==directives['PubkeyAcceptedAlgorithms']==['ssh-mldsa44-ed25519']
+assert directives['AuthenticationMethods']==['publickey'] and directives['DisableForwarding']==['yes']
+assert directives['AuthorizedKeysFile']==['.ssh/ghostroute_composite_authorized_keys'] and directives['StrictModes']==['yes']
+runner=ROOT/'modules/routing-core/router/router-composite-ssh'
+subprocess.run(['sh','-n',str(runner)],check=True)
+launch=runner.read_text()
+assert 'sha256sum -c SHA256SUMS' in launch and 'exec "$root/sshd" -i -e -f "$root/sshd_config"' in launch
+assert '62293:62293:' in launch and '/var/empty:/bin/false' in launch
+assert '/etc/shadow' not in launch and 'ghostroute_composite_authorized_keys' in launch
+expiry=(ROOT/'modules/routing-core/router/openssh-asus-shadow-zero.patch').read_text()
+assert [line[1:] for line in expiry.splitlines() if line.startswith('+') and not line.startswith('+++') and 'sp_expire' in line]==[
+    '\tif (spw->sp_expire == -1 || spw->sp_expire == 0) {'
+]
+print('composite ASUS: disk checksum required, scoped privilege separation, stdio only, no firmware fallback')

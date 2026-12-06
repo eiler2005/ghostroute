@@ -1,0 +1,8 @@
+--- a/auth-shadow.c
++++ b/auth-shadow.c
+@@ -67 +67,4 @@ auth_shadow_acctexpired(struct spwd *spw)
+-	if (spw->sp_expire == -1) {
++	/* ASUS firmware sets zero for the already-authenticated operator.
++	 * Keep explicit expiry dates and password-lock markers in force.
++	 * This build is used only by the key-only stdio management instance. */
++	if (spw->sp_expire == -1 || spw->sp_expire == 0) {
