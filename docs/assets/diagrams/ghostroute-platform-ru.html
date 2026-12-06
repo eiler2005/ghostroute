@@ -330,6 +330,54 @@ main{max-width:1360px;margin:0 auto;padding:32px}h1{font-size:32px;line-height:1
 <p class="caption">Публичный резерв допускает пересылку только к SSH роутера. Разрешённые для Console команды ограничивает сам роутер. Архив принимает события только с приватного адреса роутера. Тестовая запись в новом журнале после ротации подтверждает доставку на момент проверки.</p>
 </section>
 <p class="caption">Local Arial/Helvetica and Menlo/Consolas font fallbacks. No external fonts or runtime scripts. Public role names only.</p>
+<section id="pq">
+<h2>Границы постквантовой защиты</h2>
+<p class="caption">Обмен ключами и проверка подлинности отвечают на разные вопросы. <a href="../../post-quantum-status.md">Приёмка и открытые задачи</a>.</p>
+<div class="diagram-container">
+<svg id="ghostroute-pq-ru" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="ghostroute-pq-ru-title ghostroute-pq-ru-desc">
+<title id="ghostroute-pq-ru-title">Что защищает гибридный обмен</title>
+<desc id="ghostroute-pq-ru-desc">Четыре слоя показывают защиту сеанса, удостоверение сервера, отдельные SSH-пути и границы восстановления.</desc>
+<rect class="paper" width="1280" height="720"/>
+<text class="eyebrow" x="78" y="52">БЕЗОПАСНОСТЬ / ГРАНИЦЫ КРИПТОГРАФИИ</text>
+<text class="heading" x="78" y="101">Что защищает гибридный обмен</text>
+<text class="subtitle" x="78" y="132">Гибридный обмен не делает подпись сертификата постквантовой.</text>
+<g class="node focal" data-node="layer-1">
+<rect x="78" y="157" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="184">01 / СЕАНС</text>
+<text class="node-name" x="325" y="193">Гибридный обмен</text>
+<text class="body" x="325" y="226">Защита новых сеансов от будущей пассивной расшифровки.</text>
+<text class="mono" x="905" y="190">X25519MLKEM768</text>
+<text class="fine" x="905" y="220">Отказ при обычном обмене</text>
+</g>
+<g class="node" data-node="layer-2">
+<rect x="78" y="270" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="297">02 / ИДЕНТИЧНОСТЬ</text>
+<text class="node-name" x="325" y="306">Сертификат HTTPS</text>
+<text class="body" x="325" y="339">Подделка классической подписи опасна для новых сеансов.</text>
+<text class="mono" x="905" y="303">Подписи ECDSA</text>
+<text class="fine" x="905" y="333">Проверка имени и цепочки</text>
+</g>
+<g class="node" data-node="layer-3">
+<rect x="78" y="383" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="410">03 / УПРАВЛЕНИЕ</text>
+<text class="node-name" x="325" y="419">Выделенные SSH-пути</text>
+<text class="body" x="325" y="452">Штатные закреплённые пути остаются отдельно.</text>
+<text class="mono" x="905" y="416">ML-KEM + ML-DSA/Ed25519</text>
+<text class="fine" x="905" y="446">Проверка хоста и клиента</text>
+</g>
+<g class="node" data-node="layer-4">
+<rect x="78" y="496" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="523">04 / ЭКСПЛУАТАЦИЯ</text>
+<text class="node-name" x="325" y="532">Профили и восстановление</text>
+<text class="body" x="325" y="565">При сбое сохраняем проверку и резервный доступ.</text>
+<text class="mono" x="905" y="529">Действующие импорты</text>
+<text class="fine" x="905" y="559">Проверка прикладного трафика</text>
+</g>
+<line class="rule" x1="78" x2="1202" y1="634" y2="634"/>
+<text class="fine" x="78" y="664">Сбои сети и компрометация устройств остаются возможными. Доступность проверяют отдельно.</text>
+</svg>
+</div>
+</section>
 </main>
 </body>
 </html>

@@ -330,6 +330,54 @@ main{max-width:1360px;margin:0 auto;padding:32px}h1{font-size:32px;line-height:1
 <p class="caption">The public backup listener forwards to one destination. Console's report allowlist is enforced by the router. The archive accepts messages only from the router's private address. A marker in the active log after rotation confirms delivery at that time.</p>
 </section>
 <p class="caption">Local Arial/Helvetica and Menlo/Consolas font fallbacks. No external fonts or runtime scripts. Public role names only.</p>
+<section id="pq">
+<h2>Post-quantum protection boundaries</h2>
+<p class="caption">The layers answer different questions. Verify the exchange and the identity separately. <a href="../../post-quantum-status.md">Acceptance and open work</a>.</p>
+<div class="diagram-container">
+<svg id="ghostroute-pq-en" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="ghostroute-pq-en-title ghostroute-pq-en-desc">
+<title id="ghostroute-pq-en-title">What the hybrid exchange does — and does not do</title>
+<desc id="ghostroute-pq-en-desc">Four layers show how hybrid exchange, public certificates, management SSH, and recovery protect different surfaces while leaving residual risks.</desc>
+<rect class="paper" width="1280" height="720"/>
+<text class="eyebrow" x="78" y="52">SECURITY / CRYPTOGRAPHIC BOUNDARIES</text>
+<text class="heading" x="78" y="101">What the hybrid exchange does — and does not do</text>
+<text class="subtitle" x="78" y="132">Verified transport protection does not automatically make identity post-quantum.</text>
+<g class="node focal" data-node="layer-1">
+<rect x="78" y="157" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="184">01 / SESSION</text>
+<text class="node-name" x="325" y="193">Hybrid key exchange</text>
+<text class="body" x="325" y="226">Protects new sessions against future passive decryption.</text>
+<text class="mono" x="905" y="190">X25519MLKEM768</text>
+<text class="fine" x="905" y="220">Reject a classical-only offer</text>
+</g>
+<g class="node" data-node="layer-2">
+<rect x="78" y="270" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="297">02 / IDENTITY</text>
+<text class="node-name" x="325" y="306">Public certificate</text>
+<text class="body" x="325" y="339">Classical identity forgery remains a risk for new sessions.</text>
+<text class="mono" x="905" y="303">ECDSA signatures today</text>
+<text class="fine" x="905" y="333">Verify name and full chain</text>
+</g>
+<g class="node" data-node="layer-3">
+<rect x="78" y="383" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="410">03 / MANAGEMENT</text>
+<text class="node-name" x="325" y="419">Dedicated SSH paths</text>
+<text class="body" x="325" y="452">Stock pinned transports remain separate.</text>
+<text class="mono" x="905" y="416">ML-KEM + ML-DSA/Ed25519</text>
+<text class="fine" x="905" y="446">Verify host and client signatures</text>
+</g>
+<g class="node" data-node="layer-4">
+<rect x="78" y="496" width="1124" height="100" rx="8"/>
+<text class="tag" x="100" y="523">04 / OPERATIONS</text>
+<text class="node-name" x="325" y="532">Compatibility &amp; recovery</text>
+<text class="body" x="325" y="565">Keep recovery access. Fail closed on verification errors.</text>
+<text class="mono" x="905" y="529">Issued profiles are a contract</text>
+<text class="fine" x="905" y="559">Test application traffic</text>
+</g>
+<line class="rule" x1="78" x2="1202" y1="634" y2="634"/>
+<text class="fine" x="78" y="664">Outage or endpoint compromise remains possible. Verify actual reachability separately.</text>
+</svg>
+</div>
+</section>
 </main>
 </body>
 </html>

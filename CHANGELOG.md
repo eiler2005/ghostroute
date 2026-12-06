@@ -31,6 +31,14 @@ by date under **Unreleased** as they land on `master`.
 - Refreshed the contributor review gate and repository conventions framing.
 
 ### Security
+- Recorded [the post-quantum rollout decision](docs/adr/0012-separate-post-quantum-transport-and-identity.md),
+  with distinct gates for hybrid key exchange, certificate validation and
+  composite SSH authentication. Strict REALITY and TLS run in the verified
+  channels, and dedicated SSH paths cover ASUS, both VPS roles and the
+  Channel M reverse tunnel. Public WebPKI signatures remain classical.
+- Published a [current acceptance matrix](docs/post-quantum-status.md) and
+  [Mac Tailscale upgrade plan](docs/tailscale-mac-pq-upgrade.md). Existing
+  profile compatibility and cold WireGuard boundaries are unchanged.
 - Introduced a policy keeping role-to-country/provider metadata in a gitignored
   `docs/private/` note and Vault only; tooling output stays role-only and
   sanitized.

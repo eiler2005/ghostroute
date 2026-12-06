@@ -19,6 +19,7 @@ The Mac application has its own [visual guide](ghostroute-guard-en.html)
 | Lifecycle | [RU](ghostroute-lifecycle-ru.png) | [EN](ghostroute-lifecycle-en.png) | Merlin/supervisor ownership and anyT's own boot/firewall/minute reconciliation; control arrows are distinct from packet paths; manual Amn and read-only Console boundaries. |
 | Recovery | [RU](ghostroute-recovery-ru.png) | [EN](ghostroute-recovery-en.png) | Public code, private settings/issued QR/approval manifest, encrypted archives and independent download/hash/decrypt verification; client ZIP is not server recovery. |
 | Management | [RU](ghostroute-management-ru.png) | [EN](ghostroute-management-en.png) | Operator SSH over Tailscale, LAN and bastion recovery, denial of other tailnet peers, the Console report key and outbound syslog to a private VPS archive. |
+| Post-quantum boundaries | [RU](ghostroute-pq-ru.png) | [EN](ghostroute-pq-en.png) | Hybrid session keys, classical public signatures, composite management SSH and failure boundaries are shown separately. |
 
 These describe implemented mechanisms and their supported scope, not a live
 deployment snapshot. Remaining acceptance work is tracked separately in the

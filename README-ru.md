@@ -206,6 +206,18 @@ Legacy WireGuard (`wgs1` + `wgc1`) выключен в нормальной эк
 физическая/провайдерская авария WAN-link. Это не признак поломки Channel A,
 Caddy/VPS или Reality data plane.
 
+## Постквантовый переход
+
+На проверенных строгих путях TLS и REALITY обязателен гибридный обмен
+ключами. Для выделенных SSH-путей управления и обратного туннеля M
+также внедрены композитные подписи. Подписи публичных TLS-сертификатов
+пока классические. Продление сертификата не требует нового QR само по
+себе, если профиль сохраняет совместимые имя, транспорт и доверие.
+
+[ADR и контракт профилей](docs/adr/0012-separate-post-quantum-transport-and-identity.md)
+· [Текущая приёмка](docs/post-quantum-status.md)
+· [Схема](docs/assets/diagrams/ghostroute-platform-ru.html#pq)
+
 ## Операторский доступ к роутеру
 
 - **Обычный вход с Mac.** Включите Tailscale и выберите в конфигурации SSH на Mac приватный профиль роутера. Роутер допускает SSH с закреплённого за этим Mac приватного IPv4-адреса. Mac проверяет ключ сервера Dropbear и входит по ключу оператора.
@@ -891,6 +903,7 @@ runtime layout, secret handling, public command structure и monitoring contract
 | [0008](docs/adr/0008-channel-c-live-compatibility-and-native-naive-blocker.md) | Зафиксирована Channel C live compatibility и блокер native Naive. |
 | [0009](docs/adr/0009-managed-dns-dnscrypt-backed-forwarder.md) | Managed DNS остаётся на dnscrypt-backed forwarding; public VPS 443 открыт под Reality, public DNS 53 закрыт. |
 | [0010](docs/adr/0010-channel-a-selected-full-vps.md) | Channel A selected full-VPS override для выбранных домашних Wi-Fi/LAN устройств и Home Reality профилей. |
+| [0012](docs/adr/0012-separate-post-quantum-transport-and-identity.md) | Разделить гибридный обмен, проверку подлинности и совместимость профилей. |
 
 Полный индекс и условия добавления нового ADR: [docs/adr/](docs/adr/).
 
