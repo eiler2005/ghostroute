@@ -137,3 +137,20 @@ service=(role/'templates/ghostroute-composite-bastion.service').read_text()
 assert 'RuntimeDirectory=ghostroute-composite-ssh\n' in service
 assert 'ExecStartPre=/opt/ghostroute-composite-ssh/sshd -t ' in service
 print('composite bastion: loopback only, strict hybrid KEX and both signatures, fixed forward target, separate service')
+primary=env.from_string((role/'templates/composite_primary_sshd_config.j2').read_text())
+for lane in ('admin','channel-m'):
+    config=primary.render(composite_primary_lane=lane,composite_primary_port=22026,composite_primary_user='test_operator',
+                          channel_m_bridge_host='192.0.2.9',channel_m_bridge_port=22027)
+    parsed={t[0]:t[1:] for l in config.splitlines() if (t:=shlex.split(l,comments=True))}
+    assert parsed['ListenAddress']==['127.0.0.1'] and parsed['Port']==['22026']
+    assert parsed['KexAlgorithms']==['mlkem768x25519-sha256']
+    assert parsed['HostKeyAlgorithms']==parsed['PubkeyAcceptedAlgorithms']==['ssh-mldsa44-ed25519']
+    assert parsed['AuthenticationMethods']==['publickey'] and parsed['PermitRootLogin']==['no']
+    assert parsed['AuthorizedKeysFile']==[f'/etc/ghostroute-composite-{lane}/authorized_keys']
+    if lane=='channel-m':
+        assert parsed['PermitListen']==['192.0.2.9:22027'] and parsed['AllowTcpForwarding']==['remote']
+        assert parsed['MaxSessions']==['0'] and parsed['PermitOpen']==['none']
+        assert parsed['GatewayPorts']==['clientspecified']
+    else:
+        assert parsed['DisableForwarding']==['yes'] and 'PermitListen' not in parsed
+print('composite primary: independent keys and listeners with no admin forwarding and no Channel M shell')

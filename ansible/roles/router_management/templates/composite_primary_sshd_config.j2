@@ -1,0 +1,31 @@
+# Separate loopback daemon for either administration or the Channel M reverse lane.
+ListenAddress 127.0.0.1
+Port {{ composite_primary_port | int }}
+PidFile /run/ghostroute-composite-{{ composite_primary_lane }}/sshd.pid
+HostKey /etc/ghostroute-composite-{{ composite_primary_lane }}/host
+SshdSessionPath /opt/ghostroute-composite-primary/sshd-session
+SshdAuthPath /opt/ghostroute-composite-primary/sshd-auth
+AuthorizedKeysFile /etc/ghostroute-composite-{{ composite_primary_lane }}/authorized_keys
+AllowUsers {{ composite_primary_user }}
+UsePAM yes
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+KexAlgorithms mlkem768x25519-sha256
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+{% if composite_primary_lane == 'channel-m' %}
+MaxSessions 0
+AllowTcpForwarding remote
+PermitOpen none
+PermitListen {{ channel_m_bridge_host }}:{{ channel_m_bridge_port | int }}
+GatewayPorts clientspecified
+PermitTTY no
+{% else %}
+DisableForwarding yes
+{% endif %}

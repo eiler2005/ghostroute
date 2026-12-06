@@ -327,6 +327,15 @@
       changed_when: false
       no_log: true
 
+    - name: Require independent composite Channel M identity and pinned server
+      ansible.builtin.raw: >-
+        test -s /opt/etc/ghostroute-m-ssh/channel_m_reverse_drop.composite.conf &&
+        test -s /opt/etc/ghostroute-m-ssh/composite_identity &&
+        test -s /opt/etc/ghostroute-m-ssh/composite_known_hosts
+      when: vault_channel_m_reverse_composite | default(false) | bool
+      changed_when: false
+      no_log: true
+
     - name: Install Channel M reverse tunnel script
       ansible.builtin.copy:
         dest: "{{ channel_m_maxtg_reverse_script_path }}"
@@ -345,6 +354,7 @@
           SSH_MARKER="channel_m_reverse_drop"
           SSH_BIN="/usr/bin/ssh"
           STRICT_KEX="{{ (vault_channel_m_reverse_strict_kex | default(false) | bool) | ternary('1', '0') }}"
+          COMPOSITE_SSH="{{ (vault_channel_m_reverse_composite | default(false) | bool) | ternary('1', '0') }}"
           STRICT_SSH_DIR="/opt/etc/ghostroute-m-ssh"
           LOG_TAG="channel-m-reverse"
 
@@ -358,6 +368,16 @@
                 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes "$@"
             else
               "$SSH_BIN" -y -i "$KEY" -K 30 -I 0 "$@"
+            fi
+          }
+
+          m_reverse_ssh() {
+            if [ "$COMPOSITE_SSH" = 1 ]; then
+              [ "$STRICT_KEX" = 1 ] || return 1
+              "$STRICT_SSH_DIR/ssh" -F "$STRICT_SSH_DIR/channel_m_reverse_drop.composite.conf" \
+                "$@" ghostroute-m-composite
+            else
+              m_ssh "$@" "$VPS"
             fi
           }
 
@@ -436,8 +456,8 @@
           }
 
           tunnel_pids() {
-            ps w | grep "$SSH_MARKER" | grep ssh | grep -v grep |
-              sed "s/^ *//" | cut -d" " -f1 || true
+            ps ww | awk -v marker="$SSH_MARKER" \
+              'index($0, marker) { for (i=2; i<=NF; i++) if ($i=="-R") { print $1; break } }'
           }
 
           tunnel_running() {
@@ -484,9 +504,9 @@
             kill_tunnel
           fi
 
-          m_ssh -N -T -f \
+          m_reverse_ssh -N -T -f \
             -R "$LISTEN_HOST:$LISTEN_PORT:$TARGET_HOST:$TARGET_PORT" \
-            "$VPS" </dev/null >/dev/null 2>&1
+            </dev/null >/dev/null 2>&1
 
           sleep 3
           if ! tunnel_running; then
@@ -525,8 +545,8 @@
 
     - name: Stop existing Channel M reverse tunnel before restart
       ansible.builtin.raw: >-
-        ps | grep channel_m_reverse_drop | grep ssh | grep -v grep |
-        sed "s/^ *//" | cut -d" " -f1 |
+        ps ww | awk -v marker=channel_m_reverse_drop
+        'index($0, marker) { for (i=2; i<=NF; i++) if ($i=="-R") { print $1; break } }' |
         while read pid; do kill "$pid" 2>/dev/null || true; done
       changed_when: true
 

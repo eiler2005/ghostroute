@@ -1,0 +1,13 @@
+[Unit]
+Description=GhostRoute composite signature SSH (%i)
+After=network.target ssh.service
+
+[Service]
+RuntimeDirectory=ghostroute-composite-%i
+ExecStartPre=/opt/ghostroute-composite-primary/sshd -t -f /etc/ghostroute-composite-%i/sshd_config
+ExecStart=/opt/ghostroute-composite-primary/sshd -D -e -f /etc/ghostroute-composite-%i/sshd_config
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
