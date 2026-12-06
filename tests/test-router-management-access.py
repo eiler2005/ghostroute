@@ -41,6 +41,24 @@ with tempfile.TemporaryDirectory() as tmp:
             assert options['identityfile']=='/example/keys/router'
         else:
             assert options['identityfile']=='/example/keys/bastion'
+            assert options['hostname']=='bastion.example.invalid'
+            assert 'hostkeyalias' not in options
+    alternate=dict(values, vault_router_management_hermes_dial_host='alternate.example.invalid',
+                   vault_router_management_hermes_host_key_alias='[bastion.example.invalid]:22022')
+    config.write_text(env.from_string((role/'templates/ssh_config.j2').read_text()).render(**alternate))
+    for alias in ['ghostroute-router', 'ghostroute-hermes-jump']:
+        p=subprocess.run(['ssh','-G','-F',str(config),alias],capture_output=True,text=True,check=True)
+        opts=dict(line.split(' ',1) for line in p.stdout.splitlines() if ' ' in line)
+        assert opts['stricthostkeychecking']=='true'
+        if alias=='ghostroute-hermes-jump':
+            assert opts['hostname']=='alternate.example.invalid' and opts['port']=='22022'
+            assert opts['hostkeyalias']=='[bastion.example.invalid]:22022'
+            assert opts['identityfile']=='/example/keys/bastion'
+            assert opts['userknownhostsfile']=='/example/private/known_hosts'
+        else:
+            assert opts['proxyjump']=='ghostroute-hermes-jump'
+            assert opts['hostname']=='router.example.invalid'
+            assert 'hostkeyalias' not in opts
     deploy=(ROOT/'deploy.sh').read_text()
     start=deploy.index('build_scp_opts() {'); end=deploy.index('\n}',start)+2
     script=Path(tmp)/'scp-options.sh'
@@ -102,3 +120,20 @@ assert firewall[:6]==['ufw','allow','proto','tcp','from','0.0.0.0/0']
 assert firewall[firewall.index('port')+1]=='{{ vault_router_management_backup_ssh_port | int }}'
 assert not any('ufw reset' in str(t) or 'ufw disable' in str(t) for t in backup_tasks)
 print('backup listener: dedicated port, restricted account only, no root/shell, pinned target, isolated firewall rule pass')
+composite=env.from_string((role/'templates/composite_bastion_sshd_config.j2').read_text()).render(**values,composite_bastion_port=22025)
+assert 'Include' not in composite
+directives={t[0]:t[1:] for l in composite.splitlines() if (t:=shlex.split(l,comments=True))}
+for k,v in {
+    'ListenAddress':'127.0.0.1','Port':'22025','AllowUsers':'jump_test','UsePAM':'yes',
+    'PermitRootLogin':'no','PasswordAuthentication':'no','KbdInteractiveAuthentication':'no',
+    'AuthenticationMethods':'publickey','KexAlgorithms':'mlkem768x25519-sha256',
+    'HostKeyAlgorithms':'ssh-mldsa44-ed25519','PubkeyAcceptedAlgorithms':'ssh-mldsa44-ed25519',
+    'MaxSessions':'0','AllowTcpForwarding':'local','AllowStreamLocalForwarding':'no',
+    'PermitOpen':'router.example.invalid:22023','PermitListen':'none','GatewayPorts':'no',
+    'AllowAgentForwarding':'no','PermitTTY':'no','X11Forwarding':'no','PermitTunnel':'no',
+}.items():
+    assert directives[k]==[v]
+service=(role/'templates/ghostroute-composite-bastion.service').read_text()
+assert 'RuntimeDirectory=ghostroute-composite-ssh\n' in service
+assert 'ExecStartPre=/opt/ghostroute-composite-ssh/sshd -t ' in service
+print('composite bastion: loopback only, strict hybrid KEX and both signatures, fixed forward target, separate service')

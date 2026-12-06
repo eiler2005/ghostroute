@@ -1,0 +1,13 @@
+[Unit]
+Description=GhostRoute composite signature SSH bastion
+After=network.target ssh.service
+
+[Service]
+RuntimeDirectory=ghostroute-composite-ssh
+ExecStartPre=/opt/ghostroute-composite-ssh/sshd -t -f /etc/ghostroute-composite-ssh/sshd_config
+ExecStart=/opt/ghostroute-composite-ssh/sshd -D -e -f /etc/ghostroute-composite-ssh/sshd_config
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

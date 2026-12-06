@@ -1,0 +1,27 @@
+# Dedicated loopback listener. Do not include stock sshd configuration.
+ListenAddress 127.0.0.1
+Port {{ composite_bastion_port | int }}
+PidFile /run/ghostroute-composite-ssh/sshd.pid
+HostKey /etc/ghostroute-composite-ssh/host
+SshdSessionPath /opt/ghostroute-composite-ssh/sshd-session
+SshdAuthPath /opt/ghostroute-composite-ssh/sshd-auth
+AuthorizedKeysFile /etc/ghostroute-composite-ssh/authorized_keys
+AllowUsers {{ vault_router_management_bastion_user }}
+UsePAM yes
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+KexAlgorithms mlkem768x25519-sha256
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+MaxSessions 0
+AllowTcpForwarding local
+AllowStreamLocalForwarding no
+PermitOpen {{ ghostroute_router_remote_host | lower }}:{{ ghostroute_router_remote_port | int }}
+PermitListen none
+GatewayPorts no
+AllowAgentForwarding no
+PermitTTY no
+X11Forwarding no
+PermitTunnel no

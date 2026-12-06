@@ -1,6 +1,9 @@
 # Generated private GhostRoute management profile. Do not commit.
 Host ghostroute-hermes-jump
-    HostName {{ (vault_router_hermes_vps_ssh_host | default(vault_router_hermes_vps_host, true)) | to_json }}
+    HostName {{ (vault_router_management_hermes_dial_host | default(vault_router_hermes_vps_ssh_host | default(vault_router_hermes_vps_host, true), true)) | to_json }}
+{% if vault_router_management_hermes_host_key_alias | default('') %}
+    HostKeyAlias {{ vault_router_management_hermes_host_key_alias | to_json }}
+{% endif %}
     Port {{ vault_router_hermes_vps_ssh_port | default(22) }}
     User {{ vault_router_management_bastion_user }}
     IdentityFile {{ vault_router_hermes_vps_ssh_key | to_json }}
