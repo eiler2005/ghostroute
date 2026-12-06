@@ -36,8 +36,27 @@ negotiates an allowed hybrid and authenticates. The strict client rejects
 classical-only KEX and does not fall back to the firmware client. Verify
 authenticated HTTPS through the existing reverse listener after replacement.
 The running application environment can also be probed using its configured
-proxy without sending messages or changing application data. The host signature
-and the client identity remain Ed25519.
+proxy without sending messages or changing application data.
+
+The optional `vault_channel_m_reverse_composite` setting moves the reverse
+forward to a separate OpenSSH listener. It requires the strict bootstrap to
+remain enabled and uses a distinct router-generated composite identity and a
+separately pinned composite host key. The listener binds to loopback,
+requires `mlkem768x25519-sha256` and `ssh-mldsa44-ed25519` for both
+signatures, and permits only the existing reverse bind on the application
+bridge. It cannot provide a shell, local forwarding, or another reverse
+listener. The existing pinned SSH transport carries the connection to
+loopback and remains the transport for scoped health checks. Its signatures
+are separate from the signatures on the reverse tunnel.
+
+Before switching, use an isolated loopback reverse port and verify
+authenticated HTTPS on it. Do not assign the pilot endpoint to the
+application. After the switch, verify the existing application environment
+with its unchanged proxy and confirm that the supervisor identifies the
+actual `-R` process, not its bootstrap connection. There is no automatic
+fallback to the old tunnel when composite mode is enabled. To roll back,
+explicitly restore the previous strict-KEX configuration and verify
+authenticated HTTPS before disabling the composite service.
 
 See [routing policy principles](routing-policy-principles.md),
 [channel boundaries](channels.md) and the

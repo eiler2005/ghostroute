@@ -122,6 +122,31 @@ host pins, edit the stock SSH daemon, or add public firewall rules for
 the loopback listener.
 [OpenSSH release notes and checksums](https://www.openssh.org/releasenotes.html)
 
+The primary VPS has a separate operator listener using the same composite
+signature and ML-KEM policy. If the private inventory address does not
+respond, the existing inventory SSH address is a valid alternate only after
+the pre-existing host pin authenticates and the operator account is verified.
+A working backup transit listener is not proof that operator SSH is reachable.
+The alternative address does not authorize changing firewall rules or
+replacing a host key.
+
+The private Mac profile uses the portable client for the authenticated inner
+session. The existing pinned administrative path carries the loopback
+connection. It remains a separate classical-signature recovery path.
+
+```sh
+~/.ssh/ghostroute-composite/ssh -F ~/.ssh/ghostroute-composite/primary.conf \
+  ghostroute-primary-composite 'sudo -n true'
+```
+
+The primary VPS uses `ghostroute-composite-primary@admin.service` and
+the `composite_primary_sshd_config.j2` template. The admin instance
+disables all forwarding. Channel M uses a separate instance, host key
+and authorized key with no shell or terminal and exactly one allowed
+reverse listener. To roll back, use the existing pinned stock SSH or web
+console and stop only the affected instance. Keep the primary VPS
+backup transit listener untouched.
+
 An optional independent management path uses `primary_vps`. After its host key
 and fixed source are verified, set `vault_router_management_backup_enabled` in
 the private Vault, choose a separate unused high port in

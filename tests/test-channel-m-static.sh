@@ -84,7 +84,11 @@ assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'remote_proxy_ok'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'vault_channel_m_reverse_strict_kex'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'StrictHostKeyChecking=yes'
-assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'm_ssh -N -T -f'
+assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'vault_channel_m_reverse_composite'
+assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'm_reverse_ssh -N -T -f'
+assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'channel_m_reverse_drop\.composite\.conf'
+assert_contains "ansible/playbooks/23-channel-m-reverse.yml" '[$]i=="-R"'
+assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'ps ww'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'GatewayPorts clientspecified'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'channel-m-reverse-tunnel.lock'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'local_ingress_ok'
@@ -122,5 +126,35 @@ assert_contains "docs/channel-m-environment.md" 'private operator runbook'
 # Runtime API checks above retain field-level coverage. Public prose is neutral.
 assert_contains "docs/channels.md" 'channel-m-environment.md'
 assert_contains ".gitignore" '/ansible/out/channel-m-maxtg/*'
+
+extract_function() {
+  tr -d '\r' < "$PROJECT_ROOT/ansible/playbooks/23-channel-m-reverse.yml" | awk -v name="$1" '
+    $0 == "          " name "() {" { print; active=1; next }
+    active { print; if ($0 == "          }") active=0 }
+  ' | sed 's/^          //'
+}
+
+eval "$(extract_function m_reverse_ssh)"
+eval "$(extract_function tunnel_pids)"
+m_ssh() { printf '%s\n' "$*"; }
+VPS=example.invalid
+STRICT_SSH_DIR=/nonexistent
+COMPOSITE_SSH=0
+STRICT_KEX=0
+[ "$(m_reverse_ssh -N)" = "-N example.invalid" ]
+COMPOSITE_SSH=1
+if m_reverse_ssh -N; then
+  echo "Composite Channel M must not fall back without its strict bootstrap" >&2
+  exit 1
+fi
+SSH_MARKER=channel_m_reverse_drop
+ps() {
+  [ "$*" = ww ]
+  printf '%s\n' \
+    '101 ssh -F channel_m_reverse_drop.composite.conf -N -R example.invalid target' \
+    '102 ssh -i channel_m_reverse_drop.openssh target exec nc' \
+    '103 ssh -R example.invalid unrelated'
+}
+[ "$(tunnel_pids)" = 101 ]
 
 echo "channel-m static tests passed"
