@@ -222,6 +222,18 @@ If the router reports WAN `carrier=0` or "network cable unplugged", that is a
 physical/provider WAN-link incident. It is not evidence that Channel A,
 Caddy/VPS, or the Reality data plane is broken.
 
+## Post-quantum rollout
+
+Verified strict TLS and REALITY paths require hybrid key exchange. Dedicated
+management and Channel M reverse SSH paths also use composite signatures.
+Public TLS certificate signatures are still classical. Certificate renewal
+does not inherently require a new QR when the existing identity and trust
+contract remains compatible.
+
+[Decision and profile contract](docs/adr/0012-separate-post-quantum-transport-and-identity.md)
+· [Current evidence](docs/post-quantum-status.md)
+· [Diagram](docs/assets/diagrams/ghostroute-platform-en.html#pq)
+
 ## Operator Router Access
 
 - **Daily access from the operator Mac.** Connect Tailscale and select the private router profile in the Mac's SSH configuration. The router admits SSH from that Mac's registered private IPv4 address. The Mac checks the pinned Dropbear host key and authenticates with its operator key.
@@ -1051,6 +1063,7 @@ contracts.
 | [0008](docs/adr/0008-channel-c-live-compatibility-and-native-naive-blocker.md) | Record Channel C live compatibility and native Naive blocker. |
 | [0009](docs/adr/0009-managed-dns-dnscrypt-backed-forwarder.md) | Keep managed DNS on dnscrypt-backed forwarding; public VPS 443 open for Reality, public DNS 53 closed. |
 | [0010](docs/adr/0010-channel-a-selected-full-vps.md) | Add Channel A selected full-VPS override for selected home Wi-Fi/LAN devices and Home Reality profiles. |
+| [0012](docs/adr/0012-separate-post-quantum-transport-and-identity.md) | Separate hybrid key exchange, identity verification and profile compatibility. |
 
 See [docs/adr/](docs/adr/) for the full index and when to add a new record.
 

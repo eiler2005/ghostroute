@@ -61,3 +61,13 @@ authenticated HTTPS before disabling the composite service.
 See [routing policy principles](routing-policy-principles.md),
 [channel boundaries](channels.md) and the
 [egress qualification rule](../modules/ghostroute-health-monitor/docs/egress-qualification.md).
+
+For public HTTPS recovery, probe from an already allowed external source
+and compare against a working listener at the same WAN address. Confirm
+that a SYN reaches the router before changing NAT or the local firewall.
+If the control arrives and M does not, investigate the specific port on
+the upstream path. Do not move a shared ingress hostname or broaden the
+allowlist as a diagnostic shortcut. When TCP is restored, verify the live
+certificate, strict hybrid and classical-only refusal, then exercise the
+authenticated application path. Keep the separately verified reverse
+tunnel intact. [Current acceptance](post-quantum-status.md)

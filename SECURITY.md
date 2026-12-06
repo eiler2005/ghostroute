@@ -64,15 +64,19 @@ specific scenarios it does and does not address.
 
 ### Known assurance boundaries
 
-The home-first Channel B URI generator currently emits `allowInsecure=1`.
-On clients honoring this option, the tunnel lacks normal TLS server-certificate
-authentication. An active intermediary can impersonate the ingress; passive
-observation alone does not decrypt it. Application HTTPS has its own independent
-certificate checks. A pinned Mac diagnostic is not proof that imported phone
-profiles validate the server. Track the client-compatible migration and negative
-certificate test in [RA-02](docs/routing-assurance-roadmap.md#ra-02--аутентификация-сервера-channel-b);
-do not remove the option or regenerate imports without the profile migration
-approval required by AGENTS.md.
+The retired home-first Channel B generator can still emit
+`allowInsecure=1`. Its profiles do not validate the ingress identity and
+must not be reissued for the verified production lane. Production B uses
+the approved strict imports described in the
+[channel operations guide](modules/routing-core/docs/channel-routing-operations.md#strict-b-and-snell-migration-lanes).
+Do not regenerate imports or reactivate legacy lanes outside their
+compatibility approval.
+
+Hybrid key exchange protects new sessions against future passive
+decryption within the verified scope. It does not turn classical WebPKI
+signatures into post-quantum authentication or protect against an already
+compromised endpoint. See the [security decision](docs/adr/0012-separate-post-quantum-transport-and-identity.md)
+and [acceptance matrix](docs/post-quantum-status.md) for precise limits.
 
 Local archive checks, cloud upload and full downloaded restore proof are distinct
 evidence levels. Keep exact status in private reports and use the

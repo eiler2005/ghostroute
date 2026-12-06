@@ -4,7 +4,7 @@ const {pathToFileURL} = require('node:url');
 const root = path.resolve(__dirname, '../../..');
 const {chromium} = require(path.join(root, 'modules/ghostroute-console/app/node_modules/@playwright/test'));
 const assets = path.join(root, 'docs/assets/diagrams');
-const kinds = ['routing', 'lifecycle', 'recovery', 'management'];
+const kinds = ['routing', 'lifecycle', 'recovery', 'management', 'pq'];
 let browser;
 
 function assert(ok, message) { if (!ok) throw Error(message); }
@@ -56,6 +56,12 @@ function assert(ok, message) { if (!ok) throw Error(message); }
         }
       }
       for (const node of nodes) {
+        if (svg.closest('section').id === 'pq') {
+          const texts = [...node.group.querySelectorAll('text')].map(text => text.getBBox());
+          for (let i = 0; i < texts.length; i++) for (let j = i + 1; j < texts.length; j++) {
+            if (overlaps(texts[i], texts[j])) errors.push(svg.id + '/' + node.key + ': layer labels overlap');
+          }
+        }
         for (const label of node.group.querySelectorAll('text')) {
           const b = label.getBBox(), r = node.rect;
           if (b.x < r.x+7 || b.x+b.width > r.x+r.width-7 || b.y < r.y+5 || b.y+b.height > r.y+r.height-5) errors.push(`${svg.id}/${node.key}: text overflow: ${label.textContent}`);
