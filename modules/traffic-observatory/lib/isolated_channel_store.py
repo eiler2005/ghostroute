@@ -1,7 +1,12 @@
 """Atomic state and interval spool for isolated-channel counter samples."""
 import json
+import os
+import shutil
 import sqlite3
+import tempfile
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 
 from isolated_channel_collector import profile_counters, profile_intervals
 
@@ -36,8 +41,65 @@ def ingest(db, sample):
 
 def open_store(path):
     db = sqlite3.connect(path, timeout=10)
-    initialize(db)
+    try:
+        initialize(db)
+    except sqlite3.Error:
+        db.close()
+        raise
     return db
+
+
+def corruption_error(error):
+    return (getattr(error, 'sqlite_errorcode', 0) & 0xFF) in (
+        sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
+    )
+
+
+def recover_store(path, evidence_path, cutoff):
+    """Replace a proven corrupt store while the caller holds the sampler lock."""
+    if not path.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            if db.execute('pragma quick_check(1)').fetchone() == ('ok',):
+                return None
+    except sqlite3.DatabaseError as error:
+        if not corruption_error(error):
+            raise
+
+    backup = Path(tempfile.mkdtemp(prefix='isolated-channel-recovery-', dir=path.parent))
+    sidecars = [path.with_name(path.name + suffix) for suffix in ('-wal', '-shm', '-journal')]
+    for source in (path, evidence_path, *sidecars):
+        if source.exists():
+            with source.open('rb') as original, (backup / source.name).open('xb') as archived:
+                shutil.copyfileobj(original, archived)
+                archived.flush()
+                os.fsync(archived.fileno())
+
+    replacement = backup / 'replacement.sqlite'
+    archived_evidence = backup / evidence_path.name
+    with closing(open_store(replacement)) as db:
+        if archived_evidence.exists():
+            with archived_evidence.open(encoding='utf-8') as stream, db:
+                for line in stream:
+                    row = json.loads(line)
+                    stamp = datetime.fromisoformat(row['ts'].replace('Z', '+00:00'))
+                    if stamp < cutoff:
+                        continue
+                    if row.get('kind') == 'gap':
+                        db.execute('insert into gaps values (?, ?, ?)',
+                                   (row['channel'], row['ts'], row['reason']))
+                    else:
+                        db.execute('insert or ignore into intervals values (?, ?, ?)',
+                                   (row['sample_id'], row['ts'], line.strip()))
+        if db.execute('pragma quick_check(1)').fetchone() != ('ok',):
+            raise RuntimeError('replacement isolated-channel store failed integrity check')
+
+    # Keep the original in place until all copies and the replacement are ready.
+    for sidecar in sidecars:
+        sidecar.unlink(missing_ok=True)
+    os.replace(replacement, path)
+    return backup
 
 
 def record_gap(db, channel, timestamp, reason):
@@ -45,6 +107,12 @@ def record_gap(db, channel, timestamp, reason):
         raise ValueError('invalid gap')
     with db:
         status = db.execute('select available from status where channel = ?', (channel,)).fetchone()
-        if not status or status[0] != 0:
-            db.execute('insert into gaps values (?, ?, ?)', (channel, timestamp, reason))
+        if status == (0,):
+            last_gap = db.execute('select reason from gaps where channel = ? order by rowid desc limit 1',
+                                  (channel,)).fetchone()
+            if last_gap == (reason,):
+                return
+        db.execute('insert into gaps values (?, ?, ?)', (channel, timestamp, reason))
         db.execute('insert or replace into status values (?, 0)', (channel,))
+        if reason == 'inactive':
+            db.execute('delete from state where channel = ?', (channel,))

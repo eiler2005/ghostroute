@@ -129,6 +129,11 @@ restricted router credential can read only the fixed sanitized export. The
 machine contract remains `traffic-evidence --json` → `traffic-facts --json`
 schema v3 → the Console pyramid.
 
+The sampler runs every five minutes starting at minute 4. A disabled Snell
+channel is recorded as inactive. If the cron runs and the export stops
+advancing, check the SQLite store and follow the
+[isolated sampler recovery procedure](../README.md#failure-modes).
+
 - anyT and Snell use separate, loopback-only sing-box statistics APIs. User
   counters, inbound counters and outbound counters overlap. Only the named
   user counter becomes a client fact; the diagnostic anyT user is excluded.

@@ -31,11 +31,55 @@ class SnapshotTests(unittest.TestCase):
     def test_export_writes_only_events(self):
         with tempfile.TemporaryDirectory() as temporary:
             db = sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
             db.execute('create table intervals (sample_id text, ts text, payload text)')
             db.execute('create table gaps (channel text, ts text, reason text)')
             db.execute('insert into intervals values (?, ?, ?)', ('id', 'time', '{"sample_id":"id"}'))
             module.export(db, Path(temporary))
             self.assertEqual((Path(temporary) / 'isolated-channel-deltas.jsonl').read_text(), '{"sample_id":"id"}\n')
+
+
+    def test_snell_probes_only_when_enabled(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as temporary:
+                state = Path(temporary)
+                config = state / 'policy.json'
+                if enabled:
+                    config.with_name('enabled').touch()
+                channels = {'Snell': ('/fixture', str(config), ['fixture'])}
+
+                def fixture_path(path):
+                    if path == '/var/run/amneziawg/gr-amn.sock':
+                        return state / 'absent-amn'
+                    return Path(path)
+
+                with (
+                    patch.object(module, 'STATE', state),
+                    patch.object(module, 'CHANNELS', channels),
+                    patch.object(module, 'Path', side_effect=fixture_path),
+                    patch.object(module.os, 'umask'),
+                    patch.object(module.sys, 'stderr'),
+                    patch.object(module, 'collect', side_effect=RuntimeError('test failure')) as collect,
+                ):
+                    self.assertEqual(module.main(), int(enabled))
+                    self.assertEqual(collect.call_count, int(enabled))
+                rows = (state / 'isolated-channel-deltas.jsonl').read_text().splitlines()
+                gaps = [json.loads(row) for row in rows]
+                self.assertEqual([gap['reason'] for gap in gaps if gap['channel'] == 'Snell'],
+                                 ['sampling_failed' if enabled else 'inactive'])
+
+
+    def test_busy_lock_skips_sampling_and_defers_recovery(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(module, 'STATE', Path(temporary)),
+            patch.object(module.os, 'umask'),
+            patch.object(module.sys, 'stderr'),
+            patch.object(module.fcntl, 'flock', side_effect=BlockingIOError),
+        ):
+            self.assertEqual(module.main(), 0)
+            self.assertEqual(module.main(recover=True), module.os.EX_TEMPFAIL)
+            self.assertFalse((Path(temporary) / 'isolated-channel.sqlite').exists())
 
 
 if __name__ == '__main__':

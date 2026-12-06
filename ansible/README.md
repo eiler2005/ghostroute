@@ -462,6 +462,29 @@ cd ansible
 ansible-playbook playbooks/99-verify.yml
 ```
 
+### Scoped watchdog and traffic scheduling updates
+
+For watchdog-only maintenance of an already working Channel M, run
+`ansible-playbook playbooks/23-channel-m-reverse.yml --tags channel_m_watchdogs`.
+This installs the two validated scripts with backups. The existing timer and
+router cron pick up the scripts at their next scheduled runs. Verify the live
+application over its approved route after updating either script.
+
+To apply only the three staggered traffic jobs on an existing router, run
+`ansible-playbook playbooks/27-isolated-channel-sampler.yml --tags traffic_cadence`.
+This backs up the supervisor and applies its three traffic entries through
+`traffic-crons`. For rollback, restore the saved scripts and previous cron
+schedules from the pre-change configuration, then verify the affected paths.
+
+For an isolated-channel SQLite corruption confirmed on an existing router,
+verify a private off-router copy of the database and JSONL export. Then run
+`ansible-playbook playbooks/27-isolated-channel-sampler.yml --tags isolated_channel_recovery`.
+This installs the sampler and SQLite helper and applies the explicit recovery
+under the sampler lock. It archives the old database and export, imports
+retained evidence and leaves the next poll to establish new counter baselines.
+Check SQLite integrity and fresh exports after two samples, including a
+scheduled poll.
+
 ## Incident Recovery Notes
 
 ### Deploy-only secret recovery (2026-04-27)

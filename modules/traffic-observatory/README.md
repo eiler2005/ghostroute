@@ -66,6 +66,10 @@ can fill that gap. Inactive labs are never started for monitoring.
 Readers observe existing counters/logs and write only their evidence state.
 `cron-traffic-evidence` runs the flow, DNS and route-log readers every five minutes,
 separately from the six-hour maintenance job. It never refreshes firewall rules.
+The supervisor starts `TrafficEvidence` at minutes 1, 6, 11 and so on,
+`MobileRealityCounters` at minutes 3, 8, 13 and so on, and enabled
+`IsolatedChannelCounters` at minutes 4, 9, 14 and so on. The staggered starts
+spread router work while retaining five-minute sampling for each job.
 Kernel byte visibility (`nf_conntrack_acct`) is provisioned by the explicit
 `lan-traffic-accounting-refresh` owner, which saves the prior value; the sampler
 reports `accounting_disabled` rather than changing it. The rollback helper remains
@@ -156,6 +160,20 @@ but the canonical live A/B/C health owner is
 - Health Monitor consumes traffic summaries for health snapshots.
 
 ## Failure Modes
+
+If the isolated-channel cron runs but its export stops updating with a SQLite
+corruption error, verify an off-router copy of the database, sidecars if
+present, and the JSONL export before recovery. Use the scoped
+`isolated_channel_recovery` Ansible tag. The recovery command holds the sampler
+lock, confirms corruption, archives the original files privately and replaces
+only the SQLite store. It restores exported intervals and gaps within the
+eight-day retention window. The next normal poll establishes fresh counter
+baselines. Check that the JSONL export advances at the next scheduled polls.
+Older evidence stays in the private archive. Missing samples remain gaps in
+coverage. [Scoped recovery command](../../ansible/README.md)
+
+The sampler records Snell as inactive while its enable marker is absent.
+Resumed sampling establishes a new baseline after an inactive period.
 
 The LAN conntrack sampler calculates deltas per connection tuple, including the
 client port, before grouping by destination. Closing one parallel connection
