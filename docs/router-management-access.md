@@ -147,6 +147,48 @@ reverse listener. To roll back, use the existing pinned stock SSH or web
 console and stop only the affected instance. Keep the primary VPS
 backup transit listener untouched.
 
+### ASUS on-demand composite SSH
+
+The ASUS configuration runs a separate OpenSSH 10.6p2 instance from Entware
+on demand, over standard input and output of an already authenticated
+firmware SSH session. It does not open a port or replace Dropbear. The
+portable client authenticates the ASUS host and operator with
+`ssh-mldsa44-ed25519` and uses only `mlkem768x25519-sha256` for
+the inner connection. The stock firmware connection remains independently
+usable for recovery.
+
+```sh
+~/.ssh/ghostroute-composite/ssh -F ~/.ssh/ghostroute-composite/asus.conf \
+  ghostroute-asus-composite true
+```
+
+Verify the upstream archive and build the ARM64 server and its session and
+authentication helpers with the upstream `rlimit` sandbox and
+privilege separation. The tested firmware rejected seccomp filters and
+native poll at a zero descriptor limit. Select worked under the same limit,
+so the build uses upstream's select-backed poll compatibility code. When
+cross-configuring, override the probe's pessimistic answer only for the
+tested firmware environment. Apply
+[the narrow shadow-field compatibility patch](../modules/routing-core/router/openssh-asus-shadow-zero.patch)
+only to this key-only build. It treats the firmware's zero expiry field as
+unset and leaves positive expiry dates and password-lock markers in force.
+It does not edit `/etc/shadow` or existing firmware account entries.
+[shadow(5) on zero expiry](https://man7.org/linux/man-pages/man5/shadow.5.html)
+
+The [launcher](../modules/routing-core/router/router-composite-ssh) checks
+the persistent files against the installation manifest and restores the
+dedicated unprivileged separation identity if absent. It publishes only
+the verified composite public key under the existing operator's secure home,
+separately from the firmware key file. The SSH daemon retains strict mode
+checks and denies forwarding. If the disk or a required file is missing
+or altered, the new profile fails without falling back to classic signatures.
+
+Validate a real authenticated shell command through the pinned profile.
+Separately reject classical key exchange, host signature, and user key on
+the pilot while verifying that the primary and independent firmware paths
+still work. Roll back using either established firmware path and remove only
+the composite launcher, private profile, and dedicated key file.
+
 An optional independent management path uses `primary_vps`. After its host key
 and fixed source are verified, set `vault_router_management_backup_enabled` in
 the private Vault, choose a separate unused high port in
