@@ -38,18 +38,38 @@
       ansible.builtin.file:
         path: /opt/libexec
         state: directory
-    - name: Install read-only sampler and helpers
+    - name: Install isolated-channel SQLite store
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../modules/traffic-observatory/lib/isolated_channel_store.py"
+        dest: "{{ sampler_dir }}/isolated_channel_store.py"
+        mode: '0600'
+        backup: true
+      tags: [isolated_channel_recovery]
+    - name: Install isolated-channel sampler
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../modules/traffic-observatory/router/isolated-channel-snapshot.py"
+        dest: "{{ sampler_dir }}/isolated-channel-snapshot.py"
+        mode: '0700'
+        backup: true
+      tags: [isolated_channel_recovery]
+    - name: Explicitly recover the isolated-channel SQLite store
+      ansible.builtin.raw: /opt/bin/python3 {{ sampler_dir }}/isolated-channel-snapshot.py --recover-store
+      register: isolated_channel_recovery
+      changed_when: "'Recovered isolated-channel SQLite store' in isolated_channel_recovery.stdout"
+      until: isolated_channel_recovery.rc | default(1) != 75
+      retries: 5
+      delay: 5
+      tags: [never, isolated_channel_recovery]
+    - name: Install the remaining sampler helpers
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../modules/traffic-observatory/{{ item.source }}"
         dest: "{{ sampler_dir }}/{{ item.target }}"
         mode: "{{ item.mode }}"
       loop:
-        - { source: router/isolated-channel-snapshot.py, target: isolated-channel-snapshot.py, mode: '0700' }
         - { source: router/activate-anyt-stats.py, target: activate-anyt-stats.py, mode: '0700' }
         - { source: router/activate-snell-stats.py, target: activate-snell-stats.py, mode: '0700' }
         - { source: router/update-channel-d-profiles.py, target: update-channel-d-profiles.py, mode: '0700' }
         - { source: lib/isolated_channel_collector.py, target: isolated_channel_collector.py, mode: '0600' }
-        - { source: lib/isolated_channel_store.py, target: isolated_channel_store.py, mode: '0600' }
         - { source: lib/amn_counters.py, target: amn_counters.py, mode: '0600' }
         - { source: lib/channel_d_log.py, target: channel_d_log.py, mode: '0600' }
         - { source: lib/channel_d_spool.py, target: channel_d_spool.py, mode: '0600' }
@@ -64,4 +84,11 @@
         src: "{{ playbook_dir }}/../../modules/routing-core/router/ghostroute-runtime-supervisor"
         dest: /jffs/scripts/ghostroute-runtime-supervisor.sh
         mode: '0755'
+        backup: true
+        validate: /bin/sh -n %s
+      tags: [traffic_cadence]
+    - name: Apply only the five-minute traffic cron schedules
+      ansible.builtin.raw: /jffs/scripts/ghostroute-runtime-supervisor.sh traffic-crons
+      changed_when: true
+      tags: [never, traffic_cadence]
     # Activation is a separate operator step after channel-specific preflight.

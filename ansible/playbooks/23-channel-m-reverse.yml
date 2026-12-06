@@ -60,7 +60,9 @@
         PY
       register: channel_m_reverse_docker0_ip
       changed_when: false
+      check_mode: false
       no_log: true
+      tags: [channel_m_watchdogs]
 
     - name: Enable client-specified GatewayPorts for deploy reverse Channel M
       ansible.builtin.copy:
@@ -170,10 +172,13 @@
         sudo systemctl enable --now channel-m-reverse-firewall.timer
       changed_when: true
 
-    - name: Stage Channel M reverse listener watchdog helper
+    - name: Install Channel M reverse listener watchdog helper
+      become: true
       ansible.builtin.copy:
-        dest: /tmp/channel-m-reverse-listener-watchdog.sh
+        dest: /usr/local/sbin/channel-m-reverse-listener-watchdog.sh
         mode: "0755"
+        backup: true
+        validate: /bin/sh -n %s
         content: |
           #!/bin/sh
           set -eu
@@ -185,6 +190,33 @@
 
           log() {
             logger -t channel-m-reverse-listener "$*"
+          }
+
+          listener_pids() {
+            ss -H -ltnp "( sport = :$port )" 2>/dev/null |
+              awk -v endpoint="${gateway}:${port}" '$4 == endpoint' |
+              sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | sort -u
+          }
+
+          proxy_responds() {
+            printf 'CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n' \
+              "$target_host" "$target_port" "$target_host" "$target_port" |
+              timeout 7 nc -w 6 "$gateway" "$port" 2>/dev/null |
+              sed -n '1p' | grep -q '^HTTP/'
+          }
+
+          check_listener() {
+            pids="$(listener_pids)"
+            [ -n "$pids" ] || return 0
+            for attempt in 1 2 3; do
+              proxy_responds && return 0
+              [ "$attempt" = 3 ] || sleep 5
+            done
+            [ "$(listener_pids)" = "$pids" ] || return 0
+            log "stale Channel M reverse listener after three failed proxy checks; killing sshd pid(s)"
+            for pid in $pids; do
+              kill "$pid" 2>/dev/null || true
+            done
           }
 
           gateway="$(docker network inspect "$network" 2>/dev/null | python3 -c '
@@ -200,35 +232,8 @@
             gateway="$(ip -4 addr show docker0 | awk '/inet / { split($2, a, "/"); print a[1]; exit }')"
           fi
           [ -n "$gateway" ] || exit 0
-
-          if ! ss -ltn | grep -q "${gateway}:${port}"; then
-            exit 0
-          fi
-
-          first_line="$(
-            printf 'CONNECT %s:%s HTTP/1.1\r\nHost: %s:%s\r\n\r\n' \
-              "$target_host" "$target_port" "$target_host" "$target_port" |
-              timeout 7 nc -w 6 "$gateway" "$port" 2>/dev/null |
-              sed -n '1p' || true
-          )"
-          if printf '%s' "$first_line" | grep -q '^HTTP/'; then
-            exit 0
-          fi
-
-          pids="$(ss -ltnp "( sport = :$port )" 2>/dev/null |
-            sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | sort -u)"
-          [ -n "$pids" ] || exit 0
-          log "stale Channel M reverse listener on ${gateway}:${port}; killing sshd pid(s)"
-          printf '%s\n' "$pids" |
-            while read pid; do
-              [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-            done
-
-    - name: Install Channel M reverse listener watchdog helper
-      ansible.builtin.shell: >-
-        sudo install -m 0755 /tmp/channel-m-reverse-listener-watchdog.sh
-        /usr/local/sbin/channel-m-reverse-listener-watchdog.sh
-      changed_when: true
+          check_listener
+      tags: [channel_m_watchdogs]
 
     - name: Stage Channel M reverse listener watchdog systemd unit
       ansible.builtin.copy:
@@ -310,6 +315,7 @@
         name: channel-m-reverse-vps
         channel_m_reverse_docker0_ip: "{{ channel_m_reverse_docker0_ip.stdout }}"
       no_log: true
+      tags: [channel_m_watchdogs]
 
 - name: Install and start Channel M reverse tunnel on router
   hosts: routers
@@ -325,7 +331,9 @@
         test -s /opt/etc/ghostroute-m-ssh/known_hosts
       when: vault_channel_m_reverse_strict_kex | default(false) | bool
       changed_when: false
+      check_mode: false
       no_log: true
+      tags: [channel_m_watchdogs]
 
     - name: Require independent composite Channel M identity and pinned server
       ansible.builtin.raw: >-
@@ -334,12 +342,16 @@
         test -s /opt/etc/ghostroute-m-ssh/composite_known_hosts
       when: vault_channel_m_reverse_composite | default(false) | bool
       changed_when: false
+      check_mode: false
       no_log: true
+      tags: [channel_m_watchdogs]
 
     - name: Install Channel M reverse tunnel script
       ansible.builtin.copy:
         dest: "{{ channel_m_maxtg_reverse_script_path }}"
         mode: "0755"
+        backup: true
+        validate: /bin/sh -n %s
         content: |
           #!/bin/sh
           set -eu
@@ -440,19 +452,33 @@
           }
 
           local_ingress_ok() {
-            nc_probe "$TARGET_HOST" "$TARGET_PORT"
+            nc_probe "$TARGET_HOST" "$TARGET_PORT" || return 1
           }
 
-          remote_listener_ok() {
-            m_ssh -T "$VPS" \
-              "ss -ltn 2>/dev/null | grep -q '${LISTEN_HOST}:${LISTEN_PORT}'" \
-              >/dev/null 2>&1
+          retry_probe() {
+            for attempt in 1 2 3; do
+              probe_rc=0
+              "$@" || probe_rc=$?
+              case "$probe_rc" in
+                0) return 0 ;;
+                1) ;;
+                *) return 2 ;;
+              esac
+              [ "$attempt" = 3 ] || sleep 5
+            done
+            return 1
           }
 
           remote_proxy_ok() {
+            ssh_rc=0
             m_ssh -T "$VPS" \
-              "printf 'CONNECT api.oneme.ru:443 HTTP/1.1\r\nHost: api.oneme.ru:443\r\n\r\n' | timeout 7 nc -w 6 '${LISTEN_HOST}' '${LISTEN_PORT}' 2>/dev/null | sed -n '1p' | grep -q '^HTTP/'" \
-              >/dev/null 2>&1
+              "printf 'CONNECT api.oneme.ru:443 HTTP/1.1\r\nHost: api.oneme.ru:443\r\n\r\n' | timeout 7 nc -w 6 '${LISTEN_HOST}' '${LISTEN_PORT}' 2>/dev/null | sed -n '1p' | grep -q '^HTTP/' || exit 10" \
+              >/dev/null 2>&1 || ssh_rc=$?
+            case "$ssh_rc" in
+              0) return 0 ;;
+              10) return 1 ;;
+              *) return 2 ;;
+            esac
           }
 
           tunnel_pids() {
@@ -482,26 +508,32 @@
             exit 1
           fi
 
-          if ! local_ingress_ok; then
+          if ! retry_probe local_ingress_ok; then
             log "local reverse ingress is down; restarting sing-box"
             if [ -x /opt/etc/init.d/S99sing-box ]; then
               /opt/etc/init.d/S99sing-box restart >/dev/null 2>&1 || true
               sleep 5
             fi
-          fi
-
-          if ! local_ingress_ok; then
-            log "local reverse ingress still down on ${TARGET_HOST}:${TARGET_PORT}"
-            kill_tunnel
-            exit 1
+            if ! retry_probe local_ingress_ok; then
+              log "local reverse ingress still down; deferring tunnel recovery"
+              exit 1
+            fi
           fi
 
           if tunnel_running; then
-            if remote_listener_ok && remote_proxy_ok; then
-              exit 0
-            fi
-            log "stale Channel M reverse tunnel detected; remote listener/proxy validation failed"
-            kill_tunnel
+            proxy_status=0
+            retry_probe remote_proxy_ok || proxy_status=$?
+            case "$proxy_status" in
+              0) exit 0 ;;
+              1)
+                log "stale Channel M reverse tunnel detected after three failed proxy checks"
+                kill_tunnel
+                ;;
+              *)
+                log "Channel M reverse validation unavailable over SSH; retaining the tunnel"
+                exit 0
+                ;;
+            esac
           fi
 
           m_reverse_ssh -N -T -f \
@@ -513,17 +545,12 @@
             log "Channel M reverse tunnel process did not stay running"
             exit 1
           fi
-          if ! remote_listener_ok; then
-            log "Channel M reverse remote listener validation failed"
-            kill_tunnel
-            exit 1
-          fi
-          if ! remote_proxy_ok; then
-            log "Channel M reverse remote proxy validation failed"
-            kill_tunnel
+          if ! retry_probe remote_proxy_ok; then
+            log "Channel M reverse tunnel started; proxy validation pending"
             exit 1
           fi
           log "Channel M reverse tunnel healthy"
+      tags: [channel_m_watchdogs]
 
     - name: Remove legacy Channel M services-start bootstrap
       ansible.builtin.raw: |

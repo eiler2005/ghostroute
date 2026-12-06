@@ -322,7 +322,10 @@ Docker-bridge scoped on the VPS side.
 |---|---:|---|
 | `SingBoxWatchdog` | every minute | Probes critical sing-box listeners and restarts only sing-box when they disappear. |
 | `DnscryptWatchdog` | every minute | Probes the dnscrypt listener and restarts only dnscrypt-proxy when needed. |
-| `ChannelMReverse` | every minute | Validates the reverse SSH tunnel, kills stale sessions and recreates the remote-forward. |
+| `ChannelMReverse` | every minute | Starts a missing reverse tunnel and requires three failed proxy checks before replacing a stale session. |
+| `TrafficEvidence` | every 5 minutes from minute 1 | Reads LAN flow, DNS and route-log evidence. |
+| `MobileRealityCounters` | every 5 minutes from minute 3 | Maintains Home Reality accounting rules. |
+| `IsolatedChannelCounters` | every 5 minutes from minute 4 | Reads isolated-channel evidence when the sampler is enabled. |
 | `RotateSingBoxLog` | hourly | Rotates the sing-box log without changing routing state. |
 | `SaveIPSet` | every 6 hours | Persists managed ipset state for router reboot recovery. |
 | `DomainAutoAdd` | hourly | Curates auto-discovered domain candidates through the routing-core workflow. |

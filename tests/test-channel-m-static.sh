@@ -92,7 +92,7 @@ assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'ps ww'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'GatewayPorts clientspecified'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'channel-m-reverse-tunnel.lock'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'local_ingress_ok'
-assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'remote_listener_ok'
+assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'listener_pids'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'kill_tunnel'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'stale Channel M reverse tunnel detected'
 assert_contains "ansible/playbooks/23-channel-m-reverse.yml" 'Register runtime supervisor cron ownership for Channel M'
@@ -156,5 +156,79 @@ ps() {
     '103 ssh -R example.invalid unrelated'
 }
 [ "$(tunnel_pids)" = 101 ]
+
+eval "$(extract_function retry_probe)"
+eval "$(extract_function remote_proxy_ok)"
+eval "$(extract_function listener_pids)"
+eval "$(extract_function check_listener)"
+sleep() { [ "$*" = 5 ]; }
+probe() {
+  probe_calls=$((probe_calls + 1))
+  [ "$probe_calls" = "$ready_on" ]
+}
+probe_calls=0
+ready_on=2
+retry_probe probe
+[ "$probe_calls" = 2 ]
+probe_calls=0
+ready_on=4
+if retry_probe probe; then
+  echo "Three failed router probes must be treated as a persistent failure" >&2
+  exit 1
+fi
+[ "$probe_calls" = 3 ]
+
+LISTEN_HOST=192.0.2.10
+LISTEN_PORT=1234
+m_ssh() { return "$ssh_status"; }
+ssh_status=255
+probe_status=0
+retry_probe remote_proxy_ok || probe_status=$?
+[ "$probe_status" = 2 ]
+ssh_status=10
+probe_status=0
+retry_probe remote_proxy_ok || probe_status=$?
+[ "$probe_status" = 1 ]
+
+gateway="$LISTEN_HOST"
+port="$LISTEN_PORT"
+ss() {
+  [ "$*" = "-H -ltnp ( sport = :$port )" ]
+  printf '%s\n' \
+    "LISTEN 0 128 192.0.2.20:$port 0.0.0.0:* users:((\"sshd\",pid=201,fd=8))" \
+    "LISTEN 0 128 $gateway:$port 0.0.0.0:* users:((\"sshd\",pid=202,fd=8))"
+}
+[ "$(listener_pids)" = 202 ]
+
+fixture="$(mktemp -d)"
+trap 'rm -rf "$fixture"' EXIT
+proxy_responds() { probe; }
+log() { :; }
+kill() { printf '%s\n' "$1" >> "$fixture/killed"; }
+probe_calls=0
+ready_on=2
+check_listener
+[ "$probe_calls" = 2 ]
+[ ! -e "$fixture/killed" ]
+
+probe_calls=0
+ready_on=4
+check_listener
+[ "$probe_calls" = 3 ]
+[ "$(cat "$fixture/killed")" = 202 ]
+rm "$fixture/killed"
+
+listener_pids() {
+  if [ -e "$fixture/listener_seen" ]; then
+    printf '%s\n' 203
+  else
+    touch "$fixture/listener_seen"
+    printf '%s\n' 202
+  fi
+}
+probe_calls=0
+check_listener
+[ "$probe_calls" = 3 ]
+[ ! -e "$fixture/killed" ]
 
 echo "channel-m static tests passed"

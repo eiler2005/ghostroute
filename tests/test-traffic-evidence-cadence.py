@@ -44,8 +44,29 @@ class CadenceTests(unittest.TestCase):
             self.assertEqual((folder/'calls').read_text().splitlines(),expected)
     def test_supervisor_registers_five_minute_evidence_separately_from_maintenance(self):
         source=(ROOT/'modules/routing-core/router/ghostroute-runtime-supervisor').read_text()
-        self.assertIn('cron_set TrafficEvidence "*/5 * * * *"',source)
         self.assertIn('cron_set TrafficSnapshot "0 */6 * * *"',source)
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for name in ('cron-traffic-evidence', 'mobile-reality-accounting-refresh',
+                         'isolated-channel-snapshot.py', 'enabled'):
+                (folder / name).touch(mode=0o700)
+            cru = folder / 'cru'
+            cru.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+            cru.chmod(0o700)
+            supervisor = folder / 'supervisor'
+            supervisor.write_text(source.replace('/jffs/scripts/', d + '/')
+                                  .replace('/opt/etc/ghostroute-observability/', d + '/')
+                                  .replace('LOCKDIR=/tmp/', 'LOCKDIR=' + d + '/'))
+            result = subprocess.run(
+                ['sh', str(supervisor), 'traffic-crons'], check=True, capture_output=True,
+                text=True, env={'PATH': d + ':/usr/bin:/bin'},
+            )
+            changes = [line.split()[:3] for line in result.stdout.splitlines()]
+            self.assertEqual(changes, [
+                ['d', 'TrafficEvidence'], ['a', 'TrafficEvidence', '1-59/5'],
+                ['d', 'MobileRealityCounters'], ['a', 'MobileRealityCounters', '3-59/5'],
+                ['d', 'IsolatedChannelCounters'], ['a', 'IsolatedChannelCounters', '4-59/5'],
+            ])
     def test_disabled_kernel_accounting_is_reported_without_enabling_it(self):
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d);acct=folder/'acct';acct.write_text('0\n')

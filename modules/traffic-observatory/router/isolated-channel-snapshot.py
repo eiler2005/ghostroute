@@ -1,22 +1,25 @@
 #!/opt/bin/python3
 """Poll loopback-only isolated channel counters without changing routing."""
+import argparse
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from isolated_channel_store import open_store, ingest, record_gap
+from isolated_channel_store import corruption_error, open_store, ingest, record_gap, recover_store
 from amn_counters import extract as extract_amn, profile_keys as amn_profile_keys
 from channel_d_spool import collect as collect_d
 
 STATE = Path('/opt/var/log/router_configuration')
+RETENTION = timedelta(days=8)
 CLIENT = '/opt/libexec/ghostroute-channel-stats'
 CHANNELS = {
     'anyT': ('/opt/etc/ghostroute-anytls/sing-box-atls', '/opt/etc/ghostroute-anytls/policy.json',
@@ -125,14 +128,37 @@ def channel_d_logging_enabled():
                                             'log_append proto', 'request delete', 'resp_headers delete'))
 
 
-def main():
+def main(recover=False):
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / 'isolated-channel.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        db = open_store(str(STATE / 'isolated-channel.sqlite'))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if recover:
+                print('Isolated-channel sampler is running; retry recovery', file=sys.stderr)
+                return os.EX_TEMPFAIL
+            return 0
+        path = STATE / 'isolated-channel.sqlite'
+        if recover:
+            backup = recover_store(path, STATE / 'isolated-channel-deltas.jsonl',
+                                   datetime.now(timezone.utc) - RETENTION)
+            print('Recovered isolated-channel SQLite store' if backup else
+                  'No corrupt isolated-channel SQLite store found')
+            return 0
+        try:
+            db = open_store(path)
+        except sqlite3.DatabaseError as error:
+            if not corruption_error(error):
+                raise
+            print('Corrupt isolated-channel SQLite store; use --recover-store', file=sys.stderr)
+            return 1
         errors = []
         for channel, args in CHANNELS.items():
+            if channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file():
+                now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+                record_gap(db, channel, now, 'inactive')
+                continue
             try:
                 ingest(db, collect(channel, *args))
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
@@ -162,7 +188,7 @@ def main():
             except (OSError, ValueError, KeyError, RuntimeError):
                 errors.append('D')
                 record_gap(db, 'D', now, 'sampling_failed')
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat(timespec='seconds').replace('+00:00', 'Z')
+        cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
         with db:
             db.execute('delete from intervals where ts < ?', (cutoff,))
             db.execute('delete from gaps where ts < ?', (cutoff,))
@@ -176,4 +202,7 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--recover-store', action='store_true',
+                        help='archive and replace a corrupt isolated-channel database')
+    raise SystemExit(main(parser.parse_args().recover_store))

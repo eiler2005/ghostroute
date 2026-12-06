@@ -18,6 +18,17 @@ egress. It is separate from the managed client channels and is not their failove
 
 ## Verification and recovery
 
+The router and VPS watchdogs require three failed proxy checks in one run,
+with five seconds between attempts, before retiring a stale reverse SSH
+session. An HTTP response confirms proxy reachability for that run. If the
+router cannot run the remote check over its management SSH connection, it
+retains the reverse session. The VPS rechecks listener ownership before
+closing the session. An absent router tunnel is started as soon as its
+prerequisites are ready.
+
+See the [scoped Ansible procedure](../ansible/README.md#scoped-watchdog-and-traffic-scheduling-updates)
+for updating the two watchdog scripts and restoring their saved copies.
+
 Verify the selected application's actual requests and required content against
 the approved regional policy. Listener availability alone is not application
 acceptance. Preserve the existing channel contracts when performing scoped
