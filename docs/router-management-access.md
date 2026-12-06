@@ -73,6 +73,55 @@ includes a generic `~/.ssh/ghostroute-management.conf` link. To select the
 ssh ghostroute-router
 ```
 
+If the original Hermes address is unreachable but a separately verified
+address reaches the same SSH server, set
+`vault_router_management_hermes_dial_host` to the reachable address and
+`vault_router_management_hermes_host_key_alias` to the exact existing
+`known_hosts` lookup token. Use the existing bracketed token for a
+non-default port. Confirm the already pinned key over an independent trusted
+route before making this change. Do not fetch a replacement pin from the
+unverified address. The override applies only to the client jump profile
+and does not change the router destination, VPS services, or firewall.
+Verify both router profiles with fresh connections before publishing.
+
+### Composite signature bastion
+
+The optional parallel Hermes service uses Portable OpenSSH 10.6p2, not the
+distribution SSH server. It listens only on loopback and accepts only
+`mlkem768x25519-sha256` and `ssh-mldsa44-ed25519` for host and
+user signatures. It cannot provide a shell, accept a password, or forward
+anywhere except the existing ASUS management endpoint. Connect to it via
+the pre-existing pinned administrative transport. The outer transport
+and the firmware SSH hop each keep their own cryptographic policies.
+
+The Mac's private profile uses the new portable client for the composite
+hop and the system client for the final firmware hop.
+
+```sh
+/usr/bin/ssh -F ~/.ssh/ghostroute-composite/router.conf \
+  ghostroute-router-composite true
+```
+
+For rollout, verify the upstream OpenSSH archive's published signature and
+checksum. Build with PAM for the target VPS distribution in an isolated
+environment. Stage the daemon and its session and authentication helpers
+under a separate, root-owned prefix. The
+`composite_bastion_sshd_config.j2` and
+`ghostroute-composite-bastion.service` templates are in the
+`router_management` role. Generate separate host and client keys.
+Enroll only the new client public key, restricted to the same forwarding
+target. Retrieve the new host public key over the existing pinned connection.
+
+Before enabling the unit at boot, validate with `sshd -t`, prove a command
+through the new route, and verify both established management routes.
+Test a classical key exchange, host signature, and an enrolled classical
+user key on a separately scoped test listener. All three must be rejected.
+To roll back, use an established management route and disable the
+`ghostroute-composite-bastion.service` unit. Do not remove the existing
+host pins, edit the stock SSH daemon, or add public firewall rules for
+the loopback listener.
+[OpenSSH release notes and checksums](https://www.openssh.org/releasenotes.html)
+
 An optional independent management path uses `primary_vps`. After its host key
 and fixed source are verified, set `vault_router_management_backup_enabled` in
 the private Vault, choose a separate unused high port in
