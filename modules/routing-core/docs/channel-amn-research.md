@@ -72,7 +72,10 @@ negotiated ML-KEM exchange. The separate router-to-VPS REALITY policy can
 require hybrid key exchange using the pinned Amn engine and
 `strict-reality.sha256`. Build the engine with `with_gvisor` for the
 existing policy TUN. Check its digest before startup and verify both a direct
-and a managed destination with the existing diagnostic peer. This does not
+and a managed destination with the existing diagnostic peer. The start
+playbook requires a provisioned, matching strict engine and checks the
+staged policy. Recover the binary and pin together from the private backup
+before running the playbook on new storage. This does not
 change the AWG transport, peer identities, or import payloads.
 
 ## First lab operation

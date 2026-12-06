@@ -40,7 +40,7 @@ def policy_environment():
     try:
         pin = (BASE / 'strict-reality.sha256').read_text().strip()
     except FileNotFoundError:
-        return env
+        raise ValueError('Channel anyT requires the strict REALITY artifact pin') from None
     with (BASE / 'sing-box-atls').open('rb') as binary:
         if not re.fullmatch(r'[a-f0-9]{64}', pin) or hashlib.file_digest(binary, 'sha256').hexdigest() != pin:
             raise ValueError('Channel anyT strict REALITY artifact digest mismatch')
@@ -85,10 +85,12 @@ def policy_module():
 
 
 def refresh_policy():
+    if not (BASE / STRICT_HYBRID_MARKER).is_file():
+        raise ValueError('Channel anyT requires the strict TLS policy marker')
     module = policy_module()
     raw = SOURCE.read_bytes()
     settings = json.loads((BASE / 'settings.json').read_text())
-    config = module.project(json.loads(raw), settings, strict_hybrid=(BASE / STRICT_HYBRID_MARKER).is_file())
+    config = module.project(json.loads(raw), settings, strict_hybrid=True)
     observability = BASE / 'observability.json'
     try:
         options = json.loads(observability.read_text()) if observability.exists() else {}
@@ -147,6 +149,9 @@ def check_port(port):
 
 
 def preflight():
+    policy_environment()
+    if not (BASE / STRICT_HYBRID_MARKER).is_file():
+        raise ValueError('Channel anyT requires the strict TLS policy marker')
     if (RUN / 'owned.json').exists() or owned_pid('policy') or owned_pid('watch'):
         raise ValueError('Stop existing lab before replacing or starting it')
     s = json.loads((BASE / 'settings.json').read_text())
@@ -156,6 +161,9 @@ def preflight():
         raise ValueError('Unexpected listener ownership')
     if digest(SOURCE) != (BASE / 'policy.source.sha256').read_text().strip():
         raise ValueError('Production policy changed; regenerate isolated projection')
+    if (inbound[0]['tls'].get('min_version') != '1.3'
+            or inbound[0]['tls'].get('curve_preferences') != ['X25519MLKEM768']):
+        raise ValueError('Channel anyT requires TLS 1.3 with X25519MLKEM768 only')
     for key in ('certificate_path', 'key_path'):
         if not Path(inbound[0]['tls'][key]).is_file():
             raise ValueError('TLS file is absent')

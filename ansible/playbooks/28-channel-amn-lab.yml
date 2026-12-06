@@ -112,6 +112,13 @@
             test ! -f /opt/etc/ghostroute-amn/enabled
           changed_when: false
 
+        - name: Qualify the strict Amn engine and candidate policy
+          ansible.builtin.include_tasks: ../tasks/check-strict-channel-engine.yml
+          vars:
+            strict_channel_dir: "{{ channel_amn_remote_dir }}"
+            strict_channel_engine: sing-box-amn
+            strict_channel_policy: "{{ channel_amn_local_dir }}/policy.json"
+
         - name: Create private lab directory on writable Entware
           ansible.builtin.file:
             path: "{{ channel_amn_remote_dir }}"
@@ -134,13 +141,6 @@
           ansible.builtin.copy:
             src: "{{ playbook_dir }}/../../modules/routing-core/router/channel-amn.py"
             dest: "{{ channel_amn_remote_dir }}/channel-amn.py"
-            mode: '0700'
-
-        - name: Isolate the proven sing-box binary from production process-name ownership
-          ansible.builtin.copy:
-            remote_src: true
-            src: /opt/bin/sing-box
-            dest: "{{ channel_amn_remote_dir }}/sing-box-amn"
             mode: '0700'
 
         - name: Validate router-side syntax and resource ownership

@@ -1,0 +1,42 @@
+---
+- name: Check the provisioned strict engine before changing the channel
+  ansible.builtin.raw: |
+    set -eu
+    cd {{ strict_channel_dir | quote }}
+    pin="$(cat strict-reality.sha256)"
+    case "$pin" in ''|*[!0-9a-f]*) exit 1 ;; esac
+    test "${#pin}" -eq 64
+    test -x {{ strict_channel_engine | quote }}
+    printf '%s  %s\n' "$pin" {{ strict_channel_engine | quote }} | /bin/busybox sha256sum -c -
+    {% if strict_channel_marker | default('') %}
+    test -f {{ strict_channel_marker | quote }}
+    {% endif %}
+  changed_when: false
+
+- name: Validate the replacement policy with the strict engine
+  block:
+    - name: Allocate a private staging file
+      ansible.builtin.tempfile:
+        state: file
+        prefix: ghostroute-policy-
+      register: strict_channel_stage
+
+    - name: Stage the replacement policy
+      ansible.builtin.copy:
+        src: "{{ strict_channel_policy }}"
+        dest: "{{ strict_channel_stage.path }}"
+        mode: '0600'
+      no_log: true
+
+    - name: Check the staged policy before touching the listener
+      ansible.builtin.raw: >-
+        {{ (strict_channel_dir ~ '/' ~ strict_channel_engine) | quote }}
+        check -c {{ strict_channel_stage.path | quote }}
+      changed_when: false
+      no_log: true
+  always:
+    - name: Remove the private staging file
+      ansible.builtin.file:
+        path: "{{ strict_channel_stage.path }}"
+        state: absent
+      when: strict_channel_stage.path is defined

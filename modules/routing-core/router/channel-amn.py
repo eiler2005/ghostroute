@@ -208,6 +208,7 @@ def sync_peers(s):
 
 
 def preflight(s):
+    policy_environment({})
     assert Path('/dev/net/tun').is_char_device()
     assert (BASE / 'amneziawg-go').is_file()
     assert hashlib.sha256(SOURCE.read_bytes()).hexdigest() == (BASE / 'policy.source.sha256').read_text().strip(), 'Production policy changed; refresh the lab projection'
@@ -278,7 +279,7 @@ def policy_environment(env):
     try:
         pin = (BASE / 'strict-reality.sha256').read_text().strip()
     except FileNotFoundError:
-        return env
+        raise ValueError('Amn requires the strict REALITY artifact pin') from None
     with (BASE / 'sing-box-amn').open('rb') as binary:
         if not re.fullmatch(r'[a-f0-9]{64}', pin) or hashlib.file_digest(binary, 'sha256').hexdigest() != pin:
             raise ValueError('Amn strict REALITY artifact digest mismatch')

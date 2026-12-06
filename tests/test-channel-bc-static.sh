@@ -39,6 +39,8 @@ assert_contains "ansible/playbooks/21-channel-b-router.yml" 'channel_b_home_rela
 assert_contains "ansible/playbooks/21-channel-b-router.yml" 'Deploy Channel B home-first XHTTP lane on router'
 assert_not_contains "ansible/playbooks/21-channel-b-router.yml" 'channel_c|Channel C|NaiveProxy'
 assert_path_absent "ansible/playbooks/12-channel-c-vps.yml"
+assert_contains "ansible/playbooks/30-generate-client-profiles.yml" 'Refuse issuing profiles for the retired Channel B home relay'
+assert_not_contains "ansible/playbooks/30-generate-client-profiles.yml" 'allowInsecure=1'
 assert_contains "ansible/playbooks/22-channel-c-router.yml" 'Deploy Channel C1 home-first Naive lane on router'
 assert_contains "ansible/playbooks/22-channel-c-router.yml" 'channel_c_home_enabled'
 assert_contains "ansible/playbooks/22-channel-c-router.yml" 'Refresh sing-box rule-sets after Channel C1 deploy'

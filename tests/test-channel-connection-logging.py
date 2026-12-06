@@ -38,7 +38,8 @@ class ConnectionLoggingTest(unittest.TestCase):
             def process(argv,**kwargs):
                 self.assertIn('a',kwargs['stdout'].mode)
                 return mock.Mock(pid=999)
-            with mock.patch.object(runtime,'RUN',base),mock.patch.object(runtime.subprocess,'Popen',side_effect=process):
+            with mock.patch.object(runtime,'RUN',base), mock.patch.object(runtime,'policy_environment',return_value={}), \
+                    mock.patch.object(runtime.subprocess,'Popen',side_effect=process):
                 runtime.spawn('policy',['fixture'])
 
     def test_logging_is_explicit_and_changes_no_routing_or_identity(self):

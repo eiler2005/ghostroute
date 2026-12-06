@@ -129,6 +129,14 @@
           delegate_to: localhost
           no_log: true
 
+        - name: Qualify the strict anyT engine and candidate policy
+          ansible.builtin.include_tasks: ../tasks/check-strict-channel-engine.yml
+          vars:
+            strict_channel_dir: "{{ channel_anytls_remote_dir }}"
+            strict_channel_engine: sing-box-atls
+            strict_channel_marker: strict-tls-hybrid
+            strict_channel_policy: "{{ channel_anytls_local_dir }}/policy.json"
+
         - name: Mark the beginning of scoped runtime changes
           ansible.builtin.set_fact:
             channel_anytls_mutation_started: true
@@ -175,13 +183,6 @@
             - {src: ghostroute-runtime-supervisor, dest: /jffs/scripts/ghostroute-runtime-supervisor.sh}
             - {src: firewall-start, dest: /jffs/scripts/firewall-start}
           when: channel_anytls_action == 'enable'
-
-        - name: Separate process name from production init ownership
-          ansible.builtin.copy:
-            remote_src: true
-            src: /opt/bin/sing-box
-            dest: "{{ channel_anytls_remote_dir }}/sing-box-atls"
-            mode: '0700'
 
         - name: Validate exact binary syntax and unused resources
           ansible.builtin.raw: /opt/bin/python3 /opt/etc/ghostroute-anytls/channel-anytls.py preflight
