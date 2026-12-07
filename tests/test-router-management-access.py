@@ -108,7 +108,10 @@ for filename in ['26-router-management-access.yml','27-router-management-backup.
     assert all(p.get('vars',{}).get('ansible_host_key_checking') is True for p in remote)
 inventory=yaml.safe_load((ROOT/'ansible/inventory/stealth.yml').read_text())
 router=inventory['all']['children']['routers']['hosts']['router-home']
-assert 'vault_router_management_ssh_enabled' in router['ansible_host_key_checking']
+assert 'ansible_host_key_checking' not in router
+assert 'host_key_checking = True' in (ROOT/'ansible/ansible.cfg').read_text()
+assert 'StrictHostKeyChecking=yes' in (ROOT/'ansible/ansible.cfg').read_text()
+assert '+ssh-rsa' not in rendered
 listener=env.from_string((role/'templates/backup_sshd_config.j2').read_text()).render(**values,vault_router_management_backup_ssh_port=22024)
 directives={tokens[0]:tokens[1:] for line in listener.splitlines() if (tokens:=shlex.split(line,comments=True))}
 for key,expected in {'Port':['22024'],'ListenAddress':['0.0.0.0'],'AllowUsers':['jump_test'],'PermitRootLogin':['no'],'PasswordAuthentication':['no'],'AuthenticationMethods':['publickey'],'MaxSessions':['0'],'AllowTcpForwarding':['local'],'AllowAgentForwarding':['no'],'PermitListen':['none'],'ForceCommand':['/usr/sbin/nologin'],'PermitOpen':['router.example.invalid:22023']}.items():

@@ -23,6 +23,8 @@ services:
       - /opt/ghostroute-console/data:/data
       - /opt/ghostroute-console/repo:/repo:ro
       - /opt/ghostroute-console/ssh:/ssh:ro
+      # Older rollback images still read the pin from this path.
+      - /opt/ghostroute-console/ssh/known_hosts:/tmp/ghostroute-known-hosts:ro
     environment:
       NODE_ENV: production
       GHOSTROUTE_CONSOLE_BUILD_COMMIT: ${GHOSTROUTE_CONSOLE_BUILD_COMMIT:-unknown}
@@ -73,6 +75,7 @@ services:
       GHOSTROUTE_LIVE_LIMIT: ${GHOSTROUTE_LIVE_LIMIT:-200}
       GHOSTROUTE_READONLY_SSH_USER: ${GHOSTROUTE_READONLY_SSH_USER:-ghostroute_readonly}
       GHOSTROUTE_READONLY_SSH_KEY_PATH: ${GHOSTROUTE_READONLY_SSH_KEY_PATH:-/ssh/id_ed25519}
+      GHOSTROUTE_READONLY_SSH_KNOWN_HOSTS: ${GHOSTROUTE_READONLY_SSH_KNOWN_HOSTS:-/ssh/known_hosts}
       GHOSTROUTE_READONLY_SSH_HOST: ${GHOSTROUTE_READONLY_SSH_HOST:-127.0.0.1}
       GHOSTROUTE_READONLY_REMOTE_ROOT: ${GHOSTROUTE_READONLY_REMOTE_ROOT:-/opt/ghostroute-console/repo}
       GHOSTROUTE_ALARM_STATE_MODE: ${GHOSTROUTE_ALARM_STATE_MODE:-disabled}

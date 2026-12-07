@@ -29,8 +29,6 @@ Host ghostroute-router
     StrictHostKeyChecking yes
     KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
     UserKnownHostsFile {{ vault_router_management_local_known_hosts_path | to_json }}
-    HostKeyAlgorithms +ssh-rsa
-    PubkeyAcceptedAlgorithms +ssh-rsa
     ConnectTimeout 10
 {% if vault_router_management_backup_enabled | default(false) | bool %}
 Host ghostroute-primary-jump
@@ -58,8 +56,6 @@ Host ghostroute-router-backup
     StrictHostKeyChecking yes
     KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
     UserKnownHostsFile {{ vault_router_management_local_known_hosts_path | to_json }}
-    HostKeyAlgorithms +ssh-rsa
-    PubkeyAcceptedAlgorithms +ssh-rsa
     ConnectTimeout 10
     ControlMaster no
 {% endif %}

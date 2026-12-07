@@ -45,7 +45,7 @@ router_health_load_env() {
   router_select_access_profile "$configured_router" "$configured_router_port" || return 1
   [ -n "$ROUTER" ] || { echo "Cannot detect router IP. Set ROUTER=<ip> in secrets/router.env (or .env)" >&2; return 1; }
 
-  router_build_ssh_opts
+  router_build_ssh_opts || return 1
   router_verify_access_profile || return 1
 
   ROUTER_HEALTH_INIT_DONE=1
@@ -59,10 +59,8 @@ router_build_ssh_opts() {
     -o BatchMode=yes
     -o ConnectionAttempts="${SSH_CONNECTION_ATTEMPTS:-1}"
     -o IdentitiesOnly=yes
-    -o HostKeyAlgorithms="${SSH_HOST_KEY_ALGORITHMS:-+ssh-rsa}"
-    -o PubkeyAcceptedAlgorithms=+ssh-rsa
-    -o StrictHostKeyChecking="${SSH_STRICT_HOST_KEY_CHECKING:-accept-new}"
-    -o UserKnownHostsFile="${SSH_KNOWN_HOSTS_FILE:-/tmp/ghostroute-router-known-hosts}"
+    -o StrictHostKeyChecking=yes
+    -o UserKnownHostsFile="${SSH_KNOWN_HOSTS_FILE:-${HOME}/.ssh/known_hosts}"
     -o ForwardAgent=no
   )
   if [ -n "${SSH_PROXY_JUMP:-}" ] && [ "$ROUTER" = "${ROUTER_REMOTE:-}" ] && [ "$ROUTER_PORT" = "${ROUTER_REMOTE_PORT:-}" ]; then
@@ -86,7 +84,7 @@ router_verify_access_profile() {
     auto|"")
       if [ -n "${ROUTER_LAN:-}" ] || [ "$ROUTER" = "${ROUTER_REMOTE:-}" ]; then
         if router_select_direct_lan_profile; then
-          router_build_ssh_opts
+          router_build_ssh_opts || return 1
           if router_ssh_preflight; then
             echo "Router SSH WAN preflight failed; using direct LAN fallback." >&2
             return 0
@@ -97,7 +95,7 @@ router_verify_access_profile() {
       if [ "$selected_router" != "${ROUTER_REMOTE:-}" ] && [ -n "${ROUTER_REMOTE:-}" ]; then
         ROUTER="$ROUTER_REMOTE"
         ROUTER_PORT="${ROUTER_REMOTE_PORT:-22}"
-        router_build_ssh_opts
+        router_build_ssh_opts || return 1
         if router_ssh_preflight; then
           echo "Router SSH LAN preflight failed; using WAN fallback." >&2
           return 0
@@ -108,7 +106,7 @@ router_verify_access_profile() {
 
   ROUTER="$selected_router"
   ROUTER_PORT="$selected_port"
-  router_build_ssh_opts
+  router_build_ssh_opts || return 1
   echo "Router SSH preflight failed on selected profile and fallback profiles are unavailable." >&2
   return 1
 }

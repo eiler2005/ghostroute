@@ -226,12 +226,15 @@ Caddy/VPS, or the Reality data plane is broken.
 
 Verified strict TLS and REALITY paths require hybrid key exchange. Dedicated
 management and Channel M reverse SSH paths also use composite signatures.
+The operator Mac, router and both managed VPS nodes use Tailscale 1.106.4.
+Hybrid ML-KEM-768 exchange was observed on the Mac's tunnels to all three peers.
 Public TLS certificate signatures are still classical. Certificate renewal
 does not inherently require a new QR when the existing identity and trust
 contract remains compatible.
 
 [Decision and profile contract](docs/adr/0012-separate-post-quantum-transport-and-identity.md)
 · [Current evidence](docs/post-quantum-status.md)
+· [Tailscale verification](docs/tailscale-mac-pq-upgrade.md)
 · [Diagram](docs/assets/diagrams/ghostroute-platform-en.html#pq)
 
 ## Operator Router Access

@@ -73,9 +73,9 @@ function runReadOnlyCommandOnce(command, args, options = {}) {
         "-o",
         "BatchMode=yes",
         "-o",
-        "StrictHostKeyChecking=accept-new",
+        "StrictHostKeyChecking=yes",
         "-o",
-        "UserKnownHostsFile=/tmp/ghostroute-known-hosts",
+        `UserKnownHostsFile=${process.env.GHOSTROUTE_READONLY_SSH_KNOWN_HOSTS || "/ssh/known_hosts"}`,
         `${user}@${host}`,
         remoteCommand,
       ], {

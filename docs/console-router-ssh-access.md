@@ -1,5 +1,16 @@
 # Separate operator and Console router credentials
 
+The Console container pins the VPS loopback SSH daemon in
+`/ssh/known_hosts`. The deployment derives the Ed25519 public key on the
+authenticated VPS and installs the file in the existing read-only container
+mount. Full, light and live collectors and the alarm-state client require the
+pin. An alternate SSH endpoint needs a separately verified file configured
+with `GHOSTROUTE_READONLY_SSH_KNOWN_HOSTS`. For key rotation, install the new
+verified pin and check a fresh collector session before removing the old pin.
+The VPS-to-router hop uses its own pin and restricted service credential.
+The deployment also mounts the loopback pin read-only at the legacy path used
+by older rollback images, so rolling back the image keeps the pin in force.
+
 Operator administration and Console report collection use different SSH keys.
 The operator private key stays on the control Mac. The Console private key is a
 runtime secret on its VPS and in the encrypted local Vault; the router restricts

@@ -214,8 +214,12 @@ Caddy/VPS или Reality data plane.
 пока классические. Продление сертификата не требует нового QR само по
 себе, если профиль сохраняет совместимые имя, транспорт и доверие.
 
+Mac, ASUS и оба VPS используют Tailscale 1.106.4. На туннелях от Mac
+до всех трёх пиров подтверждён гибридный обмен с ML-KEM-768.
+
 [ADR и контракт профилей](docs/adr/0012-separate-post-quantum-transport-and-identity.md)
 · [Текущая приёмка](docs/post-quantum-status.md)
+· [Проверка Tailscale](docs/tailscale-mac-pq-upgrade.md)
 · [Схема](docs/assets/diagrams/ghostroute-platform-ru.html#pq)
 
 ## Операторский доступ к роутеру

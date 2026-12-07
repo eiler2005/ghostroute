@@ -125,6 +125,22 @@
         owner: root
         group: root
 
+    - name: Derive the Console loopback pin from the local SSH host key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -y, -f, /etc/ssh/ssh_host_ed25519_key]
+      register: console_loopback_host_key
+      changed_when: false
+      no_log: true
+
+    - name: Publish the loopback SSH pin to the read-only container mount
+      ansible.builtin.copy:
+        dest: "{{ console_root }}/ssh/known_hosts"
+        content: "127.0.0.1 {{ (console_loopback_host_key.stdout.split())[:2] | join(' ') }}\n"
+        owner: root
+        group: "{{ console_gid }}"
+        mode: '0440'
+      no_log: true
+
     - name: Generate Console readonly SSH keypair on VPS
       ansible.builtin.command:
         argv:
@@ -454,6 +470,30 @@
             return_content: true
             status_code: 200
           register: console_health
+
+        - name: Verify the container trusts the pinned loopback host and uses the restricted login
+          ansible.builtin.command:
+            argv:
+              - docker
+              - exec
+              - ghostroute-console
+              - ssh
+              - -i
+              - /ssh/id_ed25519
+              - -o
+              - BatchMode=yes
+              - -o
+              - StrictHostKeyChecking=yes
+              - -o
+              - UserKnownHostsFile=/ssh/known_hosts
+              - -o
+              - ConnectTimeout=8
+              - "{{ console_readonly_user }}@127.0.0.1"
+              - id
+          register: console_loopback_proof
+          changed_when: false
+          failed_when: console_loopback_proof.rc != 126
+          no_log: true
 
         - name: Check local Console UI smoke routes
           ansible.builtin.uri:

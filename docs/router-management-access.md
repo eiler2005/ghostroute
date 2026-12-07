@@ -1,5 +1,13 @@
 # Router SSH access and recovery
 
+Ansible and the router health scripts require a preverified SSH host key. The
+health scripts use the operator's `~/.ssh/known_hosts` unless
+`SSH_KNOWN_HOSTS_FILE` points to the managed pin file. Provision the pin for
+each direct destination and bastion via a trusted session or console before
+switching routes. Keep trust files on persistent storage. The operator
+profiles use OpenSSH's current signature defaults, including RSA/SHA-2 where
+supported by the peer.
+
 The approved operator Mac reaches the router's Dropbear server over Tailscale.
 The Mac pins the router's host key and authenticates with its operator key.
 Direct LAN SSH and the approved bastions provide recovery. The WAN source

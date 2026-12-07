@@ -31,6 +31,11 @@ by date under **Unreleased** as they land on `master`.
 - Refreshed the contributor review gate and repository conventions framing.
 
 ### Security
+- Require preverified SSH host keys in Ansible and Console, including older
+  Console rollback images. Retire SHA-1 SSH signature allowances from router
+  management profiles and verify hybrid-only KEX on both stock VPS listeners.
+- Record the Tailscale 1.106.4 upgrade and observed ML-KEM-768 hybrid
+  handshakes from the operator Mac to the router and both managed VPS nodes.
 - Preserve the digest-pinned anyT and Amn engines during deployment. Block
   startup when strict policy files are missing, and validate staged policy
   before replacing a listener. Block generation of retired B home imports.
