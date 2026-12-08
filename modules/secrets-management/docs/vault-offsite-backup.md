@@ -110,6 +110,13 @@ useful transfer evidence. Neither replaces the full downloaded SHA-256 and
 decryption checks above. File verification does not prove a spare router has
 been rebuilt successfully: record that separate hardware drill only when done.
 
+When the cloud download cap blocks the test, record the upload and restore
+checks separately. Retain the previous verified copy until the replacement
+passes a fresh download. Some live captures include a verified configuration
+overlay for files that changed while the archive was streaming. Follow the
+encrypted restore notes to apply those versions and review any recorded removed
+paths before reconstructing the final router configuration.
+
 ## Restore Drill Without Router Access
 
 Use a temporary directory outside the repo:
