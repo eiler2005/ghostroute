@@ -901,6 +901,12 @@ Run:
 
 ### 6.1 `flow_sample` (in traffic-evidence)
 
+The LAN sampler computes deltas for each connection before grouping by
+destination. The export uses `conntrack_connection_delta`. Legacy
+`conntrack_snapshot_delta` rows can replay lifetime bytes after a connection
+closes, so evidence export and edge rollups exclude them. The evidence export
+reports `legacy_grouped_flow_bytes_excluded` for affected windows.
+
 ```json
 {
   "sample_id": "sha1(client_ip|remote_ip|remote_port|proto|ts)",
@@ -914,7 +920,7 @@ Run:
   "in_bytes": 3000,
   "total_bytes": 4200,
   "connections": 1,
-  "source": "conntrack_snapshot_delta",
+  "source": "conntrack_connection_delta",
   "allocation_basis": "observed_delta",
   "destination_kind": "ip",
   "status": "ok",

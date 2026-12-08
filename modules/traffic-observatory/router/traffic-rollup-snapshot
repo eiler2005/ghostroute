@@ -167,7 +167,7 @@ awk -F'|' '
     }
     for (key in dests) {
       split(key, parts, "|")
-      print "destination", parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8], dests[key] + 0, dest_vps[key] + 0, dest_direct[key] + 0, dest_unknown[key] + 0, dest_flows[key] + 0
+      print "destination", parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], dests[key] + 0, dest_vps[key] + 0, dest_direct[key] + 0, dest_unknown[key] + 0, dest_flows[key] + 0
     }
   }
 ' "$TMP_INPUT" > "$TMP_TOTALS"

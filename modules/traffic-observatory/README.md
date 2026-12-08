@@ -190,6 +190,9 @@ excluded by evidence export and edge rollups with an explicit evidence warning.
 Do not use them to reconstruct historical app bytes. The independent LAN and
 profile counters remain the volume sources. Test the actual router awk stages
 with `python3 tests/test-lan-flow-connection-deltas.py` before deployment.
+The collection suite also checks that exported destination rollups preserve the
+byte totals and route split at every bucket size, and that isolated-channel
+facts pass through the same export contract.
 
 `traffic-facts` indexes DNS answers by destination IP and route observations by
 client and destination, with pre-parsed timestamps and bounded time lookup.

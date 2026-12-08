@@ -16,6 +16,13 @@ facts. A fresh summary does not establish that detailed collection is healthy;
 zero destination evidence is not proof of zero destination traffic. Never
 allocate missing bytes to applications to conceal an ingestion gap.
 
+The source fix applies to new imports. Existing SQLite facts and prepared
+windows can still contain legacy grouped conntrack rows from earlier imports.
+Check that retained detail has been corrected before using it to validate GUI
+totals. Rebuilding a prepared window from unchanged facts can carry the same
+inflated bytes forward. Previously unmeasured destination bytes cannot be
+reconstructed from LAN or profile totals.
+
 `app/tests/collector-lock-identity.test.mjs` covers live peer exclusion, stale
 process identity, legacy PID reuse and ownership-safe release. Run these tests
 on Linux as well as local Node tests before installing lock changes. Follow

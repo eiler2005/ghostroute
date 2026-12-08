@@ -31,7 +31,19 @@ monthly_start="$(awk -F'|' 'NR == 1 { print $1 }' "$TMPDIR/rollups/router_traffi
 export_json="$(
   GHOSTROUTE_TRAFFIC_STATE_DIR="$TMPDIR" "${PROJECT_ROOT}/modules/traffic-observatory/router/traffic-rollup-export" --json today
 )"
-node -e 'const j = JSON.parse(process.argv[1]); if (j.schema_version !== 1) process.exit(1); if (j.traffic_totals.length < 5) process.exit(2); if (j.traffic_destinations.length < 5) process.exit(3);' "$export_json"
+node -e '
+const assert = require("node:assert/strict");
+const report = JSON.parse(process.argv[1]);
+assert.equal(report.schema_version, 1);
+for (const layer of ["5min", "hourly", "daily", "weekly", "monthly"]) {
+  for (const rows of [report.traffic_totals, report.traffic_destinations]) {
+    const buckets = rows.filter(row => row.layer === layer);
+    assert.equal(buckets.reduce((sum, row) => sum + row.bytes, 0), 150, layer);
+    assert.equal(buckets.reduce((sum, row) => sum + row.via_vps_bytes, 0), 100, layer);
+    assert.equal(buckets.reduce((sum, row) => sum + row.direct_bytes, 0), 50, layer);
+    assert.ok(buckets.every(row => row.bytes === row.via_vps_bytes + row.direct_bytes + row.unknown_bytes), layer);
+  }
+}' "$export_json"
 
 cat > "$TMPDIR/sing-box.log" <<'EOF'
 +0300 2026-05-11 12:39:59 INFO [100 10ms] inbound/vless[reality-in]: [iphone-1] inbound connection to api.example.invalid:443

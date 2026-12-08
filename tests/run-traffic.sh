@@ -15,6 +15,7 @@ case "${1:-}" in
     bash "$ROOT/tests/test-traffic-summary-midnight.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-router-rollups.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-home-reality.sh"
+    bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
     ;;
   --data)
     echo '[traffic/data] SQLite normalization, aggregate ownership, prepared windows and reconciliation'
