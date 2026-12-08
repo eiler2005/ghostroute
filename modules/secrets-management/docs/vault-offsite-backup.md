@@ -25,6 +25,12 @@ tracked in [RA-01 and RA-08](../../../docs/routing-assurance-roadmap.md).
 
 ## Create Or Refresh Backup
 
+For a post-quantum or remote-access change, scope the backup to the
+configuration, encrypted secrets, existing client material, and trust and
+recovery settings needed to restore the affected services. Unrelated VPS
+application databases, analytics history, caches, and logs belong to a
+separate application backup, not this security change.
+
 Run from the repo root on the control machine:
 
 ```bash
