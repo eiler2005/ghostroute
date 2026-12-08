@@ -31,6 +31,8 @@ by date under **Unreleased** as they land on `master`.
 - Refreshed the contributor review gate and repository conventions framing.
 
 ### Security
+- Document recovery verification, review criteria for post-quantum TLS
+  authentication, and deferred work on automation privileges.
 - Require preverified SSH host keys in Ansible and Console, including older
   Console rollback images. Retire SHA-1 SSH signature allowances from router
   management profiles and verify hybrid-only KEX on both stock VPS listeners.
