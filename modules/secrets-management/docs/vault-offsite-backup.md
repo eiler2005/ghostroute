@@ -126,7 +126,8 @@ paths before reconstructing the final router configuration.
 Maintenance of the daily VPS Restic repository is separate from the
 independent router recovery bundle. A successful `prune` or structural
 `restic check` there does not verify this bundle. Keep its upload receipt
-and its restore-test result separate.
+and its restore-test result separate. For the VPS recovery sets and their most recent
+verification, see the [VPS backup coverage table](https://github.com/eiler2005/praefectus-ai/blob/main/docs/runbooks/backup-refresh.md#recovery-coverage).
 
 ## Restore Drill Without Router Access
 
