@@ -88,6 +88,11 @@ managed DNS include, `stealth-domains.json`, заполнение `STEALTH_DOMAI
 ipset=/example.com/STEALTH_DOMAINS
 ```
 
+Правило покрывает указанный суффикс и его поддомены. При переносе
+`DOMAIN-SUFFIX` не дублируйте хосты, уже покрытые родительским правилом,
+и не переносите имя клиентской группы выхода. Каталог использует штатный
+managed-выход GhostRoute и не меняет приоритет отдельной sensitive-политики.
+
 Не добавляйте:
 
 ```text
@@ -104,7 +109,8 @@ RU/direct/default domains -> dnsmasq default home/RF resolver
 ```
 
 `dnsmasq-vps-managed.conf.add` генерируется из managed catalog автоматически.
-RU TLD и `configs/domains-no-vpn.txt` туда не попадают. Домены из
+RU TLD и `configs/domains-no-vpn.txt` туда не попадают. Ручное правило
+для домена в `.ru` меняет маршрут трафика, но не DNS-резолвер. Домены из
 `configs/domains-no-vpn.txt` также вырезаются из mobile
 `stealth-domains.json`, чтобы stale auto-discovery не отправлял direct/control
 plane хосты через Channels A/B/C.
@@ -137,6 +143,12 @@ The same repo catalogs feed mobile Home Reality split routing. During deploy,
 
 Do not edit `/opt/etc/sing-box/rule-sets/*.json` manually; they are generated
 artifacts and will be overwritten.
+
+При обновлении только каталога проверьте сгенерированные доменные правила
+установленным production-бинарником sing-box до перезапуска. После обновления
+проверьте несколько IPv4-ответов через DNS роутера и их попадание в
+`STEALTH_DOMAINS`. Изменение каталога не требует обновления VPS-выхода или
+переимпорта клиентских профилей.
 
 `api.ipify.org` is intentionally covered by `ipset=/ipify.org/STEALTH_DOMAINS`
 only as a managed-split parity checker. The real invariant is broader:

@@ -237,9 +237,24 @@ ipset=/tronlink.org/STEALTH_DOMAINS
 ipset=/twitch.tv/STEALTH_DOMAINS
 ipset=/ttvnw.net/STEALTH_DOMAINS
 
-# YouTube / Google adjacent domains not already covered above
+# YouTube / Google domain families not already covered above
 ipset=/googleusercontent.com/STEALTH_DOMAINS
 ipset=/gstatic.com/STEALTH_DOMAINS
+ipset=/google/STEALTH_DOMAINS
+ipset=/goog/STEALTH_DOMAINS
+ipset=/run.app/STEALTH_DOMAINS
+ipset=/google.dev/STEALTH_DOMAINS
+ipset=/withgoogle.com/STEALTH_DOMAINS
+ipset=/goo.gle/STEALTH_DOMAINS
+ipset=/gvt1.com/STEALTH_DOMAINS
+ipset=/gvt2.com/STEALTH_DOMAINS
+ipset=/google-analytics.com/STEALTH_DOMAINS
+ipset=/googletagmanager.com/STEALTH_DOMAINS
+ipset=/googleadservices.com/STEALTH_DOMAINS
+ipset=/googlesyndication.com/STEALTH_DOMAINS
+ipset=/doubleclick.net/STEALTH_DOMAINS
+ipset=/recaptcha.net/STEALTH_DOMAINS
+ipset=/googlehosted.com/STEALTH_DOMAINS
 
 # Shopping, SaaS, developer and productivity services
 ipset=/aol.com/STEALTH_DOMAINS
@@ -345,6 +360,7 @@ ipset=/proekt.media/STEALTH_DOMAINS
 ipset=/thebell.io/STEALTH_DOMAINS
 
 # RU domains intentionally forced to managed route by manual policy.
+ipset=/google.ru/STEALTH_DOMAINS
 ipset=/seasonvar.ru/STEALTH_DOMAINS
 
 # Load auto-discovered domains (written by domain-auto-add.sh every 4h)

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import copy
+import json
+import os
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 
 root = Path(__file__).resolve().parents[1]
@@ -38,6 +41,40 @@ class StrictIngressTests(unittest.TestCase):
         module['relay_only'](self.s, 12004)
         with self.assertRaises(ValueError):
             module['validate'](self.b, self.s, self.source)
+
+    def test_deploy_gate_proves_strict_owner_and_relay(self):
+        source = (root / 'modules/ghostroute-health-monitor/bin/live-check').read_text()
+        start = source.index('def strict_b_port(config):')
+        end = source.index('\nif (port := strict_b_port(config))', start)
+        with tempfile.TemporaryDirectory() as temp:
+            def path(value):
+                return Path(temp) / value.lstrip('/')
+
+            namespace = {'Path': path, 'json': json, 'os': os}
+            exec(source[start:end], namespace)
+            check = namespace['strict_b_port']
+            base = path('/opt/etc/ghostroute-strict-ingress')
+            state = path('/tmp/ghostroute-strict-ingress/b.json')
+            proc = path('/proc/567/cmdline')
+            for directory in (base, state.parent, proc.parent):
+                directory.mkdir(parents=True)
+            (base / 'b.json').write_text(json.dumps(self.b))
+            state.write_text('{"pid":567}')
+            proc.write_bytes(b'\0'.join([b'/opt/bin/xray', b'run', b'-config', os.fsencode(base / 'b.json'), b'']))
+
+            self.assertIsNone(check(self.source))
+            (base / 'enabled').touch()
+            self.assertEqual(check(self.source), 12001)
+            self.source['inbounds'][0]['listen_port'] += 1
+            self.assertIsNone(check(self.source))
+            self.source['inbounds'][0]['listen_port'] -= 1
+            self.b['inbounds'][0]['streamSettings']['tlsSettings']['curvePreferences'].append('X25519')
+            (base / 'b.json').write_text(json.dumps(self.b))
+            self.assertIsNone(check(self.source))
+            self.b['inbounds'][0]['streamSettings']['tlsSettings']['curvePreferences'].pop()
+            (base / 'b.json').write_text(json.dumps(self.b))
+            proc.write_bytes(b'/opt/bin/xray\0run\0-config\0/unrelated.json\0')
+            self.assertIsNone(check(self.source))
 
 
 if __name__ == '__main__':

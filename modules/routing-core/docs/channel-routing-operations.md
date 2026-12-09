@@ -182,6 +182,12 @@ listeners. The main runtime's local B SOCKS relay remains in service
 for strict XHTTP and AnyTLS. Do not stop Xray by executable name:
 the strict XHTTP listener uses a separate Xray process.
 
+When B Strict is enabled, `live-check --deploy-gate` checks its owned XHTTP
+listener, WAN admission rule, hybrid-only TLS configuration and shared relay
+split. The legacy enable flag is not an indicator of B Strict health. If the
+strict check fails, inspect the strict controller and its scoped recovery
+instead of re-enabling the retired listener.
+
 ### Channel A REDIRECT
 
 ```sh

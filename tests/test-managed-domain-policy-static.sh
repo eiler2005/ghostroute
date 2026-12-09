@@ -87,9 +87,16 @@ STEALTH_TASKS="ansible/roles/stealth_routing/tasks/main.yml"
 FIREWALL_START="modules/routing-core/router/firewall-start"
 RULESET_SCRIPT="modules/routing-core/router/update-singbox-rule-sets.sh"
 AUTO_ADD_SCRIPT="modules/dns-catalog-intelligence/router/domain-auto-add.sh"
+GOOGLE_MANAGED_SUFFIXES="youtu.be youtube.com youtube-nocookie.com googlevideo.com ytimg.com ggpht.com
+google goog run.app google.com googleapis.com google.dev gstatic.com googleusercontent.com
+withgoogle.com goo.gle gvt1.com gvt2.com google.ru google-analytics.com googletagmanager.com
+googleadservices.com googlesyndication.com doubleclick.net recaptcha.net googlehosted.com"
 
 # Manual managed-domain catalog: representative families that must affect both
 # LAN/Wi-Fi dnsmasq ipsets and mobile sing-box rule-sets after deploy.
+for domain in $GOOGLE_MANAGED_SUFFIXES; do
+  assert_contains_fixed "$DNSMASQ_CATALOG" "ipset=/$domain/STEALTH_DOMAINS"
+done
 assert_contains_fixed "$DNSMASQ_CATALOG" "ipset=/telegram.org/STEALTH_DOMAINS"
 assert_contains_fixed "$DNSMASQ_CATALOG" "ipset=/t.me/STEALTH_DOMAINS"
 assert_contains_fixed "$DNSMASQ_CATALOG" "ipset=/quiz.directory/STEALTH_DOMAINS"
@@ -201,6 +208,9 @@ ipset=/tradingview-widget.com/STEALTH_DOMAINS
 ipset=/tradingview-user-uploads.b-cdn.net/STEALTH_DOMAINS
 ipset=/ignored.example/OTHER_SET
 EOF_MANUAL
+for domain in $GOOGLE_MANAGED_SUFFIXES; do
+  rg -xF "ipset=/$domain/STEALTH_DOMAINS" "${PROJECT_ROOT}/${DNSMASQ_CATALOG}" >> "$TMPDIR/manual.conf"
+done
 cat > "$TMPDIR/auto.conf" <<'EOF_AUTO'
 ipset=/auto-managed.example/STEALTH_DOMAINS
 EOF_AUTO
@@ -215,6 +225,7 @@ EOF_IPSET
 
 MANUAL_DNSMASQ="$TMPDIR/manual.conf" \
 AUTO_DNSMASQ="$TMPDIR/auto.conf" \
+DOMAINS_NO_VPN="${PROJECT_ROOT}/${NO_VPN_CATALOG}" \
 STATIC_NETS="$TMPDIR/static.txt" \
 STEALTH_IPSET_SNAPSHOT="$TMPDIR/stealth.ipset" \
 SINGBOX_RULE_DIR="$TMPDIR/rules" \
@@ -231,6 +242,14 @@ for domain in tradingview.com tradingview-widget.com tradingview-user-uploads.b-
   assert_generated_contains_fixed "$TMPDIR/managed-vps-dns.conf" "server=/$domain/"
 done
 assert_generated_not_contains_fixed "$TMPDIR/rules/stealth-domains.json" '"b-cdn.net"'
+for domain in $GOOGLE_MANAGED_SUFFIXES; do
+  assert_generated_contains_fixed "$TMPDIR/rules/stealth-domains.json" "\"$domain\""
+  if [ "$domain" = "google.ru" ]; then
+    assert_generated_not_contains_fixed "$TMPDIR/managed-vps-dns.conf" "server=/$domain/"
+  else
+    assert_generated_contains_fixed "$TMPDIR/managed-vps-dns.conf" "server=/$domain/"
+  fi
+done
 assert_generated_contains_fixed "$TMPDIR/rules/stealth-domains.json" '"auto-managed.example"'
 assert_generated_not_contains_fixed "$TMPDIR/rules/stealth-domains.json" '"ignored.example"'
 assert_generated_contains_fixed "$TMPDIR/rules/stealth-static.json" '"198.51.100.0/24"'

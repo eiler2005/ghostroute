@@ -354,6 +354,8 @@ singbox_config="$(cat /opt/etc/sing-box/config.json 2>/dev/null || true)"
 singbox_compact="$(printf '%s\n' "$singbox_config" | awk '{ gsub(/[[:space:]]/, ""); printf "%s", $0 }')"
 policy_checks="$(/opt/bin/python3 -I -B - /opt/etc/sing-box/config.json <<'POLICY_CHECKS'
 import json
+import os
+from pathlib import Path
 import sys
 
 with open(sys.argv[1]) as source:
@@ -376,6 +378,37 @@ for inbound, outbounds in lanes.items():
                  and set(rule) <= {"inbound", "action", "outbound"} for rule in rules)
     if managed and direct:
         print(inbound)
+
+def strict_b_port(config):
+    base = Path("/opt/etc/ghostroute-strict-ingress")
+    if not (base / "enabled").is_file():
+        return
+    try:
+        b_path = base / "b.json"
+        strict = json.loads(b_path.read_text())
+        [ingress] = strict["inbounds"]
+        stream = ingress["streamSettings"]
+        tls = stream["tlsSettings"]
+        port = ingress["port"]
+        if not (isinstance(port, int) and 1024 < port <= 65535
+                and ingress["listen"] == "0.0.0.0" and ingress["protocol"] == "vless"
+                and stream["network"] == "xhttp" and stream["security"] == "tls"
+                and tls["minVersion"] == "1.3" and tls["curvePreferences"] == ["X25519MLKEM768"]):
+            return
+        [relay] = [i for i in config["inbounds"] if i["tag"] == "channel-b-relay-socks"]
+        [upstream] = [o["settings"]["servers"][0]
+                      for o in strict["outbounds"] if o["protocol"] == "socks"]
+        if relay["listen"] != "127.0.0.1" or (upstream["address"], upstream["port"]) != (relay["listen"], relay["listen_port"]):
+            return
+        pid = json.loads(Path("/tmp/ghostroute-strict-ingress/b.json").read_text())["pid"]
+        argv = Path(f"/proc/{int(pid)}/cmdline").read_bytes().split(b"\0")
+        if argv[:4] == [b"/opt/bin/xray", b"run", b"-config", os.fsencode(b_path)]:
+            return port
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return
+
+if (port := strict_b_port(config)) is not None:
+    print(f"channel-b-strict-port={port}")
 dns = config.get("dns", {})
 cover = "cover-dns-server"
 if (any(s.get("tag") == cover and s.get("server") == "127.0.0.1" and s.get("server_port", 53) == 53
@@ -475,7 +508,17 @@ if [ "$filter" = all ] || [ "$filter" = channel-a ]; then
 fi
 
 if [ "$filter" = all ] || [ "$filter" = channel-b ]; then
-  if [ "$channel_b_enabled" = 1 ]; then
+  if [ -f /opt/etc/ghostroute-strict-ingress/enabled ]; then
+    strict_b_port="$(printf '%s\n' "$policy_checks" | sed -n 's/^channel-b-strict-port=//p')"
+    strict_b_wan="$(nvram get wan0_ifname)"
+    if [ -n "$strict_b_port" ] && [ -n "$strict_b_wan" ] &&
+       listener_ok "$strict_b_port" && split_ok channel-b-relay-socks &&
+       iptables -C INPUT -i "$strict_b_wan" -p tcp --dport "$strict_b_port" -j ACCEPT 2>/dev/null; then
+      emit channel_b_chain OK "Channel B" "B Strict XHTTP listener and managed relay split are present" "mode=strict" "No action."
+    else
+      emit channel_b_chain CRIT "Channel B" "B Strict XHTTP runtime chain is incomplete" "mode=strict" "Check the strict ingress owner, WAN INPUT rule and managed relay split."
+    fi
+  elif [ "$channel_b_enabled" = 1 ]; then
     listener_ok "$channel_b_port" && input_ok "$channel_b_port" && split_ok channel-b-relay-socks && emit channel_b_chain OK "Channel B" "Channel B ingress and relay split are present" "port=$channel_b_port recent_log_lines=$(line_count 'inbound/socks[channel-b-relay-socks]')" "No action." || emit channel_b_chain CRIT "Channel B" "Channel B runtime chain is incomplete" "port=$channel_b_port" "Check Channel B ingress, INPUT rules and relay SOCKS split."
   else
     emit channel_b_chain N/A "Channel B" "Channel B is disabled in runtime config" "enabled=0" "No action unless Channel B should be enabled."
