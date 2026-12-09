@@ -73,3 +73,4 @@ remain manual and explicit.
 - `modules/dns-catalog-intelligence/docs/x3mrouting-roadmap.md`
 - `modules/dns-catalog-intelligence/docs/stealth-domains-curation-audit.md`
 - `modules/dns-catalog-intelligence/docs/ai-tooling-domains.md`
+- [Google domain coverage and rollout verification](docs/google-domain-coverage.md)

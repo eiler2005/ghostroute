@@ -193,6 +193,19 @@ Expected:
 - LAN TCP REDIRECT rules for `STEALTH_DOMAINS` and `VPN_STATIC_NETS` exist;
 - `VPN_DOMAINS` does not exist.
 
+### Проверка после обновления каталога Google
+
+Проверьте через DNS роутера оба хоста пакетов Antigravity, `us-central1-apt.pkg.dev` и `us-central1-yum.pkg.dev`. Оба суффикса должны присутствовать в `stealth-domains.json` и в `dnsmasq-vps-managed.conf.add`. Для каждого IPv4 из ответа выполните `ipset test STEALTH_DOMAINS` с этим адресом. Для `youtube.ru` проверьте наличие суффикса в `stealth-domains.json`. Запросы к нему по политике зоны `.ru` обслуживает обычный DNS-резолвер.
+
+После выкладки запустите из корня репозитория проверки каналов.
+
+```bash
+./modules/ghostroute-health-monitor/bin/live-check --deploy-gate --no-log
+bash modules/ghostroute-health-monitor/bin/channel-anyt-check
+```
+
+Для B Strict проверьте статус `channel_b_chain`. Команда `channel-anyt-check` сверяет выданные профили с настройками роутера и выполняет HTTPS-запрос с отдельным диагностическим профилем. Результаты проверки восьми клиентских профилей и доступности сервисов записаны в отчёте о выкладке. [Google domain coverage](google-domain-coverage.md#rollout-verification)
+
 ## Добавить статическую сеть
 
 Статические сети нужны, если сервис устанавливает direct-IP соединения без

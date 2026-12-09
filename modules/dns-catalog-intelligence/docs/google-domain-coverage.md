@@ -25,4 +25,15 @@ The review follows public client-facing products, APIs and package delivery. Goo
 
 For a refresh, compare the current official lists and the two GitHub revisions with the manual catalog. Check ownership or product documentation for new regional aliases, and check the exact tenant for shared hosting. Generate the managed DNS include and the sing-box domain rule-set with `bash tests/test-managed-domain-policy-static.sh`. The fixture checks representative products, foreign and domestic DNS policy, shared-host boundaries and mail exceptions.
 
-The catalog selects the configured managed path. Higher-priority sensitive-site rules still apply. The domestic DNS exception also applies to an explicitly managed regional hostname such as `google.ru`. A routing check can verify the path to an API. A signed-in request is needed to verify model access for a particular account. [Domain management](domain-management.md)
+The catalog selects the configured managed path. Higher-priority sensitive-site rules still apply. The domestic DNS exception also applies to an explicitly managed regional hostname such as `google.ru`. [Domain management](domain-management.md)
+
+## Rollout verification
+
+On 2026-12-09, revision `7286c9f` added 518 suffixes to the router's sing-box domain rule-set and 516 forwarding rules to the managed DNS include. The other two suffixes, `google.com.ru` and `youtube.ru`, matched the managed traffic rules and used the default DNS resolver.
+
+| Check | Result recorded after deployment |
+| --- | --- |
+| Router DNS | For all 14 sampled hostnames, every IPv4 address returned by the router passed `ipset test STEALTH_DOMAINS`. The sample included both Antigravity Linux package hosts. |
+| Public HTTPS | AI Studio, Gemini, the Gemini CLI site and the Antigravity releases page returned HTTP 200. The Gemini API discovery document also returned HTTP 200 and identified the `generativelanguage` v1beta API. [Discovery document](https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta) |
+| Model access | A request to `GET /v1beta/models` without an API key returned HTTP 403 with `PERMISSION_DENIED`. Verifying generation for a particular account requires an authenticated generation request. |
+| Channels | The deployment gate reported `OK`, including the Channel B Strict chain. All eight issued anyT profiles completed authenticated HTTPS requests. The Amn diagnostic peer reached both a managed destination and a direct destination. |
