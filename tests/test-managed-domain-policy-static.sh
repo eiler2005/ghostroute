@@ -197,20 +197,8 @@ TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 mkdir -p "$TMPDIR/rules" "$TMPDIR/fakebin" "$TMPDIR/forensics"
 
-cat > "$TMPDIR/manual.conf" <<'EOF_MANUAL'
-ipset=/telegram.org/STEALTH_DOMAINS
-ipset=/t.me/STEALTH_DOMAINS
-ipset=/openai.com/STEALTH_DOMAINS
-ipset=/apple.com/STEALTH_DOMAINS
-ipset=/apple-dns.net/STEALTH_DOMAINS
-ipset=/tradingview.com/STEALTH_DOMAINS
-ipset=/tradingview-widget.com/STEALTH_DOMAINS
-ipset=/tradingview-user-uploads.b-cdn.net/STEALTH_DOMAINS
-ipset=/ignored.example/OTHER_SET
-EOF_MANUAL
-for domain in $GOOGLE_MANAGED_SUFFIXES; do
-  rg -xF "ipset=/$domain/STEALTH_DOMAINS" "${PROJECT_ROOT}/${DNSMASQ_CATALOG}" >> "$TMPDIR/manual.conf"
-done
+cp "${PROJECT_ROOT}/${DNSMASQ_CATALOG}" "$TMPDIR/manual.conf"
+printf '\nipset=/ignored.example/OTHER_SET\n' >> "$TMPDIR/manual.conf"
 cat > "$TMPDIR/auto.conf" <<'EOF_AUTO'
 ipset=/auto-managed.example/STEALTH_DOMAINS
 EOF_AUTO
@@ -255,6 +243,41 @@ assert_generated_not_contains_fixed "$TMPDIR/rules/stealth-domains.json" '"ignor
 assert_generated_contains_fixed "$TMPDIR/rules/stealth-static.json" '"198.51.100.0/24"'
 assert_generated_contains_fixed "$TMPDIR/rules/stealth-static.json" '"203.0.113.0/24"'
 assert_generated_contains_fixed "$TMPDIR/rules/stealth-static.json" '"198.51.100.20/32"'
+
+python3 - "$TMPDIR" <<'PY_GOOGLE'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+rules = json.loads((root / "rules/stealth-domains.json").read_text())["rules"]
+routes = {suffix for rule in rules for suffix in rule["domain_suffix"]}
+dns = {line.split("/")[1] for line in (root / "managed-vps-dns.conf").read_text().splitlines()
+       if line.startswith("server=/")}
+
+def matches(host, suffixes):
+    return any(host == suffix or host.endswith("." + suffix) for suffix in suffixes)
+
+for host in (
+    "demo.ai.studio", "aistudiocdn.com", "deepmind.com", "gemma.ai", "www.kaggle.com",
+    "geminicli.com", "adk.dev", "firebase.studio", "idx.dev", "www.flowmusic.app",
+    "gemini.google.com", "aistudio.google.com", "notebooklm-pa.googleapis.com",
+    "generativelanguage.googleapis.com", "us-central1-aiplatform.googleapis.com",
+    "antigravity.google", "antigravity-unleash.goog", "daily-cloudcode-pa.googleapis.com",
+    "businessaicode.eu.rep.googleapis.com", "us-central1-apt.pkg.dev", "us-central1-yum.pkg.dev",
+    "www.google.co.uk", "www.google.com.br", "www.youtube.co.jp", "www.youtubeeducation.com",
+    "googledrive.com", "chromiumdash.appspot.com",
+):
+    assert matches(host, routes) and matches(host, dns), host
+for host in ("www.google.ru", "www.youtube.ru"):
+    assert matches(host, routes) and not matches(host, dns), host
+for host in (
+    "smtp.gmail.com", "imap.googlemail.com", "gemini.com", "notgoogle.com",
+    "gemma.ai.example.invalid", "example.dev", "example.nexus", "example.app",
+    "example.appspot.com", "example.firebaseapp.com", "example.web.app", "example.pkg.dev",
+):
+    assert not matches(host, routes) and not matches(host, dns), host
+PY_GOOGLE
 
 # Auto-discovery policy: blocked/confirmed foreign domains can become managed;
 # Russian TLDs, domains-no-vpn entries, and already-covered manual/auto domains

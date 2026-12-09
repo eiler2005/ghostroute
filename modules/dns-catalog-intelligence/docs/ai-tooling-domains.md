@@ -105,17 +105,15 @@ explicit `STEALTH_DOMAINS` entry rather than enumerating individual hostnames.
 
 ---
 
-## Google AI Studio / Gemini API / NotebookLM
+## Google AI Studio, Gemini, NotebookLM and Antigravity
 
-```
-google.com                          — Google sign-in, base domain
-aistudio.google.com                 — AI Studio web app
-notebooklm.google.com               — NotebookLM web app
-ai.google.dev                       — Google AI developer docs and tools
-generativelanguage.googleapis.com   — Gemini API endpoint
-```
+The `google.com` suffix covers the web apps and sign-in. The `googleapis.com`
+suffix covers the Gemini API, regional Vertex AI, NotebookLM and Antigravity
+backends. Published AI Studio apps use `ai.studio`. Antigravity's Linux
+installers use two regional package hosts under `pkg.dev`.
 
-**Note**: `aistudio.google.com` and `notebooklm.google.com` are subdomains of `google.com`, so technically covered by the `google.com` rule. They are listed separately in the config for explicitness. `generativelanguage.googleapis.com` requires its own rule because `google.com` does not cover `googleapis.com`.
+The catalog review lists the product endpoints, the package hosts and the
+scope of rules on shared platforms. [Google domain coverage](google-domain-coverage.md)
 
 ---
 
