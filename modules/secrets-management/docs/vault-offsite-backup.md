@@ -123,6 +123,11 @@ overlay for files that changed while the archive was streaming. Follow the
 encrypted restore notes to apply those versions and review any recorded removed
 paths before reconstructing the final router configuration.
 
+Maintenance of the daily VPS Restic repository is separate from the
+independent router recovery bundle. A successful `prune` or structural
+`restic check` there does not verify this bundle. Keep its upload receipt
+and its restore-test result separate.
+
 ## Restore Drill Without Router Access
 
 Use a temporary directory outside the repo:
