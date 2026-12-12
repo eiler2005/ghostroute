@@ -42,7 +42,7 @@ failed() {
 # establishes a fresh baseline and produces its first measured delta.
 [ ! -L "$FLOW_DIR" ] || failed unsafe_source
 if [ "$FLOW_DIR" = /tmp/ghostroute-lan-flow ] && [ -d "$FLOW_DIR" ]; then
-  ls -ldn "$FLOW_DIR" | awk -v owner="$(id -u)" '
+  ls -ldn "$FLOW_DIR" | awk -v owner=0 '
     NR == 1 && substr($1, 1, 10) == "drwx------" && $3 == owner { ok=1 }
     END { exit !ok }
   ' || failed unsafe_source
@@ -92,7 +92,8 @@ if [ -r /proc/meminfo ]; then
   fi
 fi
 
-WORK="$(mktemp -d "$FLOW_DIR/.rollup.XXXXXX")" || failed scratch_failed
+# The lock directory was created exclusively for this run.
+WORK="$LOCK_DIR"
 TMP_INPUT="$WORK/input"
 
 tail -n "$MAX_INPUT_LINES" "$FACTS_FILE" > "$TMP_INPUT" 2>/dev/null || failed read_failed
@@ -214,7 +215,8 @@ awk -F'|' -v output="$WORK" '
 
 # Prepare all layers before replacing any previous file. A disk-full error
 # during staging must leave the published snapshot untouched.
-STAGE="$(mktemp -d "$ROLLUP_DIR/.next.XXXXXX")" || failed stage_failed
+mkdir "$ROLLUP_DIR/.next.$$" || failed stage_failed
+STAGE="$ROLLUP_DIR/.next.$$"
 for layer in 5min hourly daily weekly monthly; do
   for name in "router_traffic_$layer.tsv" "router_destination_traffic_$layer.tsv"; do
     [ -s "$WORK/$name" ] || failed empty_layer

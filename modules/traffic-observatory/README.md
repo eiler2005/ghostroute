@@ -194,6 +194,9 @@ baseline and the next measured change produces detail. Compare the sampler
 status and time with the last successful Console import. The device counters,
 published rollups and already imported Console history remain persistent.
 Keep the old disk TSV out of collection and out of rollback on damaged media.
+On minimal firmware check both the baseline and the status after the first
+run, then verify the TSV on a later active cycle. The jobs use numeric root
+ownership and private staging paths without requiring `id` or `mktemp`.
 
 The Channel D log reader saves cursors after consuming complete records.
 An unchanged cursor is refreshed once per day, so a disappeared source

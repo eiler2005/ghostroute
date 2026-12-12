@@ -69,12 +69,15 @@ class SamplerWindow(unittest.TestCase):
         (self.root / 'leases').write_text('0 ignored 192.0.2.10\n')
         self.script = self.root / 'sampler'
         self.script.write_text(SOURCE.replace('/tmp/ghostroute-lan-flow', str(self.ram))
+                               .replace('owner=0', f'owner={self.root.stat().st_uid}')
                                .replace('/var/lib/misc/dnsmasq.leases', str(self.root / 'leases'))
                                .replace('/proc/sys/net/netfilter/nf_conntrack_acct', str(self.root / 'acct'))
                                .replace('/proc/meminfo', str(self.memory)))
         self.env = {'PATH': f'{self.root}:/usr/bin:/bin', 'GHOSTROUTE_LAN_FLOW_MAX_LOAD_X100': '999999'}
         self.stub('conntrack', 'cat "$FIXTURE"\nexit "${READ_EXIT:-0}"')
         self.stub('ipset', 'exit 1')
+        self.stub('mktemp', 'exit 127')
+        self.stub('id', 'exit 127')
         self.stub('mv', '''
             case "$2" in
               */lan-flow-facts.pending/"$FAIL_MOVE") exit 1 ;;

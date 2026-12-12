@@ -30,7 +30,7 @@ IPSET_BIN="$(command -v ipset 2>/dev/null || true)"
 if ! mkdir -m 700 "$STATE_DIR" 2>/dev/null; then
   [ ! -L "$STATE_DIR" ] && [ -d "$STATE_DIR" ] || exit 1
   if [ "$STATE_DIR" = /tmp/ghostroute-lan-flow ]; then
-    ls -ldn "$STATE_DIR" | awk -v owner="$(id -u)" '
+    ls -ldn "$STATE_DIR" | awk -v owner=0 '
       NR == 1 && substr($1, 1, 10) == "drwx------" && $3 == owner { ok=1 }
       END { exit !ok }
     ' || exit 1
@@ -54,7 +54,9 @@ status() {
   acct="${5:-unknown}"
   end_epoch="$(date '+%s')"
   duration_ms=$(( (end_epoch - start_epoch) * 1000 ))
-  status_tmp="$(mktemp "$STATE_DIR/.status.XXXXXX")" || exit 1
+  # The private directory is owned by root. Firmware may lack mktemp.
+  status_tmp="$STATE_DIR/.status.$$"
+  [ ! -e "$status_tmp" ] && [ ! -L "$status_tmp" ] || exit 1
   printf '%s|%s|reason=%s|rows=%s|facts=%s|duration_ms=%s|acct=%s|source=conntrack\n' \
     "$timestamp" "$state" "$reason" "$rows" "$facts" "$duration_ms" "$acct" > "$status_tmp" &&
     mv -f "$status_tmp" "$STATUS_FILE" || { rm -f "$status_tmp"; exit 1; }

@@ -48,6 +48,7 @@ for (const layer of ["5min", "hourly", "daily", "weekly", "monthly"]) {
 # Simulate a reboot with persistent outputs and a stale source on disk.
 router="$PROJECT_ROOT/modules/traffic-observatory/router"
 sed -e "s|/tmp/ghostroute-lan-flow|$TMPDIR/ram|g" \
+    -e "s|owner=0|owner=$(id -u)|g" \
     -e "s|/proc/meminfo|$TMPDIR/meminfo|g" \
     -e "s|/jffs/scripts/|$TMPDIR/|g" \
     "$router/traffic-rollup-snapshot" > "$TMPDIR/rollup"
@@ -57,6 +58,13 @@ sed -e "s|/opt/bin/opkg|$TMPDIR/opkg|g" \
 export GHOSTROUTE_ROUTER_ROLLUP_MAX_LOAD_X100=999999
 status="$TMPDIR/rollups/router-rollups.status"
 old_layers="$(cksum "$TMPDIR"/rollups/*.tsv)"
+(
+mkdir "$TMPDIR/minimal"
+for tool in mktemp id; do
+  printf '#!/bin/sh\nexit 127\n' > "$TMPDIR/minimal/$tool"
+  chmod +x "$TMPDIR/minimal/$tool"
+done
+export PATH="$TMPDIR/minimal:$PATH"
 sh "$TMPDIR/rollup"
 grep -q 'missing_source|reason=no_lan_flow_facts' "$status"
 [[ "$(cksum "$TMPDIR"/rollups/*.tsv)" == "$old_layers" ]]
@@ -85,6 +93,7 @@ grep -q 'ok|reason=sampled|rows=1' "$status"
 [[ "$(awk -F'|' '{s+=$6} END {print s}' "$TMPDIR/rollups/router_traffic_daily.tsv")" == 100 ]]
 GHOSTROUTE_LAN_FLOW_FACTS_FILE="$TMPDIR/lan-flow-facts.tsv" sh "$TMPDIR/rollup"
 grep -q 'ok|reason=sampled|rows=3' "$status"
+)
 
 cat > "$TMPDIR/sing-box.log" <<'EOF'
 +0300 2026-05-11 12:39:59 INFO [100 10ms] inbound/vless[reality-in]: [iphone-1] inbound connection to api.example.invalid:443
