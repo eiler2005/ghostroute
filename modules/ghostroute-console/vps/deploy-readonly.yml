@@ -9,6 +9,28 @@
     console_uid: "10000"
     console_gid: "10000"
     console_readonly_user: ghostroute_readonly
+    console_source_root: "{{ ghostroute_console_release_root | default(playbook_dir ~ '/../../..') }}"
+    console_report_traversal_check: |
+      import os
+      from pathlib import Path
+      import sys
+
+      root = Path(sys.argv[1])
+      installed = sys.argv[2:] == ["--installed"]
+      for relative in (
+          ".", "configs", "modules", "modules/shared", "modules/shared/lib",
+          "modules/traffic-observatory", "modules/traffic-observatory/bin", "modules/traffic-observatory/lib",
+          "modules/ghostroute-health-monitor", "modules/ghostroute-health-monitor/bin",
+          "modules/dns-catalog-intelligence", "modules/dns-catalog-intelligence/bin",
+          "modules/ghostroute-console", "modules/ghostroute-console/bin",
+      ):
+          directory = root / relative
+          # Archive mode preserves permissions. The remote service can have a
+          # different uid and group membership from the local release owner.
+          if (directory.is_symlink() or not directory.is_dir()
+                  or (not installed and directory.stat().st_mode & 0o111 != 0o111)
+                  or not os.access(directory, os.X_OK)):
+              raise SystemExit(f"Report directory missing or not traversable: {relative}")
     console_router_remote_key_src: "{{ playbook_dir }}/../../../secrets/router-console-ssh/id_ed25519"
     console_router_remote_key_content: "{{ vault_console_router_private_key | default('', true) }}"
     console_router_known_hosts_content: "{{ vault_console_router_known_hosts | default('', true) }}"
@@ -51,6 +73,13 @@
       - /api/flows?pageSize=5
       - /api/clients
   tasks:
+    - name: Require traversable report source directories before any Console changes
+      ansible.builtin.command:
+        argv: [python3, -I, -B, -c, "{{ console_report_traversal_check }}", "{{ console_source_root }}"]
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
     - name: Freeze release metadata for consistent rollback identifiers
       ansible.builtin.set_fact:
         console_build_commit: "{{ console_build_commit }}"
@@ -231,6 +260,22 @@
       failed_when: not (console_export.stat.isreg | default(false))
       when: ghostroute_console_release_root is defined
 
+    - name: Detect the installed live-check protected by the router command policy
+      ansible.builtin.stat:
+        path: "{{ console_root }}/repo/modules/ghostroute-health-monitor/bin/live-check"
+        get_checksum: false
+        get_mime: false
+      register: console_current_live_check
+      failed_when: console_current_live_check.stat.exists and not (console_current_live_check.stat.isreg | default(false))
+
+    - name: Detect the installed channel-health-report protected by the router command policy
+      ansible.builtin.stat:
+        path: "{{ console_root }}/repo/modules/ghostroute-health-monitor/bin/channel-health-report"
+        get_checksum: false
+        get_mime: false
+      register: console_current_channel_health_report
+      failed_when: console_current_channel_health_report.stat.exists and not (console_current_channel_health_report.stat.isreg | default(false))
+
     - name: Sync repo sources without secrets or generated artifacts
       ansible.builtin.command:
         argv:
@@ -240,6 +285,9 @@
           - ssh -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=30
           - --delete
           - --rsync-path=sudo rsync
+          # Bootstrap missing commands independently. Updates require a reviewed policy refresh.
+          - "--{{ 'exclude' if console_current_live_check.stat.exists else 'include' }}=/modules/ghostroute-health-monitor/bin/live-check"
+          - "--{{ 'exclude' if console_current_channel_health_report.stat.exists else 'include' }}=/modules/ghostroute-health-monitor/bin/channel-health-report"
           - --exclude=.git/
           # Exclude-only .gitignore merging cannot apply its public-route negations.
           - --include=/modules/ghostroute-console/app/src/app/reports/
@@ -265,11 +313,16 @@
           - --exclude=*.db
           - --exclude=*.db-shm
           - --exclude=*.db-wal
-          - "{{ ghostroute_console_release_root | default(playbook_dir ~ '/../../..') }}/"
+          - "{{ console_source_root }}/"
           - "{{ ansible_user }}@{{ ansible_host }}:{{ console_root }}/repo/"
       delegate_to: localhost
       become: false
       changed_when: true
+
+    - name: Verify installed report directory traversal as the Console service user
+      ansible.builtin.command:
+        argv: [sudo, -n, -u, "{{ console_readonly_user }}", --, python3, -I, -B, -c, "{{ console_report_traversal_check }}", "{{ console_root }}/repo", --installed]
+      changed_when: false
 
     - name: Verify report route sources match the reviewed checkout before building
       ansible.builtin.stat:

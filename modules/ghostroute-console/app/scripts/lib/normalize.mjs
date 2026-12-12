@@ -4601,26 +4601,45 @@ export function resetNormalizedForSnapshot(db, snapshotId) {
   }
 }
 
+export function insertNormalizedSnapshot(db, { type, collectedAt, command, file, payload }) {
+  return db.transaction(() => {
+    const result = db.prepare("insert into snapshots(type, collected_at, source, path, payload_json) values (?, ?, ?, ?, ?)")
+      .run(type, collectedAt, payload.source?.command || command, file, JSON.stringify(payload));
+    const id = Number(result.lastInsertRowid);
+    if (result.changes !== 1 || !Number.isSafeInteger(id) || id <= 0) throw new Error("Failed to allocate snapshot ID");
+    // AUTOINCREMENT never reuses a committed ID after metadata pruning.
+    // A legacy INTEGER PRIMARY KEY can, so it still needs the historical reset.
+    const schema = db.prepare("select sql from sqlite_master where type='table' and name='snapshots'").pluck().get();
+    if (!/\bid\s+integer\s+primary\s+key\s+autoincrement\b/i.test(schema)) resetNormalizedForSnapshot(db, id);
+    writeSnapshotRows(db, id, type, collectedAt, payload);
+    return id;
+  })();
+}
+
 export function normalizeSnapshot(db, snapshotId, type, collectedAt, payload) {
   return db.transaction(() => {
     resetNormalizedForSnapshot(db, snapshotId);
-    if (type === "router_rollups") normalizeRouterRollups(db, snapshotId, type, collectedAt, payload, {
-      text,
-      number,
-      json,
-      loadDeviceAttributions,
-      buildInventoryNetworkHints,
-      resolveOperatorClient,
-    });
-    if (type === "traffic_facts") normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload);
-    if (type === "traffic" || type === "traffic_summary") normalizeTraffic(db, snapshotId, type, collectedAt, payload);
-    if (type === "health") normalizeHealth(db, snapshotId, type, collectedAt, payload);
-    if (type === "deploy_gate") normalizeDeployGate(db, snapshotId, type, collectedAt, payload);
-    if (type === "leaks") normalizeLeaks(db, snapshotId, type, collectedAt, payload);
-    if (type === "domains") normalizeDomains(db, snapshotId, type, collectedAt, payload);
-    if (type === "dns") normalizeDns(db, snapshotId, collectedAt, payload);
-    if (type === "live") normalizeLive(db, snapshotId, type, collectedAt, payload);
+    writeSnapshotRows(db, snapshotId, type, collectedAt, payload);
   })();
+}
+
+function writeSnapshotRows(db, snapshotId, type, collectedAt, payload) {
+  if (type === "router_rollups") normalizeRouterRollups(db, snapshotId, type, collectedAt, payload, {
+    text,
+    number,
+    json,
+    loadDeviceAttributions,
+    buildInventoryNetworkHints,
+    resolveOperatorClient,
+  });
+  if (type === "traffic_facts") normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload);
+  if (type === "traffic" || type === "traffic_summary") normalizeTraffic(db, snapshotId, type, collectedAt, payload);
+  if (type === "health") normalizeHealth(db, snapshotId, type, collectedAt, payload);
+  if (type === "deploy_gate") normalizeDeployGate(db, snapshotId, type, collectedAt, payload);
+  if (type === "leaks") normalizeLeaks(db, snapshotId, type, collectedAt, payload);
+  if (type === "domains") normalizeDomains(db, snapshotId, type, collectedAt, payload);
+  if (type === "dns") normalizeDns(db, snapshotId, collectedAt, payload);
+  if (type === "live") normalizeLive(db, snapshotId, type, collectedAt, payload);
 }
 
 function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {

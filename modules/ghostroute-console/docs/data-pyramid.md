@@ -17,6 +17,13 @@ and the collector reports a disk publication error. Check disk space and
 permissions, then retry collection. A disk-only reader may still see the older
 snapshot until a successful publication.
 
+For a new snapshot the collector obtains the ID from the SQLite insert.
+When `snapshots.id` uses `AUTOINCREMENT`, a committed ID cannot be assigned
+again by that insert. The collector can therefore write its normalized rows
+directly without searching every history table for an earlier copy. Replaying
+an existing snapshot still clears its previous normalized rows inside the
+transaction. Older schemas that can reuse IDs keep the same cleanup.
+
 Prepared Dashboard destination rows use the same local IP/provider metadata as
 detail selectors, and app rankings are built from measured detail before display
 limits. A provider label is a hint, not a DNS/SNI observation. The collector and

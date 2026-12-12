@@ -332,6 +332,34 @@ retain older rollback tags and leave the shared build cache untouched.
 Use `ghostroute_console_preserve_release=true` to save a consistent SQLite
 backup before updating collection or normalization.
 
+Keep the temporary **parent** private. Extract a complete tracked source tree
+into a separate child directory with normal source permissions. The export root
+and all report directories need a search bit for the restricted service account.
+A private export root or an archive extracted with a restrictive umask can
+prevent the service from running every report after sync. Inspect the source
+tree before syncing. Do not change the permissions of private data, keys or
+the control checkout to get past a release check.
+
+Existing VPS copies of the health monitor's `live-check` and
+`channel-health-report` commands are maintained separately from the
+Console application. During upgrades the sync keeps each installed command.
+During initial provisioning it copies missing commands. Match report bodies
+against the router policy before rollout and follow the
+[report policy refresh](../../../docs/console-router-ssh-access.md#updating-an-already-reviewed-report)
+for changes. A deployment from a newer application commit can therefore
+use an older approved report on the VPS. Keep the dedicated service key in
+place. The collector cannot perform control-machine checks requiring Vault.
+If the stored gate reports missing control tooling, verify the same checks
+from the trusted control checkout and retain the original result.
+
+After smoke tests, verify a full collection through the restricted service
+account. Check that the run finished, the error count is zero and the latest
+`traffic_facts` and `deploy_gate` snapshots postdate the release. Review the
+gate result separately. A successful response from an existing snapshot
+does not establish collector health. If collection fails, inspect source
+directory traversal, the approved report version and collector errors before
+changing SSH settings. Confirm fresh light and live snapshots as well.
+
 ```bash
 cd ansible
 ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml ../modules/ghostroute-console/vps/deploy-readonly.yml

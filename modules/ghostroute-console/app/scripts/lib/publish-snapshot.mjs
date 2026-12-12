@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { normalizeSnapshot } from "./normalize.mjs";
+import { insertNormalizedSnapshot } from "./normalize.mjs";
 
 export function publishSnapshot(db, { type, collectedAt, command, file, payload }) {
   // Disk fallback only sees .json. The SQLite write must succeed before a
@@ -8,13 +8,7 @@ export function publishSnapshot(db, { type, collectedAt, command, file, payload 
   const staged = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(staged, JSON.stringify(payload, null, 2), { flag: "wx", mode: 0o600 });
-    const snapshotId = db.transaction(() => {
-      const result = db.prepare("insert into snapshots(type, collected_at, source, path, payload_json) values (?, ?, ?, ?, ?)")
-        .run(type, collectedAt, payload.source?.command || command, file, JSON.stringify(payload));
-      const id = Number(result.lastInsertRowid);
-      normalizeSnapshot(db, id, type, collectedAt, payload);
-      return id;
-    })();
+    const snapshotId = insertNormalizedSnapshot(db, { type, collectedAt, command, file, payload });
     try {
       fs.renameSync(staged, file);
     } catch (error) {

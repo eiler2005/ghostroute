@@ -7,6 +7,55 @@ import Database from "better-sqlite3";
 import { ensureConsoleSchema, normalizeSnapshot } from "../scripts/lib/normalize.mjs";
 import { publishSnapshot } from "../scripts/lib/publish-snapshot.mjs";
 
+for (const auto of [true, false]) {
+  test(`new snapshot IDs skip historical deletes only with AUTOINCREMENT=${auto}`, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "console-snapshot-id-"));
+    const deletes = [];
+    const db = new Database(":memory:", {
+      verbose(sql) {
+        const reset = sql.match(/^delete from (\w+) where snapshot_id = /i);
+        if (reset) deletes.push(reset[1]);
+      },
+    });
+    t.after(() => {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    if (!auto) db.exec(`create table snapshots (
+      id integer primary key, type text, collected_at text, source text, path text, payload_json text
+    )`);
+    ensureConsoleSchema(db);
+    const entry = i => ({
+      type: "traffic_summary", collectedAt: new Date(Date.UTC(2026, 4, 10, i)).toISOString(),
+      command: "fixture", file: path.join(dir, `summary-${i}.json`),
+      payload: { devices: [{ id: "fixture", label: "Fixture", total_bytes: i }] },
+    });
+    const first = publishSnapshot(db, entry(1));
+    const historical = entry(2);
+    deletes.length = 0;
+    normalizeSnapshot(db, first, historical.type, historical.collectedAt, historical.payload);
+    const resetTables = deletes.splice(0);
+    assert.equal(new Set(resetTables).size, 14);
+    const bytes = db.prepare("select total_bytes from normalized_devices where snapshot_id=?").pluck();
+    assert.deepEqual(bytes.all(first), [2]);
+    // Retention can delete the latest metadata before its normalized rows.
+    db.prepare("delete from snapshots where id=?").run(first);
+    const next = publishSnapshot(db, entry(3));
+    assert.deepEqual(deletes, auto ? [] : resetTables);
+    assert.deepEqual(bytes.all(next), [3]);
+    if (auto) {
+      assert.ok(next > first);
+      assert.deepEqual(bytes.all(first), [2]);
+    } else {
+      assert.equal(next, first);
+    }
+    db.exec("create trigger ignore_snapshot before insert on snapshots begin select raise(ignore); end");
+    assert.throws(() => publishSnapshot(db, entry(4)), /snapshot ID/);
+    assert.deepEqual(bytes.all(next), [3]);
+    assert.equal(fs.existsSync(entry(4).file), false);
+  });
+}
+
 test("a failed snapshot restores previous facts and normalized rows atomically", () => {
   const db = new Database(":memory:");
   try {

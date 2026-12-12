@@ -4,43 +4,141 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+PLAYBOOK = (ROOT / 'modules/ghostroute-console/vps/deploy-readonly.yml').read_text()
+SYNC = PLAYBOOK.split('- name: Sync repo sources without secrets or generated artifacts', 1)[1].split('delegate_to:', 1)[0]
+CHECK = textwrap.dedent(PLAYBOOK.split('console_report_traversal_check: |\n', 1)[1].split('\n    console_router_', 1)[0])
+PROTECTED = {
+    'modules/ghostroute-health-monitor/bin/live-check': 'console_current_live_check',
+    'modules/ghostroute-health-monitor/bin/channel-health-report': 'console_current_channel_health_report',
+}
+REPORT_DIRS = (
+    '.', 'configs', 'modules', 'modules/shared', 'modules/shared/lib',
+    'modules/traffic-observatory', 'modules/traffic-observatory/bin', 'modules/traffic-observatory/lib',
+    'modules/ghostroute-health-monitor', 'modules/ghostroute-health-monitor/bin',
+    'modules/dns-catalog-intelligence', 'modules/dns-catalog-intelligence/bin',
+    'modules/ghostroute-console', 'modules/ghostroute-console/bin',
+)
+
+
+def traversal(root):
+    return subprocess.run([sys.executable, '-I', '-B', '-c', CHECK, str(root)], capture_output=True, text=True)
+
+
+def sync(source, dest):
+    options = SYNC
+    for path, variable in PROTECTED.items():
+        options = options.replace("{{ 'exclude' if " + variable + ".stat.exists else 'include' }}",
+                                  'exclude' if (dest / path).exists() else 'include')
+    flags = re.findall(r'^\s+- "?(--(?:include|exclude|filter)=[^"\n]+|--delete)"?$', options, re.M)
+    subprocess.run(['rsync', '-az', *flags, str(source) + '/', str(dest) + '/'], check=True, capture_output=True)
 
 
 class ConsoleSourceSync(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.source = pathlib.Path(work.name) / 'source'
+        self.dest = pathlib.Path(work.name) / 'dest'
+        self.dest.mkdir()
+        for relative in REPORT_DIRS:
+            path = self.source / relative
+            path.mkdir()
+            path.chmod(0o755)
+        shutil.copyfile(ROOT / '.gitignore', self.source / '.gitignore')
+
+    def test_check_runs_before_sync_and_as_service_user_after_sync(self):
+        self.assertIn("console_source_root: \"{{ ghostroute_console_release_root | default(playbook_dir ~ '/../../..') }}\"", PLAYBOOK)
+        before, after = PLAYBOOK.split('- name: Sync repo sources without secrets or generated artifacts', 1)
+        self.assertIn('"{{ console_report_traversal_check }}", "{{ console_source_root }}"', before)
+        self.assertIn('"{{ console_source_root }}/"', SYNC)
+        for path, variable in PROTECTED.items():
+            self.assertIn('path: "{{ console_root }}/repo/' + path + '"', before)
+            self.assertIn('register: ' + variable, before)
+        self.assertIn('--delete', SYNC)
+        self.assertIn('sudo, -n, -u, "{{ console_readonly_user }}"', after)
+        self.assertIn('"{{ console_report_traversal_check }}", "{{ console_root }}/repo", --installed', after)
+        self.assertEqual(traversal(self.source).returncode, 0)
+        for relative in REPORT_DIRS:
+            with self.subTest(relative=relative):
+                path = self.source / relative
+                path.chmod(0o700)
+                result = traversal(self.source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('not traversable: ' + relative, result.stderr)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+                path.chmod(0o755)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_real_rsync_reproduces_private_parent_mode_and_checks_installed_tree(self):
+        parent = self.source / 'modules/shared'
+        parent.chmod(0o700)
+        sync(self.source, self.dest)
+        self.assertEqual((self.dest / 'modules/shared').stat().st_mode & 0o777, 0o700)
+        self.assertNotEqual(traversal(self.dest).returncode, 0)
+        parent.chmod(0o755)
+        sync(self.source, self.dest)
+        result = traversal(self.dest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bootstrap_installs_missing_commands_and_preserves_each_existing_version(self):
+        first, second = PROTECTED
+        for index, existing in enumerate(((), (first,), (second,), (first, second))):
+            with self.subTest(existing=existing):
+                dest = self.dest / f'case-{index}'
+                dest.mkdir()
+                for path in PROTECTED:
+                    local = self.source / path
+                    local.write_text('bootstrap command')
+                    local.chmod(0o755)
+                    if path in existing:
+                        installed = dest / path
+                        installed.parent.mkdir(parents=True, exist_ok=True)
+                        installed.write_text('already reviewed')
+                        installed.chmod(0o751)
+                sync(self.source, dest)
+                for path in PROTECTED:
+                    (self.source / path).write_text('candidate pending policy refresh')
+                    (self.source / path).chmod(0o700)
+                sync(self.source, dest)
+                for path in PROTECTED:
+                    (self.source / path).unlink()
+                sync(self.source, dest)
+                for path in PROTECTED:
+                    deployed = dest / path
+                    self.assertEqual(deployed.read_text(), 'already reviewed' if path in existing else 'bootstrap command')
+                    self.assertEqual(deployed.stat().st_mode & 0o777, 0o751 if path in existing else 0o755)
+
     def test_public_report_routes_are_updated_without_copying_operator_reports(self):
-        playbook = (ROOT / 'modules/ghostroute-console/vps/deploy-readonly.yml').read_text()
-        task = playbook.split('- name: Sync repo sources without secrets or generated artifacts', 1)[1].split('delegate_to:', 1)[0]
-        flags = re.findall(r'^\s+- (--(?:include|exclude|filter)=.+)$', task, re.M)
-        with tempfile.TemporaryDirectory() as work:
-            source, dest = pathlib.Path(work) / 'source', pathlib.Path(work) / 'dest'
-            source.mkdir(); dest.mkdir()
-            shutil.copyfile(ROOT / '.gitignore', source / '.gitignore')
-            routes = [
-                'modules/ghostroute-console/app/src/app/reports/page.tsx',
-                'modules/ghostroute-console/app/src/app/api/reports/llm-safe/route.ts',
-            ]
-            private = [
-                'reports/operator.txt',
-                'modules/traffic-observatory/reports/operator.txt',
-                'ansible/secrets/operator.yml',
-                'ansible/out/client.txt',
-                'modules/ghostroute-console/data/operator.json',
-            ]
-            for relative in routes + private:
-                file = source / relative; file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text('reviewed source fixture' if relative in routes else 'private fixture')
-            for relative in routes:
-                file = dest / relative; file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text('stale source fixture')
-            subprocess.run(['rsync', '-az', *flags, str(source) + '/', str(dest) + '/'], check=True, capture_output=True)
-            for relative in routes:
-                self.assertEqual((dest / relative).read_text(), 'reviewed source fixture', relative)
-            for relative in private:
-                self.assertFalse((dest / relative).exists(), relative)
+        routes = [
+            'modules/ghostroute-console/app/src/app/reports/page.tsx',
+            'modules/ghostroute-console/app/src/app/api/reports/llm-safe/route.ts',
+        ]
+        private = [
+            'reports/operator.txt',
+            'modules/traffic-observatory/reports/operator.txt',
+            'ansible/secrets/operator.yml',
+            'ansible/out/client.txt',
+            'modules/ghostroute-console/data/operator.json',
+        ]
+        for relative in routes + private:
+            file = self.source / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('reviewed source fixture' if relative in routes else 'private fixture')
+        for relative in routes:
+            file = self.dest / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('stale source fixture')
+        sync(self.source, self.dest)
+        for relative in routes:
+            self.assertEqual((self.dest / relative).read_text(), 'reviewed source fixture', relative)
+        for relative in private:
+            self.assertFalse((self.dest / relative).exists(), relative)
 
 
 if __name__ == '__main__':
