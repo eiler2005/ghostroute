@@ -45,6 +45,47 @@ for (const layer of ["5min", "hourly", "daily", "weekly", "monthly"]) {
   }
 }' "$export_json"
 
+# Simulate a reboot with persistent outputs and a stale source on disk.
+router="$PROJECT_ROOT/modules/traffic-observatory/router"
+sed -e "s|/tmp/ghostroute-lan-flow|$TMPDIR/ram|g" \
+    -e "s|/proc/meminfo|$TMPDIR/meminfo|g" \
+    -e "s|/jffs/scripts/|$TMPDIR/|g" \
+    "$router/traffic-rollup-snapshot" > "$TMPDIR/rollup"
+sed -e "s|/opt/bin/opkg|$TMPDIR/opkg|g" \
+    -e "s|/jffs/addons/router_configuration/traffic|$TMPDIR|g" \
+    "$router/traffic-rollup-lib" > "$TMPDIR/traffic-rollup-lib"
+export GHOSTROUTE_ROUTER_ROLLUP_MAX_LOAD_X100=999999
+status="$TMPDIR/rollups/router-rollups.status"
+old_layers="$(cksum "$TMPDIR"/rollups/*.tsv)"
+sh "$TMPDIR/rollup"
+grep -q 'missing_source|reason=no_lan_flow_facts' "$status"
+[[ "$(cksum "$TMPDIR"/rollups/*.tsv)" == "$old_layers" ]]
+mkdir -m 700 "$TMPDIR/ram"
+head -n 1 "$TMPDIR/lan-flow-facts.tsv" > "$TMPDIR/ram/lan-flow-facts.tsv"
+echo 'MemAvailable: 1000 kB' > "$TMPDIR/meminfo"
+sh "$TMPDIR/rollup"
+grep -q 'partial|reason=memory_low' "$status"
+[[ "$(cksum "$TMPDIR"/rollups/*.tsv)" == "$old_layers" ]]
+
+echo 'MemAvailable: 262144 kB' > "$TMPDIR/meminfo"
+cat > "$TMPDIR/cp" <<'EOF'
+#!/bin/sh
+case "$1" in */router_traffic_daily.tsv) exit 1 ;; esac
+PATH=/usr/bin:/bin exec cp "$@"
+EOF
+chmod +x "$TMPDIR/cp"
+if PATH="$TMPDIR:$PATH" sh "$TMPDIR/rollup"; then
+  echo 'rollup ignored a staging failure' >&2
+  exit 1
+fi
+grep -q 'partial|reason=stage_failed' "$status"
+[[ "$(cksum "$TMPDIR"/rollups/*.tsv)" == "$old_layers" ]]
+sh "$TMPDIR/rollup"
+grep -q 'ok|reason=sampled|rows=1' "$status"
+[[ "$(awk -F'|' '{s+=$6} END {print s}' "$TMPDIR/rollups/router_traffic_daily.tsv")" == 100 ]]
+GHOSTROUTE_LAN_FLOW_FACTS_FILE="$TMPDIR/lan-flow-facts.tsv" sh "$TMPDIR/rollup"
+grep -q 'ok|reason=sampled|rows=3' "$status"
+
 cat > "$TMPDIR/sing-box.log" <<'EOF'
 +0300 2026-05-11 12:39:59 INFO [100 10ms] inbound/vless[reality-in]: [iphone-1] inbound connection to api.example.invalid:443
 +0300 2026-05-11 12:40:00 INFO [100 10ms] outbound/vless[reality-out]: outbound connection to api.example.invalid:443

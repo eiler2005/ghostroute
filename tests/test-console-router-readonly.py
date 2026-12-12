@@ -3,6 +3,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -77,6 +78,40 @@ class ConsoleRouterBoundary(unittest.TestCase):
         for command in self.policy['commands']:
             self.assertEqual(gate.plan(command, b'reboot', self.policy)[1], b'')
             self.reject(command+'; reboot')
+
+    def test_only_fixed_private_ram_reads_are_authorized(self):
+        helper = ROOT/'modules/traffic-observatory/lib/lan-flow-read.sh'
+        commands = subprocess.check_output(
+            ['sh', '-c', '. "$1"; echo "$LAN_FLOW_READ"; echo "$LAN_FLOW_STATUS_READ"', 'sh', str(helper)],
+            text=True).splitlines()
+        ram = '/tmp/ghostroute-lan-flow'
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(set(commands), {cmd for cmd in self.policy['commands'] if ram in cmd})
+        for command, ext in zip(commands, ('tsv', 'status')):
+            self.assertIn('lan-flow-facts.'+ext, command)
+            self.reject(command.replace('lan-flow-facts.'+ext, 'lan-flow-facts.prev'))
+            self.reject(command.replace(ram, '/tmp'))
+            self.assertEqual(gate.plan(command, b'', self.policy)[0], ['/bin/sh', '-c', command])
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)/'private'
+                folder.mkdir(mode=0o700)
+                path = folder/('lan-flow-facts.'+ext)
+                path.write_text('fixture')
+                # Simulate the router owner without requiring privileged tests.
+                local = command.replace(ram, str(folder)).replace('= 0 ]', f'= {folder.stat().st_uid} ]')
+                def read():
+                    return subprocess.check_output(['sh', '-c', local], text=True)
+                self.assertEqual(read(), 'fixture')
+                folder.chmod(0o755)
+                self.assertEqual(read(), '')
+                folder.chmod(0o700)
+                moved = path.rename(folder/'other')
+                path.symlink_to(moved)
+                self.assertEqual(read(), '')
+                path.unlink()
+                moved.rename(path)
+                folder.symlink_to(folder.rename(Path(tmp)/'real'), target_is_directory=True)
+                self.assertEqual(read(), '')
 
     def test_domain_mutations_are_not_in_the_policy(self):
         self.assertFalse(any('restart_dnsmasq' in command or '--cleanup-only' in command for command in self.policy['commands']))

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from channel_d_log import parse_record, validate_profiles
@@ -9,6 +10,8 @@ from channel_d_log import parse_record, validate_profiles
 
 def collect(db, state_dir, profiles_path, now):
     profiles = validate_profiles(json.loads(Path(profiles_path).read_text()))
+    # Keep quiet files inside the sampler's eight-day cursor retention window.
+    refresh_before = (datetime.fromisoformat(now.replace('Z', '+00:00')) - timedelta(days=1)).isoformat().replace('+00:00', 'Z')
     state = Path(state_dir)
     candidates = sorted(state.glob('channel-d-access-*.log')) + [state / 'channel-d-access.log']
     available = False
@@ -24,7 +27,7 @@ def collect(db, state_dir, profiles_path, now):
             if len(first) > 65536 or not first.endswith(b'\n'):
                 raise ValueError('invalid first log line')
             file_id = '%s:%s:%s' % (stat.st_dev, stat.st_ino, hashlib.sha256(first).hexdigest())
-            entry = db.execute('select offset from log_cursors where file_id = ?', (file_id,)).fetchone()
+            entry = db.execute('select offset, updated_ts from log_cursors where file_id = ?', (file_id,)).fetchone()
             offset = entry[0] if entry else 0
             if stat.st_size < offset:
                 raise ValueError('log truncated before consumption')
@@ -49,5 +52,7 @@ def collect(db, state_dir, profiles_path, now):
                                    (row['sample_id'], row['ts'], json.dumps(row, separators=(',', ':'))))
                     if gap:
                         db.execute('insert into gaps values (?, ?, ?)', ('D', now, gap))
-                db.execute('insert or replace into log_cursors values (?, ?, ?)', (file_id, stream.tell(), now))
+                end = stream.tell()
+                if not entry or end != offset or entry[1] <= refresh_before:
+                    db.execute('insert or replace into log_cursors values (?, ?, ?)', (file_id, end, now))
     return available

@@ -8,17 +8,21 @@ LIB="/jffs/scripts/traffic-rollup-lib"
 [ -r "$LIB" ] || LIB="$(dirname "$0")/traffic-rollup-lib"
 . "$LIB"
 
-STATE_DIR="$(traffic_state_dir)"
+umask 077
+export LC_ALL=C
 ROLLUP_DIR="$(traffic_rollup_dir)"
-LOCK_DIR="$(traffic_rollup_lock_dir)"
-FACTS_FILE="${GHOSTROUTE_LAN_FLOW_FACTS_FILE:-$STATE_DIR/lan-flow-facts.tsv}"
+FLOW_DIR="${GHOSTROUTE_TRAFFIC_STATE_DIR:-/tmp/ghostroute-lan-flow}"
+FACTS_FILE="${GHOSTROUTE_LAN_FLOW_FACTS_FILE:-$FLOW_DIR/lan-flow-facts.tsv}"
+case "$FACTS_FILE" in /opt/*|/jffs/*) exit 1 ;; esac
+FLOW_DIR="$(dirname "$FACTS_FILE")"
+LOCK_DIR="$FLOW_DIR/router-rollups.lock"
 MAX_INPUT_LINES="${GHOSTROUTE_ROUTER_ROLLUP_MAX_INPUT_LINES:-50000}"
 MAX_LOAD_X100="${GHOSTROUTE_ROUTER_ROLLUP_MAX_LOAD_X100:-700}"
 
 case "$MAX_INPUT_LINES" in ''|*[!0-9]*) MAX_INPUT_LINES=50000 ;; esac
 case "$MAX_LOAD_X100" in ''|*[!0-9]*) MAX_LOAD_X100=700 ;; esac
 
-mkdir -p "$ROLLUP_DIR"
+mkdir -p "$ROLLUP_DIR" || exit 1
 start_epoch="$(date '+%s')"
 
 finish_status() {
@@ -29,11 +33,41 @@ finish_status() {
   traffic_rollup_write_status "$state" "$reason" "$rows" "$(( (end_epoch - start_epoch) * 1000 ))"
 }
 
+failed() {
+  finish_status partial "$1" "${rows_seen:-0}"
+  exit 1
+}
+
+# After a reboot, leave the last published layers intact until the sampler
+# establishes a fresh baseline and produces its first measured delta.
+[ ! -L "$FLOW_DIR" ] || failed unsafe_source
+if [ "$FLOW_DIR" = /tmp/ghostroute-lan-flow ] && [ -d "$FLOW_DIR" ]; then
+  ls -ldn "$FLOW_DIR" | awk -v owner="$(id -u)" '
+    NR == 1 && substr($1, 1, 10) == "drwx------" && $3 == owner { ok=1 }
+    END { exit !ok }
+  ' || failed unsafe_source
+fi
+[ ! -L "$FACTS_FILE" ] || failed unsafe_source
+if [ ! -s "$FACTS_FILE" ]; then
+  finish_status missing_source no_lan_flow_facts 0
+  exit 0
+fi
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   finish_status partial lock_busy 0
   exit 0
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true; rm -f "$TMP_INPUT" "$TMP_TOTALS" "$TMP_DESTS"' EXIT
+WORK=""
+STAGE=""
+cleanup() {
+  for directory in "$WORK" "$STAGE"; do
+    [ -n "$directory" ] || continue
+    rm -f "$directory/input" "$directory"/router_*.tsv
+    rmdir "$directory" 2>/dev/null || true
+  done
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 load_x100="$(awk '
   {
@@ -48,16 +82,20 @@ if [ "$load_x100" -gt "$MAX_LOAD_X100" ]; then
   exit 0
 fi
 
-if [ ! -s "$FACTS_FILE" ]; then
-  finish_status missing_source no_lan_flow_facts 0
-  exit 0
+if [ -r /proc/meminfo ]; then
+  available_kb="$(awk '/^MemFree:/ {free_kb=$2} /^MemAvailable:/ {available=$2}
+    END {print (available == "" ? free_kb : available)}' /proc/meminfo)"
+  case "$available_kb" in ''|*[!0-9]*) available_kb=0 ;; esac
+  if [ "$available_kb" -lt 131072 ]; then
+    finish_status partial memory_low 0
+    exit 0
+  fi
 fi
 
-TMP_INPUT="/tmp/router-rollup.input.$$"
-TMP_TOTALS="/tmp/router-rollup.totals.$$"
-TMP_DESTS="/tmp/router-rollup.dests.$$"
+WORK="$(mktemp -d "$FLOW_DIR/.rollup.XXXXXX")" || failed scratch_failed
+TMP_INPUT="$WORK/input"
 
-tail -n "$MAX_INPUT_LINES" "$FACTS_FILE" > "$TMP_INPUT" 2>/dev/null || : > "$TMP_INPUT"
+tail -n "$MAX_INPUT_LINES" "$FACTS_FILE" > "$TMP_INPUT" 2>/dev/null || failed read_failed
 rows_seen="$(wc -l < "$TMP_INPUT" 2>/dev/null | tr -d ' ')"
 case "$rows_seen" in ''|*[!0-9]*) rows_seen=0 ;; esac
 if [ "$rows_seen" -eq 0 ]; then
@@ -65,7 +103,7 @@ if [ "$rows_seen" -eq 0 ]; then
   exit 0
 fi
 
-awk -F'|' '
+awk -F'|' -v output="$WORK" '
   BEGIN { OFS = "|" }
 
   function days_from_civil(y, m, d, era, yoe, doy, doe) {
@@ -126,20 +164,20 @@ awk -F'|' '
     return "client"
   }
 
-  function add_row(layer, ts, client_ip, remote_ip, route, bytes, flows, cls, key, via, direct, unknown) {
+  function add_row(layer, ts, client_ip, remote_ip, route, bytes, flows, cls, key) {
     key = layer "|" bucket(ts, layer) "|" client_ip "|Home Wi-Fi/LAN|" route "|" cls
     totals[key] += bytes
     total_flows[key] += flows
-    if (route == "VPS") total_vps[key] += bytes
-    else if (route == "Direct") total_direct[key] += bytes
-    else total_unknown[key] += bytes
-
-    key = layer "|" bucket(ts, layer) "|" client_ip "|Home Wi-Fi/LAN|" route "|" cls "|" remote_ip
+    key = key "|" remote_ip
     dests[key] += bytes
     dest_flows[key] += flows
-    if (route == "VPS") dest_vps[key] += bytes
-    else if (route == "Direct") dest_direct[key] += bytes
-    else dest_unknown[key] += bytes
+  }
+
+  # Route is part of each key. Derive the split once per bucket instead of
+  # keeping three extra associative arrays for every layer in memory.
+  function counters(route, bytes, flows) {
+    return sprintf("%.0f|%.0f|%.0f|%.0f|%.0f", bytes, route == "VPS" ? bytes : 0,
+      route == "Direct" ? bytes : 0, route != "VPS" && route != "Direct" ? bytes : 0, flows)
   }
 
   NF >= 10 {
@@ -163,26 +201,29 @@ awk -F'|' '
   END {
     for (key in totals) {
       split(key, parts, "|")
-      print "total", parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], totals[key] + 0, total_vps[key] + 0, total_direct[key] + 0, total_unknown[key] + 0, total_flows[key] + 0
+      file = output "/router_traffic_" parts[1] ".tsv"
+      print parts[2], parts[3], parts[4], parts[5], parts[6], counters(parts[5], totals[key], total_flows[key]) > file
     }
     for (key in dests) {
       split(key, parts, "|")
-      print "destination", parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], dests[key] + 0, dest_vps[key] + 0, dest_direct[key] + 0, dest_unknown[key] + 0, dest_flows[key] + 0
+      file = output "/router_destination_traffic_" parts[1] ".tsv"
+      print parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], counters(parts[5], dests[key], dest_flows[key]) > file
     }
   }
-' "$TMP_INPUT" > "$TMP_TOTALS"
+' "$TMP_INPUT" || failed aggregate_failed
 
+# Prepare all layers before replacing any previous file. A disk-full error
+# during staging must leave the published snapshot untouched.
+STAGE="$(mktemp -d "$ROLLUP_DIR/.next.XXXXXX")" || failed stage_failed
 for layer in 5min hourly daily weekly monthly; do
-  awk -F'|' -v layer="$layer" '$1 == "total" && $2 == layer {
-    print $3 "|" $4 "|" $5 "|" $6 "|" $7 "|" $8 "|" $9 "|" $10 "|" $11 "|" $12
-  }' "$TMP_TOTALS" > "$ROLLUP_DIR/router_traffic_${layer}.tsv.tmp"
-  mv "$ROLLUP_DIR/router_traffic_${layer}.tsv.tmp" "$ROLLUP_DIR/router_traffic_${layer}.tsv"
-
-  awk -F'|' -v layer="$layer" '$1 == "destination" && $2 == layer {
-    print $3 "|" $4 "|" $5 "|" $6 "|" $7 "|" $8 "|" $9 "|" $10 "|" $11 "|" $12 "|" $13
-  }' "$TMP_TOTALS" > "$ROLLUP_DIR/router_destination_traffic_${layer}.tsv.tmp"
-  mv "$ROLLUP_DIR/router_destination_traffic_${layer}.tsv.tmp" "$ROLLUP_DIR/router_destination_traffic_${layer}.tsv"
+  for name in "router_traffic_$layer.tsv" "router_destination_traffic_$layer.tsv"; do
+    [ -s "$WORK/$name" ] || failed empty_layer
+    cp "$WORK/$name" "$STAGE/$name" || failed stage_failed
+  done
+done
+for staged in "$STAGE"/router_*.tsv; do
+  mv -f "$staged" "$ROLLUP_DIR/" || failed publish_failed
 done
 
-printf '%s|missing_source|reason=dns_source_not_available|source=router_edge_rollup\n' "$(traffic_rollup_now)" > "$ROLLUP_DIR/router_dns.status"
+printf '%s|missing_source|reason=dns_source_not_available|source=router_edge_rollup\n' "$(traffic_rollup_now)" > "$ROLLUP_DIR/router_dns.status" || failed status_failed
 finish_status ok sampled "$rows_seen"

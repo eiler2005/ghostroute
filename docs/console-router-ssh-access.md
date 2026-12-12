@@ -74,6 +74,13 @@ or routing change. Keep raw report evidence and policy fingerprints private. A
 listener/parser correction must preserve genuine negative results rather than
 forcing statuses to OK in the GUI.
 
+The two LAN detail commands in `lan-flow-read.sh` read the current TSV and
+sampler status from a private, root-owned RAM directory. They reject symbolic
+links and accept no arguments. Publish the exact commands before switching the
+sampler, rollups and report readers. Check the restricted reader against a
+completed sample. An empty buffer after reboot is expected. Keep the disk
+history offline even when rolling back the Console image.
+
 Persistent gate, allowlist and public-key migration metadata live under
 `/jffs/addons/ghostroute-console-readonly/`. The gate uses Entware Python in
 isolated mode; unavailable USB/Python causes service access to fail closed.

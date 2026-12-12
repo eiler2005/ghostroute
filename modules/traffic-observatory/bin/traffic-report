@@ -14,6 +14,7 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "${PROJECT_ROOT}/modules/shared/lib/router-health-common.sh"
+. "${PROJECT_ROOT}/modules/traffic-observatory/lib/lan-flow-read.sh"
 . "${PROJECT_ROOT}/modules/shared/lib/device-labels.sh"
 . "${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic-report-dispatch.sh"
 router_health_load_env
@@ -623,12 +624,12 @@ router_ssh '[ -x /jffs/scripts/lan-device-counters-snapshot ] && /jffs/scripts/l
 if [ -n "${TRAFFIC_LAN_FLOW_FACTS_FILE:-}" ]; then
   cp "$TRAFFIC_LAN_FLOW_FACTS_FILE" "$LAN_FLOW_FACTS_HISTORY"
 else
-  router_ssh "STATE_DIR=\$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); [ -f \"\$STATE_DIR/lan-flow-facts.tsv\" ] && cat \"\$STATE_DIR/lan-flow-facts.tsv\" || true" > "$LAN_FLOW_FACTS_HISTORY"
+  router_ssh "$LAN_FLOW_READ" > "$LAN_FLOW_FACTS_HISTORY"
 fi
 if [ -n "${TRAFFIC_LAN_FLOW_FACTS_STATUS_FILE:-}" ]; then
   cp "$TRAFFIC_LAN_FLOW_FACTS_STATUS_FILE" "$LAN_FLOW_FACTS_STATUS"
 else
-  router_ssh "STATE_DIR=\$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); [ -f \"\$STATE_DIR/lan-flow-facts.status\" ] && cat \"\$STATE_DIR/lan-flow-facts.status\" || true" > "$LAN_FLOW_FACTS_STATUS"
+  router_ssh "$LAN_FLOW_STATUS_READ" > "$LAN_FLOW_FACTS_STATUS"
 fi
 router_ssh "STATE_DIR=\$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); [ -f \"\$STATE_DIR/mobile-reality-counters.tsv\" ] && cat \"\$STATE_DIR/mobile-reality-counters.tsv\" || true" > "$MOBILE_BYTES_HISTORY"
 router_ssh '[ -x /jffs/scripts/mobile-reality-counters-snapshot ] && /jffs/scripts/mobile-reality-counters-snapshot 2>/dev/null || true' > "$MOBILE_BYTES_CURRENT"

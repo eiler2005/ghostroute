@@ -5,6 +5,7 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "${PROJECT_ROOT}/modules/shared/lib/router-health-common.sh"
+. "${PROJECT_ROOT}/modules/traffic-observatory/lib/lan-flow-read.sh"
 
 JSON_MODE=0
 PERIOD_ARG="today"
@@ -55,7 +56,9 @@ fi
 if [ -z "$STATE_DIR" ] && [ "${GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE:-1}" = "1" ]; then
   if router_health_load_env >/dev/null 2>&1; then
     TMP_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ghostroute-traffic-evidence.XXXXXX")"
-    router_ssh "cat '${REMOTE_STATE_DIR}/lan-flow-facts.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/lan-flow-facts.tsv" || true
+    if ! router_ssh "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/lan-flow-facts.tsv"; then
+      rm -f "${TMP_STATE_DIR}/lan-flow-facts.tsv"
+    fi
     router_ssh "cat '${REMOTE_STATE_DIR}/dns-query-facts.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/dns-query-facts.tsv" || true
     router_ssh "cat '${REMOTE_STATE_DIR}/lan-device-counters.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/lan-device-counters.tsv" || true
     router_ssh "cat '${REMOTE_STATE_DIR}/mobile-reality-counters.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/mobile-reality-counters.tsv" || true
@@ -70,7 +73,9 @@ prepare_current_state() {
   if [ -z "$TMP_STATE_DIR" ]; then
     TMP_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ghostroute-traffic-evidence.XXXXXX")"
     for state_file in lan-flow-facts.tsv dns-query-facts.tsv lan-device-counters.tsv mobile-reality-counters.tsv sing-box-route-evidence.tsv isolated-channel-deltas.jsonl; do
-      if [ -f "${STATE_DIR}/${state_file}" ]; then
+      if [ "$state_file" = lan-flow-facts.tsv ] && [ "$LOCAL_ROUTER" = 1 ]; then
+        sh -c "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/${state_file}"
+      elif [ -f "${STATE_DIR}/${state_file}" ]; then
         cp "${STATE_DIR}/${state_file}" "${TMP_STATE_DIR}/${state_file}"
       else
         : > "${TMP_STATE_DIR}/${state_file}"
@@ -262,6 +267,15 @@ REMOTE
   fi
 }
 
+# Never open the retired on-disk flow history, even for historical periods.
+# Standalone fixture directories retain the self-contained file layout.
+LOCAL_ROUTER=0
+case "${STATE_DIR%/}" in
+  /opt/var/log/router_configuration|/jffs/addons/router_configuration/traffic)
+    LOCAL_ROUTER=1
+    prepare_current_state
+    ;;
+esac
 append_current_lan_counters
 append_current_mobile_counters
 
@@ -408,7 +422,7 @@ else
     end
   end
   lan_path = File.join(state_dir, 'lan-flow-facts.tsv')
-  if File.file?(lan_path)
+  if File.file?(lan_path) && !File.zero?(lan_path)
     File.readlines(lan_path, chomp: true).each_with_index do |line, index|
       next if line.strip.empty?
       parts = line.split('|', -1)

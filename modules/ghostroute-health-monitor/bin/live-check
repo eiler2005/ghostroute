@@ -285,6 +285,8 @@ sr_public="$(env_value GHOSTROUTE_CHANNEL_C_SHADOWROCKET_PUBLIC_PORT)"
 sr_port="$(env_value GHOSTROUTE_CHANNEL_C_SHADOWROCKET_PORT)"
 channel_c_tls_source="$(env_value GHOSTROUTE_CHANNEL_C_TLS_SOURCE)"
 channel_tls_server_name="$(env_value GHOSTROUTE_CHANNEL_C_ACME_DOMAIN)"
+sr_tls_strict="$(env_value GHOSTROUTE_CHANNEL_C_SHADOWROCKET_TLS_STRICT)"
+native_tls_strict="$(env_value GHOSTROUTE_CHANNEL_C_HOME_TLS_STRICT)"
 channel_c_tls_sync="$(env_value GHOSTROUTE_CHANNEL_C_TLS_SYNC)"
 channel_c_acme_renew="$(env_value GHOSTROUTE_CHANNEL_C_ACME_RENEW)"
 channel_d_enabled="$(env_value GHOSTROUTE_CHANNEL_D_NAIVEPROXY_ENABLED)"
@@ -468,41 +470,30 @@ channel_d_listener_name() {
 
 tls_listener_state() {
   port="$1"
-  server_name="${2:-}"
-  [ -n "$port" ] && [ "$port" != 0 ] || {
+  server_name="$2"
+  [ -n "$port" ] && [ "$port" != 0 ] && [ -n "$server_name" ] || {
     printf 'invalid\n'
     return
   }
-  tls_bin=openssl
-  if [ -n "${3:-}" ]; then
-    # Match the Channel D sync check. A partial certificate on a failed
-    # handshake cannot establish identity or strict transport support.
-    [ -n "$server_name" ] || { printf 'invalid\n'; return; }
-    tls_bin="${GHOSTROUTE_TLS_OPENSSL:-/opt/bin/openssl}"
-    [ -x "$tls_bin" ] || tls_bin=openssl
-    case "$3" in
-      0) set -- ;;
-      1) set -- -tls1_3 -groups X25519MLKEM768 ;;
-      *) printf 'invalid\n'; return ;;
-    esac
-    rc=0
-    certificate="$(timeout 8 "$tls_bin" s_client "$@" -connect "127.0.0.1:$port" \
-      -servername "$server_name" -verify_hostname "$server_name" -verify_return_error </dev/null 2>/dev/null)" || rc=$?
-    case "$rc" in
-      0) ;;
-      124|137|143) printf 'timeout\n'; return ;;
-      *) printf 'handshake-failed\n'; return ;;
-    esac
-  elif [ -n "$server_name" ]; then
-    certificate="$(timeout 8 openssl s_client -connect "127.0.0.1:$port" -servername "$server_name" </dev/null 2>/dev/null || true)"
-  else
-    certificate="$(timeout 8 openssl s_client -connect "127.0.0.1:$port" </dev/null 2>/dev/null || true)"
-  fi
-  [ -n "$certificate" ] || {
-    printf 'invalid\n'
-    return
-  }
-  printf '%s\n' "$certificate" | "$tls_bin" x509 -noout -checkend 0 >/dev/null 2>&1 || {
+  tls_bin="${GHOSTROUTE_TLS_OPENSSL:-/opt/bin/openssl}"
+  [ -x "$tls_bin" ] || tls_bin=openssl
+  case "${3:-0}" in
+    0) set -- ;;
+    1) set -- -tls1_3 -groups X25519MLKEM768 ;;
+    *) printf 'invalid\n'; return ;;
+  esac
+  # Only consider the leaf after a complete, verified handshake. A killed
+  # client may already have printed a PEM block.
+  rc=0
+  certificate="$(timeout 8 "$tls_bin" s_client "$@" -connect "127.0.0.1:$port" \
+    -servername "$server_name" -verify_hostname "$server_name" -verify_return_error \
+    -no_ign_eof </dev/null 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) ;;
+    124|143) printf 'timeout\n'; return ;;
+    *) printf 'handshake-failed\n'; return ;;
+  esac
+  [ -n "$certificate" ] && printf '%s\n' "$certificate" | "$tls_bin" x509 -noout -checkend 0 >/dev/null 2>&1 || {
     printf 'invalid\n'
     return
   }
@@ -512,6 +503,35 @@ tls_listener_state() {
   }
   printf 'current\n'
 }
+
+emit_tls_listener() (
+  id="$1"; label="Channel $2 TLS"; source_mode="$3"
+  shift 3
+  result="$(tls_listener_state "$@")"
+  attempts=1
+  detail="source=$source_mode attempts=1"
+  case "$result" in
+    timeout)
+      # Let a stalled local read finish before a single independent attempt.
+      sleep 1
+      result="$(tls_listener_state "$@")"
+      attempts=2
+      detail="source=$source_mode attempts=2 first=timeout"
+      ;;
+  esac
+  case "$result" in
+    current)
+      if [ "$attempts" = 2 ]; then
+        emit "$id" OK "$label" "TLS verified on second attempt after timeout" "$detail" "Check storage latency if timeouts recur."
+      else
+        emit "$id" OK "$label" "Listener certificate is current" "$detail" "No action."
+      fi ;;
+    expires-soon) emit "$id" WARN "$label" "Listener certificate expires within 30 days" "$detail" "Check renewal and TLS sync." ;;
+    timeout) emit "$id" CRIT "$label" "TLS probe timed out twice" "$detail" "Check listener availability and storage latency." ;;
+    handshake-failed) emit "$id" CRIT "$label" "TLS handshake or identity verification failed" "$detail" "Check configured name, trust chain and TLS group support." ;;
+    *) emit "$id" CRIT "$label" "TLS settings or certificate are missing or invalid" "$detail" "Check runtime settings and certificate validity." ;;
+  esac
+)
 udp_drop_ok() {
   printf '%s\n' "$filter_forward" | grep -q -- '--dport 443 .*match-set STEALTH_DOMAINS dst .*DROP' &&
     printf '%s\n' "$filter_forward" | grep -q -- '--dport 443 .*match-set VPN_STATIC_NETS dst .*DROP'
@@ -568,15 +588,10 @@ fi
 if [ "$filter" = all ] || [ "$filter" = channel-c ]; then
   if [ "$native_enabled" = 1 ] || [ "$sr_enabled" = 1 ]; then
     if [ "$sr_enabled" = 1 ]; then
-      c_tls_state="$(tls_listener_state "$sr_port" "$channel_tls_server_name")"
+      emit_tls_listener channel_c_tls C "$channel_c_tls_source" "$sr_port" "$channel_tls_server_name" "${sr_tls_strict:-0}"
     else
-      c_tls_state="$(tls_listener_state "$native_port" "$channel_tls_server_name")"
+      emit_tls_listener channel_c_tls C "$channel_c_tls_source" "$native_port" "$channel_tls_server_name" "${native_tls_strict:-0}"
     fi
-    case "$c_tls_state" in
-      current) emit channel_c_tls OK "Channel C TLS" "Channel C listener certificate is current" "source=$channel_c_tls_source" "No action." ;;
-      expires-soon) emit channel_c_tls WARN "Channel C TLS" "Channel C listener certificate expires within 30 days" "source=$channel_c_tls_source" "Run the ACME renewal check and inspect its log." ;;
-      *) emit channel_c_tls CRIT "Channel C TLS" "Channel C listener certificate is missing or invalid" "source=$channel_c_tls_source" "Restore a valid certificate before troubleshooting client profiles." ;;
-    esac
   else
     emit channel_c_tls N/A "Channel C TLS" "Channel C is disabled in runtime config" "enabled=0" "No action."
   fi
@@ -591,14 +606,7 @@ fi
 if [ "$filter" = all ] || [ "$filter" = channel-d ]; then
   if [ "$channel_d_enabled" = 1 ]; then
     d_server_name="$(channel_d_listener_name "$channel_d_tls_name" "$channel_tls_server_name")"
-    d_tls_state="$(tls_listener_state "$channel_d_port" "$d_server_name" "${channel_d_tls_strict:-0}")"
-    case "$d_tls_state" in
-      current) emit channel_d_tls OK "Channel D TLS" "Channel D listener certificate is current" "source=$channel_d_tls_source" "No action." ;;
-      expires-soon) emit channel_d_tls WARN "Channel D TLS" "Channel D listener certificate expires within 30 days" "source=$channel_d_tls_source" "Run the ACME renewal check and inspect its log." ;;
-      timeout) emit channel_d_tls CRIT "Channel D TLS" "Channel D TLS handshake timed out" "source=$channel_d_tls_source" "Check listener availability and resource pressure." ;;
-      handshake-failed) emit channel_d_tls CRIT "Channel D TLS" "Channel D TLS handshake or identity verification failed" "source=$channel_d_tls_source" "Check configured name, trust chain and TLS group support." ;;
-      *) emit channel_d_tls CRIT "Channel D TLS" "Channel D TLS settings or certificate are missing or invalid" "source=$channel_d_tls_source" "Check runtime settings and certificate validity." ;;
-    esac
+    emit_tls_listener channel_d_tls D "$channel_d_tls_source" "$channel_d_port" "$d_server_name" "${channel_d_tls_strict:-0}"
     listener_ok "$channel_d_socks_port" && split_ok_d channel-d-naiveproxy-socks-in && emit channel_d_chain OK "Channel D/NaiveProxy" "Channel D SOCKS inbound and managed split are present" "socks_port=$channel_d_socks_port public_port=$channel_d_public recent_log_lines=$(line_count 'inbound/socks[channel-d-naiveproxy-socks-in]')" "No action." || emit channel_d_chain WARN "Channel D/NaiveProxy" "Channel D runtime chain is incomplete" "socks_port=$channel_d_socks_port public_port=$channel_d_public" "Channel D is an experimental lab lane; check the Caddy naive ingress, SOCKS inbound and managed split."
   else
     emit channel_d_tls N/A "Channel D TLS" "Channel D is disabled in runtime config" "enabled=0" "No action."

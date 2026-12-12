@@ -8,6 +8,22 @@ from firmware/JFFS. The Tailscale client is installed on Entware. Before
 disconnecting USB, open a fresh SSH session through LAN or an approved WAN
 bastion and keep it available. [Management and recovery paths](../../../docs/router-management-access.md)
 
+## Active filesystem errors
+
+Check the mounted volume's EXT4 error count and last error time before and
+after a sampling interval. Use directory entry inode numbers to correlate a
+reported inode without reading the affected file. Avoid opening a known bad
+file for diagnosis or backup. A quiet counter after moving LAN detail to RAM
+does not establish filesystem integrity or the cause of the damage.
+
+Confirm a usable encrypted backup and a separate management path. Arrange
+an approved maintenance window for the affected services, including anyT.
+Check the unmounted filesystem offline following the
+[e2fsck manual](https://man7.org/linux/man-pages/man8/e2fsck.8.html).
+Preserve the original media for recovery. For recurring faults, check power,
+USB connection and device health before returning storage to service.
+Recheck issued client imports, recovery ownership and authenticated probes.
+
 ## Preparation
 
 - Obtain explicit approval to erase the identified replacement device. Verify

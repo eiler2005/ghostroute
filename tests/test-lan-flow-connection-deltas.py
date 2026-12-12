@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the router's actual awk stages with connection turnover fixtures."""
-import re,subprocess,tempfile,unittest
+import re,shutil,subprocess,tempfile,unittest
 from pathlib import Path
 
 SOURCE=(Path(__file__).resolve().parents[1]/'modules/traffic-observatory/router/lan-flow-facts-snapshot').read_text()
@@ -53,5 +53,135 @@ class ConnectionDeltas(unittest.TestCase):
         self.assertEqual(self.deltas(previous,current)[0][6],'579')
         baseline=self.snapshot([(10000+i,10,100) for i in range(5)],maximum=1)
         self.assertEqual(len(baseline.splitlines()),5)
+
+class SamplerWindow(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.ram = self.root / 'ram'
+        self.facts = self.ram / 'lan-flow-facts.tsv'
+        self.baseline = self.ram / 'lan-flow-facts.prev'
+        self.status = self.ram / 'lan-flow-facts.status'
+        self.memory = self.root / 'meminfo'
+        self.memory.write_text('MemAvailable: 262144 kB\n')
+        (self.root / 'acct').write_text('1\n')
+        (self.root / 'leases').write_text('0 ignored 192.0.2.10\n')
+        self.script = self.root / 'sampler'
+        self.script.write_text(SOURCE.replace('/tmp/ghostroute-lan-flow', str(self.ram))
+                               .replace('/var/lib/misc/dnsmasq.leases', str(self.root / 'leases'))
+                               .replace('/proc/sys/net/netfilter/nf_conntrack_acct', str(self.root / 'acct'))
+                               .replace('/proc/meminfo', str(self.memory)))
+        self.env = {'PATH': f'{self.root}:/usr/bin:/bin', 'GHOSTROUTE_LAN_FLOW_MAX_LOAD_X100': '999999'}
+        self.stub('conntrack', 'cat "$FIXTURE"\nexit "${READ_EXIT:-0}"')
+        self.stub('ipset', 'exit 1')
+        self.stub('mv', '''
+            case "$2" in
+              */lan-flow-facts.pending/"$FAIL_MOVE") exit 1 ;;
+            esac
+            PATH=/usr/bin:/bin exec mv "$@"''')
+
+    def stub(self, name, body):
+        script = self.root / name
+        script.write_text('#!/bin/sh\n' + body + '\n')
+        script.chmod(0o700)
+
+    def sample(self, size, error=False, **settings):
+        fixture = self.root / 'fixture'
+        fixture.write_text(f'tcp 6 100 ESTABLISHED src=192.0.2.10 dst=198.51.100.20 '
+                           f'sport=10001 dport=443 bytes={size} src=198.51.100.20 '
+                           'dst=192.0.2.10 sport=443 dport=10001 bytes=900\n')
+        result = subprocess.run(['sh', str(self.script)], text=True, capture_output=True,
+                                env=dict(self.env, FIXTURE=str(fixture), **settings))
+        self.assertEqual(result.returncode, int(error), result.stderr)
+
+    def totals(self):
+        rows = [line.split('|') for line in self.facts.read_text().splitlines()]
+        self.assertTrue(all(len(row) == 20 for row in rows))
+        return [int(row[8]) for row in rows]
+
+    def test_cold_boot_and_quiet_window(self):
+        self.sample(1000)
+        self.assertEqual(self.ram.stat().st_mode & 0o777, 0o700)
+        self.assertTrue(self.baseline.exists())
+        self.assertIn('baseline_initialized', self.status.read_text())
+        self.assertFalse(self.facts.exists())
+        self.sample(1010)
+        self.assertEqual(self.totals(), [10])
+        self.assertEqual(self.facts.stat().st_mode & 0o777, 0o600)
+        previous = self.facts.stat().st_mtime_ns
+        self.sample(1010)
+        self.assertEqual(self.facts.stat().st_mtime_ns, previous)
+        self.assertIn('no_new_deltas', self.status.read_text())
+        shutil.rmtree(self.ram)
+        self.sample(300000)
+        self.assertFalse(self.facts.exists())
+        self.sample(300001)
+        self.assertEqual(self.totals(), [1])
+
+    def test_partial_reads_and_low_memory_preserve_history_and_baseline(self):
+        self.sample(1000)
+        self.sample(1010)
+        baseline = self.baseline.read_bytes()
+        self.sample(1020, error=True, READ_EXIT='1')
+        self.assertIn('partial|reason=conntrack_failed', self.status.read_text())
+        self.memory.write_text('MemAvailable: 1024 kB\n')
+        self.sample(1030)
+        self.assertIn('partial|reason=memory_low', self.status.read_text())
+        self.assertEqual(self.totals(), [10])
+        self.assertEqual(self.baseline.read_bytes(), baseline)
+        self.memory.write_text('MemFree: 131072 kB\n')
+        self.sample(1040)
+        self.assertEqual(self.totals(), [10, 30])
+
+    def test_pending_pair_completes_without_duplicate_increments(self):
+        self.sample(1000)
+        self.sample(1010)
+        self.sample(1030, error=True, FAIL_MOVE='window')
+        self.assertIn('partial|reason=publish_failed', self.status.read_text())
+        self.assertEqual(self.totals(), [10])
+        self.sample(1040)
+        self.assertEqual(self.totals(), [10, 20, 10])
+        self.sample(1060, error=True, FAIL_MOVE='current')
+        self.assertIn('partial|reason=publish_failed', self.status.read_text())
+        self.sample(1070)
+        self.assertEqual(self.totals(), [10, 20, 10, 20, 10])
+        self.assertFalse((self.ram / 'lan-flow-facts.pending').exists())
+
+    def test_row_and_byte_limits_evict_only_complete_old_rows(self):
+        self.script.write_text(self.script.read_text().replace('MAX_HISTORY=50000', 'MAX_HISTORY=2'))
+        for size in (1000, 1001, 1003, 1006):
+            self.sample(size)
+        self.assertEqual(self.totals(), [2, 3])
+        cap = len(self.facts.read_bytes()) - 1
+        self.script.write_text(self.script.read_text().replace('MAX_BYTES=12582912', f'MAX_BYTES={cap}'))
+        self.sample(1010)
+        self.assertEqual(self.totals(), [4])
+        self.assertLessEqual(self.facts.stat().st_size, cap)
+        self.script.write_text(self.script.read_text().replace(f'MAX_BYTES={cap}', 'MAX_BYTES=1'))
+        self.sample(1015, error=True)
+        self.assertIn('partial|reason=history_limit', self.status.read_text())
+        self.assertEqual(self.totals(), [4])
+
+    def test_reject_insecure_directory_and_symlink(self):
+        self.ram.mkdir()
+        self.ram.chmod(0o755)
+        self.sample(1000, error=True)
+        self.assertFalse(self.baseline.exists())
+        self.ram.chmod(0o700)
+        old = self.root / 'old'
+        old.write_text('untouched\n')
+        self.facts.symlink_to(old)
+        self.sample(1001, error=True)
+        self.assertEqual(old.read_text(), 'untouched\n')
+        self.assertFalse(self.baseline.exists())
+
+    def test_explicit_file_override_is_self_contained(self):
+        fixture = self.root / 'other' / 'custom.tsv'
+        self.env['GHOSTROUTE_LAN_FLOW_FACTS_FILE'] = str(fixture)
+        self.sample(1000)
+        self.sample(1020)
+        self.assertEqual(fixture.read_text().split('|')[8], '20')
+        self.assertFalse(self.ram.exists())
 
 if __name__=='__main__':unittest.main()

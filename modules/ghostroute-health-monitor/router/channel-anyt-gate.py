@@ -5,8 +5,72 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+
+
+class GateError(ValueError):
+    """Only fixed, public reason codes may reach the operator."""
+
+
+def read_status(base):
+    busy = {'Channel anyT operation is already running',
+            'Egress transition busy; retry observation later'}
+    deadline = time.monotonic() + 8
+    for attempt in range(1, 5):
+        try:
+            data = subprocess.check_output(['/opt/bin/python3', str(base / 'channel-anytls.py'), 'status'],
+                                           stderr=subprocess.PIPE, text=True,
+                                           timeout=max(.1, deadline - time.monotonic()))
+            return json.loads(data)
+        except subprocess.CalledProcessError as error:
+            reason = (error.stderr or '').strip()
+            if reason == 'Interrupted egress transition requires recovery':
+                raise GateError('recovery-required') from None
+            if error.returncode != 1 or reason not in busy:
+                raise GateError('status-failed') from None
+            delay = .5 * attempt
+            if attempt == 4 or time.monotonic() + delay >= deadline:
+                raise GateError('status-busy') from None
+            print(f'anyT gate: retry=status-busy attempt={attempt + 1}', file=sys.stderr)
+            time.sleep(delay)
+        except subprocess.TimeoutExpired:
+            raise GateError('status-timeout') from None
+        except (OSError, ValueError):
+            raise GateError('status-failed') from None
+
+
+def owns_listener(pid, port):
+    # The free port can be taken between the reservation and engine startup.
+    address = f'0100007F:{port:04X}'
+    with Path('/proc/net/tcp').open() as sockets:
+        for line in sockets:
+            fields = line.split()
+            if len(fields) > 9 and fields[1] == address and fields[3] == '0A':
+                for fd in Path(f'/proc/{pid}/fd').iterdir():
+                    try:
+                        if os.readlink(fd) == f'socket:[{fields[9]}]':
+                            return True
+                    except FileNotFoundError:
+                        continue
+    return False
+
+
+def wait_for_probe(process, port):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise GateError('probe-exited')
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=.1):
+                break
+        except OSError:
+            time.sleep(.1)
+    else:
+        raise GateError('probe-start-timeout')
+    if not owns_listener(process.pid, port) or process.poll() is not None:
+        raise GateError('probe-listener-mismatch')
 
 
 def run():
@@ -15,21 +79,25 @@ def run():
     if not (base / 'settings.json').exists():
         print(json.dumps({'installed': False}))
         return
+    status = read_status(base)
     settings = json.loads((base / 'settings.json').read_text())
-    status = json.loads(subprocess.check_output(['/opt/bin/python3', str(base / 'channel-anytls.py'), 'status']))
-    if not all(status[k] for k in ('boot_persistent', 'policy_running', 'watch_running', 'source_current')) or status['contained']:
-        raise ValueError('Production anyT is not ready')
-    cron = subprocess.check_output(['cru', 'l'], text=True)
+    required = ('boot_persistent', 'policy_running', 'watch_running', 'source_current')
+    if not all(status.get(k) is True for k in required) or status.get('contained') is not False:
+        raise GateError('service-not-ready')
+    cron = subprocess.check_output(['cru', 'l'], text=True, stderr=subprocess.PIPE)
     if 'ChannelAnyT' not in cron:
-        raise ValueError('Recovery cron missing')
+        raise GateError('cron-missing')
     for name in ('services-start', 'firewall-start'):
         if 'channel-anytls.py' not in Path('/jffs/scripts/' + ('ghostroute-runtime-supervisor.sh' if name == 'services-start' else name)).read_text():
-            raise ValueError('Recovery hook missing')
-    subprocess.run(['iptables', '-C', 'INPUT', '-p', 'tcp', '--dport', str(settings['port']), '-j', 'GR_ATLS_IN'], check=True, capture_output=True)
-    rules = subprocess.check_output(['iptables', '-S', 'GR_ATLS_IN'], text=True)
+            raise GateError('hook-missing')
+    try:
+        subprocess.run(['iptables', '-C', 'INPUT', '-p', 'tcp', '--dport', str(settings['port']), '-j', 'GR_ATLS_IN'], check=True, capture_output=True)
+        rules = subprocess.check_output(['iptables', '-S', 'GR_ATLS_IN'], text=True, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError:
+        raise GateError('firewall-check-failed') from None
     if [r for r in rules.splitlines() if r.startswith('-A ')] != [
         '-A GR_ATLS_IN -j ACCEPT', '-A GR_ATLS_IN -i lo -j ACCEPT', '-A GR_ATLS_IN -j DROP']:
-        raise ValueError('Unexpected admission rules')
+        raise GateError('firewall-mismatch')
     with tempfile.TemporaryDirectory(prefix='anyt-gate-', dir='/tmp') as tmp:
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
@@ -42,21 +110,25 @@ def run():
         path = Path(tmp) / 'config.json'
         path.write_text(json.dumps(config))
         binary = str(base / 'sing-box-atls')
-        subprocess.run([binary, 'check', '-c', str(path)], check=True, capture_output=True)
+        try:
+            subprocess.run([binary, 'check', '-c', str(path)], check=True, capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            raise GateError('probe-config-failed') from None
         with (Path(tmp) / 'log').open('wb') as log:
-            process = subprocess.Popen([binary, 'run', '-c', str(path)], stdout=log, stderr=log)
+            process = subprocess.Popen([binary, 'run', '-c', str(path)], stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=log)
             try:
-                for _ in range(30):
-                    if process.poll() is not None:
-                        raise ValueError('Probe startup failed')
-                    try:
-                        with socket.create_connection(('127.0.0.1', port), timeout=.1):
-                            break
-                    except OSError:
-                        time.sleep(.1)
-                subprocess.run(['/opt/bin/curl', '-4', '-fsS', '--connect-timeout', '5', '--max-time', '15',
+                wait_for_probe(process, port)
+                subprocess.run(['/opt/bin/curl', '-q', '-4', '-fsS', '--noproxy', '',
+                                '--connect-timeout', '5', '--max-time', '15',
                                 '--max-filesize', '1048576', '--proxy', 'socks5h://127.0.0.1:' + str(port),
                                 'https://example.com/'], check=True, capture_output=True, timeout=18)
+                if process.poll() is not None:
+                    raise GateError('probe-exited')
+            except subprocess.TimeoutExpired:
+                raise GateError('https-timeout') from None
+            except subprocess.CalledProcessError as error:
+                raise GateError('https-timeout' if error.returncode == 28 else 'https-failed') from None
             finally:
                 process.terminate()
                 try:
@@ -71,5 +143,7 @@ def run():
 if __name__ == '__main__':
     try:
         run()
+    except GateError as error:
+        raise SystemExit(f'anyT gate failed: reason={error}') from None
     except Exception:
-        raise SystemExit('anyT gate failed: inspect private runtime evidence') from None
+        raise SystemExit('anyT gate failed: reason=runtime-error') from None

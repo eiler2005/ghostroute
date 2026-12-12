@@ -50,6 +50,11 @@ def build(root=ROOT):
         '[ -x /jffs/scripts/lan-device-counters-snapshot ] && /jffs/scripts/lan-device-counters-snapshot 2>/dev/null || true',
         'ipset list STEALTH_DOMAINS 2>/dev/null',
     ]
+    reader = (root/'modules/traffic-observatory/lib/lan-flow-read.sh').read_text()
+    reads = re.findall(r"^LAN_FLOW_(?:STATUS_)?READ='([^'\n]+)'$", reader, re.M)
+    if len(set(reads)) != 2 or len(reads) != 2:
+        raise ValueError('Review required: unexpected LAN flow reads')
+    commands += reads
     traffic = (root/'modules/traffic-observatory/bin/traffic-report').read_text()
     literals = re.findall(r"router_ssh '([^']*)'", traffic)
     if len(literals) != 8:

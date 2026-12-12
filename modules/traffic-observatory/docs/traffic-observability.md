@@ -691,10 +691,13 @@ Important interpretation:
 - `TrafficEvidence` polls flow/DNS/route evidence every five minutes; the existing
   six-hour `TrafficSnapshot` remains maintenance, not the detail polling cadence.
   DNS cursors prevent repeated-log inflation and retain parsed source timestamps.
-  Readers append new rows and use shared hourly compaction, with 20% row-count
-  headroom before mandatory compaction; quiet route-log polling does not rewrite
-  the retained history. This limits storage write amplification independently of
-  the polling interval, without allocating missing bytes to applications.
+  DNS and route logs use hourly compaction with 20% row-count headroom.
+  Quiet route-log polls leave the retained history untouched.
+- LAN detail uses a [bounded RAM window](../README.md) with one batch per
+  poll. Both the machine export and the operator report read that window.
+  The rollup job keeps its last published layers while the window is empty.
+  A cold start or a missed poll leaves gaps in destination detail. Use the
+  independent device counters for total volume.
 - `HOME REALITY INGRESS CLIENTS` combines two signals:
   - byte totals from router-side TCP/<home-reality-port> counters
     (`RC_MOBILE_REALITY_IN/OUT`)

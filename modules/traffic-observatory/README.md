@@ -184,6 +184,21 @@ All bounded observed connections retain a baseline even when the output fact
 limit is smaller. Conntrack detail remains a sampled lower bound: short-lived
 connections between polls and initial baseline bytes cannot be reconstructed.
 
+The five-minute LAN sampler keeps the connection baseline, status and detail
+window in a private tmpfs directory at `/tmp/ghostroute-lan-flow`. The published
+window holds up to 50,000 complete rows or 12 MiB, whichever limit comes first.
+Allow additional RAM for the next batch, baseline and rollup calculation.
+Sampling skips a cycle below 64 MiB available and rollups below 128 MiB.
+A reboot discards uncollected detail. A first observation establishes a new
+baseline and the next measured change produces detail. Compare the sampler
+status and time with the last successful Console import. The device counters,
+published rollups and already imported Console history remain persistent.
+Keep the old disk TSV out of collection and out of rollback on damaged media.
+
+The Channel D log reader saves cursors after consuming complete records.
+An unchanged cursor is refreshed once per day, so a disappeared source
+ages out after seven to eight days. Interval retention is unchanged.
+
 Corrected rows use `conntrack_connection_delta`. Legacy grouped
 `conntrack_snapshot_delta` rows remain in raw history for diagnosis but are
 excluded by evidence export and edge rollups with an explicit evidence warning.
