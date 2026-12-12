@@ -23,6 +23,32 @@ test("mobile home ranks the same daily client amounts as Clients", async ({ page
   await page.screenshot({ path: testInfo.outputPath("mobile-daily-traffic.png"), fullPage: true });
 });
 
+test("mobile destinations match the desktop daily ranking and link to flow search", async ({ page }) => {
+  await page.goto("/?desktop=1");
+  const desktop = page.locator(".dashboard-destinations .destination-row");
+  await expect(desktop.first()).toBeVisible();
+  const expected = await desktop.evaluateAll(rows => rows.slice(0, 5).map(row => ({
+    label: row.querySelector(".rank-title strong")!.textContent!,
+    amount: row.querySelector(".rank-meter strong")!.textContent!,
+    routes: row.querySelector(".rank-meter small")!.textContent!.split(" · "),
+  })));
+
+  await page.goto("/m");
+  const card = page.locator(".mobile-card").filter({ has: page.getByRole("heading", { name: "Top destinations", exact: true }) });
+  await expect(card).toContainText("Today");
+  const rows = card.locator("a.mobile-row");
+  await expect(rows).toHaveCount(expected.length);
+  for (const [index, item] of expected.entries()) {
+    const row = rows.nth(index);
+    await expect(row.locator("strong")).toHaveText(item.label);
+    await expect(row.locator("b")).toHaveText(item.amount);
+    await expect(row.locator("small span")).toHaveText(item.routes);
+    await expect(row).toHaveAttribute("href", `/m/traffic?search=${encodeURIComponent(item.label)}`);
+  }
+  await rows.first().click();
+  await expect(page.getByRole("searchbox")).toHaveValue(expected[0].label);
+});
+
 test("mobile app evidence declares an amount above measured device traffic", async ({ page }) => {
   await page.goto("/m/apps?client=test-office-tablet");
   await expect(page.getByRole("status").filter({ hasText: "Evidence exceeds measured window traffic" })).toBeVisible();

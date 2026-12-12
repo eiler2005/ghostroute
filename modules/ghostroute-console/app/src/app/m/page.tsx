@@ -1,10 +1,11 @@
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
-import { bytes } from "@/components/Widgets";
+import { bytes, compactBytes } from "@/components/Widgets";
 import { dashboardChannels } from "@/lib/dashboard-view.mjs";
 import { channelColors } from "@/lib/channel-colors";
 import { buildLightweightShellModel, getConsolePageSummary } from "@/lib/server/selectors/shell";
 import { channelTrafficForPeriod } from "@/lib/server/selectors/dashboard";
+import { mobileDestinations } from "@/lib/server/selectors/mobile-destinations";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { MobileAlarmList, MobileClientList, MobileDnsList, MobileFlowList, MobileLiveList, MobileSection } from "./mobile-ui";
 
@@ -47,6 +48,29 @@ function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }
   );
 }
 
+function TopDestinations() {
+  const rows = mobileDestinations();
+  return (
+    <MobileSection title="Top destinations" detail="Today · Only traffic with a known destination" href="/m/traffic">
+      {rows.length ? (
+        <div className="mobile-list mobile-destinations">
+          {rows.map(row => (
+            <a className="mobile-row" key={row.key || row.label} href={`/m/traffic?search=${encodeURIComponent(row.label)}`}>
+              <strong>{row.label}</strong>
+              <b>{compactBytes(row.bytes)}</b>
+              <small>
+                <span>VPS {compactBytes(row.viaVpsBytes)}</span>
+                <span>Direct {compactBytes(row.directBytes)}</span>
+                <span>Unknown {compactBytes(row.unknownBytes)}</span>
+              </small>
+            </a>
+          ))}
+        </div>
+      ) : <div className="mobile-empty">No attributed destinations in collected detail</div>}
+    </MobileSection>
+  );
+}
+
 export default async function MobileHomePage({ searchParams }: { searchParams?: SearchParams }) {
   const params = searchParams ? await searchParams : {};
   const filters = await todayOnlyFiltersFromSearchParams(Promise.resolve(params));
@@ -71,6 +95,7 @@ export default async function MobileHomePage({ searchParams }: { searchParams?: 
     <MobileShell active="/m" model={model} filters={filters} desktopPath="/">
       <DailyTraffic rows={channelTraffic} />
       <MobileSection title="Top clients" detail="Today · measured client traffic" href="/m/clients"><MobileClientList rows={clients} /></MobileSection>
+      <TopDestinations />
       <MobileSection title="Recent flows" href="/m/traffic"><MobileFlowList rows={flows} /></MobileSection>
       <MobileSection title="DNS interest" href="/m/dns"><MobileDnsList rows={dnsRows} /></MobileSection>
       <MobileSection title="Health Center" href="/m/health"><MobileAlarmList rows={alarms} /></MobileSection>

@@ -267,14 +267,16 @@ fine categories, action hints and human explanations. They must not alter fact
 bytes, route verification, DNS confidence, managed-domain policy, filter rules
 or router/VPS state.
 
-Home Reality byte totals remain anchored to observed encrypted ingress profile
-counter deltas. When matching `sing_box_route_evidence` exists for the same
-profile, `traffic-facts` may split that exact counter total into estimated
-per-destination facts using connection share. These rows keep
-`dns_status=no_match`, use `destination_confidence=sing_box_destination`, and
-must be presented as estimated attribution rather than DNS proof. If no
-destination evidence exists, the pipeline keeps the trusted residual
-`Home Reality ingress` counter fact.
+Profile counter deltas measure client volume. Destination detail can overlap
+that volume and can cover a different interval. Console keeps legacy estimates
+based on connection counts as unattributed profile volume. It never uses the
+frequency of DNS queries or connection events to divide a counter among sites.
+An event without byte measurements establishes activity only.
+
+On replay, a retained exact DNS link can survive the expiry of a DNS answer
+for the same measured sample. Conflicting answers leave the destination
+ambiguous. The [data pyramid](../modules/ghostroute-console/docs/data-pyramid.md#dns-on-repeated-samples)
+defines the identity checks and how partial observations are combined.
 
 The Traffic Intelligence GUI axes are:
 
@@ -548,6 +550,14 @@ The cards use different evidence windows.
 - Traffic by channel uses only the chosen period. The mobile Home total and
   ring use today's channel rows from the same selector. Device and profile
   counts can include estimates and have different coverage from VPS counters.
+- Top destinations and Top app families divide each row by all flow-detail
+  bytes in the selected window and class, including unidentified IP traffic.
+  Ranking limits only affect which rows are visible. A dash indicates a
+  missing denominator. Bars compare each row with its card's leader.
+- Mobile Home shows up to five Top destinations below Top clients. The
+  [mobile selector](../modules/ghostroute-console/app/src/lib/server/selectors/mobile-destinations.ts)
+  reuses today's prepared all-traffic Dashboard window and the desktop ranking
+  logic. Each row links to a flow search and shows its measured route split.
 - Flow Explorer, DNS Query Log and Live use today's data on both surfaces.
   They normalize stale period parameters to `today`. A dashboard destination
   opens a search in today's flows. A snapshot position is never a session ID.
@@ -556,24 +566,23 @@ The cards use different evidence windows.
   The mobile Home search goes to Flows. Catalog search narrows displayed
   inventory fields before pagination in both editions.
 
-Dashboard `Top clients` uses the same union Device Inventory selector as
-`/clients`, so the card and the Clients page share client labels, active-window
-traffic totals and route splits. The older lower duplicate `Top clients` and
-`Destination coverage` tables are intentionally omitted from the Dashboard.
-Clients selected-device DNS panels default to client-facing query domains and
-offer an explicit service/system toggle on both desktop and mobile; DNS counts
-remain separate from byte-ranked popular sites.
-Apps uses the same active-window Device Inventory source but includes any
-traffic-active client at or above 1 MiB, including low-signal and unattributed
-sources. When a selected client has counter bytes but no site/app evidence, Apps
-shows a residual `Other / uncategorized` app row with zero DNS queries instead
-of hiding the client or rendering an empty app-family table.
-Both editions call `appEvidence` in `src/lib/server/selectors/apps.ts`.
-An exact inventory ID takes precedence over another device's observed alias.
-An unmatched explicit device or an empty search result produces an empty
-selection. App totals and coverage warnings use all matching families before
-pagination. Hiding service DNS can leave an empty list. DNS counts are never
-substituted for transferred bytes.
+Dashboard Top clients takes its ranking from the prepared client window.
+Device Inventory combines those identities with retained device metadata
+and private labels. The complete client sum and the Dashboard total refer
+to the same period and traffic class.
+
+Both editions of Apps call `appEvidence` in `src/lib/server/selectors/apps.ts`.
+The device list includes clients with at least 1 MiB of traffic, including
+unattributed sources. An exact inventory ID takes precedence over another
+device's observed alias. An unmatched explicit device or an empty device
+search produces an empty selection.
+
+Route, channel, confidence and class filters narrow destination evidence.
+Apps groups all matching sites before paging families. Named apps and
+Unassigned cover the entire result. Only the unfiltered view can include
+an `Other / uncategorized` remainder from the selected device's counters.
+Latest DNS domains follows the selected device and period. The service DNS
+toggle affects only that query list.
 
 The prepared dashboard uses the full router summary as a fallback only for
 the unfiltered class. An empty class has zero observed volume. A measured

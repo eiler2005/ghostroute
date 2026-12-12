@@ -23,12 +23,14 @@ export function MobileShell({
   model,
   filters,
   desktopPath,
+  keep,
   children,
 }: {
   active: string;
   model: ConsoleModel;
   filters: ConsoleFilters;
   desktopPath: string;
+  keep?: Record<string, string>;
   children: React.ReactNode;
 }) {
   const freshnessLabel =
@@ -42,9 +44,12 @@ export function MobileShell({
   const inMore = mobileMore.some(([, href]) => href === active);
   const search = (
     <form className="mobile-filter" action={active === "/m" ? "/m/traffic" : active} role="search">
+      {active === "/m/apps" && Object.entries(keep || {}).map(([key, value]) => (
+        key !== "search" && value ? <input key={key} type="hidden" name={key} value={value} /> : null
+      ))}
       <label className="mobile-search">
         <Search size={17} aria-hidden />
-        <input type="search" aria-label="Search" name="search" defaultValue={filters.search || ""} placeholder={active === "/m" ? "Search flows" : "Search"} />
+        <input type="search" aria-label="Search" name="search" defaultValue={filters.search || ""} placeholder={active === "/m" ? "Search flows" : active === "/m/apps" ? "Search devices" : "Search"} />
       </label>
       <button type="submit">Go</button>
     </form>

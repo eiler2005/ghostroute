@@ -1,18 +1,16 @@
+import { AppCoverage } from "@/components/AppCoverage";
 import { MobileShell } from "@/components/MobileShell";
 import { bytes, ChannelBadge, Pagination, RouteBadge } from "@/components/Widgets";
 import { selectedClientValue } from "@/lib/server/selectors/clients";
-import { appDeviceLabel, appEvidence } from "@/lib/server/selectors/apps";
+import { appDeviceLabel, appEvidence, appFilterParams } from "@/lib/server/selectors/apps";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { dnsInterestTrafficClass } from "@/lib/traffic-window.mjs";
 import { ndpiDiagnosticForApp } from "@/lib/ndpi-diagnostics.mjs";
 import { clientDetail, mobilePageSize, MobileSection, scalar } from "../mobile-ui";
 
-function appHref(row: Record<string, any>, includeServiceDns: boolean, search?: string) {
-  const next = new URLSearchParams();
-  next.set("client", String(selectedClientValue(row)));
-  if (search) next.set("search", search);
-  if (includeServiceDns) next.set("showServiceDns", "1");
+function appHref(row: Record<string, any>, params: Record<string, string>) {
+  const next = new URLSearchParams({ ...params, client: selectedClientValue(row) });
   return `/m/apps?${next.toString()}`;
 }
 
@@ -23,21 +21,23 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
   const page = Math.max(1, Number.parseInt(scalar(params.page) || "1", 10) || 1);
   const pageSize = mobilePageSize(scalar(params.pageSize));
   const evidence = appEvidence(filters, page, pageSize, includeServiceDns);
-  const { apps, selected, selectedClientId, selectedTitle, totalBytes, exceedsMeasured } = evidence;
+  const { apps, selected, selectedClientId, selectedTitle, exceedsMeasured } = evidence;
   const appDeviceRows = evidence.appDeviceRows.slice(0, 25);
   const dnsRows = evidence.dnsRows.slice(0, 12);
   const model = buildLightweightShellModel(filters, { devices: evidence.devices });
-  const dnsModeParams = new URLSearchParams();
-  if (filters.search) dnsModeParams.set("search", filters.search);
-  if (selected) dnsModeParams.set("client", String(selectedClientId));
-  if (!includeServiceDns) dnsModeParams.set("showServiceDns", "1");
+  const keep = appFilterParams(filters, includeServiceDns);
+  const extraParams = appFilterParams(filters, includeServiceDns, selectedClientId);
+  if (scalar(params.pageSize)) keep.pageSize = extraParams.pageSize = String(pageSize);
+  const dnsModeParams = new URLSearchParams(extraParams);
+  if (includeServiceDns) dnsModeParams.delete("showServiceDns");
+  else dnsModeParams.set("showServiceDns", "1");
 
   return (
-    <MobileShell active="/m/apps" model={model} filters={filters} desktopPath={`/apps${selectedClientId ? `?client=${encodeURIComponent(String(selectedClientId))}` : ""}`}>
+    <MobileShell active="/m/apps" model={model} filters={filters} keep={keep} desktopPath={`/apps?${new URLSearchParams(extraParams)}`}>
       <MobileSection title="Device Inventory" detail={`${appDeviceRows.length} active >= 1 MiB`}>
         <div className="mobile-list">
           {appDeviceRows.map((row: Record<string, any>) => (
-            <a className="mobile-row" href={appHref(row, includeServiceDns, filters.search)} key={row.id || row.label} aria-current={selectedClientId && selectedClientValue(row) === selectedClientId ? "true" : undefined}>
+            <a className="mobile-row" href={appHref(row, extraParams)} key={row.id || row.label} aria-current={selectedClientId && selectedClientValue(row) === selectedClientId ? "true" : undefined}>
               <span>
                 <strong>{appDeviceLabel(row)}</strong>
                 <small>{clientDetail(row, appDeviceLabel(row))}</small>
@@ -52,6 +52,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
       </MobileSection>
 
       <MobileSection title="App families" detail={selectedTitle}>
+        {selected ? <AppCoverage evidence={evidence} /> : null}
         {exceedsMeasured ? (
           <p role="status">Evidence exceeds measured window traffic ({bytes(selected!.total_bytes)}). Application samples may overlap or cover a different observation interval.</p>
         ) : null}
@@ -62,10 +63,10 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
             {apps.rows.map((row: Record<string, any>) => {
               const ndpi = ndpiDiagnosticForApp(row);
               return (
-                <div className="mobile-row" key={row.app_family}>
+                <div className="mobile-row" key={`${row.rank}-${row.app_family}`}>
                   <span>
                     <strong>{row.rank}. {row.app_family}</strong>
-                    <small>{(row.sample_domains || []).slice(0, 2).join(", ") || row.app_category} · nDPI {ndpi.status}</small>
+                    <small>{row.residual_bytes ? "Device total without app evidence" : (row.sample_domains || []).slice(0, 2).join(", ") || row.app_category} · nDPI {ndpi.status}</small>
                   </span>
                   <span className="mobile-row-meta">
                     <RouteBadge value={row.route} />
@@ -77,7 +78,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
           </div>
         )}
         <Pagination basePath="/m/apps" page={apps.page} pageSize={apps.pageSize} total={apps.total} totalPages={apps.totalPages}
-          extraParams={{ client: selectedClientId, search: filters.search, showServiceDns: includeServiceDns ? "1" : undefined }} />
+          extraParams={extraParams} />
       </MobileSection>
 
       <MobileSection title="Latest DNS domains" detail={selectedTitle}>
@@ -86,7 +87,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
         </a>
         {dnsRows.length === 0 ? (
           <div className="mobile-empty">
-            {totalBytes > 0 ? "Byte counters are shown above as aggregate residual; no DNS domains were tied to this device." : "No DNS domains for this device."}
+            No DNS queries matched this device, period and DNS mode.
           </div>
         ) : (
           <div className="mobile-list">

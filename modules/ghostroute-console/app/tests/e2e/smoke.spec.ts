@@ -734,16 +734,33 @@ test("live API uses the same flow list as the flows API", async ({ request }) =>
   expect(liveBody.flows.map((row: { id: string }) => row.id)).toEqual(flowsBody.flows.map((row: { id: string }) => row.id));
 });
 
-test("dashboard app percentages describe displayed evidence rather than leader size", async ({ page, isMobile }) => {
+test("dashboard shares include unnamed traffic and preserve the scope in Apps", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop ranking percentages");
-  await page.goto('/');
-  const panel = page.locator('section').filter({has: page.getByRole('heading',{name:'Top app families',exact:true})});
-  await expect(panel).toContainText('Shares of displayed app evidence');
-  const shares = await panel.locator('.rank-meter > span').allTextContents();
-  if (shares.length) {
-    const sum = shares.reduce((total,value)=>total+Number.parseInt(value,10),0);
-    expect(Math.abs(sum-100)).toBeLessThanOrEqual(shares.length);
+  await page.goto("/");
+  for (const title of ["Top app families", "Top destinations"]) {
+    const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+    const detail = Number(await panel.locator(".rank-coverage").getAttribute("data-detail-bytes"));
+    expect(detail).toBeGreaterThan(0);
+    const shares = panel.locator(".rank-meter > span");
+    await expect(shares.first()).toBeVisible();
+    for (const share of await shares.all()) {
+      const pct = 100 * Number(await share.getAttribute("data-bytes")) / detail;
+      expect(pct).toBeGreaterThan(0);
+      await expect(share).toHaveText(pct < 0.1 ? "<0.1%" : pct.toFixed(1) + "%");
+    }
   }
+  await page.goto("/?period=week&trafficClass=client");
+  await expect(page.getByRole("link", { name: "Open Apps", exact: true })).toHaveAttribute("href", "/apps?period=week&trafficClass=client");
+});
+
+test("Apps separates named and unassigned traffic on the selected device", async ({ page, isMobile }) => {
+  await page.goto((isMobile ? "/m/apps" : "/apps") + "?client=mobile-source-99");
+  const coverage = page.locator(".app-coverage");
+  await expect(coverage).toContainText("Named apps");
+  await expect(coverage).toContainText("Unassigned");
+  const meter = coverage.getByRole("progressbar");
+  await expect(meter).toBeVisible();
+  expect(Number(await meter.getAttribute("value"))).toBeLessThan(Number(await meter.getAttribute("max")));
 });
 
 test("dashboard client traffic status is not presented as a health check", async ({ page, isMobile }) => {

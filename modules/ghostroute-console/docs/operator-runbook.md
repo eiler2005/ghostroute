@@ -695,25 +695,37 @@ Individual Apps and popular-site inference use only that client's measured
 destination detail. Do not reconcile one client against the global Dashboard
 total, and do not add synthetic `all` lanes to class-specific rows.
 
-Destination views derive coverage from `traffic-facts --json` (schema v3) and
-the Console accounting pyramid; `traffic-report` remains operator/debug output,
-not a machine input. Concrete destination rows plus
-explicit `Unknown/Unattributed ...` accounting buckets must add back to the
-observed client/channel total for the selected window. The unknown buckets carry
-real counter bytes, `destination_evidence=none` and
-`allocation_basis=unattributed_bucket`. Selected-client popular-sites panels do
-not convert DNS-interest into byte accounting. If the destination layer is
-incomplete, Console shows the unmapped residual separately and lists
-device-specific DNS domains in a query-count panel. The selected-client DNS
-panel defaults to client-facing domains; the operator can explicitly include
-service/system domains without changing the `/dns` query log.
+## Investigating different traffic totals
 
-Dashboard, Flow Explorer, Clients and Live all read the same normalized
-accounting rows, so an attribution gap is visible consistently instead of
-disappearing on one page and looking like a mismatch on another. Dashboard route
-analytics keep the same accounting invariant: `Total` equals `Via VPS + Direct
-+ Unknown`. `Mixed` rows are split with explicit VPS/direct evidence from the
-read model; only remaining unproven bytes become `Unknown`.
+1. Match the Moscow period, traffic class, device and filters. Check the
+   latest detailed snapshot separately from the summary. Flow Explorer and
+   Live show today even if Dashboard shows a week or month. Detail retention
+   can be shorter than counter history.
+2. Compare the full Clients sum with the corresponding Dashboard volume.
+   Check `Total = Via VPS + Direct + Unknown` for each measured scope.
+   `Unknown` in the route split means missing route evidence. A flow can
+   have a known destination and an unknown route, or the reverse.
+3. Read the flow-detail total for the selected slice before comparing Top
+   destinations and Top app families. If the share is missing, check that
+   the latest full collector pass published a window with positive
+   `detailCoverage.detailBytes`. Unnamed IP traffic contributes to this
+   denominator. Short flows may escape sampling, and a shared address can
+   serve several names. DNS counts and connection events without measured
+   bytes cannot explain a counter gap.
+4. For a missing name, inspect the fact's DNS status, source timestamp and
+   sample identity. An exact link can survive a repeated observation of
+   [the same sample](data-pyramid.md#dns-on-repeated-samples). A shared or
+   IP-only destination can remain unclassified.
+5. On Apps, clear evidence filters to compare Named apps and Unassigned
+   against the selected device. Totals span all family pages. With route,
+   channel, confidence or class selected, compare only matching detail.
+   The **Include service DNS** toggle affects only the query list.
+
+If detail exceeds the comparable counter, check overlapping intervals,
+snapshot times, measurement sources and device identity before interpreting
+the warning. Keep original values and the discrepancy. Never distribute the
+difference by DNS popularity or add flow detail to counters. Use
+`traffic-facts --json` and the prepared SQLite windows for this comparison.
 
 For selected-client details, Console derives an activity series from sequential
 current-window device snapshots. Multiple snapshots become hourly deltas; if a
@@ -981,6 +993,10 @@ no-JS HTML route, so Safari does not need to hydrate a React page or fetch
 page-specific chunks before the operator can read the health state. The public
 buffer proxy inlines critical mobile CSS for `/m` routes so the first paint does
 not depend on the external Next stylesheet.
+
+On `/m`, Top destinations follows Top clients. Compare its first five labels,
+amounts and route breakdowns with desktop Dashboard using **Today** and **All traffic**.
+Each row opens a destination search in today's Flows.
 
 `/m/live` includes a compact Client activity summary next to the live event
 stream. Each mobile page includes a `Desktop version` link back to the full

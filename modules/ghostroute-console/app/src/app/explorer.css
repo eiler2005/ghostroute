@@ -249,6 +249,14 @@
 .app-families, .app-domains { margin-top: 14px; }
 .app-families .explorer-scroll { max-height: 62dvh; }
 .app-diagnostics { display: grid; gap: 7px; margin: 10px 0 14px; }
+.app-coverage { padding: 12px 14px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); }
+.app-coverage p { margin: 0; }
+.app-coverage strong, .rank-coverage strong { color: var(--text); }
+.rank-coverage span { display: block; margin-top: 3px; }
+.app-coverage > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.app-coverage progress { display: block; width: 100%; height: 6px; border: 0; border-radius: 4px; background: var(--line); accent-color: var(--mint); margin: 8px 0; overflow: hidden; }
+.app-coverage progress::-webkit-progress-bar { background: var(--line); }
+.app-coverage progress::-webkit-progress-value { background: var(--mint); }
 .app-diagnostics p { margin: 0; line-height: 1.5; }
 .app-diagnostics [role="status"] { color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, var(--panel)); padding: 9px 12px; border-radius: 8px; }
 .app-families .family-table { min-width: 985px; }

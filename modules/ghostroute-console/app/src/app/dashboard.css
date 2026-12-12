@@ -121,6 +121,8 @@
 }
 .dashboard-analytics .rank-meter i { height: 3px; margin-top: 3px; grid-column: 1 / -1; }
 .dashboard-analytics .rank-meter b { background: var(--unknown); }
+.dashboard-analytics .rank-coverage strong { color: var(--text); font-weight: 600; }
+.dashboard-analytics .rank-coverage span { display: block; }
 .dashboard-analytics .rank-status {
   min-height: 0; min-width: 0; background: none; padding: 0; color: var(--muted); border: 0; font-size: 11px; font-weight: 500;
 }

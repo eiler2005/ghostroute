@@ -1,6 +1,14 @@
 import { channelDescriptor } from "@/lib/channels.mjs";
 import { trafficMeasurement } from "@/lib/traffic-measurement.mjs";
 
+export function compactBytes(value: number) {
+  if (!value) return "0 B";
+  if (value >= 1024 ** 4) return `${(value / 1024 ** 4).toFixed(2)} TB`;
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(value >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(value >= 10 * 1024 ** 2 ? 0 : 1)} MB`;
+  return bytes(value);
+}
+
 export function bytes(value: number) {
   if (!value) return "0 B";
   if (value >= 1024 ** 4) return `${(value / 1024 ** 4).toFixed(2)} TB`;

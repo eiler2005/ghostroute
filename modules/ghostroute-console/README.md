@@ -197,9 +197,10 @@ available on keyboard focus as well as hover.
 
 On mobile, Home, Flows, Clients, Channels and Health stay in the bottom bar.
 More opens Live, DNS, Apps, Catalog and Settings. These are native links.
-The compact views keep the client and VPS traffic labels visible with their
-values. The mobile first paint uses inline styles and Health remains a
-standalone HTML page that works without JavaScript.
+On Home, Top destinations shows up to five entries from the daily Dashboard
+ranking. Tap a destination to search today's flows. The mobile first paint
+uses inline styles. Health remains a standalone HTML page that works without
+JavaScript.
 
 ## Why This Exists
 
@@ -327,8 +328,11 @@ stored for debug/history, but they are not allowed into prepared traffic windows
 Detailed ingestion defaults to fifteen minutes both day and night. Router evidence
 is sampled every five minutes independently of accounting-rule maintenance. Dashboard
 rankings are prepared from measured destination evidence with shared local provider
-and application classification; missing attribution remains a residual. Mobile DNS
-lists use DNS evidence independently of application bytes. See
+and application classification. Top destinations and Top app families show
+shares of all flow-detail bytes in the selected window, including unnamed IP
+traffic. The client total can cover more traffic. For a discrepancy, follow
+[the comparison steps](docs/operator-runbook.md#investigating-different-traffic-totals).
+Mobile DNS lists use DNS evidence independently of application bytes. See
 [the data contract](docs/data-pyramid.md) and the
 [collection/data/GUI gates](../../tests/README.md#traffic-layer-gates).
 
@@ -392,9 +396,9 @@ Default GUI destination labels prefer DNS/SNI/domain evidence and platform or
 category labels. Raw IP addresses remain available in DNS answers, route
 diagnostics, exports and raw evidence, but they are not used as primary
 destination labels in Dashboard, Flow Explorer, Live, Clients or mobile lists.
-When an IP-only row has local IP-ASN enrichment, the primary label can be a
-provider/source label such as `Facebook network`, `Google network` or
-`Yandex network`; the raw IP remains in diagnostics.
+For an IP-only observation, local network metadata may supply a provider
+label. It cannot prove which domain the device visited. Raw IP details
+remain in diagnostics.
 Pseudo channel/accounting labels such as Home Reality ingress are route context,
 not Top destinations.
 
@@ -421,10 +425,13 @@ from byte-attributed client destinations, service/system sites remain separate,
 and unmapped counter residual is shown as a summary rather than ranked as a
 site. The separate Latest DNS domains block lists DNS query counts for the
 selected device without turning those counts into byte estimates.
-Apps drilldowns retain source byte evidence and its confidence. DNS query counts
-are never used to distribute the remaining bytes across apps. The unexplained
-remainder stays `Other / uncategorized`, with unknown route where route evidence
-is missing. Conflicting evidence is flagged instead of proportionally rescaled.
+
+Apps groups all matching destinations for the selected device before paging
+the app families. Named apps counts families with a usable match. For an
+unfiltered device, unexplained counter volume stays `Other / uncategorized`.
+Route, channel, confidence and class filters narrow the detail and exclude
+the whole-device remainder. The DNS list counts queries independently.
+Conflicting byte evidence retains its original values and a warning.
 
 Before a full rebuild after either enrichment operation below, preview with
 `npm run repair:aggregates -- --full --dry-run`. A full repair exits with

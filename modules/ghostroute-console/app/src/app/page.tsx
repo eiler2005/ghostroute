@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { channelColors } from "@/lib/channel-colors";
 import { ConsoleShell } from "@/components/ConsoleShell";
-import { bytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
+import { bytes, compactBytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
 import { dashboardView } from "@/lib/server/selectors/dashboard-view";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { trafficDisplayDestination } from "@/lib/traffic-window.mjs";
@@ -12,14 +12,6 @@ function formatShare(value: number, total: number) {
   if (!total) return "—";
   const percent = 100 * value / total;
   return percent > 0 && percent < 0.1 ? "<0.1%" : `${percent.toFixed(1)}%`;
-}
-
-function compactBytes(value: number) {
-  if (!value) return "0 B";
-  if (value >= 1024 ** 4) return `${(value / 1024 ** 4).toFixed(2)} TB`;
-  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(value >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
-  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(value >= 10 * 1024 ** 2 ? 0 : 1)} MB`;
-  return bytes(value);
 }
 
 function maxSeries(points: Array<Record<string, any>>, keys: string[]) {
@@ -202,14 +194,31 @@ function RankedClients({ rows }: { rows: Array<Record<string, any>> }) {
   );
 }
 
-function RankedDestinations({ rows }: { rows: Array<Record<string, any>> }) {
+type DetailCoverage = { detailBytes: number; destinationBytes: number; appBytes: number };
+type EvidenceProps = { rows: Array<Record<string, any>>; coverage?: DetailCoverage };
+
+function DetailSummary({ coverage, apps = false }: { coverage?: DetailCoverage; apps?: boolean }) {
+  if (!coverage?.detailBytes) return <p className="subtle">Flow coverage unavailable for this window.</p>;
+  const matched = apps ? coverage.appBytes : coverage.destinationBytes;
+  return (
+    <p className="subtle rank-coverage" data-detail-bytes={coverage.detailBytes}>
+      <strong>{compactBytes(matched)} of {compactBytes(coverage.detailBytes)}</strong>
+      {apps ? " matched to apps" : " with a destination label"} · {formatShare(matched, coverage.detailBytes)}
+      <span>{apps
+        ? "Shares use all sampled flow bytes. Unmatched traffic stays unassigned. Device counters are separate."
+        : "Shares include flows without a name. Bars compare the listed destinations."}</span>
+    </p>
+  );
+}
+
+function RankedDestinations({ rows, coverage }: EvidenceProps) {
   return (
     <section className="card dashboard-rank-card dashboard-destinations">
       <div className="dashboard-card-head">
         <h2>Top destinations</h2>
         <Link className="dashboard-card-link" href="/traffic">Open all <ArrowUpRight size={14} aria-hidden="true" /></Link>
       </div>
-      <p className="subtle">Shares of displayed destination evidence only.</p>
+      <DetailSummary coverage={coverage} />
       {rows.length === 0 ? <EmptyState title="No attributed destinations in collected detail" /> : (
         <div className="dashboard-rank-list">
           {rows.map((row) => (
@@ -218,7 +227,7 @@ function RankedDestinations({ rows }: { rows: Array<Record<string, any>> }) {
               <div className="rank-title"><strong title={row.label}>{row.label}</strong><small title={row.detail}>{row.detail || "not observed"}</small></div>
               <RouteBadge value={row.route} />
               <div className="rank-meter">
-                <strong>{compactBytes(row.bytes)}</strong><span>{row.sharePct}%</span>
+                <strong>{compactBytes(row.bytes)}</strong><span data-bytes={row.bytes}>{row.sharePct === null ? "—" : formatShare(row.sharePct, 100)}</span>
                 <small>VPS {compactBytes(row.viaVpsBytes || 0)} · Direct {compactBytes(row.directBytes || 0)} · Unknown {compactBytes(row.unknownBytes || 0)}</small>
                 <i><b style={{ width: `${row.relativePct}%` }} /></i>
               </div>
@@ -230,14 +239,14 @@ function RankedDestinations({ rows }: { rows: Array<Record<string, any>> }) {
   );
 }
 
-function RankedApps({ rows }: { rows: Array<Record<string, any>> }) {
+function RankedApps({ rows, coverage, href }: EvidenceProps & { href: string }) {
   return (
     <section className="card dashboard-rank-card">
       <div className="dashboard-card-head">
         <h2>Top app families</h2>
-        <Link className="dashboard-card-link" href="/apps">Open Apps</Link>
+        <Link className="dashboard-card-link" href={href}>Open Apps</Link>
       </div>
-      <p className="subtle">Shares of displayed app evidence. Some encrypted traffic may be missing.</p>
+      <DetailSummary coverage={coverage} apps />
       {rows.length === 0 ? <EmptyState title="No attributed applications in collected detail" /> : (
         <div className="dashboard-rank-list">
           {rows.map((row) => (
@@ -249,8 +258,8 @@ function RankedApps({ rows }: { rows: Array<Record<string, any>> }) {
               </div>
               <RouteBadge value={row.route} />
               <div className="rank-meter">
-                <strong>{compactBytes(row.bytes)}</strong><span>{row.sharePct}%</span>
-                <small>{row.dns_queries || 0} linked DNS queries · App match: {row.app_confidence || "estimated"}</small>
+                <strong>{compactBytes(row.bytes)}</strong><span data-bytes={row.bytes}>{row.sharePct === null ? "—" : formatShare(row.sharePct, 100)}</span>
+                <small>App match · {row.app_confidence || "estimated"}</small>
                 <i><b style={{ width: `${row.relativePct}%` }} /></i>
               </div>
             </div>
@@ -294,7 +303,7 @@ function UsageChart({ points, note }: { points: Array<Record<string, any>>; note
 export default async function Dashboard({ searchParams }: { searchParams?: SearchParams }) {
   const filters = await filtersFromSearchParams(searchParams);
   const {
-    model, analytics, channelTraffic, channelHistory, trafficWindowText, todayPoints,
+    model, analytics, channelTraffic, channelHistory, trafficWindowText, todayPoints, detailCoverage, appsHref,
     inventoryTopClients, topDestinations, topApps, serviceTraffic, needsAttribution,
     latestDecisions, intelligenceSummary,
   } = dashboardView(filters);
@@ -335,8 +344,8 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
         </section>
         <div className={topDestinations.length > 6 ? "dashboard-rank-grid" : "dashboard-rank-grid short-rankings"}>
           <RankedClients rows={inventoryTopClients} />
-          <RankedDestinations rows={topDestinations} />
-          <RankedApps rows={topApps} />
+          <RankedDestinations rows={topDestinations} coverage={detailCoverage} />
+          <RankedApps rows={topApps} coverage={detailCoverage} href={appsHref} />
         </div>
         <div className="grid cards dashboard-status">
           {model.statusCards.map((card) => (

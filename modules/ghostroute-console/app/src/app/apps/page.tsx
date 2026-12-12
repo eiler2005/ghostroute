@@ -1,7 +1,8 @@
+import { AppCoverage } from "@/components/AppCoverage";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { bytes, ChannelBadge, EmptyState, Pagination, RouteBadge, StatusBadge, timeWithMillis } from "@/components/Widgets";
 import { selectedClientValue } from "@/lib/server/selectors/clients";
-import { appDeviceLabel, appEvidence } from "@/lib/server/selectors/apps";
+import { appDeviceLabel, appEvidence, appFilterParams } from "@/lib/server/selectors/apps";
 import { buildShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { dnsInterestTrafficClass } from "@/lib/traffic-window.mjs";
@@ -19,22 +20,8 @@ function labelToken(value: unknown) {
   return String(value || "").replace(/[_-]+/g, " ").trim();
 }
 
-function appHref(row: Record<string, any>, params: Record<string, string | undefined>) {
-  const next = new URLSearchParams();
-  Object.entries(params).forEach(([key, value]) => {
-    if (value) next.set(key, value);
-  });
-  next.set("client", String(selectedClientValue(row)));
-  return `/apps?${next.toString()}`;
-}
-
-function dnsModeHref(params: Record<string, string | undefined>, selected: Record<string, any> | undefined, includeService: boolean) {
-  const next = new URLSearchParams();
-  Object.entries(params).forEach(([key, value]) => {
-    if (value && key !== "showServiceDns") next.set(key, value);
-  });
-  if (selected) next.set("client", String(selectedClientValue(selected)));
-  if (includeService) next.set("showServiceDns", "1");
+function appHref(row: Record<string, any>, params: Record<string, string>) {
+  const next = new URLSearchParams({ ...params, client: selectedClientValue(row) });
   return `/apps?${next.toString()}`;
 }
 
@@ -48,23 +35,20 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
   const { apps, selected, selectedClientId, selectedTitle, totalBytes, exceedsMeasured } = evidence;
   const { appDeviceRows, dnsRows } = evidence;
   const model = buildShellModel(filters, { devices: evidence.devices });
-  const dnsEmptyDetail = totalBytes > 0
-    ? "Byte counters are shown above as aggregate residual; no domain/DNS attribution was tied to this device in the current window."
-    : "No DNS rows were tied to this selected device in the current window.";
-  const extraParams = {
-    desktop: scalar(params.desktop),
-    search: filters.search,
-    confidence: filters.confidence !== "all" ? filters.confidence : undefined,
-    period: filters.period !== "today" ? filters.period : undefined,
-    route: filters.route !== "all" ? filters.route : undefined,
-    channel: filters.channel !== "all" ? filters.channel : undefined,
-    trafficClass: filters.trafficClass !== "all" ? filters.trafficClass : undefined,
-    client: selectedClientId || undefined,
-    showServiceDns: includeServiceDns ? "1" : undefined,
+  const extraParams = appFilterParams(filters, includeServiceDns, selectedClientId);
+  if (scalar(params.desktop) === "1") extraParams.desktop = "1";
+  if (scalar(params.pageSize)) extraParams.pageSize = String(pageSize);
+  const dnsModeParams = new URLSearchParams(extraParams);
+  if (includeServiceDns) dnsModeParams.delete("showServiceDns");
+  else dnsModeParams.set("showServiceDns", "1");
+  const keep = {
+    client: filters.client !== "all" ? filters.client : undefined,
+    showServiceDns: extraParams.showServiceDns,
+    pageSize: extraParams.pageSize,
   };
 
   return (
-    <ConsoleShell active="/apps" model={model} filters={filters}>
+    <ConsoleShell active="/apps" model={model} filters={filters} keep={keep}>
       <section className="card inventory-card app-devices">
         <div className="toolbar">
           <div>
@@ -112,11 +96,12 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
         <div className="toolbar">
           <div>
             <h2>App families for {selectedTitle}</h2>
-            <p className="subtle">Ranked by bytes. DNS queries are shown separately as evidence.</p>
+            <p className="subtle">Ranked by bytes for this device. DNS activity is listed below.</p>
           </div>
-          <span className="subtle">{apps.total} families · {compactBytes(totalBytes)} across all pages</span>
+          <span className="subtle">{apps.total} rows · {compactBytes(totalBytes)} across all pages</span>
         </div>
         <div className="app-diagnostics">
+          {selected ? <AppCoverage evidence={evidence} /> : null}
           {exceedsMeasured ? (
             <p className="subtle" role="status">Evidence exceeds measured window traffic ({bytes(selected!.total_bytes)}). Application samples may overlap or cover a different observation interval.</p>
           ) : null}
@@ -142,15 +127,15 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
                 {apps.rows.map((row: Record<string, any>) => {
                   const ndpi = ndpiDiagnosticForApp(row);
                   return (
-                    <tr key={row.app_family}>
+                    <tr key={`${row.rank}-${row.app_family}`}>
                       <td>
                         <strong>{row.rank}. {row.app_family}</strong>
-                        <small className="subtle block-detail">{row.app_category || "uncategorized"}</small>
+                        <small className="subtle block-detail">{row.residual_bytes ? "Device total without app evidence" : row.app_category || "uncategorized"}</small>
                       </td>
                       <td>
                         {compactBytes(row.bytes || row.total_bytes || 0)}
                         {totalBytes > 0 ? (
-                          <div className="family-share" title="Share of bytes on this page">
+                          <div className="family-share" title="Share of bytes across all pages">
                             <span style={{ width: `${100 * Number(row.bytes || row.total_bytes || 0) / totalBytes}%` }} />
                           </div>
                         ) : null}
@@ -164,7 +149,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
                         <strong>{ndpi.protocol || ndpi.expected || "n/a"}</strong>
                         <small className="subtle block-detail">{ndpi.status} · {ndpi.detail}</small>
                       </td>
-                      <td>{(row.sample_domains || []).join(", ") || "not observed"}</td>
+                      <td>{row.residual_bytes ? "No linked destination" : (row.sample_domains || []).join(", ") || "not observed"}</td>
                       <td>
                         {row.byte_confidence || row.confidence || "unknown"} bytes
                         <small className="subtle block-detail">App match: {[row.app_confidence, row.matched_pattern].filter(Boolean).map(labelToken).join(" · ") || "unknown"}</small>
@@ -191,13 +176,13 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
           <h2>Latest DNS domains for {selectedTitle}</h2>
           <div className="clients-toolbar-meta">
             <span className="subtle">{includeServiceDns ? "Client + service DNS queries" : "Client-facing DNS queries"}</span>
-            <a className={`muted-button ${includeServiceDns ? "active" : ""}`} href={dnsModeHref(extraParams, selected, !includeServiceDns)}>
+            <a className={`muted-button ${includeServiceDns ? "active" : ""}`} href={`/apps?${dnsModeParams.toString()}`}>
               {includeServiceDns ? "Hide service DNS" : "Include service DNS"}
             </a>
           </div>
         </div>
         {dnsRows.length === 0 ? (
-          <EmptyState title="No DNS domains for this device" detail={dnsEmptyDetail} />
+          <EmptyState title="No DNS domains for this device" detail="No DNS queries matched this device, period and DNS mode." />
         ) : (
           <div className="detail-list">
             {dnsRows.map((row: Record<string, any>, index: number) => (
