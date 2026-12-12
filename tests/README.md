@@ -127,6 +127,22 @@ The bridge keeps the root test layer as the orchestrator while
 `modules/ghostroute-console/app` remains the owner of npm scripts, Playwright
 configuration, seeded GUI data and Console fixtures.
 
+### Console data and GUI checks
+
+[Console testing and release acceptance](../modules/ghostroute-console/docs/testing.md)
+describes the path from prepared data to server-rendered pages and API outputs.
+Use the Console bridge to exercise these layers independently.
+
+| Root command | Module script | Coverage |
+|---|---|---|
+| `./tests/run-console.sh --data` | `test:data` | Node fixtures, synthetic SQLite, aggregates, server selectors and timing of prepared Dashboard reads |
+| `./tests/run-console.sh --gui` | `test:gui` | Seeded functional Playwright checks and separate performance budgets |
+| `./tests/run-console.sh --all` | `test:gui:all` | Both stages in order |
+
+The traffic bridge retains narrower selections. `run-traffic.sh --data`
+runs the Node tests and `run-traffic.sh --gui` runs functional browser checks.
+Production collection and public delivery require a separate release run.
+
 ### Console smoke
 
 After installing the app dependencies, install both Playwright engines once.
@@ -153,11 +169,9 @@ Equivalent explicit bridge command:
 ./tests/run-performance.sh
 ```
 
-This runs Console performance budget checks through
-`./tests/run-console.sh --perf`. Performance assertions live only in the
-Console performance suite; they are not part of default `run-all.sh`, because
-timing budgets are useful diagnostics but less deterministic than functional
-checks.
+This runs browser and HTTP budgets through `./tests/run-console.sh --perf`.
+The default `run-all.sh` excludes this suite. The database read benchmark
+belongs to `run-console.sh --data` and runs without a browser.
 
 ### Compatibility wrapper
 

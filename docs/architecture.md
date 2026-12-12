@@ -501,6 +501,12 @@ jobs, SQLite schema and routing ownership unchanged. A Console UI release
 pairs the application build with the public mobile stylesheet from the same
 Git revision. See the [release and rollback procedure](../modules/ghostroute-console/docs/operator-runbook.md#console-ui-release-and-git-rollback).
 
+The [test architecture](../modules/ghostroute-console/docs/testing.md)
+follows the same boundaries. Data checks exercise SQLite and server-side
+selectors without a browser. GUI checks compare rendered pages with API
+responses for equivalent queries. Release acceptance also verifies current
+production snapshots, performance and public mobile delivery.
+
 The current traffic accounting architecture is:
 
 ```text

@@ -260,7 +260,8 @@ function filtersKey(filters: ConsoleFilters = {}) {
     channel: filters.channel || "all",
     client: filters.client || "all",
     confidence: filters.confidence || "all",
-    trafficClass: filters.trafficClass || "all",
+    // A missing class defaults to client in activity lists, distinct from explicit all.
+    trafficClass: filters.trafficClass || "",
     search: filters.search || "",
   });
 }
@@ -272,10 +273,12 @@ function pageArgsKey(args: PageArgs = {}) {
     maxPageSize: args.maxPageSize,
     maxRows: args.maxRows,
     diagnostics: Boolean(args.diagnostics),
+    showInactive: Boolean(args.showInactive),
     presentationWeight: Boolean(args.presentationWeight),
     fastList: Boolean(args.fastList),
     clientTarget: args.clientTarget ? {
       id: args.clientTarget.id,
+      total: observedByteValue(args.clientTarget),
       label: args.clientTarget.label,
       client_key: args.clientTarget.client_key,
       client_label: args.clientTarget.client_label,
@@ -881,8 +884,7 @@ function operatorLiveRow(row: Record<string, any>): Record<string, any> | null {
     label: canonicalLabel,
     channel: resolved.client_channel || row.channel,
     matched_by: resolved.matched_by || row.matched_by,
-    trafficClass: "client",
-    traffic_class: "client",
+    traffic_class: row.trafficClass,
   };
 }
 
@@ -1236,7 +1238,7 @@ function authoritativeTotalsForPeriod(period = "today", trafficClass = "all") {
       unknown: Number(prepared.totals.unknownBytes || 0),
     };
   }
-  if (USE_PREPARED_WINDOWS && period !== "today") return { observed: 0, vps: 0, direct: 0, unknown: 0 };
+  if (USE_PREPARED_WINDOWS && (period !== "today" || trafficClass !== "all")) return { observed: 0, vps: 0, direct: 0, unknown: 0 };
   const latestPayload = (type: string) => {
     const rows = getDb()
       .prepare("select collected_at, payload_json from snapshots where type = ? order by collected_at desc limit 50")
@@ -1889,8 +1891,8 @@ function addCommonFilters(where: string[], params: any[], filters: ConsoleFilter
   // representable as a single SQL predicate over the raw client column.
   const search = filters.search?.trim();
   if (search) {
-    const needle = `%${search.toLowerCase()}%`;
-    where.push(`(lower(${client}) like ? or lower(${destination}) like ? or lower(dns_qname) like ? or lower(destination_ip) like ?)`);
+    const needle = search.toLowerCase();
+    where.push(`(instr(lower(${client}), ?) or instr(lower(${destination}), ?) or instr(lower(dns_qname), ?) or instr(lower(destination_ip), ?))`);
     params.push(needle, needle, needle, needle);
   }
 }
@@ -2526,9 +2528,9 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
   const trafficClass = filters.trafficClass || "client";
   // The unfiltered fast list already has the final byte order in SQL. Retain
   // the full candidate window whenever labels or traffic classes can filter it.
-  const directPreview = previewOnly && trafficClass === "all" && !search
-    && [filters.client, filters.route, filters.channel, filters.confidence].every(value => !value || value === "all");
-  const fetchLimit = directPreview ? pageSize : Math.min(maxRows, Math.max(offset + pageSize * 8, 500));
+  const directPage = args.fastList && !args.presentationWeight && trafficClass === "all"
+    && !search && (!filters.client || filters.client === "all");
+  const fetchLimit = directPage ? Math.max(0, Math.min(pageSize, maxRows - offset)) : maxRows;
   const db = getDb();
   const sortBytes = (row: Record<string, any>) => args.presentationWeight
     ? trafficPresentationBytes(row)
@@ -2536,16 +2538,16 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
   const compareFlowRows = (a: Record<string, any>, b: Record<string, any>) =>
     sortBytes(b) - sortBytes(a)
       || Number(b.bytes || b.total_bytes || 0) - Number(a.bytes || a.total_bytes || 0);
-  const sqlTotal = previewOnly ? 0 : Math.min(maxRows, Number((db.prepare(`select count(*) as count from flow_sessions where ${whereSql}`).get(...params) as any)?.count || 0));
+  const sqlTotal = !directPage || previewOnly ? 0 : Math.min(maxRows, Number((db.prepare(`select count(*) as count from flow_sessions where ${whereSql}`).get(...params) as any)?.count || 0));
   const rawRows = db
     .prepare(
       `select ${flowSessionSelect()}
          from flow_sessions
         where ${whereSql}
         order by bytes desc, coalesce(nullif(last_seen, ''), collected_at) desc, id desc
-        limit ?`
+        limit ? offset ?`
       )
-      .all(...params, fetchLimit)
+      .all(...params, fetchLimit, directPage ? offset : 0)
       .map(args.fastList ? mapFlowSessionListRow : mapFlowSessionRow)
     .map((row) => ["client", "personal_cloud"].includes(trafficClass) ? operatorTrafficRow(row, { allowAccountingBucket: true, allowConnectionEvent: true }) : row)
      .filter((row): row is Record<string, any> => Boolean(row))
@@ -2556,8 +2558,8 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
     ? rawRows
     : (reconcileTrafficRows(applyFlowWindowDeltas(rawRows), authoritativeTotalsForPeriod(filters.period || "today", trafficClass)) as Array<Record<string, any>>)
       .sort(compareFlowRows);
-  const total = Math.min(maxRows, Math.max(allRows.length, allRows.length >= fetchLimit ? sqlTotal : allRows.length));
-  const rows = allRows.slice(offset, offset + pageSize);
+  const total = directPage && !previewOnly ? sqlTotal : allRows.length;
+  const rows = directPage ? allRows : allRows.slice(offset, offset + pageSize);
   return {
     rows,
     total,
@@ -2640,7 +2642,7 @@ function mapDnsFallbackRow(row: any) {
 }
 
 export function listDnsQueryLog(args: DnsPageArgs = {}) {
-  return cacheGet(`list-dns-query-log:${latestSnapshotVersion()}:${dnsPageArgsKey(args)}`, () => withSnapshotVersion(() => listDnsQueryLogUncached(args)));
+  return cacheGet(`list-dns-query-log:${dbContentVersion()}:${dnsPageArgsKey(args)}`, () => withSnapshotVersion(() => listDnsQueryLogUncached(args)));
 }
 
 function listDnsQueryLogUncached(args: DnsPageArgs = {}, previewOnly = false) {
@@ -3963,7 +3965,7 @@ function buildDashboardModelUncached(filters: ConsoleFilters = {}): ConsoleModel
 
 export function buildLiveModel(filters: ConsoleFilters = {}, flows: Array<Record<string, any>> = []): ConsoleModel {
   const flowKey = flows.map((row) => row.id || row.destination || row.client).slice(0, 200).join("|");
-  return cacheGet(`build-live-model:${latestSnapshotVersion()}:${filtersKey(filters)}:${flows.length}:${flowKey}`, () => withSnapshotVersion(() => buildLiveModelUncached(filters, flows)));
+  return cacheGet(`build-live-model:${dbContentVersion()}:${filtersKey(filters)}:${flows.length}:${flowKey}`, () => withSnapshotVersion(() => buildLiveModelUncached(filters, flows)));
 }
 
 function buildLiveModelUncached(filters: ConsoleFilters = {}, flows: Array<Record<string, any>> = []): ConsoleModel {
@@ -4952,7 +4954,12 @@ function listClientInventoryUncached(args: PageArgs = {}) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, 100);
   const showInactive = Boolean(args.showInactive);
-  const allRows = clientInventoryRows(args.filters || {})
+  const inventory = clientInventoryRows(args.filters || {});
+  // A device's observed aliases can overlap another inventory row's ID.
+  // An explicit selection must continue to refer to the clicked row.
+  const requested = args.filters?.client;
+  const exact = requested && requested !== "all" ? inventory.find(row => row.id === requested) : undefined;
+  const allRows = (exact ? [exact] : inventory)
     .filter((row) => {
       const total = Number(row.total_bytes || 0);
       const confidence = String(row.confidence || "");
@@ -4966,7 +4973,7 @@ function listClientInventoryUncached(args: PageArgs = {}) {
       ) return false;
       if (args.filters?.route && args.filters.route !== "all" && routeFromCounters(row) !== args.filters.route) return false;
       if (args.filters?.confidence && args.filters.confidence !== "all" && row.confidence !== args.filters.confidence) return false;
-      if (args.filters?.client && args.filters.client !== "all" && filterRows([row], args.filters).length === 0) return false;
+      if (!exact && requested && requested !== "all" && filterRows([row], { client: requested }).length === 0) return false;
       return clientSearch(row, args.filters?.search);
     });
   const hiddenInactive = allRows.filter((row) => Number(row.total_bytes || 0) <= 0 && row.registry_registered).length;
@@ -5737,7 +5744,7 @@ export function listAppFamilyRows(args: PageArgs = {}) {
   const filters = args.filters || {};
   return cacheGet(`app-family-rows:${latestSnapshotVersion()}:${pageArgsKey(args)}`, () => {
     const target = args.clientTarget || (filters.client && filters.client !== "all" ? { label: filters.client, client_key: filters.client } : null);
-    const allRows = target
+    const allRows: Array<Record<string, any>> = target
       ? reconcileAppFamilyRowsToClientTotal(
         groupAppFamilyRowsFromSiteEvidence(listClientSiteEvidence(target, filters.period || "today", { limit: 500 })),
         target,
@@ -5750,6 +5757,7 @@ export function listAppFamilyRows(args: PageArgs = {}) {
     const offset = (effectivePage - 1) * pageSize;
     return {
       rows: allRows.slice(offset, offset + pageSize).map((row, idx) => ({ ...row, rank: offset + idx + 1 })),
+      totalBytes: allRows.reduce((sum, row) => sum + Number(row.bytes ?? row.total_bytes ?? 0), 0),
       total,
       page: effectivePage,
       pageSize,
@@ -5972,11 +5980,22 @@ function originForLive(row: Record<string, any>) {
   return "System";
 }
 
+function liveClassificationFields(row: any) {
+  return {
+    source_kind: row.kind,
+    client: row.client,
+    client_ip: row.client_ip,
+    channel: row.channel,
+    destination: row.destination || row.dns_qname || row.summary || row.destination_ip,
+    source_log: row.source_log || "",
+  };
+}
+
 function mapLiveRow(row: any) {
   const eventType = row.event_type || "route.decision";
   return decorateTrafficRow({
     id: `${row.kind}:${row.id}`,
-    source_kind: row.kind,
+    ...liveClassificationFields(row),
     event_type: eventType,
     occurred_at: row.occurred_at,
     event_ts_utc: row.event_ts_utc,
@@ -5984,19 +6003,14 @@ function mapLiveRow(row: any) {
     display_ts_utc: row.display_ts_utc,
     time_precision: row.time_precision,
     origin: originForLive(row),
-    client: row.client,
-    client_ip: row.client_ip,
-    channel: row.channel,
-    destination: row.destination || row.dns_qname || row.summary || row.destination_ip,
     route: row.route || "Unknown",
     confidence: row.confidence || "unknown",
     summary: row.summary || "",
-    source_log: row.source_log || "",
   });
 }
 
 export function listLiveEvents(args: PageArgs = {}) {
-  return cacheGet(`list-live-events:${latestSnapshotVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listLiveEventsUncached(args)));
+  return cacheGet(`list-live-events:${dbContentVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listLiveEventsUncached(args)));
 }
 
 function listLiveEventsUncached(args: PageArgs = {}) {
@@ -6005,34 +6019,55 @@ function listLiveEventsUncached(args: PageArgs = {}) {
   const offset = (page - 1) * pageSize;
   const filter = { ...(args.filters || {}), trafficClass: args.filters?.trafficClass || "client" };
   const hasPostFilter = Boolean(filter.client && filter.client !== "all") || Boolean(filter.trafficClass && filter.trafficClass !== "all");
-  const fetchLimit = Math.max(offset + pageSize * (hasPostFilter ? 8 : 2), pageSize * (hasPostFilter ? 20 : 4));
   const where: string[] = [];
   const params: any[] = [];
   addCommonFilters(where, params, filter);
   const whereSql = where.length ? `where ${where.map((item) => `(${item})`).join(" and ")}` : "";
-  const eventSelect = `
+  const db = getDb();
+  const stream = `
     select 'event' as kind, id, event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, summary, source_log
-      from events
-     ${whereSql}
-     order by occurred_at desc, id desc
-     limit ?`;
-  const decisionSelect = `
+      from events ${whereSql}
+    union all
     select 'route_decision' as kind, id, 'route.decision' as event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, '' as summary, source_log
-      from route_decisions
-     ${whereSql}
-     order by occurred_at desc, id desc
-     limit ?`;
-  const eventRows = getDb().prepare(eventSelect).all(...params, fetchLimit);
-  const decisionRows = getDb().prepare(decisionSelect).all(...params, fetchLimit);
-  const candidates = [...eventRows, ...decisionRows]
-    .sort((a: any, b: any) => String(b.occurred_at || "").localeCompare(String(a.occurred_at || "")) || Number(b.id || 0) - Number(a.id || 0))
-    .slice(0, fetchLimit)
-    .map(mapLiveRow)
-    .map((row) => ["client", "personal_cloud"].includes(String(filter.trafficClass)) ? operatorLiveRow(row) : row)
-    .filter((row): row is Record<string, any> => Boolean(row))
-    .filter((row) => filterRows([row], filter).length > 0);
-  const total = candidates.length >= fetchLimit ? fetchLimit : candidates.length;
-  const rows = candidates.slice(offset, offset + pageSize);
+      from route_decisions ${whereSql}
+    order by occurred_at desc, id desc, kind asc`;
+  let total = 0;
+  const rows: Array<Record<string, any>> = [];
+  if (!hasPostFilter) {
+    total = Number(db.prepare(`select (select count(*) from events ${whereSql}) +
+      (select count(*) from route_decisions ${whereSql})`).pluck().get(...params, ...params));
+    rows.push(...db.prepare(stream + " limit ? offset ?").all(...params, ...params, pageSize, offset).map(mapLiveRow));
+  } else {
+    // Repeated destinations share classification within this read. Avoid resolving
+    // device identities for every retained event just to count background rows.
+    const classes = new Map<string, string>();
+    const clients = new Map<string, boolean>();
+    const operator = ["client", "personal_cloud"].includes(filter.trafficClass);
+    const needsIdentity = operator || (filter.client && filter.client !== "all");
+    for (const raw of db.prepare(stream).iterate(...params, ...params)) {
+      const fields = liveClassificationFields(raw);
+      if (filter.trafficClass !== "all") {
+        const key = JSON.stringify(fields);
+        const trafficClass = classes.get(key) ?? trafficClassFor(fields);
+        classes.set(key, trafficClass);
+        if (trafficClass !== filter.trafficClass) continue;
+      }
+      const onPage = total >= offset && rows.length < pageSize;
+      // Only reuse the match decision, never event data. Missing client names
+      // can fall back to a row ID and must be resolved individually.
+      const identity = needsIdentity && fields.client ? JSON.stringify([fields.client, fields.client_ip, fields.channel]) : "";
+      if (identity && clients.get(identity) === false) continue;
+      if (onPage || (needsIdentity && (!identity || !clients.has(identity)))) {
+        const row = mapLiveRow(raw);
+        const match = operator ? operatorLiveRow(row) : row;
+        const accepted = Boolean(match && filterRows([match], { ...filter, search: "" }).length);
+        if (identity) clients.set(identity, accepted);
+        if (!match || !accepted) continue;
+        if (onPage) rows.push(match);
+      }
+      total++;
+    }
+  }
   return {
     rows,
     total,

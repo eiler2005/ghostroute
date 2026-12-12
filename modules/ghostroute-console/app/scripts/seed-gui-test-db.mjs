@@ -33,7 +33,14 @@ function flowOffsetMs(index) {
 }
 
 function resetDataDir() {
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  // Custom fixtures may use a fresh temporary directory. Never reset an
+  // arbitrary existing data store inherited through the operator environment.
+  if (fs.existsSync(dataDir)) {
+    if (fs.lstatSync(dataDir).isSymbolicLink() || (dataDir !== defaultDataDir && fs.readdirSync(dataDir).length)) {
+      throw new Error("Seeding requires the GUI test directory or an empty fixture directory");
+    }
+    if (dataDir === defaultDataDir) fs.rmSync(dataDir, { recursive: true });
+  }
   fs.mkdirSync(snapshotsDir, { recursive: true });
 }
 

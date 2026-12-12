@@ -572,37 +572,21 @@ today/week/month traffic windows.
 
 ## Testing
 
-Module-owned checks live under `modules/ghostroute-console/app`. The root
-`tests/` layer orchestrates them through
-[`tests/run-console.sh`](../../tests/run-console.sh) without owning Console internals.
+The [Console testing guide](docs/testing.md) maps each check to its input,
+expected output and failure owner. The [root bridge](../../tests/run-console.sh)
+invokes the module scripts. Choose a layer from the repository root or use
+the corresponding script from `modules/ghostroute-console/app`.
 
-```bash
-cd modules/ghostroute-console/app
-export GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test
-npm run seed:gui
-npm test
-npm run build
-npm run verify:timezone
-npm run verify:aggregates
-npm run bench:dashboard
-npm run report:db-size
-npm run test:e2e:gui
-npm run test:perf
-```
+| Repository root | App directory | What it exercises |
+|---|---|---|
+| `./tests/run-console.sh --data` | `npm run test:data` | Unit fixtures, synthetic SQLite, timezone, aggregates, selectors and prepared reads without a browser |
+| `./tests/run-console.sh --gui` | `npm run test:gui` | Standalone build, SSR, API and browser tests followed by performance checks |
+| `./tests/run-console.sh --all` | `npm run test:gui:all` | Data and GUI stages in sequence |
 
-Root bridge commands:
-
-```bash
-./tests/run-console.sh --fast
-./tests/run-console.sh --smoke
-./tests/run-console.sh --perf
-./tests/run-console.sh --all
-```
-
-`test:e2e:smoke` covers the core screens and dashboard volume. The complete
-seeded `test:e2e:gui` also covers Budget, mobile traffic and measurement evidence.
-Install Playwright Chromium and WebKit for both suites. Public delivery and
-performance have separate checks.
+Use `--smoke` for the CI browser subset, `--perf` for browser timing alone
+and `--fast` for repository integration fixtures and a build. Install
+Playwright Chromium and WebKit for the browser checks. Run suites one at a
+time because they share the synthetic database and build directory.
 
 Budget history groups the retained hourly rows by Moscow day, selected period
 and traffic class. The chart can cover at most 14 days under the VPS defaults.
@@ -618,10 +602,10 @@ deterministic Playwright gates.
 Browser/frontend dependency updates are part of the GUI contract, not routine
 lockfile churn. Any change to Next.js, React, Playwright, CSS/build tooling,
 middleware, nginx, Caddy or the buffer proxy must preserve both browser editions:
-desktop workbenches and the iPhone/Safari `/m` surface. The minimum pre-deploy
-gate is `npm test`, `npm run build`, `npm run test:e2e:gui` and `npm run
-test:perf`; after deploy, run the live performance playbook and a public
-WebKit/iPhone render check. The mobile check must prove that `/` reaches `/m`,
+desktop workbenches and the iPhone/Safari `/m` surface. Before release, run
+the data and GUI stages below. After deployment, verify real collector output,
+run the live performance playbook and perform a public WebKit/iPhone render
+check. The mobile check must prove that `/` reaches `/m`,
 critical mobile CSS is applied, `/m/live` renders the Client activity summary and
 the mobile first paint does not depend on external render-blocking Next CSS/JS.
 

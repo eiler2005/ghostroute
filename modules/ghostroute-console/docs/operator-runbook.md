@@ -808,13 +808,21 @@ Playwright, CSS/build output, middleware, nginx, Caddy or the Console buffer
 proxy. A dependency bump that passes TypeScript but changes streaming, static
 assets, hydration, compression or redirects can still break Safari/iOS.
 
-Before deploy, run the seeded local gate from `modules/ghostroute-console/app`:
+Before deploy, run the [local acceptance sequence](testing.md#local-entry-points)
+from `modules/ghostroute-console/app`. The combined command runs `test:data`
+before `test:gui`. A failure in the first stage can be reproduced without
+starting a browser. Resolve the first failed assertion and run the affected
+downstream checks on the same revision.
 
 ```bash
 export GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test
 npm run test:gui:all
 python3 -B ../tests/test-mobile-styles.py
 ```
+
+If only the HTML or JSON disagrees with a verified model, compare the
+request parameters, API field selection and server-rendered output before
+investigating CSS. See [Locating a regression](testing.md#locating-a-regression).
 
 Check that changing the Dashboard period retains the selected traffic
 class. Inspect filtered Flow Explorer rows, inline details, pagination and

@@ -74,3 +74,35 @@ test('summary counter retains its measured channel despite registry primary chan
  const rows=deviceCounterRowsForWindow(db,'today',now,loadDeviceAttributions(folder));
  assert.equal(rows[0].channel,'Home Wi-Fi/LAN');
 }));
+
+test('a summary without class evidence never supplies a filtered traffic total', () => fixture([], db => {
+  const summary = { totals: { client_observed_bytes: 4096, direct_bytes: 4096 } };
+  db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values('traffic_summary',?,'fixture','',?)")
+    .run(at, JSON.stringify(summary));
+  const all = prepared(db);
+  assert.equal(all.totals.observedBytes, 4096);
+  const filtered = db.prepare(`select payload_json from traffic_window_snapshots
+    where window='today' and kind in ('dashboard','reports_llm_safe') and traffic_class!='all'`).all();
+  assert.equal(filtered.length, 8);
+  for (const row of filtered) {
+    const { totals, dashboardAnalytics } = JSON.parse(row.payload_json);
+    assert.equal(totals.observedBytes, 0);
+    assert.equal(totals.viaVpsBytes + totals.directBytes + totals.unknownBytes, 0);
+    assert.equal(dashboardAnalytics.trafficReconciliation.summaryBytes, 4096);
+  }
+}));
+
+test('a filtered non-client class counts volume once even with matching detail', () => fixture(['device'], db => {
+  normalizeSnapshot(db, 1, 'traffic_facts', at, { traffic_facts: [
+    { ...volume('device', 'Home Wi-Fi/LAN', 700), traffic_class: 'service_background' },
+    { ...volume('device', 'Home Wi-Fi/LAN', 400, 'detail'), destination: 'service.example.invalid',
+      destination_kind: 'domain', measurement_role: 'detail', traffic_class: 'service_background' },
+  ] });
+  // Pin classification independently of the evolving application catalog.
+  db.prepare("update traffic_facts set traffic_class = 'service_background'").run();
+  prepared(db);
+  const dashboard = JSON.parse(db.prepare("select payload_json from traffic_window_snapshots where kind = 'dashboard' and window = 'today' and traffic_class = 'service_background'").pluck().get());
+  assert.equal(dashboard.totals.observedBytes, 700);
+  assert.equal(dashboard.totals.unknownBytes, 700);
+  assert.equal(dashboard.dashboardAnalytics.trafficToday.totalBytes, 700);
+}));

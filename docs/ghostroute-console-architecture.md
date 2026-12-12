@@ -568,6 +568,19 @@ traffic-active client at or above 1 MiB, including low-signal and unattributed
 sources. When a selected client has counter bytes but no site/app evidence, Apps
 shows a residual `Other / uncategorized` app row with zero DNS queries instead
 of hiding the client or rendering an empty app-family table.
+Both editions call `appEvidence` in `src/lib/server/selectors/apps.ts`.
+An exact inventory ID takes precedence over another device's observed alias.
+An unmatched explicit device or an empty search result produces an empty
+selection. App totals and coverage warnings use all matching families before
+pagination. Hiding service DNS can leave an empty list. DNS counts are never
+substituted for transferred bytes.
+
+The prepared dashboard uses the full router summary as a fallback only for
+the unfiltered class. An empty class has zero observed volume. A measured
+class uses its own volume buckets, excluding overlapping destination detail.
+The daily chart is keyed by class and shared across prepared periods.
+`channelOverview` builds the same period, client, history and application
+selection for both editions.
 Large tables use pagination and explicit exports to bound the data in
 one response. `/traffic`, `/dns` and `/live` default to compact first pages and
 allow larger page sizes only when the operator asks for them. First-render pages
@@ -626,6 +639,24 @@ destination evidence as `DNS`, `SNI`, `IP`, `category`, `counter` or
 groups. Device Inventory uses `?client=<device-or-client-id>` for the right
 detail panel while the table itself remains an inventory list; row cells are
 plain document links to keep selection reliable over Safari/proxy paths.
+
+### Test architecture
+
+Source contracts and normalization produce SQLite facts and prepared windows.
+Selectors read them for a request. Server-side view models arrange the rows,
+labels and selections needed by a page. HTML rendering and JSON projection are
+separate consumers. A comparison is meaningful only with matching period,
+traffic class, filters and pagination. Keep the same accounting rules across
+desktop, mobile and API consumers.
+
+- `npm run test:data` exercises the data layer with Node and synthetic SQLite.
+  It includes isolated fixtures, timezone and aggregate checks, direct selector
+  verification and a benchmark of prepared Dashboard reads.
+- `npm run test:gui` uses production builds for browser interactions, API and
+  rendered-page comparisons, followed by a separate timing suite.
+- `npm run test:gui:all` runs both stages in order. The
+  [testing guide](../modules/ghostroute-console/docs/testing.md) lists the
+  fixtures, entry points and diagnostics for each boundary.
 
 ### Release verification
 

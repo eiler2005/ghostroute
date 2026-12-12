@@ -3145,9 +3145,12 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
   const flowRows = groupedFlowRows.slice(0, 250);
   const authoritative = latestAuthoritativeTotals(db, window, now);
   const clientTotals = totalsForFacts(clientRows);
-  const factTotals = totalsForFacts(primaryRows.filter((row) => row.accounting_bucket || !text(row.destination_key)));
-  const accountingTotals = clientTotals.observedBytes > 0
-    ? clientTotals : factTotals.observedBytes > 0 ? factTotals : authoritative;
+  // Destination detail overlaps the volume buckets. An unscoped router
+  // summary cannot supply a missing (or explicitly empty) traffic class.
+  const volumeRows = trafficClass === "all" ? primaryRows : allRows;
+  const factTotals = totalsForFacts(volumeRows.filter(row => row.measurement_role === "volume"));
+  const measured = clientTotals.observedBytes > 0 ? clientTotals : factTotals;
+  const accountingTotals = trafficClass === "all" && !measured.observedBytes ? authoritative : measured;
   const totals = {
     ...(accountingTotals || { observedBytes: 0, viaVpsBytes: 0, directBytes: 0, unknownBytes: 0 }),
     periodLabel: authoritative?.periodLabel || window,
@@ -3188,7 +3191,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
     lteQuotaGb: process.env.GHOSTROUTE_CONSOLE_LTE_QUOTA_GB,
     resetDay: process.env.GHOSTROUTE_CONSOLE_BILLING_RESET_DAY,
   });
-  if (window === "today" && clientTotals.observedBytes > 0) {
+  if (window === "today" && (clientTotals.observedBytes > 0 || factTotals.observedBytes > 0 || trafficClass !== "all")) {
     // Reuse the client/channel source selection; retain time buckets instead of
     // spreading a daily total or using destination popularity to invent hours.
     const scopeKey = row => [row.client_key, row.channel || "Unknown"].join("|");
@@ -3197,7 +3200,9 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
     const timedFacts = windowAggregateSegments(window, now).flatMap(segment =>
       aggregateRowsFromLayer(db, segment.layer, segment.start, segment.end, false, true));
     const volumeTimeline = [
-      ...preparedRowsForWindow(timedFacts, trafficClass).filter(row => isOperatorTrafficRow(row, registry) && scopes.get(scopeKey(row)) === "facts"),
+      ...preparedRowsForWindow(timedFacts, trafficClass).filter(row => clientTotals.observedBytes > 0
+        ? isOperatorTrafficRow(row, registry) && scopes.get(scopeKey(row)) === "facts"
+        : trafficClass !== "all" || ["client", "personal_cloud"].includes(row.traffic_class)),
       ...counterRows.filter(row => scopes.get(scopeKey(row)) === "counter").flatMap(row => row.volume_intervals || []),
     ];
     dashboardAnalytics.trafficToday = cumulativeClientTrafficToday(volumeTimeline, new Date(now));
@@ -3497,6 +3502,7 @@ function rebuildDnsPreparedWindows(db, sourceVersion, computedAt) {
 
 function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
   const windows = [];
+  const todayCharts = new Map();
   const ipContexts = new Map();
   for (const window of ["today", "week", "month"]) {
     const bounds = mskWindowBounds(window, computedAt);
@@ -3504,6 +3510,10 @@ function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
     const payload = buildPreparedWindowPayload(db, window, facts, computedAt, "all", ipContexts);
     for (const trafficClass of PREPARED_TRAFFIC_CLASSES) {
       const classPayload = trafficClass === "all" ? payload : buildPreparedWindowPayload(db, window, facts, computedAt, trafficClass, ipContexts);
+      // Week and month group rows by their latest activity, which cannot
+      // reconstruct an hourly series. Publish the matching daily series.
+      if (window === "today") todayCharts.set(trafficClass, classPayload.dashboardAnalytics.trafficToday);
+      else classPayload.dashboardAnalytics.trafficToday = todayCharts.get(trafficClass);
       writePreparedWindow(db, "dashboard", window, trafficClass, bounds, sourceVersion, computedAt, classPayload);
       writePreparedWindow(db, "clients", window, trafficClass, bounds, sourceVersion, computedAt, {
         generatedAt: computedAt,

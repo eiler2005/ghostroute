@@ -5,8 +5,10 @@ CONSOLE_APP="${PROJECT_ROOT}/modules/ghostroute-console/app"
 
 usage() {
   cat >&2 <<'EOF'
-usage: ./tests/run-console.sh <--fast|--smoke|--perf|--all>
+usage: ./tests/run-console.sh <--data|--gui|--fast|--smoke|--perf|--all>
 
+  --data   Console data tests, seeded selectors and aggregate checks
+  --gui    Desktop and mobile Playwright checks, then performance
   --fast   Console JSON contracts, unit/model tests, production build
   --smoke  Seeded functional Playwright GUI/API smoke
   --perf   Seeded Playwright performance budget suite
@@ -15,6 +17,12 @@ EOF
 }
 
 case "${1:-}" in
+  --data)
+    npm --prefix "${CONSOLE_APP}" run test:data
+    ;;
+  --gui)
+    npm --prefix "${CONSOLE_APP}" run test:gui
+    ;;
   --fast)
     "${PROJECT_ROOT}/modules/ghostroute-console/tests/test-json-contracts.sh"
     python3 "${PROJECT_ROOT}/tests/test-console-router-policy-merge.py"
