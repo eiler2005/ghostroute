@@ -42,6 +42,10 @@
     console_build_commit: "{{ lookup('pipe', 'git -C ' ~ playbook_dir ~ '/../../../ rev-parse --short HEAD') }}"
     console_build_at: "{{ lookup('pipe', 'date -u +%Y-%m-%dT%H:%M:%SZ') }}"
     console_rollback_tag: "ghostroute-console:rollback-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+    console_ui_build_env: >-
+      {{ {'GHOSTROUTE_CONSOLE_BUILD_COMMIT': console_build_commit,
+          'GHOSTROUTE_CONSOLE_BUILD_AT': console_build_at}
+         if 'console_ui' in ansible_run_tags else {} }}
     console_ui_smoke_routes:
       - { path: "/", contains: "GhostRoute Console" }
       - { path: "/health", contains: "Health Center" }
@@ -73,6 +77,64 @@
       - /api/flows?pageSize=5
       - /api/clients
   tasks:
+    - name: Require an explicit release export for an isolated Console UI update
+      tags: [never, console_ui]
+      ansible.builtin.assert:
+        that:
+          - ansible_run_tags == ['console_ui']
+          - ghostroute_console_release_root is defined
+          - ghostroute_console_release_root is abs
+          - not (console_reset_db | bool)
+          - not (console_seed_local_data | bool)
+          - not (ghostroute_console_preserve_release | default(false) | bool)
+
+    - name: Require the complete app from a clean Git HEAD archive before deleting sync
+      tags: [never, console_ui]
+      ansible.builtin.command:
+        chdir: "{{ playbook_dir }}/../../.."
+        argv:
+          - python3
+          - -I
+          - -B
+          - -c
+          - |
+            import io, pathlib, subprocess, sys, tarfile
+            root = pathlib.Path(sys.argv[1])
+            app = root / 'modules/ghostroute-console/app'
+            if ((root / '.git').exists() or app.resolve() != root.resolve() / 'modules/ghostroute-console/app'
+                    or not (app / 'package.json').is_file()):
+                raise SystemExit('Expected an extracted Console release')
+            files = set()
+            archive = subprocess.check_output(['git', 'archive', 'HEAD', 'modules/ghostroute-console/app'])
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                for entry in tar:
+                    if entry.isdir():
+                        continue
+                    path = root / entry.name
+                    if not entry.isfile() or not path.is_file() or path.read_bytes() != tar.extractfile(entry).read():
+                        raise SystemExit('Export differs from Console HEAD')
+                    files.add(path)
+            if any(p.is_symlink() or (not p.is_dir() and p not in files) for p in app.rglob('*')):
+                raise SystemExit('Unexpected files in Console export')
+          - "{{ ghostroute_console_release_root }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Require a running Compose installation before a Console UI update
+      tags: [never, console_ui]
+      ansible.builtin.shell: |
+        set -eu
+        test "$(realpath app)" = "$PWD/app"
+        test "$(realpath vps/.env)" = "$PWD/vps/.env"
+        test -f app/package.json
+        test -f vps/.env
+        test -f vps/docker-compose.yml
+        test "$(docker inspect ghostroute-console --format '{% raw %}{{ .State.Running }} {{ index .Config.Labels "com.docker.compose.project" }}{% endraw %}')" = "true ghostroute-console"
+      args:
+        chdir: "{{ console_root }}/repo/modules/ghostroute-console"
+      changed_when: false
+
     - name: Require traversable report source directories before any Console changes
       ansible.builtin.command:
         argv: [python3, -I, -B, -c, "{{ console_report_traversal_check }}", "{{ console_source_root }}"]
@@ -81,6 +143,7 @@
       changed_when: false
 
     - name: Freeze release metadata for consistent rollback identifiers
+      tags: [console_ui]
       ansible.builtin.set_fact:
         console_build_commit: "{{ console_build_commit }}"
         console_build_at: "{{ console_build_at }}"
@@ -202,6 +265,7 @@
         manage_dir: true
 
     - name: Tag current Console image for rollback before syncing updated sources
+      tags: [console_ui]
       ansible.builtin.shell: |
         set -eu
         current_image="$(docker inspect ghostroute-console --format '{% raw %}{{ .Image }}{% endraw %}' 2>/dev/null || true)"
@@ -502,13 +566,41 @@
         fi
       changed_when: false
 
+    - name: Sync only the reviewed Console app for a UI release
+      tags: [never, console_ui]
+      ansible.builtin.command:
+        argv:
+          - rsync
+          - -azc
+          - -e
+          - ssh -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=30
+          - --rsync-path=sudo rsync
+          - --delete
+          - --exclude=node_modules/
+          - --exclude=.next/
+          - --exclude=.env*
+          - --exclude=test-results/
+          - --exclude=playwright-report/
+          - --exclude=coverage/
+          - --exclude=/reports/
+          - --exclude=*.db*
+          - --exclude=*.tsbuildinfo
+          - "{{ ghostroute_console_release_root }}/modules/ghostroute-console/app/"
+          - "{{ ansible_user }}@{{ ansible_host }}:{{ console_root }}/repo/modules/ghostroute-console/app/"
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
     - name: Build Console image before touching the running container
+      tags: [console_ui]
+      environment: "{{ console_ui_build_env }}"
       ansible.builtin.command:
         cmd: docker compose -f modules/ghostroute-console/vps/docker-compose.yml build
         chdir: "{{ console_root }}/repo"
       changed_when: true
 
     - name: Tag prepared Console image with build commit
+      tags: [console_ui]
       ansible.builtin.shell: |
         set -eu
         docker tag ghostroute-console:latest "ghostroute-console:{{ console_build_commit }}"
@@ -517,6 +609,8 @@
     - name: Start prepared Console image and verify smoke routes
       block:
         - name: Start Console container from prepared image
+          tags: [console_ui]
+          environment: "{{ console_ui_build_env }}"
           ansible.builtin.command:
             cmd: docker compose -f modules/ghostroute-console/vps/docker-compose.yml up -d --no-build
             chdir: "{{ console_root }}/repo"
@@ -527,6 +621,7 @@
           changed_when: false
 
         - name: Check local Console health endpoint
+          tags: [console_ui]
           ansible.builtin.uri:
             url: http://127.0.0.1:3000/api/health
             return_content: true
@@ -561,6 +656,7 @@
           no_log: true
 
         - name: Check local Console UI smoke routes
+          tags: [console_ui]
           ansible.builtin.uri:
             url: "http://127.0.0.1:3000{{ item.path }}"
             return_content: true
@@ -574,6 +670,7 @@
             - item.contains in console_ui_smoke.content
 
         - name: Check local Console API smoke routes
+          tags: [console_ui]
           ansible.builtin.uri:
             url: "http://127.0.0.1:3000{{ item }}"
             return_content: true
@@ -583,8 +680,21 @@
           retries: 6
           delay: 5
           until: console_api_smoke.status == 200
+
+        # Until smoke succeeds, compose can still recover with the prior metadata.
+        - name: Record only the verified Console UI build identity
+          tags: [never, console_ui]
+          ansible.builtin.lineinfile:
+            path: "{{ console_root }}/repo/modules/ghostroute-console/vps/.env"
+            regexp: "^{{ item.key }}="
+            line: "{{ item.key }}={{ item.value }}"
+            create: false
+            backup: false
+          loop: "{{ console_ui_build_env | dict2items }}"
+          no_log: true
       rescue:
         - name: Roll back Console image after failed start or smoke
+          tags: [console_ui]
           ansible.builtin.shell: |
             set -eu
             if docker image inspect "{{ console_rollback_tag }}" >/dev/null 2>&1; then
@@ -596,6 +706,7 @@
           changed_when: true
 
         - name: Fail after Console rollback attempt
+          tags: [console_ui]
           ansible.builtin.fail:
             msg: "Console start or smoke failed; rollback to {{ console_rollback_tag }} was attempted."
 

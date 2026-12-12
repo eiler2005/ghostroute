@@ -48,25 +48,9 @@ Flow Explorer initially renders 25 rows with its inline detail panel. Pagination
 and explicit larger desktop page sizes remain available; the initial response
 does not render extra rows hidden below the fixed-height workbench.
 
-After local seeded desktop/mobile checks, refresh only these presentation assets
-with `vps/expose-caddy-readonly.yml --tags console_mobile_styles` using the usual
-private inventory/Vault inputs. That tag copies the proxy and shared CSS and
-restarts only the Console buffer proxy; it does not reload Caddy or change TLS,
-firewall or channel configuration. Ansible retains existing copies for rollback.
-Restore the matching proxy/CSS backup pair and restart the buffer service when
-reverting this presentation layer. Then verify the public no-port URL in WebKit,
-including `/m/channels` with external CSS unavailable.
-
-Mobile shared components use `app/public/mobile-components.css` in both the app
-bundle and the inline public first-paint stylesheet. Refresh the installed asset
-and buffer proxy with `expose-caddy-readonly.yml --tags console_mobile_styles`
-after a relevant Console release. This narrow tag preserves the previous pair
-under `rollback/public-mobile-*`, copies only the proxy and CSS, and restarts only
-the Console buffer proxy. It does not reload Caddy, change listeners or firewall
-rules. To undo that slice, restore the saved pair to `/usr/local/bin/` and restart
-`ghostroute-console-buffer-proxy`; an absent old CSS file means the old proxy was
-self-contained. Verify public iPhone/WebKit first paint, mobile channel filters,
-traffic rows and History with external CSS unavailable after either direction.
+For a UI release, follow [Console UI release and Git rollback](#console-ui-release-and-git-rollback).
+The container and the proxy load separate copies of the shared CSS. Verify the
+public first paint even when the local app already looks correct.
 
 ## Device Attribution Registry
 
@@ -393,14 +377,96 @@ history to prepare a new baseline.
 Offline verification:
 `python3 modules/ghostroute-console/tests/test-reset-traffic-history.py`.
 
-Root `./deploy.sh` updates the router/runtime side of the repository. Console
-container releases use the module VPS playbook:
+## Console UI release and Git rollback
 
-Routine Console releases do not create a full database/source recovery copy.
-The explicit `ghostroute_console_preserve_release=true` option enables that copy
-when requested. The previous image is available during the switch and smoke
-checks; its temporary rollback tag is removed after successful smoke unless
-release preservation was explicitly enabled.
+Use the module playbooks for a Console release. Leave the router, shared
+listeners, channel profiles and traffic history in place. This procedure is for
+presentation changes compatible with the current database and API contracts.
+
+1. Before merging, retain the previous reviewed revision in Git. Record the
+   release commit and the base tag or commit. Compare the running build with
+   the intended base before treating it as the previous production version.
+2. Run the [local browser gate](#browser-and-dependency-upgrade-gate) on the
+   release revision. Use the trusted control checkout at that same revision for
+   Ansible, with its private inventory and Vault. Export `git archive HEAD`
+   into a fresh private directory and set `CONSOLE_RELEASE_ROOT` to its absolute
+   path. Keep the export clean. Build output and local test data stay outside.
+3. Deploy the application to an existing, running Compose installation. Use
+   each tag alone. Run these commands from the repository root.
+
+```bash
+cd ansible
+ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml \
+  ../modules/ghostroute-console/vps/deploy-readonly.yml --tags console_ui \
+  -e "ghostroute_console_release_root=${CONSOLE_RELEASE_ROOT:?}" &&
+ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml \
+  ../modules/ghostroute-console/vps/expose-caddy-readonly.yml \
+  --tags console_mobile_styles -e ghostroute_console_preserve_mobile=false
+```
+
+`console_ui` checks the exported app against Git HEAD. It synchronizes only
+`modules/ghostroute-console/app/` with deletion limited to that directory. It
+keeps the existing database, collector settings, report commands, service keys
+and networking in place. The playbook temporarily tags the running image
+for automatic recovery if startup or smoke fails. Compose receives the new
+build identity for build and startup. Only after health, UI and API checks
+pass does the playbook update the commit and timestamp in the installed
+`.env`. The tag skips image and cache cleanup. Keep the Git reference for
+recovery after the temporary image tag is retired.
+
+The second playbook installs the buffer proxy and shared stylesheet without
+saving the old pair. It restarts only the Console buffer proxy, which reads
+the stylesheet on startup. A new container alone cannot refresh that copy.
+
+After either direction, [verify collection](#verify-the-running-release),
+run the [live performance gate](#live-vps-performance-gate) and complete the
+[public browser checks](#browser-and-dependency-upgrade-gate). If application
+smoke fails, confirm the running build before touching public CSS. If the
+second step fails, correct the partial release or roll back both parts.
+
+### Return to the previous UI
+
+Use a clean checkout and a new corrective commit. For an isolated, non-merge
+UI commit, review `git show "$CONSOLE_UI_COMMIT"` and use
+`git revert "$CONSOLE_UI_COMMIT"` with commit approval. If that commit also
+added the UI deployment tag or the mobile preservation switch, keep those
+playbook changes. For example, when
+the only application changes since `$CONSOLE_BASE` are the UI release, restore
+just the application from that reviewed tag or commit at the repository root.
+
+```bash
+git diff --stat "$CONSOLE_BASE" HEAD -- modules/ghostroute-console/app
+git restore --source="$CONSOLE_BASE" --worktree -- modules/ghostroute-console/app
+git diff --stat -- modules/ghostroute-console/app
+```
+
+Review the changes, repeat the local checks, then commit the reviewed reversal
+with approval. If newer application changes exist, isolate the UI changes
+before reverting. Redeploy the corrective commit using both steps above.
+Check the new build identity and verify that the previous UI is visible.
+Git restores tracked code and styles only. Leave SQLite, private configuration
+and collector state untouched.
+
+For an older UI that predates `console_ui`, restore the app in the current
+checkout as above. Running a previous playbook could synchronize the whole
+repository or save the previous proxy and CSS even with extra variables.
+When the installed proxy matches the target revision and reads the shared
+file, a CSS-only alternative to the second playbook is available. Run from
+`ansible/` after successful application smoke checks.
+
+```bash
+ansible vps_stealth -i inventory/stealth.yml -e @secrets/stealth.yml -b \
+  -m ansible.builtin.copy \
+  -a 'src=../modules/ghostroute-console/app/public/mobile-components.css dest=/usr/local/bin/ghostroute-console-mobile.css owner=root group=root mode=0644 backup=false' &&
+ansible vps_stealth -i inventory/stealth.yml -e @secrets/stealth.yml -b \
+  -m ansible.builtin.systemd -a 'name=ghostroute-console-buffer-proxy state=restarted'
+```
+
+### Source exports and optional recovery copies
+
+The notes below describe full Console deployments without `--tags console_ui`.
+Use the full procedure for initial provisioning or updates to runtime inputs
+outside the application directory.
 
 If the control checkout contains unrelated work, prepare an empty private
 directory with a complete `git archive HEAD` export and pass its absolute path
@@ -409,8 +475,9 @@ commit. Release sources come from the export, while private settings and
 identity verification still use the trusted control checkout. Never use a
 partial export with the deleting sync. Use `--skip-tags console_cleanup` to
 retain older rollback tags and leave the shared build cache untouched.
-Use `ghostroute_console_preserve_release=true` to save a consistent SQLite
-backup before updating collection or normalization.
+For a separate release that changes collection or normalization, an explicitly
+requested `ghostroute_console_preserve_release=true` saves a consistent SQLite
+copy. UI releases use Git for rollback.
 
 #### Space for rollback copies
 
@@ -437,6 +504,8 @@ and decompress into a new private staging directory. Check SQLite integrity
 and snapshot coverage there before planning a switch. Never extract over
 a running database or mix it with another database's WAL files.
 
+### Release source permissions
+
 Keep the temporary **parent** private. Extract a complete tracked source tree
 into a separate child directory with normal source permissions. The export root
 and all report directories need a search bit for the restricted service account.
@@ -457,6 +526,8 @@ place. The collector cannot perform control-machine checks requiring Vault.
 If the stored gate reports missing control tooling, verify the same checks
 from the trusted control checkout and retain the original result.
 
+### Verify the running release
+
 The initial health request has six retries at five-second intervals so a
 slow application start can complete. Failure after that still triggers
 the image rollback. Verify the running image and build metadata together
@@ -469,11 +540,6 @@ gate result separately. A successful response from an existing snapshot
 does not establish collector health. If collection fails, inspect source
 directory traversal, the approved report version and collector errors before
 changing SSH settings. Confirm fresh light and live snapshots as well.
-
-```bash
-cd ansible
-ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml ../modules/ghostroute-console/vps/deploy-readonly.yml
-```
 
 When scheduled collection is enabled, let the startup queue finish. A
 successful startup collection already satisfies the full-run requirement.
@@ -589,16 +655,17 @@ DNS-interest rows and zero-byte buckets must stay out of Top clients.
 LAN/Wi-Fi identity depends on the router-side Traffic Observatory scripts as
 well as the Console container. When `traffic-report` or
 `lan-device-counters-snapshot` changes, deploy the router runtime first so new
-snapshots carry `client_ip`, `mac`, `hostname` and `observed_label`; then deploy
-Console with a DB reset if older snapshots were grouped without that identity.
+snapshots carry `client_ip`, `mac`, `hostname` and `observed_label`; then
+review retained data for any older snapshots grouped without that identity.
 
-The Console VPS deploy playbook syncs only `device-attribution.json`,
-`device-attribution.local.json`, and `device-aliases.json` from the local
-gitignored Console data directory into the VPS Console data directory. It does
-not sync SQLite databases, auth files, backups or generated artifacts. After a
-collector contract change, deploy Console from `ansible/` with
-`ansible-playbook ../modules/ghostroute-console/vps/deploy-readonly.yml -e ghostroute_console_reset_db=true`
-so polluted snapshots are quarantined and fresh prepared windows are collected.
+The full Console deploy syncs `device-attribution.json`,
+`device-attribution.local.json`, `device-aliases.json` and the sanitized
+`policy-snapshot.local.json` from the gitignored Console data directory.
+It excludes SQLite databases, auth files and backups. A separately approved
+recovery of polluted snapshots can use `ghostroute_console_reset_db=true` to
+quarantine the old database and collect fresh windows. A UI rollout or Git
+rollback keeps this option disabled.
+
 For Traffic Accounting v2 rollouts, verify that `/api/health` lists a
 `traffic_facts` latest snapshot after the first standard collector run. If
 `traffic_facts` is missing while legacy `traffic` is present, check the
@@ -744,11 +811,15 @@ assets, hydration, compression or redirects can still break Safari/iOS.
 Before deploy, run the seeded local gate from `modules/ghostroute-console/app`:
 
 ```bash
-npm test
-npm run build
-npm run test:e2e:gui
-npm run test:perf
+export GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test
+npm run test:gui:all
+python3 -B ../tests/test-mobile-styles.py
 ```
+
+Check that changing the Dashboard period retains the selected traffic
+class. Inspect filtered Flow Explorer rows, inline details, pagination and
+reset. On mobile, check the single search field, channel filters, History
+and navigation through More. Use synthetic data for these checks.
 
 After deploy, confirm the running image exposes the expected
 `GHOSTROUTE_CONSOLE_BUILD_COMMIT`, then run the live performance gate:
@@ -767,8 +838,10 @@ Finish with a real public-browser check, not just local curl:
 
 - WebKit/iPhone or real iPhone Safari opens the no-port public URL and lands on
   `/m`.
-- computed styles prove that mobile CSS is applied; the body background should
-  be the dark mobile shell color and `.mobile-nav` should render as flex.
+- computed styles show the graphite body background (`#101214`) and a fixed
+  `.mobile-dock` grid with five links. Open More and follow Live.
+- With external CSS blocked, check channel filters, traffic row alignment and
+  History on `/m/channels`. Verify Health navigation without JavaScript.
 - `/m` has inline critical mobile CSS and no render-blocking
   `/_next/static/css/*.css` link on the first mobile paint.
 - `/m/live` renders `Client activity summary`.
@@ -877,9 +950,10 @@ For channel-specific source limits and the shared coverage contract, see
 ## Mobile Surface
 
 Mobile Safari/iPhone gets a separate ultra-light Console surface under `/m`.
-Mobile requests for `/`, `/traffic`, `/dns`, `/clients`, `/health`, `/live` and
-`/catalog` redirect to `/m`, `/m/traffic`, `/m/dns`, `/m/clients`, `/m/health`,
-`/m/live` and `/m/catalog` unless `desktop=1` is present.
+Mobile requests for `/`, `/traffic`, `/dns`, `/clients`, `/channels`, `/apps`,
+`/health`, `/live`, `/catalog` and `/settings` redirect to their matching
+`/m` pages unless `desktop=1` is present. Home, Flows, Clients, Channels and
+Health stay in the bottom bar. More opens Live, DNS, Apps, Catalog and Settings.
 
 The `/m` pages use the same read-only snapshots and selectors, cap page size to
 25 rows, omit side panels and desktop charts, and use plain document links.
@@ -893,8 +967,8 @@ not depend on the external Next stylesheet.
 
 `/m/live` includes a compact Client activity summary next to the live event
 stream. Each mobile page includes a `Desktop version` link back to the full
-workbench with `desktop=1`. No `m.` subdomain is used in v1, so the same public
-nginx/TLS listener is used.
+workbench with `desktop=1`. Both editions share the public HTTPS
+listener.
 
 Basic Auth still protects HTML, API and operator data routes; immutable
 `/_next/static/` chunks and browser metadata probes are public cacheable assets
@@ -922,12 +996,13 @@ rendering raw HTML while waiting for an uncompressed stylesheet to finish.
   snapshot metadata, filters and pagination. The default TTL is 300 seconds. The
   cache covers the heavy sidebar pages; browser-side prefetch is intentionally
   avoided for those pages.
-- The source strip and `/api/health` expose both build commit and UTC build
+- Desktop Snapshot details and `/api/health` expose both build commit and UTC build
   timestamp so operators can confirm which deployed container is serving the UI.
 - The VPS read-only deploy builds the new Console image before replacing the
   running container, tags the prepared image with the build commit, passes the
   build timestamp into the app, and attempts rollback to the previous image if
   local health/UI/API smoke fails.
-- After successful smoke, deploy keeps the active image plus the current
-  rollback tag, removes stale Console rollback and commit tags, and prunes
-  unused Docker build cache so repeated deploys do not refill the VPS disk.
+- UI-only updates skip Docker image and cache cleanup. For full releases,
+  after successful smoke, normal cleanup keeps the active image, drops
+  inactive commit and rollback tags, and prunes unused Docker build cache.
+  The Git reference remains available after cleanup.
