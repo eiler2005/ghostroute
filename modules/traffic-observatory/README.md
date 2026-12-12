@@ -189,6 +189,9 @@ window in a private tmpfs directory at `/tmp/ghostroute-lan-flow`. The published
 window holds up to 50,000 complete rows or 12 MiB, whichever limit comes first.
 Allow additional RAM for the next batch, baseline and rollup calculation.
 Sampling skips a cycle below 64 MiB available and rollups below 128 MiB.
+The rollup lock protects staging and cleanup. Each published layer is replaced
+atomically. If publication stops between layers, check their timestamps and
+wait for one complete pass before comparing layers.
 A reboot discards uncollected detail. A first observation establishes a new
 baseline and the next measured change produces detail. Compare the sampler
 status and time with the last successful Console import. The device counters,

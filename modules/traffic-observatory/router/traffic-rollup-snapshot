@@ -56,15 +56,15 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   finish_status partial lock_busy 0
   exit 0
 fi
-WORK=""
+# Release the exclusive workspace once, after cleaning any staged output.
+WORK="$LOCK_DIR"
 STAGE=""
 cleanup() {
-  for directory in "$WORK" "$STAGE"; do
+  for directory in "$STAGE" "$WORK"; do
     [ -n "$directory" ] || continue
     rm -f "$directory/input" "$directory"/router_*.tsv
     rmdir "$directory" 2>/dev/null || true
   done
-  rmdir "$LOCK_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -92,8 +92,6 @@ if [ -r /proc/meminfo ]; then
   fi
 fi
 
-# The lock directory was created exclusively for this run.
-WORK="$LOCK_DIR"
 TMP_INPUT="$WORK/input"
 
 tail -n "$MAX_INPUT_LINES" "$FACTS_FILE" > "$TMP_INPUT" 2>/dev/null || failed read_failed

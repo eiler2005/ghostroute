@@ -73,6 +73,7 @@ head -n 1 "$TMPDIR/lan-flow-facts.tsv" > "$TMPDIR/ram/lan-flow-facts.tsv"
 echo 'MemAvailable: 1000 kB' > "$TMPDIR/meminfo"
 sh "$TMPDIR/rollup"
 grep -q 'partial|reason=memory_low' "$status"
+test ! -d "$TMPDIR/ram/router-rollups.lock"
 [[ "$(cksum "$TMPDIR"/rollups/*.tsv)" == "$old_layers" ]]
 
 echo 'MemAvailable: 262144 kB' > "$TMPDIR/meminfo"
@@ -87,6 +88,7 @@ if PATH="$TMPDIR:$PATH" sh "$TMPDIR/rollup"; then
   exit 1
 fi
 grep -q 'partial|reason=stage_failed' "$status"
+test ! -d "$TMPDIR/ram/router-rollups.lock"
 [[ "$(cksum "$TMPDIR"/rollups/*.tsv)" == "$old_layers" ]]
 sh "$TMPDIR/rollup"
 grep -q 'ok|reason=sampled|rows=1' "$status"
