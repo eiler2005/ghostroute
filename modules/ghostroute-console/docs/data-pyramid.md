@@ -49,21 +49,27 @@ read the total pyramid, while destination lanes retain their partial coverage.
 Completed proxy streams are independent events and do not use counter interval
 replacement.
 
-**Known verification issue with the five-minute retention boundary.**
-`pruneOperationalTables` trims `client_traffic_5min` using the fine-history
-setting (eight days by default). `client_traffic_by_lane` can retain older
-five-minute rows under the general history limit. The strict
-`verify:aggregates` check compares sums over both complete tables and can
-fail even when every overlapping bucket agrees.
+**Verification at the retention boundary.** Both `verify:aggregates` and
+`verify:post-deploy` compare the total pyramid with the `all` lane in one
+SQLite read transaction. They sum integer bytes for each UTC bucket and check
+both its presence and its exact sum at each granularity. A missing bucket on
+either side fails even at zero bytes. Opposite errors in different buckets
+cannot cancel each other.
 
-Before repair, use a single read transaction to group each side by UTC
-bucket. Compare the five-minute totals with the `all` lane at the same
-granularity. Check separately for extra older buckets, holes, differences
-inside the common range and differences at coarser granularities. Preserve
-the full-history failure until the retention policy is reconciled. A full
+The total tables default to eight days for five-minute buckets, 35 days for
+hourly buckets and 90 days for daily buckets. Lane rows can remain for 90 days.
+For a shorter total retention setting, the checks exclude only lane buckets
+strictly older than both the configured cutoff and the earliest retained total
+at that granularity. A bucket exactly at the cutoff still counts. Every
+retained total must match, even if it predates the cutoff. The checks reject
+unmatched newer buckets and a nonempty lane with no corresponding totals.
+Weekly and monthly comparisons cover all retained buckets.
+
+The aggregate check prints excluded bucket counts by granularity. The
+post-deployment JSON reports them in `excluded_lane_buckets`. These counts
+describe older retained rows. Neither check deletes history or starts repair.
+Before any repair, confirm source coverage and take a checked backup. A full
 rebuild from shorter-lived raw data can discard otherwise valid history.
-Any change to retained history needs a checked backup and an explicit
-decision on which coverage to preserve.
 
 The rebuild range expands to the latest counter snapshot's original interval
 start, including superseded partials older than the normal rolling horizon.

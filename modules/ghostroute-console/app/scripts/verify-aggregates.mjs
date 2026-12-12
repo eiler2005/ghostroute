@@ -237,7 +237,8 @@ if (missingSourceStates.length > 0) {
   console.warn(`aggregate missing source warnings: ${missingSourceStates.slice(0, 5).map((row) => `${row.model}/${row.window_key}`).join(", ")}`);
 }
 
-assertTrafficVolumeContract(db);
+const { excludedLaneBuckets } = assertTrafficVolumeContract(db);
+console.log("older all-lane buckets outside total retention", JSON.stringify(excludedLaneBuckets));
 
 for (const model of ["client_traffic_by_lane", "client_destination_by_lane", "client_route_evidence_defects"]) {
   assert.ok(db.prepare("select 1 from aggregate_state where model = ? and window_key = 'all'").get(model), `missing aggregate_state ${model}/all`);

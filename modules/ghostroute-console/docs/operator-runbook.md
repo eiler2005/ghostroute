@@ -112,15 +112,15 @@ Real live tail collection is enabled with `GHOSTROUTE_LIVE_MODE=poll` plus
 `disabled`, `/api/live/stream` still serves the stored append-only events from
 snapshots.
 
-The VPS deployment defaults to read-only SSH collection through the generated
-`ghostroute_readonly` forced-command key:
+The VPS uses a dedicated forced-command key for read-only collection.
+Each interval starts after the preceding job of that kind finishes. A busy
+queue can delay the next launch. Night runs from 23:00 to 06:00 Moscow time.
 
-- lightweight current-day traffic summaries every 5 minutes during the day and
-  every 30 minutes during 23:00-06:00 Moscow time;
-- full snapshots every 15 minutes, day and night;
-- live event polling every 10 minutes during the day and every 30 minutes during
-  23:00-06:00 Moscow time by default;
-- deploy-gate snapshots with the full pass.
+| Job | Day interval | Night interval | Worker timeout |
+| --- | --- | --- | --- |
+| Light summary | 5 minutes | 30 minutes | 45 seconds |
+| Full collection including Deploy Gate | 15 minutes | 15 minutes | 35 minutes |
+| Live events | 10 minutes | 30 minutes | 30 seconds |
 
 Deploy-gate CRIT output is stored even when the command exits non-zero, so
 Health Center can show the exact deploy blocker. Deploy-gate JSON must carry a
@@ -366,9 +366,17 @@ Reserve room for another full SQLite copy plus the deployment margin and
 build workspace. Recheck free space after the release. A completed offline
 copy in the private rollback directory may be stored as `ghostroute.db.zst`.
 Never compress the active database in place. Stream the archived copy through
-decompression and compare its SHA-256 with the original before replacing the
-uncompressed backup. Keep permissions private and preserve the matching
-source archive, environment and image tag.
+decompression and compare its SHA-256 with the original. Check SQLite
+integrity and snapshot coverage on the closed copy first. Publish the
+verified archive in the same private directory, flush it and check the
+decompressed checksum again. Retire the duplicate only with explicit
+approval. Preserve the matching source archive, environment and image tag.
+
+Compression saves space after archiving. The next online backup still
+needs the full database size plus at least 1 GiB free before copying.
+Budget separately for the build and for active writes. If space is tight,
+run the performance spec from the control machine using a temporary
+loopback-only SSH forward.
 
 `rollback-console.sh` restores the application and configuration, leaving
 the current database in place. For a separately approved data recovery,

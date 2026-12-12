@@ -172,7 +172,7 @@ for (const table of aggregateTables) {
   assert.equal(number(bad.count), 0, `${table} has invalid byte splits`);
 }
 
-assertTrafficVolumeContract(db);
+const { excludedLaneBuckets } = assertTrafficVolumeContract(db);
 
 const factSplitViolations = db.prepare(`
   select count(*) as count
@@ -240,6 +240,7 @@ console.log(JSON.stringify({
   latest_full_collector: latestRun,
   optional_collector_errors: latestRunErrors.optionalErrors,
   prepared_windows: preparedSummary.length,
+  excluded_lane_buckets: excludedLaneBuckets,
   fact_classes: factClasses,
   inactive_locks: activeLocks,
 }, null, 2));

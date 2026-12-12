@@ -2,6 +2,13 @@
 
 ### Collector ownership and freshness
 
+Scheduled full, light and live jobs run one at a time in arrival order.
+A full run has 35 minutes for collection and publication. The 15-minute
+interval starts after completion. A waiting job starts its own timeout
+when it launches. Check [collector timing and recovery](docs/operator-runbook.md)
+before starting a manual job. During a rebuild, Flow Explorer continues to
+show the latest published sessions from the current Moscow day.
+
 Collector locks identify a Linux process by boot ID and process start time as
 well as PID. A recycled PID must not suppress future detailed collection.
 Legacy per-collector locks are recovered when their PID belongs to a different
@@ -622,20 +629,22 @@ npm run test:gui:all
 
 ## Deployment Notes
 
-An operator can explicitly deploy without creating a release image tag, source
-archive or database copy by passing `-e ghostroute_console_preserve_release=false`
-to `vps/deploy-readonly.yml`. Preservation remains enabled by default. This option
-does not delete existing backups or reset traffic history. Normal collector SQLite
-backup policy is independent and remains disabled by default.
+The playbook defaults to `ghostroute_console_preserve_release=false`.
+It tags the previous image for the switch and smoke checks. To retain that
+rollback image and save the sources, configuration and a consistent SQLite
+copy, pass `-e ghostroute_console_preserve_release=true` to
+`vps/deploy-readonly.yml`. Check [rollback space and restoration](docs/operator-runbook.md#space-for-rollback-copies)
+first. Scheduled SQLite backups have their own policy and default to off.
 
 The VPS deployment is still read-only from the Console perspective. It builds a
 new Console image before replacing the running container, tags the prepared
 image with the build commit, passes build metadata into the app, runs local
 health/UI/API smoke and attempts rollback if smoke fails.
 
-After a Console deploy, wait for any startup collector lock to clear, then run a
-standard full collection (`npm run collector:once` inside the container or the
-module wrapper on a local runtime). The post-deploy gate is:
+After deployment, wait for the startup queue to finish. Confirm the latest
+full run completed with the required sources and that both short jobs
+advanced. If automatic collection is disabled, use `npm run collector:once`
+with the configured service identity. Run the following checks while idle.
 
 ```bash
 npm run verify:post-deploy
