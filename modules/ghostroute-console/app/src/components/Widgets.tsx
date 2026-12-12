@@ -18,19 +18,29 @@ export function bytes(value: number) {
   return `${value} B`;
 }
 
+// Each Live page can render hundreds of timestamps in the same time zone.
+const dateTimeFormatter = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Europe/Moscow",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+const timeFormatter = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Europe/Moscow",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
 export function shortDateTime(value?: string | number | Date) {
   if (!value) return "n/a";
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  const parts = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
+  const parts = dateTimeFormatter.formatToParts(date);
   const pick = (type: string) => parts.find((part) => part.type === type)?.value || "00";
   return `${pick("day")}.${pick("month")} ${pick("hour")}:${pick("minute")}:${pick("second")}.${String(date.getMilliseconds()).padStart(3, "0")}`;
 }
@@ -46,13 +56,7 @@ export function timeWithMillis(value?: string | number | Date, alwaysShowMillis 
   const source = typeof value === "string" ? value : "";
   const hasExplicitMillis = /\.\d{1,9}(?:Z|[+-]\d\d:?\d\d)?$/.test(source);
   const millis = date.getMilliseconds();
-  const parts = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: "Europe/Moscow",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
+  const parts = timeFormatter.formatToParts(date);
   const pick = (type: string) => parts.find((part) => part.type === type)?.value || "00";
   const base = `${pick("hour")}:${pick("minute")}:${pick("second")}`;
   if (!alwaysShowMillis && !hasExplicitMillis && millis === 0) return base;

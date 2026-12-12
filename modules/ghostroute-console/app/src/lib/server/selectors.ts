@@ -2931,6 +2931,24 @@ function preparedClientDnsRows(client: Record<string, any> | string, period = "t
   return { available: true, rows: aggregateClientDnsEvidenceRows(rows, limit) };
 }
 
+function clientDnsSnapshotFilter(period: string) {
+  const types = new Set(["dns", "live"]);
+  if (period !== "week" && period !== "month") return idWhereForWindow(period, types);
+  return cacheGet(`client-dns-snapshots:${dbContentVersion()}:${period}`, () => {
+    // Only explicit periods qualify for these two windows. Read the markers
+    // of the latest DNS/live snapshots, not full payloads for all sources.
+    const markers = getDb().prepare(`select case when json_valid(payload_json)
+      then json_extract(payload_json, '$.source.period', '$.period') end from snapshots where id = ?`).pluck();
+    const ids = latestSnapshotMetaRecords()
+      .filter(row => row.id > 0 && types.has(row.type))
+      .filter(row => {
+        const [sourcePeriod, payloadPeriod] = safeJson(markers.get(row.id), []);
+        return (sourcePeriod || payloadPeriod) === period;
+      }).map(row => row.id);
+    return { sql: ids.length ? `snapshot_id in (${ids.map(() => "?").join(",")})` : "1 = 0", params: ids };
+  });
+}
+
 function clientDnsRows(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
   const candidates = laneClientKeyCandidates(target);
@@ -2942,7 +2960,7 @@ function clientDnsRows(client: Record<string, any> | string, period = "today", o
       .filter((row: Record<string, any>) => laneClientKeyCandidates(row).some((value) => lookup.has(value.toLowerCase())))
       .slice(0, limit);
   }
-  const latest = idWhereForWindow(period, new Set(["dns", "live"]));
+  const latest = clientDnsSnapshotFilter(period);
   const match = clientMatchPredicate(["client", "device_key", "client_ip"], candidates);
   if (!match.sql) return [];
   const bounds = mskWindowBounds(period || "today", new Date());
@@ -2992,7 +3010,9 @@ function clientDnsRows(client: Record<string, any> | string, period = "today", o
     if (genericPeriodRows.length > 0) return genericPeriodRows;
   }
   const lookup = new Set(candidates.map((value) => value.toLowerCase()));
-  return getDb()
+  // The alias search can inspect many unrelated devices. Keep only the
+  // requested matches in memory, in the same newest-first order.
+  const scan = getDb()
     .prepare(
       `select id, snapshot_id, collected_at, event_ts, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, device_key, domain,
               qtype, answer_ip, route, catalog_status, status, count, risk, confidence, evidence_json
@@ -3003,12 +3023,15 @@ function clientDnsRows(client: Record<string, any> | string, period = "today", o
         order by ${dnsRowTime} desc, id desc
         limit ?`
     )
-    .all(bounds.startUtc, endExclusive, Math.max(limit * 20, 1000))
-    .map(mapDnsReadModelRow)
-    .map(operatorDnsRow)
-    .filter((row): row is Record<string, any> => Boolean(row))
-    .filter((row) => laneClientKeyCandidates(row).some((value) => lookup.has(value.toLowerCase())))
-    .slice(0, limit);
+    .iterate(bounds.startUtc, endExclusive, Math.max(limit * 20, 1000));
+  const matches: Array<Record<string, any>> = [];
+  for (const raw of scan) {
+    const row = operatorDnsRow(mapDnsReadModelRow(raw));
+    if (!row || !laneClientKeyCandidates(row).some(value => lookup.has(value.toLowerCase()))) continue;
+    matches.push(row);
+    if (matches.length >= limit) break;
+  }
+  return matches;
 }
 
 export function listClientDnsEvidence(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
@@ -3016,11 +3039,10 @@ export function listClientDnsEvidence(client: Record<string, any> | string, peri
   const key = laneClientKeyCandidates(target).join("|");
   const limit = Math.max(1, Number(options.limit || 200));
   return cacheGet(`client-dns-evidence:${dbContentVersion()}:${period}:${key}:${limit}`, () => {
-    const prepared = preparedClientDnsRows(target, period, { limit: Math.max(limit * 4, 200) });
-    const fallback = aggregateClientDnsEvidenceRows(clientDnsRows(target, period, { limit: Math.max(limit * 4, 200) }), limit);
+    const readOptions = { limit: Math.max(limit * 4, 200) };
+    const prepared = preparedClientDnsRows(target, period, readOptions);
     if (prepared.rows.length > 0) return prepared.rows.slice(0, limit);
-    if (fallback.length > 0) return fallback;
-    return prepared.available ? [] : fallback;
+    return aggregateClientDnsEvidenceRows(clientDnsRows(target, period, readOptions), limit);
   });
 }
 

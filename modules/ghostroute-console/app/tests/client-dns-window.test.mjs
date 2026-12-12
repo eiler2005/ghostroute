@@ -1,0 +1,52 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("client DNS uses prepared evidence first and reads only DNS window metadata on fallback", async t => {
+  const root = mkdtempSync(join(tmpdir(), "console-client-dns-"));
+  process.env.GHOSTROUTE_CONSOLE_DATA_DIR = root;
+  process.env.GHOSTROUTE_CONSOLE_REPO_ROOT = root;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      return next(/^\.\/\w[\w-]*$/.test(specifier) && context.parentURL?.endsWith(".ts") ? specifier + ".ts" : specifier, context);
+    },
+  });
+  const { getDb } = await import("../src/lib/server/store.ts");
+  const { listClientDnsEvidence } = await import("../src/lib/server/selectors.ts");
+  hooks.deregister();
+  const db = getDb();
+  t.after(() => {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const now = new Date().toISOString();
+  const snapshot = db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values(?,?,'test','test',?)");
+  const week = snapshot.run("dns", now, JSON.stringify({ source: { period: "week" }, period: "month" })).lastInsertRowid;
+  const month = snapshot.run("live", now, JSON.stringify({ period: "month" })).lastInsertRowid;
+  snapshot.run("traffic_facts", now, JSON.stringify({ data: "unused".repeat(10000) }));
+  db.prepare("insert into dns_log_5min(bucket_start_utc,bucket_msk_key,client_key,domain,query_count) values(?,?,'prepared','ready.example.invalid',9)").run(now, now);
+  const write = db.prepare("insert into dns_query_log(id,snapshot_id,collected_at,client,domain,count) values(?,?,?,?,?,3)");
+  write.run("first", week, now, "fallback", "week.example.invalid");
+  write.run("second", month, now, "fallback", "month.example.invalid");
+  write.run("third", month, now, "prepared", "raw.example.invalid");
+  write.run("fourth", null, now, "raw", "period.example.invalid");
+  const queries = [];
+  const prepare = db.prepare.bind(db);
+  t.mock.method(db, "prepare", sql => {
+    queries.push(sql);
+    return prepare(sql);
+  });
+  const domains = (client, period) => listClientDnsEvidence(client, period).map(row => row.domain);
+  for (const window of ["week", "month"]) {
+    assert.deepEqual(domains("prepared", window), ["ready.example.invalid"]);
+  }
+  assert.ok(!queries.some(sql => /from (dns_query_log|snapshots)\b/i.test(sql)), "prepared evidence should skip the raw log and snapshots");
+  assert.deepEqual(domains("fallback", "week"), ["week.example.invalid"]);
+  assert.deepEqual(domains("fallback", "month"), ["month.example.invalid"]);
+  assert.deepEqual(domains("raw", "month"), ["period.example.invalid"]);
+  assert.deepEqual(domains("absent", "month"), []);
+  assert.ok(!queries.some(sql => /select (s\.\*|[^()]*payload_json) from snapshots/i.test(sql)), "avoid loading full snapshot payloads");
+});

@@ -136,6 +136,14 @@ diagnostic model without loading its inventory, DNS list or coverage. Change
 a prepared window between two reads without advancing the source snapshot
 to check Dashboard, Budget and Apps cache invalidation.
 
+[DNS window selection](../app/tests/client-dns-window.test.mjs) verifies that
+a prepared client result skips the raw log. When the result is empty, the
+weekly and monthly fallback checks the period markers on just the relevant
+DNS and Live snapshots. Alias matching iterates candidates in time order
+until it has enough matches. Measure a single device and period at a time
+when profiling this path on a populated database. Run the browser performance
+suite separately from a bulk history audit.
+
 [DNS retention](../app/tests/flow-dns-retention.test.mjs) replays an identical
 measurement after its verified answer expires and checks the aggregate once.
 [Flow details](../app/tests/flow-dns-fallback.test.mjs) reject unrelated,
