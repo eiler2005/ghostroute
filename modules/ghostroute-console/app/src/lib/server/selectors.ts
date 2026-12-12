@@ -1182,7 +1182,7 @@ function mergeKnownDevices(latest: Array<Record<string, any>>, includeHistory = 
 
 function snapshotRecordsForWindow(period = "today", types = new Set<string>(["traffic", "traffic_summary"])) {
   const now = new Date();
-  const key = `snapshot-records:${latestSnapshotVersion()}:${period}:${Array.from(types).sort().join(",")}`;
+  const key = `snapshot-records:${latestSnapshotVersion()}:${moscowDateKey(now)}:${period}:${Array.from(types).sort().join(",")}`;
   return cacheGet(key, () => {
     const records = (period || "today") === "today" ? latestSnapshotMetaRecords() : latestSnapshotRecords();
     return records.filter((row) => {
@@ -2440,12 +2440,47 @@ export function buildReportModel(filters: ConsoleFilters = {}): ConsoleModel {
   });
 }
 
+function flowListVersion(period = "today") {
+  // The read model can commit without a new snapshot, and midnight can
+  // invalidate today's sessions without any change in SQLite.
+  return period === "today" ? `${moscowDateKey(new Date())}:${dbContentVersion()}` : latestSnapshotVersion();
+}
+
+function flowTimeSql(column: string) {
+  // SQLite accepts ISO offsets with a colon. Legacy imports also use +0300.
+  return `julianday(case when substr(${column}, -5) glob '[+-][0-9][0-9][0-9][0-9]'
+    then substr(${column}, 1, length(${column}) - 2) || ':' || substr(${column}, -2)
+    else ${column} end)`;
+}
+
+function flowSessionWindow(period = "today") {
+  if (period !== "today") return idWhereForWindow(period, TRAFFIC_DETAIL_TYPES);
+  const { startUtc } = mskWindowBounds("today");
+  const day = [startUtc, isoPlusMs(startUtc, 86400000 - 1)];
+  // Keep the index seek, then check exact instants including UTC offsets.
+  const range = [isoMinusHours(startUtc, 24), isoPlusMs(startUtc, 2 * 86400000)];
+  const collected = flowTimeSql("s.collected_at");
+  // Snapshot metadata arrives before the session rebuild. Select the newest
+  // prepared ID per source in the same SQL statement that reads its rows.
+  const types = Array.from(TRAFFIC_DETAIL_TYPES);
+  const preparedId = `(select s.id from snapshots s
+    where s.type = ? and s.collected_at >= ? and s.collected_at < ?
+      and ${collected} between julianday(?) and julianday(?)
+      and exists (select 1 from flow_sessions f where f.snapshot_id = s.id)
+    order by ${collected} desc, s.id desc limit 1)`;
+  const seen = flowTimeSql("coalesce(nullif(event_ts_utc,''), nullif(display_ts_utc,''), nullif(last_seen,''), collected_at)");
+  return {
+    sql: `snapshot_id in (${types.map(() => preparedId).join(",")}) and ${seen} between julianday(?) and julianday(?)`,
+    params: [...types.flatMap(type => [type, ...range, ...day]), ...day],
+  };
+}
+
 export function listFlowSessions(args: PageArgs = {}) {
-  return cacheGet(`list-flow-sessions:${latestSnapshotVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listFlowSessionsUncached(args)));
+  return cacheGet(`list-flow-sessions:${flowListVersion(args.filters?.period)}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listFlowSessionsUncached(args)));
 }
 
 export function listLiveFlowPreview(filters: ConsoleFilters) {
-  return cacheGet(`live-flow-preview:${latestSnapshotVersion()}:${filtersKey(filters)}`, () =>
+  return cacheGet(`live-flow-preview:${flowListVersion(filters.period)}:${filtersKey(filters)}`, () =>
     withSnapshotVersion(() => listFlowSessionsUncached({ page: 1, pageSize: 8, filters, fastList: true }, true).rows));
 }
 
@@ -2454,7 +2489,7 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, args.maxPageSize || 100);
   const maxRows = Math.max(pageSize, Number(args.maxRows || Number.MAX_SAFE_INTEGER));
-  const latest = idWhereForWindow(args.filters?.period || "today", TRAFFIC_DETAIL_TYPES);
+  const latest = flowSessionWindow(args.filters?.period || "today");
   const where = [latest.sql];
   const params = [...latest.params];
   const filters = args.filters || {};

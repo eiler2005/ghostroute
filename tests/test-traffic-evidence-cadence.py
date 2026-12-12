@@ -75,6 +75,18 @@ class CadenceTests(unittest.TestCase):
             subprocess.run(['sh',str(p)],check=True,env={'PATH':'/usr/bin:/bin','GHOSTROUTE_TRAFFIC_STATE_DIR':d,'GHOSTROUTE_LAN_FLOW_MAX_LOAD_X100':'999999'})
             self.assertEqual(acct.read_text(),'0\n')
             self.assertIn('accounting_disabled',(folder/'lan-flow-facts.status').read_text())
+    def test_full_timeout_includes_fetch_and_rebuild(self):
+        console = ROOT/'modules/ghostroute-console'
+        settings = [
+            ('vps/deploy-readonly.yml', 'GHOSTROUTE_COLLECT_TIMEOUT_SECONDS=2100'),
+            ('vps/docker-compose.yml', 'GHOSTROUTE_COLLECT_TIMEOUT_SECONDS:-2100}'),
+        ]
+        for script in ('run-with-collector', 'collect-once', 'repair-aggregates', 'lib/collector-lock'):
+            settings.append((f'app/scripts/{script}.mjs', 'GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 2100'))
+        for path, setting in settings:
+            with self.subTest(path=path):
+                self.assertIn(setting, (console/path).read_text())
+
     def test_console_ingestion_does_not_leave_a_three_hour_night_gap(self):
         import re
         app=ROOT/'modules/ghostroute-console/app/scripts/run-with-collector.mjs'

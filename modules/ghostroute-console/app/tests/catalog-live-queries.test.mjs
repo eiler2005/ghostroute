@@ -11,7 +11,7 @@ import { bucketStartUtc, toMskKey } from "../src/lib/time/window.mjs";
 const app = path.resolve(import.meta.dirname, "..");
 
 // Load the real server selectors without compiling Next or opening the operator DB.
-async function fixture(t) {
+async function fixture(t, endpoint = "live") {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-queries-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   process.env.GHOSTROUTE_CONSOLE_DATA_DIR = path.join(tmp, "data");
@@ -36,13 +36,77 @@ async function fixture(t) {
   const db = store.getDb();
   t.after(() => db.close());
   const selectors = await import(pathToFileURL(path.join(tmp, "selectors.mjs")));
-  const handler = stripTypeScriptTypes(fs.readFileSync(path.join(app, "src/app/api/live/route.ts"), "utf8"))
+  const handler = stripTypeScriptTypes(fs.readFileSync(path.join(app, "src/app/api", endpoint, "route.ts"), "utf8"))
     .replaceAll(/"@\/lib\/server\/selectors\/\w+"/g, '"./selectors.mjs"')
     .replace('"next/server"', JSON.stringify(import.meta.resolve("next/server.js")));
-  fs.writeFileSync(path.join(tmp, "live.mjs"), handler);
-  const { GET } = await import(pathToFileURL(path.join(tmp, "live.mjs")));
+  fs.writeFileSync(path.join(tmp, endpoint + ".mjs"), handler);
+  const { GET } = await import(pathToFileURL(path.join(tmp, endpoint + ".mjs")));
   return { db, selectors, store, tmp, GET };
 }
+
+test("today's flow lists keep the last prepared sessions until the next publication and expire at Moscow midnight", async t => {
+  const { db, selectors, GET } = await fixture(t, "flows");
+  const day = Date.parse(bucketStartUtc(new Date(), "day"));
+  const at = delta => new Date(day + delta).toISOString();
+  const msk = (delta, offset) => at(delta + 3 * 3600000).replace("Z", offset);
+  t.mock.timers.enable({ apis: ["Date"], now: day + 86400000 - 1 });
+  db.exec("delete from flow_sessions");
+  const prior = db.prepare("select id from snapshots where type='traffic_facts'").pluck().get();
+  db.prepare("update snapshots set collected_at=? where id=?").run(msk(86399997, "+0300"), prior);
+  const snapshot = db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values(?,?,'fixture','fixture','{}')");
+  const session = db.prepare(`insert into flow_sessions(id,snapshot_id,collected_at,display_ts_utc,last_seen,client,destination,bytes)
+    values(?,?,?,?,?,'test-home-laptop',?,1000)`);
+  session.run("previous", prior, at(1), "", msk(86399997, "+03:00"), "prepared.invalid");
+  session.run("old-event", prior, at(1), msk(-1, "+0300"), at(1), "yesterday.invalid");
+  session.run("system", prior, at(1), at(1), at(1), "localhost");
+  session.run("old-snapshot", snapshot.run("traffic", msk(-1, "+03:00")).lastInsertRowid, at(-1), at(1), at(1), "old.invalid");
+  session.run("other", snapshot.run("traffic_summary", at(2)).lastInsertRowid, at(2), "", at(2), "summary.invalid");
+  db.prepare(`with recursive seq(n) as (values(1) union all select n+1 from seq where n < 4995)
+    insert into flow_sessions(id,snapshot_id,collected_at,last_seen,client,destination,bytes)
+    select 'earlier-' || n, ?, ?, ?, 'Fixture', 'earlier.invalid', 5000 from seq`).run(prior, at(1), at(-1));
+  const next = snapshot.run("traffic_facts", at(86399998)).lastInsertRowid;
+  const prepare = db.prepare.bind(db);
+  const queries = [], plans = [];
+  db.prepare = sql => {
+    queries.push(sql);
+    const statement = prepare(sql);
+    if (sql.includes("from flow_sessions") && sql.includes("from snapshots")) {
+      const all = statement.all.bind(statement);
+      statement.all = (...args) => {
+        plans.push(prepare("explain query plan " + sql).all(...args).map(row => row.detail).join(" "));
+        return all(...args);
+      };
+    }
+    return statement;
+  };
+  const filters = { period: "today", trafficClass: "all" };
+  const ids = rows => rows.map(row => row.id);
+  const check = async expected => {
+    const response = await GET({ nextUrl: new URL("https://example.invalid/api/flows") });
+    const body = await response.json();
+    assert.deepEqual(ids(body.flows), expected);
+    assert.equal(body.total, expected.length);
+    assert.deepEqual(ids(selectors.listFlowSessions({ filters, fastList: true, presentationWeight: true }).rows), expected);
+    assert.deepEqual(ids(selectors.listLiveFlowPreview(filters)), expected);
+  };
+  await check(["previous"]);
+  assert.ok(plans.length && plans.every(plan => /SEARCH s USING .*idx_snapshots_type_collected/.test(plan)
+    && /SEARCH f .*idx_flow_sessions_snapshot_bytes/.test(plan)), JSON.stringify(plans[0]));
+  assert.ok(!queries.some(sql => /from normalized_flows|payload_json.*from snapshots/is.test(sql)));
+  assert.deepEqual(ids(selectors.listFlowSessions({ filters: { ...filters, trafficClass: "client" }, fastList: true }).rows), ["previous"]);
+  assert.deepEqual(ids(selectors.listFlowSessions({ filters, fastList: true, diagnostics: true }).rows).sort(), ["previous", "system"]);
+  session.run("new", next, at(3), "", at(3), "new.invalid");
+  await check(["new"]);
+  t.mock.timers.tick(1);
+  await check([]);
+});
+
+test("legacy databases without prepared flow rows still use normalized traffic", async t => {
+  const { db, GET } = await fixture(t, "flows");
+  db.exec("delete from flow_sessions");
+  const response = await GET({ nextUrl: new URL("https://example.invalid/api/flows") });
+  assert.ok((await response.json()).flows.length > 0);
+});
 
 test("catalog skips missing leak snapshots and groups warnings using cached operator status", async t => {
   const { db, tmp, selectors } = await fixture(t);

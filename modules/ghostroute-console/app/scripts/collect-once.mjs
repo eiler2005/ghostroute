@@ -26,7 +26,7 @@ const lockFile = path.join(dataDir, "collector.lock");
 const lockRelease = acquireCollectorLock(
   lockFile,
   "collector",
-  Math.max(30000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 900) * 1000 * 2)
+  Math.max(30000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 2100) * 1000 * 2)
 );
 if (!lockRelease) {
   console.log("collector skipped: another collect-once run is active");

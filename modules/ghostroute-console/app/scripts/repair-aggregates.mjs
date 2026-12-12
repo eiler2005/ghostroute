@@ -88,7 +88,7 @@ try {
     lockRelease = acquireCollectorLock(
       path.join(dataDir, "collector.lock"),
       "repair-aggregates",
-      Math.max(600000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 900) * 1000 * 2),
+      Math.max(600000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 2100) * 1000 * 2),
       { waitMs: Math.max(0, Number(process.env.GHOSTROUTE_REPAIR_LOCK_WAIT_SECONDS || 120) * 1000) }
     );
     if (!lockRelease) {

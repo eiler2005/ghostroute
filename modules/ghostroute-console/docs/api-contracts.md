@@ -25,7 +25,7 @@ shapes live next to each `route.ts`.
 | `/api/clients` | — | Client inventory and per-client summary. |
 | `/api/catalog` | — | First 250 rows and up to 100 reviews from the latest catalog. The catalog view and its reported total cover at most 500 entries. |
 | `/api/dns` | — | DNS activity view. |
-| `/api/flows` | — | Flow/session view. |
+| `/api/flows` | `page`, `pageSize`, `limit`, `channel`, `client`, `route`, `trafficClass`, `confidence`, `search`, `diagnostics`, `fresh` | Today's flow sessions in Moscow time. |
 | `/api/health` | — | Router/VPS health snapshot. |
 | `/api/system` | — | System/runtime status summary. |
 | `/api/budget` | `period`, `trafficClass` | Usage and history for the selected window. Daily rows use Moscow dates. `history.cycle` gives the inclusive start and exclusive reset date. `history.forecast_vps_bytes` is null until all elapsed days of the cycle have data. |
@@ -41,7 +41,14 @@ shapes live next to each `route.ts`.
 | `/api/reports/llm-safe` | `format` | Sanitized, LLM-safe report export. |
 | `/api/routes/[id]/export` | `format` | Export a single route's evidence. |
 
-### Catalog and Live query boundaries
+### Traffic, Catalog and Live query boundaries
+
+`/traffic`, `/api/flows` and the Live flow preview use the newest prepared
+snapshot per traffic source for the current Moscow day. Publishing new raw
+metadata leaves that day's previous sessions visible until their replacement
+is ready. The session timestamp must also fall within the day. The cache
+expires on the SQLite update or at Moscow midnight. Legacy databases with
+no prepared sessions keep their normalized flow fallback.
 
 The desktop catalog uses the same filtered candidate set as Intelligence for
 its eight-row advisory preview. With catalog data in SQLite, a missing leak

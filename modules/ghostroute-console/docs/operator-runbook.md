@@ -130,8 +130,16 @@ default for older live-check payloads that omitted `source`.
 Collectors keep per-job locks to avoid duplicate runs and share a SQLite
 writer lock while storing snapshots and rebuilding read models. Stale locks
 are recovered by PID. Startup runs full, light and live collection in sequence.
-The full snapshot timeout defaults to 15 minutes. A full run can spend much
-of this time rebuilding read models after its last snapshot is visible.
+The full worker has 35 minutes for collection and publication together.
+The 15-minute interval starts after completion. Allow for both remote report
+latency and local SQLite processing. A visible source row can precede
+publication of the prepared tables by several minutes. Verify that the
+latest full run has a finish timestamp and the expected source counts.
+For an existing deployment check `GHOSTROUTE_COLLECT_TIMEOUT_SECONDS` in
+the service environment, which takes precedence over the image default.
+During a full rebuild the window calculations share one in-memory lookup
+per destination for local IP metadata. The next rebuild starts with an empty
+cache so updated labels and missing entries are checked again.
 
 The supervisor queues periodic jobs in arrival order. The light and live
 budgets of 45 and 30 seconds begin when each worker starts. A full pass

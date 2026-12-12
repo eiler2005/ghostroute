@@ -3099,7 +3099,7 @@ function clientObservedRows(rows) {
   );
 }
 
-function buildPreparedWindowPayload(db, window, facts, now, trafficClass = "all") {
+function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipContexts) {
   const bounds = mskWindowBounds(window, now);
   const registry = loadDeviceAttributions();
   const rows = preparedRowsForWindow(facts, trafficClass);
@@ -3158,7 +3158,6 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass = "all"
     unknown_bytes: number(row.unknown_bytes),
     last_seen: row.last_seen || row.collected_at,
   }));
-  const ipContexts = new Map();
   const destinationRows = groupedFlowRows.map((row) => ({
     ...row,
     bytes: aggregateTotalBytes(row),
@@ -3492,12 +3491,13 @@ function rebuildDnsPreparedWindows(db, sourceVersion, computedAt) {
 
 function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
   const windows = [];
+  const ipContexts = new Map();
   for (const window of ["today", "week", "month"]) {
     const bounds = mskWindowBounds(window, computedAt);
     const facts = aggregateRowsForWindow(db, window, computedAt);
-    const payload = buildPreparedWindowPayload(db, window, facts, computedAt, "all");
+    const payload = buildPreparedWindowPayload(db, window, facts, computedAt, "all", ipContexts);
     for (const trafficClass of PREPARED_TRAFFIC_CLASSES) {
-      const classPayload = trafficClass === "all" ? payload : buildPreparedWindowPayload(db, window, facts, computedAt, trafficClass);
+      const classPayload = trafficClass === "all" ? payload : buildPreparedWindowPayload(db, window, facts, computedAt, trafficClass, ipContexts);
       writePreparedWindow(db, "dashboard", window, trafficClass, bounds, sourceVersion, computedAt, classPayload);
       writePreparedWindow(db, "clients", window, trafficClass, bounds, sourceVersion, computedAt, {
         generatedAt: computedAt,

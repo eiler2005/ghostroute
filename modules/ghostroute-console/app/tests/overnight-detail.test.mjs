@@ -5,7 +5,10 @@ import {ensureConsoleSchema, normalizeSnapshot, rebuildPreparedWindows} from '..
 import {assertTrafficVolumeContract} from '../scripts/lib/traffic-volume-contract.mjs';
 
 test('overnight prepared rankings retain measured domain/provider detail independently of volume',()=>{
- const db=new Database(':memory:');
+ let lookups=0;
+ const db=new Database(':memory:',{verbose:sql=>{
+  if (/select \* from ip_enrichment_cache where ip=/i.test(sql)) lookups++;
+ }});
  try {
   ensureConsoleSchema(db);
   db.prepare("insert into ip_enrichment_cache(ip,provider,lookup_status,confidence,source) values (?,'Apple Inc.','hit','estimated','fixture')").run('192.0.2.20');
@@ -19,6 +22,7 @@ test('overnight prepared rankings retain measured domain/provider detail indepen
   ];
   normalizeSnapshot(db,1,'traffic_facts',at,{traffic_facts:facts});
   rebuildPreparedWindows(db,now);
+  assert.equal(lookups,1,'one lookup across prepared periods and classes');
   assertTrafficVolumeContract(db);
   const prepared=JSON.parse(db.prepare("select payload_json from traffic_window_snapshots where kind='dashboard' and window='today' and traffic_class='all'").get().payload_json);
   assert.equal(prepared.totals.observedBytes,volume,'detail must not inflate volume');
@@ -28,5 +32,7 @@ test('overnight prepared rankings retain measured domain/provider detail indepen
   assert.ok(destinations.some(r=>r.label==='api.x.com'));
   assert.ok(prepared.dashboardAnalytics.topAppFamilies.some(r=>r.app_family==='X / Twitter'),'prepared app ranking must not depend on request-time fallback');
   assert.equal(prepared.dashboardAnalytics.topAppFamilies.reduce((s,r)=>s+r.bytes,0),domainBytes+providerBytes,'unknown volume is not allocated to popular apps');
+  rebuildPreparedWindows(db,now);
+  assert.equal(lookups,2,'a fresh rebuild must consult the local catalog again');
  } finally {db.close()}
 });

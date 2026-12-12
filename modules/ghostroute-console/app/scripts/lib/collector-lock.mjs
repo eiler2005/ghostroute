@@ -147,7 +147,7 @@ export function acquireCollectorLock(lockFile, owner, maxAgeMs, options = {}) {
 
 export function acquireSharedCollectorLock(dataDir, owner, maxWaitMs = Infinity) {
   const lockFile = path.join(dataDir, "collector-writer.lock");
-  const maxAgeMs = Math.max(600000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 900) * 1000 * 2);
+  const maxAgeMs = Math.max(600000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 2100) * 1000 * 2);
   const waitMs = Math.min(maxWaitMs, Math.max(0, Number(process.env.GHOSTROUTE_COLLECTOR_WRITER_LOCK_WAIT_SECONDS || 120) * 1000));
   const release = acquireCollectorLock(lockFile, owner, maxAgeMs, { waitMs });
   if (!release) {
