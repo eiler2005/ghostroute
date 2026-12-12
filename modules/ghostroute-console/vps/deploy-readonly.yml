@@ -81,7 +81,7 @@
       tags: [never, console_ui]
       ansible.builtin.assert:
         that:
-          - ansible_run_tags == ['console_ui']
+          - (ansible_run_tags | list) == ['console_ui']
           - ghostroute_console_release_root is defined
           - ghostroute_console_release_root is abs
           - not (console_reset_db | bool)

@@ -52,6 +52,23 @@ class ConsoleSourceSync(unittest.TestCase):
             path.chmod(0o755)
         shutil.copyfile(ROOT / '.gitignore', self.source / '.gitignore')
 
+    @unittest.skipUnless(shutil.which('ansible-playbook'), 'requires ansible-playbook')
+    def test_ui_release_requires_only_the_ui_tag(self):
+        # Exercise only the actual guard, without inventory or deployment tasks.
+        start = PLAYBOOK.index('    - name: Require an explicit release export')
+        guard = PLAYBOOK[start:].split('\n    - name:', 1)[0]
+        self.assertIn('ansible.builtin.assert:', guard)
+        self.assertNotIn('ansible.builtin.command:', guard)
+        play = self.source / 'guard.yml'
+        play.write_text('- hosts: localhost\n  gather_facts: false\n  tasks:\n' + guard)
+        args = ['ansible-playbook', '-i', 'localhost,', '-c', 'local', str(play),
+                '-e', f'ghostroute_console_release_root={self.dest}',
+                '-e', '{"console_reset_db":false,"console_seed_local_data":false}', '--tags']
+        for tags, allowed in [('console_ui', True), ('console_ui,other', False)]:
+            with self.subTest(tags=tags):
+                result = subprocess.run([*args, tags], cwd=self.source, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
+
     def test_startup_health_check_retries_before_rollback(self):
         startup = PLAYBOOK.split('- name: Start prepared Console image and verify smoke routes', 1)[1]
         checks, rescue = startup.split('      rescue:', 1)

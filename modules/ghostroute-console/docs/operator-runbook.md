@@ -109,7 +109,12 @@ queue can delay the next launch. Night runs from 23:00 to 06:00 Moscow time.
 Deploy-gate CRIT output is stored even when the command exits non-zero, so
 Health Center can show the exact deploy blocker. Deploy-gate JSON must carry a
 `source.command`; the Console collector also applies a narrow compatibility
-default for older live-check payloads that omitted `source`.
+default for older live-check payloads that omitted `source`. If edge checks
+report that Ansible or Vault is unavailable to the collector, run
+`modules/ghostroute-health-monitor/bin/live-check --json --active-probe --deploy-gate`
+from the trusted control checkout. Review its result independently before
+deployment. Keep the collector's original status visible and leave control
+credentials off the server.
 
 Collectors keep per-job locks to avoid duplicate runs and share a SQLite
 writer lock while storing snapshots and rebuilding read models. Stale locks
@@ -403,6 +408,10 @@ ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml \
   ../modules/ghostroute-console/vps/expose-caddy-readonly.yml \
   --tags console_mobile_styles -e ghostroute_console_preserve_mobile=false
 ```
+
+The release guard accepts only the single `console_ui` tag. The local
+source sync test runs this assertion with Ansible on localhost and checks
+that combining it with another tag fails.
 
 `console_ui` checks the exported app against Git HEAD. It synchronizes only
 `modules/ghostroute-console/app/` with deletion limited to that directory. It
