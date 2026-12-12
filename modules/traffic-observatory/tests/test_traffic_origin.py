@@ -66,6 +66,13 @@ class TrafficOriginTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_empty_mobile_origin_has_no_lifetime_bytes(self):
+        name = "mobile-reality-counters.tsv"
+        (self.origin / name).write_bytes(b"")
+        (self.state / name).write_text(FIRST + "|" + COUNTERS[name].format(520) + "\n")
+        self.assertEqual(self.report("traffic-summary")["totals"]["home_reality_ingress_bytes"], 0)
+        self.assertEqual(self.report("traffic-evidence")["home_reality_samples"], [])
+
     def test_only_deltas_after_the_baseline(self):
         summary = self.report("traffic-summary")
         self.assertEqual(summary["window"]["from"], "2026-05-17T10:00:00+00:00")

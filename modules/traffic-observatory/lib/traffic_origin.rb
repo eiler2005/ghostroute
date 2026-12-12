@@ -76,7 +76,9 @@ class TrafficOrigin
     File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
       stat = file.stat
       invalid unless stat.file? && trusted?(stat) && stat.size <= MAX_BYTES
-      text = file.read(MAX_BYTES + 1).to_s.force_encoding('UTF-8')
+      text = file.read(MAX_BYTES + 1)
+      return '' unless text
+      text.force_encoding('UTF-8')
       invalid if text.bytesize > MAX_BYTES || !text.valid_encoding? || text.match?(/[\x00-\x09\x0b-\x1f\x7f]/)
       text
     end

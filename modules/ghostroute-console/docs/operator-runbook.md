@@ -345,7 +345,9 @@ use the same UTC cutoff for reports and all three collectors.
    `python3 modules/ghostroute-console/bin/capture-traffic-origin <private-stage>`
    with a new directory under a private parent. This samples interface, LAN
    and mobile counters through existing approved commands. It leaves the
-   routing rules, kernel counters and client identities in place.
+   routing rules, kernel counters and client identities in place. A mobile
+   baseline with no connected clients can be empty. The first reading of
+   a new client establishes its baseline. Only later increments count.
 2. While stopped, place the reviewed directory at
    `/opt/ghostroute-console/traffic-origin` outside the report checkout.
    Keep the directory owned by root with mode `0750` and the files `0640`,
