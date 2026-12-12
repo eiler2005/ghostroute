@@ -249,7 +249,7 @@ function getPreparedWindowSnapshot(kind: string, period = "today", trafficClass 
   });
 }
 
-function preparedDashboard(period = "today", trafficClass = "all") {
+export function preparedDashboard(period = "today", trafficClass = "all") {
   return getPreparedWindowSnapshot("dashboard", period, trafficClass || "all")?.payload || null;
 }
 
@@ -955,15 +955,13 @@ function statusFromLastSeen(value?: string) {
   return "Inactive";
 }
 
-function keyForDevice(row: Record<string, any>) {
-  const resolved = resolveClient({ ...row, profile: row.profile || row.raw?.profile });
+function keyForDevice(row: Record<string, any>, resolved = resolveClient({ ...row, profile: row.profile || row.raw?.profile })) {
   const canonical = resolved.device_key || resolved.client_key || canonicalDeviceKey({ ...row, profile: row.profile || row.raw?.profile });
   if (canonical) return canonical;
   return String(row.device_id || row.id || row.label || row.ip || "unknown-device").toLowerCase();
 }
 
-function deviceLabel(row: Record<string, any>) {
-  const resolved = resolveClient({ ...row, profile: row.profile || row.raw?.profile });
+function deviceLabel(row: Record<string, any>, resolved = resolveClient({ ...row, profile: row.profile || row.raw?.profile })) {
   return resolved.device_label || resolved.client_label || displayDeviceLabel({ ...row, profile: row.profile || row.raw?.profile });
 }
 
@@ -1074,13 +1072,17 @@ function addChannel(current: Record<string, any>, value?: string) {
 }
 
 function mergeKnownDevices(latest: Array<Record<string, any>>, includeHistory = true) {
+  // Live folds up to 2,000 observations into its device preview. Resolve the
+  // entire batch against one registry without probing its files for each row.
+  const registry = loadDeviceAttributions();
   const byKey = new Map<string, Record<string, any>>();
   const remember = (row: Record<string, any>, fromHistory = false) => {
-    const key = keyForDevice(row);
+    const resolved = resolveClient({ ...row, profile: row.profile || row.raw?.profile }, registry);
+    const key = keyForDevice(row, resolved);
     if (!key || key === "unknown-device") return;
     const current = byKey.get(key);
     const collected = row.collected_at || row.last_seen || "";
-    const label = deviceLabel(row);
+    const label = deviceLabel(row, resolved);
     const role = row.role || deviceRole(row);
     const rowTotals = {
       total_bytes: observedByteValue(row),
@@ -1114,7 +1116,7 @@ function mergeKnownDevices(latest: Array<Record<string, any>>, includeHistory = 
       const created = byKey.get(key);
       if (created) {
         addObservedIdentity(created, row);
-        Object.assign(created, applyDeviceAttribution(created));
+        Object.assign(created, applyDeviceAttribution(created, registry));
       }
       return;
     }
@@ -1166,7 +1168,7 @@ function mergeKnownDevices(latest: Array<Record<string, any>>, includeHistory = 
     }
     const channel = preservedChannel(row);
     addChannel(current, channel);
-    Object.assign(current, applyDeviceAttribution(current));
+    Object.assign(current, applyDeviceAttribution(current, registry));
   };
   for (const row of latest) remember(row, false);
   if (includeHistory) {
@@ -1227,8 +1229,13 @@ function snapshotIdsForDeviceWindow(period = "today", types = new Set<string>(["
   });
 }
 
+// A collector can publish prepared aggregates independently of source snapshots.
+function dashboardVersion(period = "today", trafficClass = "all") {
+  return `${latestSnapshotVersion()}:${preparedWindowVersion("dashboard", period, trafficClass)}`;
+}
+
 function authoritativeTotalsForPeriod(period = "today", trafficClass = "all") {
-  return cacheGet(`authoritative-totals:${latestSnapshotVersion()}:${period}:${trafficClass || "all"}`, () => {
+  return cacheGet(`authoritative-totals:${dashboardVersion(period, trafficClass)}:${period}:${trafficClass || "all"}`, () => {
   const prepared = preparedDashboard(period, trafficClass);
   if (prepared?.totals) {
     return {
@@ -2023,91 +2030,47 @@ function isMobileProfileTarget(target: Record<string, any>) {
 }
 
 function flowDnsFallback(row: Record<string, any>) {
-  if (isDomainLikeValue(row.dns_qname) || isDomainLikeValue(row.sni) || isDomainLikeValue(row.domain)) return null;
+  if (row.dns_status === "shared" || row.dns_link_confidence === "low" ||
+      isDomainLikeValue(row.dns_qname) || isDomainLikeValue(row.sni) || isDomainLikeValue(row.domain)) return null;
   const destination = String(row.destination || "").trim();
-  if (isDomainLikeValue(destination) && !isPseudoDestinationValue(destination)) return null;
-  const cacheKeyVersion = latestSnapshotVersion();
+  const clientIp = String(row.client_ip || "").trim();
+  const destinationIp = String(row.destination_ip || "").trim();
+  const eventAt = Date.parse(row.event_ts_utc);
+  if (!clientIp || !destinationIp || !Number.isFinite(eventAt) ||
+      (destination !== destinationIp && !isPseudoDestinationValue(destination)) ||
+      (row.dns_answer_ip && row.dns_answer_ip !== destinationIp)) return null;
+
+  const cacheKeyVersion = dbContentVersion();
   if (flowDnsFallbackCacheKey !== cacheKeyVersion) {
     flowDnsFallbackCacheKey = cacheKeyVersion;
     flowDnsFallbackCache.clear();
   }
-  const client = String(row.client || row.client_label || row.device_key || "").trim();
-  const destinationIp = String(row.destination_ip || "").trim();
-  const eventAt = String(row.display_ts_utc || row.event_ts_utc || row.last_seen || row.first_seen || row.collected_at || "").trim();
-  const clientCandidates = laneClientKeyCandidates(row);
-  const key = [clientCandidates.join(","), destinationIp, eventAt.slice(0, 16)].join("|");
+  const key = [clientIp, destinationIp, eventAt, row.collected_at, row.dns_link_id, row.destination_port, row.protocol].join("|");
   if (flowDnsFallbackCache.has(key)) return flowDnsFallbackCache.get(key) || null;
-  const db = getDb();
-  let linked: Record<string, any> | undefined;
-  if (row.dns_link_id) {
-    linked = db.prepare(`
-      select domain, dns_answer_ip as answer_ip, destination_ip, confidence, link_type
-        from traffic_dns_links
-       where id = ?
-       order by collected_at desc
-       limit 1
-    `).get(row.dns_link_id) as Record<string, any> | undefined;
+
+  // The DNS log has no client + answer index. Only read the indexed pair
+  // from verified links, and leave the name blank if the window is incomplete.
+  const earliest = eventAt - 600_000;
+  const links = getDb().prepare(`
+    select id, domain, dns_answer_ip as answer_ip, dns_event_ts_utc, dns_ts_source,
+           confidence, link_type, flow_event_ts_utc, destination_port, protocol
+      from traffic_dns_links
+     where client_ip = ? and destination_ip = ? and collected_at between ? and ?
+     order by collected_at desc limit 65
+  `).all(clientIp, destinationIp, new Date(earliest).toISOString(), row.collected_at) as Array<Record<string, any>>;
+  let result: Record<string, any> | null = null;
+  if (links.length < 65) {
+    const candidates = links.filter(link => {
+      const answerAt = Date.parse(link.dns_event_ts_utc);
+      return link.answer_ip === destinationIp && answerAt >= earliest && answerAt <= eventAt && isDomainLikeValue(link.domain);
+    });
+    if (new Set(candidates.map(link => link.domain.toLowerCase().replace(/\.$/, ""))).size === 1) {
+      result = candidates.find(link => link.link_type === "exact_client_ip" && link.confidence === "high" &&
+        ["source_seconds", "source_timestamp"].includes(link.dns_ts_source) &&
+        (!row.dns_link_id || (row.dns_link_id === link.id && Date.parse(link.flow_event_ts_utc) === eventAt &&
+          row.destination_port === link.destination_port && row.protocol === link.protocol))) || null;
+    }
   }
-  const linkClientMatch = clientMatchPredicate(["client_key", "client_ip"], clientCandidates);
-  if (!linked && destinationIp && linkClientMatch.sql) {
-    linked = db.prepare(`
-      select domain, dns_answer_ip as answer_ip, destination_ip, confidence, link_type
-        from traffic_dns_links
-       where destination_ip = ?
-         and ${linkClientMatch.sql}
-         and coalesce(domain, '') != ''
-       order by collected_at desc
-       limit 1
-    `).get(destinationIp, ...linkClientMatch.params) as Record<string, any> | undefined;
-  }
-  if (!linked && destinationIp) {
-    linked = db.prepare(`
-      select domain, dns_answer_ip as answer_ip, destination_ip, confidence, link_type
-        from traffic_dns_links
-       where destination_ip = ?
-         and coalesce(domain, '') != ''
-       order by collected_at desc
-       limit 1
-    `).get(destinationIp) as Record<string, any> | undefined;
-  }
-  const dnsClientMatch = clientMatchPredicate(["client", "device_key", "client_ip"], clientCandidates);
-  if (!linked && dnsClientMatch.sql) {
-    const params: any[] = [...dnsClientMatch.params];
-    const timeExpr = "coalesce(nullif(event_ts, ''), nullif(collected_at, ''), '')";
-    const timeWindowSql = eventAt ? `and abs(strftime('%s', ${timeExpr}) - strftime('%s', ?)) <= ?` : "";
-    if (eventAt) params.push(eventAt, 15 * 60);
-    const answerPriority = destinationIp ? `case when answer_ip = ? then 0 else 1 end,` : "";
-    if (destinationIp) params.push(destinationIp);
-    if (eventAt) params.push(eventAt);
-    linked = db.prepare(`
-      select domain, answer_ip, confidence, 'client-nearby-dns' as link_type
-        from dns_query_log
-       where ${dnsClientMatch.sql}
-         ${timeWindowSql}
-         and coalesce(domain, '') != ''
-       order by ${answerPriority} ${eventAt ? `abs(strftime('%s', ${timeExpr}) - strftime('%s', ?)) asc,` : ""} count desc, ${timeExpr} desc
-      limit 1
-     `).get(...params) as Record<string, any> | undefined;
-  }
-  const genericDnsMatch = !linked && isMobileProfileTarget(row)
-    ? clientMatchPredicate(["client", "device_key"], genericDeviceDnsAliases(row))
-    : { sql: "", params: [] as Array<string> };
-  if (!linked && genericDnsMatch.sql) {
-    const params: any[] = [...genericDnsMatch.params];
-    const timeExpr = "coalesce(nullif(event_ts, ''), nullif(collected_at, ''), '')";
-    const timeWindowSql = eventAt ? `and abs(strftime('%s', ${timeExpr}) - strftime('%s', ?)) <= ?` : "";
-    if (eventAt) params.push(eventAt, 15 * 60);
-    linked = db.prepare(`
-      select domain, answer_ip, 'dns-generic-device' as confidence, 'generic-device-nearby-dns' as link_type
-        from dns_query_log
-       where ${genericDnsMatch.sql}
-         ${timeWindowSql}
-         and coalesce(domain, '') != ''
-       order by ${eventAt ? `abs(strftime('%s', ${timeExpr}) - strftime('%s', ?)) asc,` : ""} count desc, ${timeExpr} desc
-       limit 1
-    `).get(...params, ...(eventAt ? [eventAt] : [])) as Record<string, any> | undefined;
-  }
-  const result = linked && isDomainLikeValue(linked.domain) ? linked : null;
   flowDnsFallbackCache.set(key, result);
   return result;
 }
@@ -2115,16 +2078,14 @@ function flowDnsFallback(row: Record<string, any>) {
 function applyFlowDnsFallback(row: Record<string, any>) {
   const linked = flowDnsFallback(row);
   if (!linked?.domain) return row;
-  const destination = String(row.destination || "").trim();
-  const shouldReplaceDestination = !destination || isPseudoDestinationValue(destination);
   return {
     ...row,
-    destination: shouldReplaceDestination ? linked.domain : row.destination,
-    dns_qname: row.dns_qname || linked.domain,
-    dns_answer_ip: row.dns_answer_ip || linked.answer_ip || "",
-    dns_status: row.dns_status || "linked",
-    dns_link_confidence: row.dns_link_confidence || linked.confidence || "client-nearby",
-    dns_ts_source: row.dns_ts_source || linked.link_type || "client-nearby-dns",
+    destination: isPseudoDestinationValue(row.destination) ? linked.domain : row.destination,
+    dns_qname: linked.domain,
+    dns_answer_ip: linked.answer_ip,
+    dns_status: "exact",
+    dns_link_confidence: linked.confidence,
+    dns_ts_source: linked.dns_ts_source,
   };
 }
 
@@ -2526,9 +2487,8 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
   const whereSql = where.map((item) => `(${item})`).join(" and ");
   const offset = (page - 1) * pageSize;
   const trafficClass = filters.trafficClass || "client";
-  // The unfiltered fast list already has the final byte order in SQL. Retain
-  // the full candidate window whenever labels or traffic classes can filter it.
-  const directPage = args.fastList && !args.presentationWeight && trafficClass === "all"
+  // Keep the full candidate window whenever labels or classes can filter it.
+  const directPage = args.fastList && trafficClass === "all"
     && !search && (!filters.client || filters.client === "all");
   const fetchLimit = directPage ? Math.max(0, Math.min(pageSize, maxRows - offset)) : maxRows;
   const db = getDb();
@@ -2553,7 +2513,29 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
         order by ${order}`
     : `select ${flowSessionSelect()} from flow_sessions where ${whereSql}
         order by ${order} limit ? offset ?`;
-  const sessions = db.prepare(query).all(...params, fetchLimit, directPage ? offset : 0) as any[];
+  const sessions = counted && args.presentationWeight
+    ? db.transaction(() => {
+        // Presentation weights only lower the raw byte count. Once a full
+        // prefix of unchanged rows is available, no later row can outrank it.
+        // Ties retain the SQL order, including last_seen and id.
+        const ranked: Array<{ rowid: number; weight: number }> = [];
+        const candidates = db.prepare(`select rowid, bytes, destination, sni, dns_qname, count(*) over () as matched
+          from flow_sessions where ${whereSql} order by ${order} limit ?`);
+        let unchanged = 0;
+        let matched = 0;
+        for (const row of candidates.iterate(...params, maxRows) as Iterable<Record<string, any>>) {
+          matched = row.matched;
+          const weight = trafficPresentationBytes(row);
+          ranked.push({ rowid: row.rowid, weight });
+          if (weight === row.bytes && ++unchanged >= offset + pageSize) break;
+        }
+        const ids = ranked.sort((a, b) => b.weight - a.weight)
+          .slice(offset, offset + pageSize).map(row => row.rowid);
+        if (!ids.length) return [];
+        return db.prepare(`select ${flowSessionSelect()}, ? as matched from flow_sessions
+          where rowid in (select value from json_each(?)) order by ${order}`).all(matched, JSON.stringify(ids));
+      })() as any[]
+    : db.prepare(query).all(...params, fetchLimit, directPage ? offset : 0) as any[];
   // An out-of-range request has no page row to carry its total.
   const sqlTotal = !counted ? 0 : Math.min(maxRows, Number(sessions[0]?.matched ??
     (offset ? db.prepare(`select count(*) from flow_sessions where ${whereSql}`).pluck().get(...params) : 0)));
@@ -3033,7 +3015,7 @@ export function listClientDnsEvidence(client: Record<string, any> | string, peri
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
   const key = laneClientKeyCandidates(target).join("|");
   const limit = Math.max(1, Number(options.limit || 200));
-  return cacheGet(`client-dns-evidence:${latestSnapshotVersion()}:${period}:${key}:${limit}`, () => {
+  return cacheGet(`client-dns-evidence:${dbContentVersion()}:${period}:${key}:${limit}`, () => {
     const prepared = preparedClientDnsRows(target, period, { limit: Math.max(limit * 4, 200) });
     const fallback = aggregateClientDnsEvidenceRows(clientDnsRows(target, period, { limit: Math.max(limit * 4, 200) }), limit);
     if (prepared.rows.length > 0) return prepared.rows.slice(0, limit);
@@ -3167,7 +3149,8 @@ function mergeSiteEvidenceRows(rows: Array<Record<string, any>>, limit = 200) {
     current.via_vps_bytes += Number(row.via_vps_bytes || 0);
     current.direct_bytes += Number(row.direct_bytes || 0);
     current.unknown_bytes += Number(row.unknown_bytes || Math.max(0, effective - Number(row.via_vps_bytes || 0) - Number(row.direct_bytes || 0)));
-    current.dns_queries += Number(row.dns_queries || row.count || 0);
+    // Every matching lane references the same device/domain DNS total.
+    current.dns_queries = Math.max(current.dns_queries, Number(row.dns_queries || row.count || 0));
     current.flows += Number(row.flows || row.connections || 0);
     if (row.route) current.routes.add(String(row.route));
     if (row.attribution_source) current.attributionSources.add(String(row.attribution_source));
@@ -3291,14 +3274,34 @@ function clientWindowTrafficSummary(target: Record<string, any>, period = "today
   return observedByteValue(deviceSummary) > observedByteValue(laneSummary) ? deviceSummary : laneSummary;
 }
 
-export function listClientSiteEvidence(client: Record<string, any> | string, period = "today", options: { limit?: number; includeService?: boolean } = {}) {
+function appLaneFilters(filters: ConsoleFilters = {}) {
+  // Column names are fixed here. Only values from the request become SQL parameters.
+  return Object.entries({
+    channel: filters.channel,
+    route: filters.route,
+    confidence: filters.confidence,
+    traffic_class: filters.trafficClass,
+  }).filter((entry): entry is [string, string] => Boolean(entry[1]) && entry[1] !== "all");
+}
+
+export function listClientSiteEvidence(client: Record<string, any> | string, period = "today", options: {
+  limit?: number; includeService?: boolean; filters?: ConsoleFilters; allSites?: boolean;
+} = {}) {
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
-  const keys = uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]);
+  // The prepared identity owns its counters even if a different device
+  // happens to share a label or an alias.
+  const exactKey = Boolean(target.client_key && target.client_key === target.id);
+  const keys = exactKey ? [target.client_key] : uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]);
   const limit = Math.max(1, Number(options.limit || 200));
   const includeService = Boolean(options.includeService);
-  return cacheGet(`client-site-evidence:${latestSnapshotVersion()}:${period}:${keys.join("|")}:${limit}:${includeService}`, () => {
-    const byteRows = clientDestinationLaneRows(keys, period, "all");
-    const dnsRows = clientFacingDnsEvidenceRows(listClientDnsEvidence(target, period, { limit: Math.max(limit * 4, 200) }), includeService);
+  const scope = appLaneFilters(options.filters);
+  const selectedBytes = observedByteValue(target) || (target.total_bytes == null ? null : 0);
+  const key = JSON.stringify([period, keys, exactKey, limit, !!options.allSites, includeService, scope, selectedBytes]);
+  return cacheGet(`client-site-evidence:${dbContentVersion()}:${key}`, () => {
+    const byteRows = clientDestinationLaneRows(keys, period, "all", scope, exactKey);
+    // Full-domain aggregation does not require unbounded DNS lookups.
+    const dnsLimit = options.allSites ? 2000 : Math.max(limit * 4, 200);
+    const dnsRows = clientFacingDnsEvidenceRows(listClientDnsEvidence(target, period, { limit: dnsLimit }), includeService);
     const byDomainDns = new Map(dnsRows.map((row) => [normalizedSiteKey(row.domain), row]));
     const byteEvidenceRows = byteRows
       .map((row) => {
@@ -3326,18 +3329,11 @@ export function listClientSiteEvidence(client: Record<string, any> | string, per
       })
       .filter((row) => row && isAttributableSiteRow(row, { includeService }))
       .filter(Boolean) as Array<Record<string, any>>;
-    const exactRows = byteEvidenceRows.filter((row) => row.attribution_source === "byte_exact");
-    const coarseRows = byteEvidenceRows.filter((row) => row.attribution_source !== "byte_exact");
-    const exactFactualBytes = exactRows
-      .filter((row) => row.attribution_source === "byte_exact")
-      .reduce((sum, row) => sum + Number(row.factual_bytes || 0), 0);
-    const windowSummary = clientWindowTrafficSummary(target, period);
-    const selectedBytes = observedByteValue(target);
-    const targetBytes = selectedBytes > 0 ? selectedBytes : observedByteValue(windowSummary);
-    const inferenceTarget = observedByteValue(windowSummary) > 0 ? windowSummary : target;
+    // A whole-device counter cannot tell us how much belongs to one lane or class.
+    const targetBytes = scope.length ? 0 : selectedBytes ?? observedByteValue(clientWindowTrafficSummary(target, period));
+    // Group every destination of a selected device before ranking its applications.
     // DNS queries are interest evidence, never weights for transferred bytes.
-    // Keep original destination evidence and expose the unexplained remainder.
-    const evidence: Array<Record<string, any>> = mergeSiteEvidenceRows([...exactRows, ...coarseRows], limit);
+    const evidence: Array<Record<string, any>> = mergeSiteEvidenceRows(byteEvidenceRows, options.allSites ? Infinity : limit);
     const observed = evidence.reduce((sum, row) => sum + siteEvidenceBytes(row), 0);
     const residual = Math.max(0, targetBytes - observed);
     if (residual > 0) evidence.push(makeSiteEvidenceRow({
@@ -3353,25 +3349,21 @@ export function listClientSiteEvidence(client: Record<string, any> | string, per
   });
 }
 
-function siteEvidenceRowsForFilters(filters: ConsoleFilters = {}, options: { limit?: number; perClientLimit?: number; includeService?: boolean } = {}) {
+function siteEvidenceRowsForFilters(filters: ConsoleFilters = {}, options: { limit?: number; perClientLimit?: number; includeService?: boolean; searchDevices?: boolean } = {}) {
   const period = filters.period || "today";
   const limit = Math.max(1, Number(options.limit || 5000));
   const perClientLimit = Math.max(10, Number(options.perClientLimit || 80));
-  const includeService = Boolean(options.includeService);
+  const includeService = Boolean(options.includeService) || filters.trafficClass === "service_background";
   const clients = clientInventoryRows({ ...filters, client: "all", trafficClass: "all" })
-    .filter((row) => observedByteValue(row) > 0)
+    .filter((row) => observedByteValue(row) > 0 && (!options.searchDevices || clientSearch(row, filters.search)))
     .slice(0, 250);
   const rows: Array<Record<string, any>> = [];
   for (const client of clients) {
-    rows.push(...listClientSiteEvidence(client, period, { limit: perClientLimit, includeService }));
+    rows.push(...listClientSiteEvidence(client, period, { limit: perClientLimit, includeService, filters }));
     if (rows.length >= limit * 2) break;
   }
-  const route = filters.route && filters.route !== "all" ? String(filters.route) : "";
-  const trafficClass = filters.trafficClass && filters.trafficClass !== "all" ? String(filters.trafficClass) : "";
-  const search = filters.search?.trim().toLowerCase() || "";
+  const search = options.searchDevices ? "" : filters.search?.trim().toLowerCase() || "";
   return rows
-    .filter((row) => !route || row.route === route || row.route === "Mixed")
-    .filter((row) => !trafficClass || row.traffic_class === trafficClass || row.trafficClass === trafficClass)
     .filter((row) => {
       if (!search) return true;
       return [row.domain, row.url_label, row.label, row.destination, row.app_family, row.app_category, row.provider, row.category]
@@ -3384,7 +3376,7 @@ function siteEvidenceRowsForFilters(filters: ConsoleFilters = {}, options: { lim
 }
 
 export function listSiteEvidenceRows(filters: ConsoleFilters = {}, options: { limit?: number; perClientLimit?: number; includeService?: boolean } = {}) {
-  return cacheGet(`site-evidence-rows:${latestSnapshotVersion()}:${filtersKey(filters)}:${options.limit || 0}:${options.perClientLimit || 0}:${Boolean(options.includeService)}`, () => {
+  return cacheGet(`site-evidence-rows:${dbContentVersion()}:${filtersKey(filters)}:${options.limit || 0}:${options.perClientLimit || 0}:${Boolean(options.includeService)}`, () => {
     return siteEvidenceRowsForFilters(filters, options);
   });
 }
@@ -3510,14 +3502,10 @@ function listAlarmEventsUncached(args: AlarmPageArgs = {}, state = readAlarmStat
   };
 }
 
-function buildChromeModel(filters: ConsoleFilters, overrides: Partial<ConsoleModel> = {}): ConsoleModel {
-  const snapshotMetas = latestByType(latestSnapshotMetaRecords());
+// Stream updates need the same freshness and alarm rules as diagnostics,
+// without assembling device history, DNS pages or destination coverage.
+function chromeSignals(filters: ConsoleFilters) {
   const snapshots = cachedLatestByTypes(["traffic_summary", "health", "leaks", "deploy_gate"]);
-  const period = filters.period || "today";
-  const trafficSummarySnapshot = latestWindowSnapshot(snapshots, "traffic_summary", period);
-  const trafficSummary = trafficSummarySnapshot?.payload || {};
-  const dashboardTraffic = trafficSummary;
-  const health = snapshots.health?.payload || {};
   const leaks = snapshots.leaks?.payload || {};
   const newest = newestSourceTimestamp(Object.values(snapshots).map((row) => row?.collectedAt));
   const staleMinutes = minutesSince(newest);
@@ -3553,6 +3541,26 @@ function buildChromeModel(filters: ConsoleFilters, overrides: Partial<ConsoleMod
           confidence: "exact",
         }]
       : [];
+  const freshnessStatus: ConsoleModel["freshnessStatus"] = staleMinutes === null ? "empty"
+    : staleMinutes > staleThreshold || collectorErrors.length > 0 ? "stale" : "fresh";
+  const alerts = dedupeAlerts([...staleAlert, ...normalizedAlerts, ...leakAlerts]);
+  return { snapshots, newest, staleMinutes, staleThreshold, collectorDisabled, collectorErrors, leaks, leakAlerts, freshnessStatus, alerts };
+}
+
+export function liveStreamMetadata(filters: ConsoleFilters) {
+  const { staleMinutes, freshnessStatus, alerts } = chromeSignals(filters);
+  return { freshnessMinutes: staleMinutes, freshnessStatus, alerts };
+}
+
+function buildChromeModel(filters: ConsoleFilters, overrides: Partial<ConsoleModel> = {}): ConsoleModel {
+  const snapshotMetas = latestByType(latestSnapshotMetaRecords());
+  const { snapshots, newest, staleMinutes, staleThreshold, collectorDisabled, collectorErrors, leaks, leakAlerts,
+    freshnessStatus, alerts } = chromeSignals(filters);
+  const period = filters.period || "today";
+  const trafficSummarySnapshot = latestWindowSnapshot(snapshots, "traffic_summary", period);
+  const trafficSummary = trafficSummarySnapshot?.payload || {};
+  const dashboardTraffic = trafficSummary;
+  const health = snapshots.health?.payload || {};
   const devices = clientInventoryRows(filters).slice(0, 200);
   const dnsQueries = listDnsQueryLog({ page: 1, pageSize: 80, filters: { ...filters, trafficClass: "all" } }).rows;
   const statusCards = [
@@ -3567,7 +3575,7 @@ function buildChromeModel(filters: ConsoleFilters, overrides: Partial<ConsoleMod
   const model: ConsoleModel = {
     generatedAt: new Date().toISOString(),
     freshnessMinutes: staleMinutes,
-    freshnessStatus: staleMinutes === null ? "empty" : staleMinutes > staleThreshold || collectorErrors.length > 0 ? "stale" : "fresh",
+    freshnessStatus,
     freshnessLabel: newest || "",
     nextExpectedCollection: nextExpectedCollection(newest),
     staleThresholdMinutes: staleThreshold,
@@ -3596,7 +3604,7 @@ function buildChromeModel(filters: ConsoleFilters, overrides: Partial<ConsoleMod
     devices,
     flows: [],
     dnsQueries,
-    alerts: dedupeAlerts([...staleAlert, ...normalizedAlerts, ...leakAlerts]),
+    alerts,
     catalog: [],
   };
   return { ...model, ...definedOverrides(overrides) };
@@ -3935,7 +3943,7 @@ function mergeDashboardAnalyticsWithEvidence(
 }
 
 export function buildDashboardModel(filters: ConsoleFilters = {}): ConsoleModel {
-  return cacheGet(`build-dashboard-model:${latestSnapshotVersion()}:${filtersKey(filters)}`, () => buildDashboardModelUncached(filters));
+  return cacheGet(`build-dashboard-model:${dashboardVersion(filters.period, filters.trafficClass)}:${filtersKey(filters)}`, () => buildDashboardModelUncached(filters));
 }
 
 function buildDashboardModelUncached(filters: ConsoleFilters = {}): ConsoleModel {
@@ -4544,7 +4552,7 @@ function buildSettingsInventory(model: ConsoleModel) {
 type BudgetModel = ConsoleModel & { budget: ReturnType<typeof budgetHistory> };
 
 export function buildBudgetModel(filters: ConsoleFilters = {}): BudgetModel {
-  return cacheGet(`build-budget-model:${latestSnapshotVersion()}:${filtersKey(filters)}`, () => buildBudgetModelUncached(filters));
+  return cacheGet(`build-budget-model:${dashboardVersion(filters.period, filters.trafficClass)}:${filtersKey(filters)}`, () => buildBudgetModelUncached(filters));
 }
 
 function buildBudgetModelUncached(filters: ConsoleFilters = {}): BudgetModel {
@@ -4858,7 +4866,7 @@ function mergeInventoryRows(rows: Array<Record<string, any>>): Array<Record<stri
 function clientInventoryRows(filters: ConsoleFilters = {}) {
   const period = filters.period || "today";
   const trafficClass = filters.trafficClass || "all";
-  return cacheGet(`client-inventory:${latestSnapshotVersion()}:${period}:${trafficClass}`, () => {
+  return cacheGet(`client-inventory:${dbContentVersion()}:${period}:${trafficClass}`, () => {
   const prepared = getPreparedWindowSnapshot("clients", period, trafficClass)?.payload;
    const registry = loadDeviceAttributions();
   const preparedRows = prepared?.rows
@@ -4935,14 +4943,14 @@ function clientInventoryRows(filters: ConsoleFilters = {}) {
 }
 
 export function listClientInventory(args: PageArgs = {}) {
-  return cacheGet(`list-client-inventory:${latestSnapshotVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listClientInventoryUncached(args)));
+  return cacheGet(`list-client-inventory:${dbContentVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listClientInventoryUncached(args)));
 }
 
 export function listAppDeviceRows(args: PageArgs = {}) {
   const minBytes = Math.max(0, Number(args.minBytes ?? 1024 * 1024));
   const pageSize = clampPageSize(args.pageSize, 25, args.maxPageSize || 100);
   const filters = { ...(args.filters || {}), client: "all" };
-  return cacheGet(`list-app-device-rows:${latestSnapshotVersion()}:${filtersKey(filters)}:${minBytes}:${pageSize}`, () => {
+  return cacheGet(`list-app-device-rows:${dbContentVersion()}:${filtersKey(filters)}:${minBytes}:${pageSize}`, () => {
     return clientInventoryRows(filters)
       .filter((row) => observedByteValue(row) >= minBytes)
       .filter((row) => {
@@ -5370,18 +5378,18 @@ function clientLaneSummaryRows(clientKey: string, period = "today") {
   return Array.from(grouped.values()).sort((a, b) => Number(b.bytes || 0) - Number(a.bytes || 0));
 }
 
-function clientDestinationLaneRows(clientKeys: string | Array<string>, period = "today", trafficLane = "all") {
+function clientDestinationLaneRows(clientKeys: string | Array<string>, period = "today", trafficLane = "all",
+  scope: Array<[string, string]> = [], exactKey = false) {
   const keys = uniqueNonEmpty(Array.isArray(clientKeys) ? clientKeys : [clientKeys]);
   if (keys.length === 0) return [];
   const db = getDb();
   const grouped = new Map<string, Record<string, any>>();
+  const clientMatch = clientMatchPredicate(exactKey ? ["client_key"] : ["client_key", "client_label"], keys);
+  const conditions = trafficLane && trafficLane !== "all" ? [...scope, ["traffic_lane", trafficLane]] : scope;
+  const laneSql = conditions.map(([column]) => `and ${column} = ?`).join(" ");
   for (const segment of windowAggregateSegmentsForSelector(period)) {
     const granularity = laneGranularity(segment.layer);
-    const laneSql = trafficLane && trafficLane !== "all" ? "and traffic_lane = ?" : "";
-    const clientMatch = clientMatchPredicate(["client_key", "client_label"], keys);
-    const params = trafficLane && trafficLane !== "all"
-      ? [granularity, segment.start, segment.end, ...clientMatch.params, trafficLane]
-      : [granularity, segment.start, segment.end, ...clientMatch.params];
+    const params = [granularity, segment.start, segment.end, ...clientMatch.params, ...conditions.map(([, value]) => value)];
     const rows = db.prepare(`
       select max(client_label) as client_label,
              max(channel) as channel,
@@ -5546,59 +5554,6 @@ function groupAppFamilyRows(rows: Array<Record<string, any>>, dnsRows: Array<Rec
     }));
 }
 
-function reconcileAppFamilyRowsToClientTotal(rows: Array<Record<string, any>>, target: Record<string, any> | null = null, period = "today") {
-  if (!target) return rows;
-  const summary = clientWindowTrafficSummary(target, period);
-  const targetBytes = observedByteValue(target) || observedByteValue(summary);
-  const rowBytes = rows.reduce((sum, row) => sum + Number(row.bytes || row.total_bytes || 0), 0);
-  const residual = Math.round(targetBytes - rowBytes);
-  if (targetBytes <= 0 || residual <= Math.max(64 * 1024, targetBytes * 0.05)) return rows;
-  const residualSource = observedByteValue(summary) > 0 ? summary : target;
-    const residualSplit = { via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: residual, route: "Unknown" };
-  const next: Array<Record<string, any>> = rows.map((row) => ({ ...row, sample_domains: Array.isArray(row.sample_domains) ? [...row.sample_domains] : row.sample_domains }));
-  const existing = next.find((row) => String(row.app_family || "").toLowerCase() === "other / uncategorized");
-  const residualSample = "aggregate client byte evidence";
-  if (existing) {
-    existing.bytes = Number(existing.bytes || existing.total_bytes || 0) + residual;
-    existing.total_bytes = Number(existing.total_bytes || 0) + residual;
-    existing.via_vps_bytes = Number(existing.via_vps_bytes || 0) + residualSplit.via_vps_bytes;
-    existing.direct_bytes = Number(existing.direct_bytes || 0) + residualSplit.direct_bytes;
-    existing.unknown_bytes = Number(existing.unknown_bytes || 0) + residualSplit.unknown_bytes;
-    if (existing.routes instanceof Set) existing.routes.add(residualSplit.route);
-    existing.route = routeFromSplitBytes(existing, existing.route || residualSplit.route);
-    existing.app_source = existing.app_source === "ip_only" ? "aggregate_residual" : existing.app_source || "aggregate_residual";
-    existing.app_confidence = existing.app_confidence || "residual";
-    existing.byte_confidence = existing.byte_confidence || "residual";
-    existing.matched_pattern = existing.matched_pattern || "current-window aggregate residual";
-    existing.sample_domains = Array.from(new Set([...(existing.sample_domains || []), residualSample])).slice(0, 6);
-  } else {
-    next.push({
-      app_family: "Other / uncategorized",
-      app_category: "uncategorized",
-      bytes: residual,
-      total_bytes: residual,
-      via_vps_bytes: residualSplit.via_vps_bytes,
-      direct_bytes: residualSplit.direct_bytes,
-      unknown_bytes: residualSplit.unknown_bytes,
-      flows: 0,
-      dns_queries: 0,
-      clients: new Set<string>(),
-      client_count: 1,
-      routes: new Set<string>(),
-      route: residualSplit.route,
-      sample_domains: [residualSample],
-      confidence: "estimated",
-      app_source: "aggregate_residual",
-      app_confidence: "residual",
-      byte_confidence: "residual",
-      matched_pattern: "current-window aggregate residual",
-    });
-  }
-  return next
-    .sort((a, b) => Number(b.bytes || b.total_bytes || 0) - Number(a.bytes || a.total_bytes || 0) || Number(b.dns_queries || 0) - Number(a.dns_queries || 0))
-    .map((row, idx) => ({ ...row, rank: idx + 1 }));
-}
-
 function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>) {
   const grouped = new Map<string, Record<string, any>>();
   for (const row of siteRows) {
@@ -5674,15 +5629,8 @@ function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>
 
 export function listClientAppFamilies(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
-  const keys = uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]);
   const limit = Math.max(1, Number(options.limit || 10));
-  return cacheGet(`client-app-families:${latestSnapshotVersion()}:${period}:${keys.join("|")}:${limit}`, () => {
-    return reconcileAppFamilyRowsToClientTotal(
-      groupAppFamilyRowsFromSiteEvidence(listClientSiteEvidence(target, period, { limit: Math.max(limit * 4, 50) })),
-      target,
-      period
-    ).slice(0, limit);
-  });
+  return listAppFamilyRows({ clientTarget: target, filters: { period }, pageSize: limit, maxPageSize: limit }).rows;
 }
 
 function appFamilySourceRows(filters: ConsoleFilters = {}, clientTarget?: Record<string, any>) {
@@ -5752,15 +5700,13 @@ export function listAppFamilyRows(args: PageArgs = {}) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, args.maxPageSize || 100);
   const filters = args.filters || {};
-  return cacheGet(`app-family-rows:${latestSnapshotVersion()}:${pageArgsKey(args)}`, () => {
+  return cacheGet(`app-family-rows:${dbContentVersion()}:${pageArgsKey(args)}`, () => {
     const target = args.clientTarget || (filters.client && filters.client !== "all" ? { label: filters.client, client_key: filters.client } : null);
     const allRows: Array<Record<string, any>> = target
-      ? reconcileAppFamilyRowsToClientTotal(
-        groupAppFamilyRowsFromSiteEvidence(listClientSiteEvidence(target, filters.period || "today", { limit: 500 })),
-        target,
-        filters.period || "today"
-      )
-      : groupAppFamilyRowsFromSiteEvidence(siteEvidenceRowsForFilters(filters, { limit: 5000, perClientLimit: 120 }));
+      ? groupAppFamilyRowsFromSiteEvidence(listClientSiteEvidence(target, filters.period || "today", {
+        filters, allSites: true, includeService: filters.trafficClass === "service_background",
+      }))
+      : groupAppFamilyRowsFromSiteEvidence(siteEvidenceRowsForFilters(filters, { limit: 5000, perClientLimit: 120, searchDevices: true }));
     const total = allRows.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const effectivePage = Math.min(page, totalPages);
@@ -5768,6 +5714,8 @@ export function listAppFamilyRows(args: PageArgs = {}) {
     return {
       rows: allRows.slice(offset, offset + pageSize).map((row, idx) => ({ ...row, rank: offset + idx + 1 })),
       totalBytes: allRows.reduce((sum, row) => sum + Number(row.bytes ?? row.total_bytes ?? 0), 0),
+      namedBytes: allRows.reduce((sum, row) => row.residual_bytes || ["Other / uncategorized", "Unknown"].includes(row.app_family)
+        ? sum : sum + Number(row.bytes ?? row.total_bytes ?? 0), 0),
       total,
       page: effectivePage,
       pageSize,

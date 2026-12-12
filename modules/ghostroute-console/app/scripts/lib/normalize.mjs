@@ -3,7 +3,7 @@ import { trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } fro
 import { pruneSnapshotPayloads } from "./snapshot-retention.mjs";
 import crypto from "node:crypto";
 import { classifyDestination } from "../../../../traffic-intelligence/lib/classification.mjs";
-import { cumulativeClientTrafficToday, buildDashboardAnalyticsFromRows, rankAppFamilyEvidence } from "../../src/lib/dashboard-analytics.mjs";
+import { cumulativeClientTrafficToday, buildDashboardAnalyticsFromRows, preparedEvidenceRankings } from "../../src/lib/dashboard-analytics.mjs";
 import { localIpContext, withLocalIpContext } from "../../src/lib/ip-context.mjs";
 import { loadDeviceAttributions, observedClientLabel, resolveClient } from "../../src/lib/device-attribution.mjs";
 import { trafficClassFor } from "../../src/lib/traffic-classification.mjs";
@@ -3122,7 +3122,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
     : [...operatorRows, ...supportRows];
   const groupedFlowRows = groupRows(
     modelRows,
-    (row) => [row.client_key || row.client_label || row.channel || "source", row.destination_key, row.channel, row.route, row.confidence, row.traffic_class].join("|"),
+    (row) => [row.client_key || row.client_label || row.channel || "source", row.destination_key, row.channel, row.route, row.confidence, row.traffic_class, row.measurement_role].join("|"),
     (row) => ({
       id: `prepared:${window}:${row.client_key || row.client_label || row.channel || "source"}:${row.destination_key}:${row.route}:${row.traffic_class}`,
       client: row.client_label || row.channel || "",
@@ -3138,6 +3138,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
       trafficClass: row.traffic_class,
       traffic_class: row.traffic_class,
       accounting_bucket: row.accounting_bucket,
+      measurement_role: row.measurement_role,
       last_seen: row.last_seen || row.collected_at,
       collected_at: row.collected_at,
     })
@@ -3158,7 +3159,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
   };
   const destinationObserved = clientRows.reduce((sum, row) => sum + number(row.bytes), 0);
   const destinationAttributed = operatorRows.filter((row) => !row.accounting_bucket).reduce((sum, row) => sum + number(row.bytes), 0);
-  const dashboardRows = flowRows.map((row) => ({
+  const dashboardRows = flowRows.map(({ measurement_role, ...row }) => ({
     ...row,
     bytes: aggregateTotalBytes(row),
     total_bytes: aggregateTotalBytes(row),
@@ -3167,7 +3168,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
     unknown_bytes: number(row.unknown_bytes),
     last_seen: row.last_seen || row.collected_at,
   }));
-  const destinationRows = groupedFlowRows.map((row) => ({
+  const destinationRows = groupedFlowRows.filter(row => row.measurement_role === "detail").map((row) => ({
     ...row,
     bytes: aggregateTotalBytes(row),
     total_bytes: aggregateTotalBytes(row),
@@ -3229,12 +3230,15 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass, ipCont
     windowStartUtc: bounds.startUtc,
     observedAtUtc: now,
   };
-  dashboardAnalytics.topDestinations = buildDashboardAnalyticsFromRows(destinationRows, {
-    now,
-    period: window,
-  }).topDestinations;
-  dashboardAnalytics.topAppFamilies = rankAppFamilyEvidence(destinationRows, 10);
+  // Client counters and flow detail can cover different intervals. Do not
+  // count the volume buckets again or distribute them over named sites.
+  const detailBytes = modelRows.reduce((total, row) =>
+    total + (row.measurement_role === "detail" ? aggregateTotalBytes(row) : 0), 0);
+  const { detailCoverage, topDestinations, topAppFamilies } = preparedEvidenceRankings(destinationRows, detailBytes);
+  dashboardAnalytics.topDestinations = topDestinations;
+  dashboardAnalytics.topAppFamilies = topAppFamilies;
   return {
+    detailCoverage,
     generatedAt: now,
     prepared: true,
     window,
@@ -4720,7 +4724,49 @@ function writeSnapshotRows(db, snapshotId, type, collectedAt, payload) {
   if (type === "live") normalizeLive(db, snapshotId, type, collectedAt, payload);
 }
 
+// DNS history can roll off before the LAN sample it described. Only reuse a
+// verified name for that very measurement, never for a neighbouring flow.
+function reconcileSampleDns(source, previousDns, clientKey, channel) {
+  if (!source.fact_id || !source.sample_id || source.evidence_level !== "flow_sample" ||
+      source.allocation_basis !== "observed_delta" || source.sni || source.domain || source.qname) return source;
+  const evidence = previousDns.get(source.fact_id, clientKey, channel);
+  if (!evidence) return source;
+  const previous = parseJson(evidence, {});
+  const identity = ["fact_id", "sample_id", "client_key", "client_ip", "channel", "event_ts_utc", "destination_ip",
+    "destination_port", "protocol", "bytes", "bytes_up", "bytes_down", "evidence_level", "allocation_basis"];
+  if (!previous || !identity.every(field => text(source[field]) && text(source[field]) === text(previous[field])) ||
+      source.connections !== previous.connections || source.device_key !== previous.device_key) return source;
+
+  // Two names for the same sample remain ambiguous after one answer expires.
+  if (previous.dns_status === "shared" || (previous.dns_link_confidence === "high" && source.dns_qname &&
+      previous.dns_qname && domainKey(source.dns_qname) !== domainKey(previous.dns_qname))) {
+    return {
+      ...source, destination: source.destination_ip, destination_kind: "ip", destination_confidence: "ip_only",
+      dns_qname: "", dns_link_id: "", dns_status: "shared", dns_link_confidence: "low", dns_ts_source: "",
+    };
+  }
+  if (source.dns_status !== "no_match" || source.dns_link_confidence !== "no_dns_match" ||
+      source.destination !== source.destination_ip || source.destination_kind !== "ip" ||
+      source.dns_link_id || source.link_id || source.dns_qname || source.dns_answer_ip || source.answer_ip ||
+      source.app || source.family) return source;
+  if (previous.dns_status !== "exact" || previous.dns_link_confidence !== "high" ||
+      !previous.dns_link_id || previous.dns_answer_ip !== source.destination_ip ||
+      !["source_seconds", "source_timestamp"].includes(previous.dns_ts_source) ||
+      !firstDomainLike(previous.dns_qname) || previous.destination !== previous.dns_qname ||
+      previous.destination_kind !== "domain" || previous.sni) return source;
+  return {
+    ...source, destination: previous.destination, destination_kind: "domain", traffic_class: previous.traffic_class,
+    destination_confidence: previous.destination_confidence, dns_qname: previous.dns_qname,
+    dns_answer_ip: previous.dns_answer_ip, dns_link_id: previous.dns_link_id, dns_status: "exact",
+    dns_link_confidence: "high", dns_ts_source: previous.dns_ts_source,
+  };
+}
+
 function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
+  const previousDns = db.prepare(`
+    select evidence_json from traffic_facts where fact_id = ? and client_key = ? and channel = ?
+      and dns_status in ('exact', 'shared')
+  `).pluck();
   const replaceFlow = db.prepare("delete from normalized_flows where snapshot_type = 'traffic_facts' and json_valid(raw_json) and json_extract(raw_json, '$.fact_id') = ?");
   const registry = loadDeviceAttributions();
   const networkHints = buildInventoryNetworkHints(db, registry);
@@ -4787,21 +4833,23 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
     insert into traffic_dns_links(snapshot_id, collected_at, client_key, client_ip, domain, destination, link_type, confidence, evidence_json, id, destination_ip, destination_port, protocol, dns_answer_ip, dns_event_ts_utc, dns_ts_source, flow_event_ts_utc)
     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  const dnsLinksById = new Map((payload.dns_links || []).map((link) => [text(link.id || link.dns_link_id), link]));
-  for (const row of payload.traffic_facts || []) {
+  const dnsLinksById = new Map((payload.dns_links || []).filter(link => link.id || link.dns_link_id)
+    .map((link) => [text(link.id || link.dns_link_id), link]));
+  for (const source of payload.traffic_facts || []) {
+    const resolved = resolveOperatorClient({ ...source, raw: source }, registry, networkHints);
+    const row = reconcileSampleDns(source, previousDns, resolved.client_key, resolved.channel);
     const timing = timestampContract(row, collectedAt);
     const eventTs = eventTimestamp(row, collectedAt);
     const split = signedByteSplit(row, row.route, aggregateTotalBytes(row));
-    const resolved = resolveOperatorClient({ ...row, raw: row }, registry, networkHints);
     const key = resolved.client_key;
     const label = resolved.client_label;
     const channel = resolved.channel;
-      const linkedDns = dnsLinksById.get(text(row.dns_link_id || row.link_id)) || {};
-      const destination = resolvedTrafficDestination(row, linkedDns);
-      const dnsQname = resolvedDnsQname(row, linkedDns);
+    const linkedDns = row === source ? dnsLinksById.get(text(row.dns_link_id || row.link_id)) : undefined;
+    const destination = resolvedTrafficDestination(row, linkedDns);
+    const dnsQname = resolvedDnsQname(row, linkedDns);
     const rowConfidence = confidence(row.confidence || row.byte_confidence, "estimated");
     const trafficClass = text(row.traffic_class || flowTrafficClass(row), "client");
-      const factId = text(row.fact_id || `${snapshotId}:${key}:${destination}:${eventTs}`, `${snapshotId}:${key}`);
+    const factId = text(row.fact_id || `${snapshotId}:${key}:${destination}:${eventTs}`, `${snapshotId}:${key}`);
     factInsert.run(
       factId,
       snapshotId,
@@ -4922,8 +4970,8 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
       dns_ts_source: dnsTsSource(row),
     });
     const domain = dnsQname;
-    if (domain) {
-      const linkedDnsEvidence = dnsLinksById.get(text(row.dns_link_id || row.link_id)) || row;
+    if (domain && row === source) {
+      const linkedDnsEvidence = linkedDns || row;
       dnsLinkInsert.run(
         snapshotId,
         collectedAt,

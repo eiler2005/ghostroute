@@ -19,11 +19,12 @@ registry.clients.inactive = { label: "Test/Inactive", device_key: "inactive" };
 writeFileSync(registryFile, JSON.stringify(registry));
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    return next(/^\.\/\w[\w-]*$/.test(specifier) && context.parentURL?.endsWith(".ts") ? specifier + ".ts" : specifier, context);
+    return next(/^\.{1,2}\/\w[\w-]*$/.test(specifier) && context.parentURL?.endsWith(".ts") ? specifier + ".ts" : specifier, context);
   },
 });
 const { getDb } = await import("../src/lib/server/store.ts");
 const selectors = await import("../src/lib/server/selectors.ts");
+const { appEvidence, appFilterParams } = await import("../src/lib/server/selectors/apps.ts");
 hooks.deregister();
 const db = getDb();
 test.after(() => db.close());
@@ -44,6 +45,12 @@ test("Live keeps the caller's current flow values when IDs match a cached page",
   assert.equal(read(10).flows[0].bytes, 10);
   assert.equal(read(20).flows[0].bytes, 20);
   assert.deepEqual(selectors.buildLiveModel(filters).flows, []);
+});
+
+test("event stream metadata preserves diagnostic freshness and alerts", () => {
+  const full = selectors.buildPagedEvidenceContext(filters, []);
+  const { freshnessMinutes, freshnessStatus, alerts } = full;
+  assert.deepEqual(selectors.liveStreamMetadata(filters), { freshnessMinutes, freshnessStatus, alerts });
 });
 
 test("Live pagination counts both streams and observes writes without a new snapshot", () => {
@@ -141,4 +148,105 @@ test("Live count and final page stay scoped across the retained streams", t => {
   assert.equal(selectors.listLiveEvents({ filters: { ...filters, search: "%" } }).total, 0);
   assert.equal(selectors.listLiveEvents({ filters }).total, 55000);
   assert.equal(selectors.listLiveEvents({ filters: { period: "today" } }).total, 0);
+});
+
+test("Apps filter lane evidence before merging domains and keep the client total out of slices", () => {
+  const client = "fixture-app";
+  const target = { client_key: client, id: client, aliases: ["secondary-device"], total_bytes: 10_000_000 };
+  const now = new Date().toISOString();
+  const write = db.prepare(`insert into client_destination_by_lane
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,channel,route,confidence,traffic_class,destination_key,bytes)
+    values ('5min','test',?,?,?,?,?,?,?,?)`);
+  write.run(now, "secondary-device", "A", "VPS", "observed", "client", "www.youtube.com", 999);
+  write.run(now, client, "A", "VPS", "observed", "client", "www.youtube.com", 101);
+  write.run(now, client, "B", "VPS", "observed", "client", "www.youtube.com", 202);
+  write.run(now, client, "A", "Direct", "observed", "client", "www.youtube.com", 303);
+  write.run(now, client, "A", "VPS", "estimated", "client", "www.youtube.com", 404);
+  write.run(now, client, "A", "VPS", "observed", "personal_cloud", "www.youtube.com", 505);
+  write.run(now, client, "A", "VPS", "observed", "service_background", "service.example.invalid", 606);
+  write.run(now, client, "A", "VPS", "observed", "unclassified", "uncatalogued.example.invalid", 707);
+  const read = (scope, clientTarget = target) =>
+    selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client, ...scope }, pageSize: 1 });
+  const strict = { channel: "A", route: "VPS", confidence: "observed", trafficClass: "client" };
+  assert.equal(read(strict).totalBytes, 101);
+  assert.equal(read({ trafficClass: "client" }).totalBytes, 1010);
+  assert.equal(read({ trafficClass: "service_background" }).totalBytes, 606);
+  assert.equal(read({ channel: "B" }).totalBytes, 202);
+  assert.equal(read({ route: "Direct" }).totalBytes, 303);
+  assert.equal(read({ confidence: "estimated" }).totalBytes, 404);
+  assert.equal(read({ route: "Unknown" }).total, 0);
+  assert.equal(read({}).totalBytes, target.total_bytes);
+  assert.equal(read({}).namedBytes, 1515);
+  assert.equal(read({ trafficClass: "unclassified" }).namedBytes, 0);
+  assert.equal(read({}).rows[0].bytes, target.total_bytes - 1515 - 707);
+  assert.equal(read({}, { ...target, total_bytes: 20_000_000 }).totalBytes, 20_000_000);
+  db.prepare("update client_destination_by_lane set bytes = bytes + 1 where client_key = ?").run(client);
+  assert.equal(read(strict).totalBytes, 102);
+});
+
+test("Apps group every destination of the selected device before ranking and paging", () => {
+  const client = "fixture-many-sites";
+  db.prepare(`with recursive seq(n) as (values(1) union all select n+1 from seq where n < 505)
+    insert into client_destination_by_lane
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,traffic_class,destination_key,bytes)
+    select '5min','test',?,?,'client',n || '.googlevideo.com',100 from seq`).run(new Date().toISOString(), client);
+  const clientTarget = { client_key: client, id: client, total_bytes: 50_500 };
+  const result = selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client } });
+  assert.equal(result.total, 1);
+  assert.equal(result.rows[0].app_family, "YouTube");
+  assert.equal(result.rows[0].bytes, 50_500);
+  assert.equal(result.namedBytes, 50_500);
+  assert.equal(selectors.listClientAppFamilies(clientTarget, "today", { limit: 1 })[0].bytes, 50_500);
+});
+
+test("Apps preserve an explicit device across evidence filters and search devices only", () => {
+  const selected = appEvidence(filters, 1, 25, false).appDeviceRows[0];
+  const query = { ...filters, client: selected.id, search: selected.label };
+  const full = appEvidence(query, 1, 100, false);
+  assert.equal(full.selectedClientId, selected.id);
+  assert.equal(full.filtered, false);
+  assert.ok(full.totalBytes > 0);
+  assert.equal(full.namedBytes, appEvidence(query, 1, 1, false).namedBytes);
+  const empty = appEvidence({ ...query, channel: "fixture-absent" }, 1, 25, false);
+  assert.equal(empty.selectedClientId, selected.id);
+  assert.equal(empty.filtered, true);
+  assert.equal(empty.totalBytes, 0);
+  assert.deepEqual(empty.dnsRows, full.dnsRows);
+});
+
+test("Apps refresh device inventory and residual after a prepared window changes", () => {
+  const write = db.prepare("insert or replace into traffic_window_snapshots values('clients','today','all',?,?,?,?,?)");
+  const now = new Date().toISOString();
+  const client = "fixture-inventory";
+  const query = { ...filters, client };
+  for (const total of [5_000_000, 6_000_000]) {
+    const row = { client_key: client, client_label: client, bytes: total, unknown_bytes: total };
+    write.run(now, now, "generation-" + total, now, JSON.stringify({ rows: [row] }));
+    const result = appEvidence(query, 1, 25, false);
+    assert.equal(result.selectedClientId, client);
+    assert.equal(result.appDeviceRows.find(item => item.id === client)?.total_bytes, total);
+    assert.equal(result.totalBytes, total);
+    assert.equal(result.namedBytes, 0);
+  }
+});
+
+test("Dashboard and Budget refresh when the prepared window changes between snapshots", () => {
+  const now = new Date().toISOString();
+  const write = db.prepare("insert or replace into traffic_window_snapshots values('dashboard','week','client',?,?,?,?,?)");
+  const scope = { period: "week", trafficClass: "client" };
+  for (const observedBytes of [3000, 4000]) {
+    const totals = { observedBytes, viaVpsBytes: 0, directBytes: observedBytes, unknownBytes: 0 };
+    write.run(now, now, "generation-" + observedBytes, now, JSON.stringify({ totals }));
+    assert.equal(selectors.buildDashboardModel(scope).totals.observedBytes, observedBytes);
+    assert.equal(selectors.buildBudgetModel(scope).totals.observedBytes, observedBytes);
+  }
+});
+
+test("Apps links preserve device, window and DNS mode without duplicate or stale parameters", () => {
+  const query = { period: "week", route: "Direct", channel: "Example & test", confidence: "estimated",
+    trafficClass: "client", client: "fixture-previous", search: "Test/Device" };
+  const links = new URLSearchParams(appFilterParams(query, true, "fixture-selected"));
+  assert.deepEqual(Object.fromEntries(links), { ...query, client: "fixture-selected", showServiceDns: "1" });
+  assert.equal(links.size, Object.keys(query).length + 1);
+  assert.deepEqual(appFilterParams({ ...filters, client: "all", search: "Test" }, false), { search: "Test" });
 });

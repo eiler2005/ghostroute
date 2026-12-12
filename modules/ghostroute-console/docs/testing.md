@@ -101,6 +101,20 @@ matching window before fetching full records. An out-of-range request still
 reports the same total. Live metadata may be reused across pages. Each response
 must keep its own flow values even when identifiers are unchanged.
 
+[Flow presentation](../app/tests/flow-presentation.test.mjs) checks the
+weighted order against the original byte counts and limits the full records
+read to the visible page. [Live history](../app/tests/live-model-load.test.mjs)
+checks alias resolution, unknown addresses and a single registry read per
+batch. The event stream reads the same freshness and alarm inputs as the
+diagnostic model without loading its inventory, DNS list or coverage. Change
+a prepared window between two reads without advancing the source snapshot
+to check Dashboard, Budget and Apps cache invalidation.
+
+[DNS retention](../app/tests/flow-dns-retention.test.mjs) replays an identical
+measurement after its verified answer expires and checks the aggregate once.
+[Flow details](../app/tests/flow-dns-fallback.test.mjs) reject unrelated,
+ambiguous and late DNS answers. Both suites use isolated databases.
+
 ### What a model test can isolate
 
 The [Dashboard API](../app/src/app/api/dashboard/route.ts) serializes
@@ -111,12 +125,20 @@ The [ranking helpers](../app/src/lib/dashboard-view.mjs) are independent of
 React. The [unit fixtures](../app/tests/dashboard-view.test.mjs) check empty
 results, zero values, partial evidence and the denominators used by each card.
 
-For example, two displayed destinations with 30 and 10 bytes account for
-75% and 25% of that list. Their bar widths relative to the leader are 100%
-and 33% after rounding. Client percentages use the full client window even
-when only five clients are shown. If the share is wrong, check which total
-the helper used. If the share is right and the bar is wrong, check which
-field the renderer used.
+For a synthetic window with 200 client bytes and 100 flow-detail bytes,
+let the two named destinations account for 30 and 10 bytes. The remaining
+60 detail bytes have no usable label. Expect destination shares of 30% and
+10%, with bars at 100% and about 33% of the leader. App-family shares also
+use the 100 detail bytes. The client ranking uses all 200 client bytes.
+Check that a missing detail denominator displays a dash. Compare the card
+totals to the [prepared coverage fields](data-pyramid.md#interval-ownership)
+before the display limit. The sum of visible rows can be smaller.
+
+[DNS replay fixtures](../app/tests/flow-dns-retention.test.mjs) exercise
+expiry, conflicting names and changes to sample identity. Replaying a fact
+must keep only one measurement, preserve a verified name when its original
+DNS answer expires and use the incoming route evidence. Ambiguous names
+must stay ambiguous across subsequent snapshots.
 
 The [flows API](../app/src/app/api/flows/route.ts) returns a paged session
 list and removes raw evidence. A row selected in Flow Explorer also has a
@@ -134,7 +156,7 @@ the freshly seeded database.
 
 ```bash
 cd modules/ghostroute-console/app
-node --test tests/dashboard-view.test.mjs
+node --test tests/dashboard-view.test.mjs tests/flow-dns-retention.test.mjs
 export GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test
 npm run seed:gui
 npm run verify:aggregates
@@ -172,10 +194,16 @@ target one project. Review failures and unexpected skips by project.
 | `smoke.spec.ts` | Routing, filters, selected details, pagination, search, alarms, chart keyboard focus and mobile navigation |
 | `dashboard-volume.spec.ts` | Today's all-traffic total versus every page of the Clients API, channel totals and the chart. The SVG area ends at the last observation |
 | `budget-window.spec.ts` | Dashboard, Budget, Clients and safe report API comparisons for today/week/month and all five classes. Check the billing reset shown in HTML |
-| `mobile-traffic.spec.ts` | Mobile client rows, application evidence, flow links, search, filters and device selection |
+| `mobile-traffic.spec.ts` | Mobile client rows, the first five desktop destinations and route amounts for today, flow search links, application evidence and device selection |
 | `universal-measurement.spec.ts` | Unmeasured connections remain distinct from measured zero in the UI and the flows API omits raw evidence |
 | `performance.spec.ts` | Separate `test:perf` run. Page markers must appear in under 2.5 seconds, API responses in under 1.5 seconds. The rapid sidebar hop to Live allows 3 seconds |
 | `public-delivery.spec.ts` | Separate authenticated post-deployment checks for the public delivery path |
+
+For Apps, include a device with destinations beyond the first page. Check
+that changing the family page preserves the named, unassigned and overall
+amounts. Narrow the device's evidence by route, channel, confidence or class.
+Only matching detail should remain. Check the service DNS toggle separately
+and confirm that it leaves the byte counts unchanged.
 
 When adding a field, test the model using minimal deterministic input first.
 For an API field, also verify its JSON shape and any fields that must stay

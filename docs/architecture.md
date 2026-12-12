@@ -501,6 +501,11 @@ jobs, SQLite schema and routing ownership unchanged. A Console UI release
 pairs the application build with the public mobile stylesheet from the same
 Git revision. See the [release and rollback procedure](../modules/ghostroute-console/docs/operator-runbook.md#console-ui-release-and-git-rollback).
 
+Client counters measure volume. Flow samples supply partial destination and
+application detail for the selected window. Counting both together would
+duplicate traffic. [Console attribution rules](../modules/ghostroute-console/docs/data-pyramid.md#dns-on-repeated-samples)
+cover repeated observations, DNS expiry and ambiguous destinations.
+
 The [test architecture](../modules/ghostroute-console/docs/testing.md)
 follows the same boundaries. Data checks exercise SQLite and server-side
 selectors without a browser. GUI checks compare rendered pages with API

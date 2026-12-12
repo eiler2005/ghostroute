@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { preparedEvidenceRankings } from "../src/lib/dashboard-analytics.mjs";
 import { dashboardChannels, dashboardRankings, dashboardTodayPoints } from "../src/lib/dashboard-view.mjs";
 
 test("empty rankings contain no invented traffic or activity", () => {
@@ -29,17 +30,38 @@ test("fallback client rankings use all client bytes before truncation", () => {
   assert.equal(result[0].sharePct, Math.round(600 / 21));
 });
 
-test("app and destination shares each use their own displayed evidence and bars compare to the leader", () => {
+test("app and destination shares use the entire detail window and bars compare to the leader", () => {
   const view = dashboardRankings({ dashboardAnalytics: {
     trafficReconciliation: { clientEvidenceBytes: 4000, destinationEvidenceBytes: 1000, summaryBytes: 9000 },
     topAppFamilies: [80, 20, 20, 20, 20, 10].map(bytes => ({ bytes, sharePct: 1 })),
     topDestinations: [{ bytes: 30, sharePct: 5 }, { bytes: 10, sharePct: 2 }],
-  } });
+  } }, 1000);
   assert.equal(view.topApps.length, 5);
-  assert.equal(view.topApps[0].sharePct, 50);
+  assert.equal(view.topApps[0].sharePct, 8);
   assert.equal(view.topApps[1].relativePct, 25);
-  assert.deepEqual(view.topDestinations.map(row => row.sharePct), [75, 25]);
+  assert.deepEqual(view.topDestinations.map(row => row.sharePct), [3, 1]);
   assert.equal(view.topDestinations[0].relativePct, 100);
+});
+
+test("coverage includes IP-only traffic and aggregates streaming hosts before the display cut", () => {
+  const rows = [
+    { destination: "www.youtube.com", bytes: 3 },
+    { destination: "sample.googlevideo.com", bytes: 7 },
+    ...Array.from({ length: 5 }, (_, i) => ({ destination: `site${i}.example.invalid`, bytes: 2 })),
+    { destination: "192.0.2.10", destination_ip: "192.0.2.10", bytes: 980 },
+  ];
+  const stats = preparedEvidenceRankings(rows, 1000);
+  assert.deepEqual(stats.detailCoverage, { detailBytes: 1000, destinationBytes: 20, appBytes: 10 });
+  assert.equal(stats.topDestinations.length, 5);
+  assert.equal(stats.topAppFamilies[0].app_family, "YouTube");
+  assert.equal(stats.topAppFamilies[0].bytes, 10);
+  const model = { dashboardAnalytics: stats };
+  assert.equal(dashboardRankings(model, 1000).topApps[0].sharePct, 1);
+  for (const previous of [undefined, 0]) {
+    const view = dashboardRankings(model, previous);
+    assert.equal(view.topApps[0].sharePct, null);
+    assert.equal(view.topDestinations[0].sharePct, null);
+  }
 });
 
 test("route counters preserve explicit zeros and leave unmeasured bytes unattributed", () => {

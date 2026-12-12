@@ -1,6 +1,5 @@
 import type { NextRequest } from "next/server";
-import { buildPagedEvidenceContext } from "@/lib/server/selectors/traffic";
-import { listLiveEvents } from "@/lib/server/selectors/live";
+import { listLiveEvents, liveStreamMetadata } from "@/lib/server/selectors/live";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +19,7 @@ function eventPayload(request: NextRequest) {
     client: search.get("client") || "all",
     search: search.get("search") || "",
   };
-  const model = buildPagedEvidenceContext(filters, []);
+  const model = liveStreamMetadata(filters);
   const events = listLiveEvents({
     page: numberParam(search.get("page"), 1),
     pageSize: numberParam(search.get("pageSize"), 150, 1000),

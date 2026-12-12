@@ -369,6 +369,20 @@ function topDestinations(rows, limit = 5) {
     }));
 }
 
+// These rows already belong to a prepared window. A second date filter
+// would drop older buckets. Include unnamed samples in the denominator
+// and count each ranking in full before taking the display limits.
+export function preparedEvidenceRankings(rows, detailBytes) {
+  const destinations = topDestinations(rows, Infinity);
+  const apps = rankAppFamilyEvidence(rows, Infinity);
+  const sum = list => list.reduce((total, row) => total + row.bytes, 0);
+  return {
+    detailCoverage: { detailBytes, destinationBytes: sum(destinations), appBytes: sum(apps) },
+    topDestinations: destinations.slice(0, 5),
+    topAppFamilies: apps.slice(0, 10),
+  };
+}
+
 function quotaBytes(bytesValue, gbValue) {
   const rawBytes = number(bytesValue);
   if (rawBytes > 0) return rawBytes;

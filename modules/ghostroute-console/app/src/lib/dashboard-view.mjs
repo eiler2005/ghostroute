@@ -130,8 +130,7 @@ function trafficIntelSummary(rows) {
   return summary;
 }
 
-// Clients use the complete client window. Destinations and apps are
-// independent evidence samples and each uses only its displayed rows.
+// Clients use the complete client window, independent of flow samples.
 function rankClients(rows, windowBytes) {
   const sorted = byVolume(rows);
   const total = Math.max(windowBytes || 0, sorted.reduce((sum, row) => sum + row.bytes, 0));
@@ -146,14 +145,20 @@ function rankClients(rows, windowBytes) {
 }
 
 /** @returns {TrafficRow[]} */
-function rankEvidence(rows, fallback, limit) {
+function rankEvidence(rows, fallback, limit, detailBytes) {
   const prepared = byVolume(rows);
   const visible = (prepared.length ? prepared : byVolume(fallback())).slice(0, limit);
   const metrics = trafficRankingMetrics(visible);
-  return visible.map((row, index) => ({ ...row, rank: index + 1, ...metrics[index] }));
+  return visible.map((row, index) => ({
+    ...row, rank: index + 1, ...metrics[index],
+    // A ranking may contain only a tiny fraction of measured detail.
+    // Avoid synthesizing a percentage from just the visible rows.
+    sharePct: detailBytes === undefined ? metrics[index].sharePct
+      : detailBytes > 0 ? 100 * row.bytes / detailBytes : null,
+  }));
 }
 
-export function dashboardRankings(model) {
+export function dashboardRankings(model, detailBytes = null) {
   const analytics = model.dashboardAnalytics || {};
   const flows = byVolume(model.flows);
   const clientRows = [];
@@ -162,8 +167,8 @@ export function dashboardRankings(model) {
   return {
     inventoryTopClients: rankClients(analytics.topClients?.length ? analytics.topClients : model.devices,
       analytics.trafficReconciliation?.clientEvidenceBytes),
-    topDestinations: rankEvidence(analytics.topDestinations, () => groupDashboardDestinations(clientRows), 10),
-    topApps: rankEvidence(analytics.topAppFamilies, () => rankAppFamilyEvidence(clientRows, 5), 5),
+    topDestinations: rankEvidence(analytics.topDestinations, () => groupDashboardDestinations(clientRows), 10, detailBytes),
+    topApps: rankEvidence(analytics.topAppFamilies, () => rankAppFamilyEvidence(clientRows, 5), 5, detailBytes),
     serviceTraffic: rankEvidence(analytics.serviceBackgroundTraffic, () => groupDashboardDestinations(serviceRows), 10),
     needsAttribution: groupAttributionRows(flows.filter(isNeedsAttributionRow), 10),
     latestDecisions: clientRows.filter(hasDashboardDestination).slice(0, 10),

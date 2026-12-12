@@ -37,7 +37,13 @@ for (const trafficClass of ["all", "client", "personal_cloud", "service_backgrou
   for (const period of ["today", "week", "month"]) {
     const filters = { period, trafficClass };
     const scope = period + "/" + trafficClass;
-    const { model, todayPoints } = dashboardView(filters);
+    const { model, todayPoints, detailCoverage, topDestinations, topApps } = dashboardView(filters);
+    const { detailBytes, destinationBytes, appBytes } = detailCoverage;
+    for (const [rows, matched] of [[topDestinations, destinationBytes], [topApps, appBytes]]) {
+      const shown = rows.reduce((sum, row) => sum + row.bytes, 0);
+      assert.ok(shown <= matched && matched <= detailBytes, scope + " full-window attribution");
+      for (const row of rows) assert.equal(row.sharePct, 100 * row.bytes / detailBytes);
+    }
     const { observedBytes, viaVpsBytes, directBytes, unknownBytes } = model.totals;
     for (const n of [observedBytes, viaVpsBytes, directBytes, unknownBytes]) assert.ok(Number.isFinite(n) && n >= 0, scope);
     assert.equal(observedBytes, viaVpsBytes + directBytes + unknownBytes, scope + " split");
@@ -72,6 +78,9 @@ for (const device of devices) {
   assert.equal(full.selectedClientId, device.id);
   assert.equal(full.totalBytes, small.totalBytes, "Changing the page size must not change the app evidence total");
   assert.equal(full.exceedsMeasured, small.exceedsMeasured);
+  assert.equal(full.namedBytes, small.namedBytes);
+  assert.equal(full.namedBytes + full.unassignedBytes, full.totalBytes);
+  assert.ok(full.namedBytes >= 0 && full.unassignedBytes >= 0);
   assert.ok(full.dnsRows.every(row => dnsInterestTrafficClass(row) !== "service_background"));
   assert.deepEqual(full.dnsRows, small.dnsRows);
   assert.equal(full.totalBytes, full.apps.rows.reduce((sum, row) => sum + (row.bytes ?? row.total_bytes), 0));

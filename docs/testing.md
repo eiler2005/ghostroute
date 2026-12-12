@@ -56,6 +56,9 @@ CI**, without touching a live router or VPS.
   covers the core screens and Dashboard volume. The full local GUI run adds
   Budget windows, mobile traffic and universal measurement. Both use Chromium
   for desktop and Android emulation and WebKit for iPhone emulation.
+  The [Console test guide](../modules/ghostroute-console/docs/testing.md#what-a-model-test-can-isolate)
+  covers DNS replay, partial flow coverage and ranking comparisons across
+  desktop and mobile.
 
 ## Runners
 

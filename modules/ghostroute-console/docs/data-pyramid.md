@@ -98,11 +98,26 @@ matching byte observations exist. Retained connection-share estimates preserve
 their original profile volume as unattributed bytes; their fabricated app and
 route split is excluded, and a new counter for the same sample supersedes them.
 
-Ranking percentages use the sum of the explicitly displayed evidence set;
-bar geometry uses its maximum. These denominators are distinct. Byte confidence
-and app-match confidence are also independent: exact bytes to a provider do not
-prove an exact application identity. Aggregate residuals cannot inherit app or
-provider hints and remain separate from classified application evidence.
+Dashboard Top clients uses all client bytes in the selected window and class.
+Top destinations and Top app families use the full flow-detail byte count
+for that selection, including IP-only rows that lack a name. The prepared
+Dashboard window stores `detailCoverage` before limiting either ranking.
+
+| Field | Bytes counted |
+|---|---|
+| `detailBytes` | All measured flow detail in the selection, excluding volume-only counters |
+| `destinationBytes` | Detail with a usable destination label |
+| `appBytes` | Detail matched to an application family |
+
+Each coverage ratio uses `detailBytes` as its denominator. The two matches
+can describe the same bytes and cannot be added together. The visible shares
+may sum to less than 100%. Each bar compares its row with the largest visible
+value on that card.
+
+Byte confidence and app-match confidence are independent. Provider metadata
+can give a coarse label without establishing an exact application. A connection
+event with no byte measurement contributes no volume and remains distinct
+from a measured zero. A missing denominator leaves the share unavailable.
 
 Traffic-active stable profile identities remain eligible for client rankings
 without an operator alias. Missing ownership is a review state, not a reason to
@@ -175,6 +190,20 @@ the latest observation replacing the same identity. Expired raw evidence still
 follows normal retention; this does not reconstruct already deleted history.
 The normalized-flow copy is also replaced by fact identity using an indexed
 lookup, so replaying a full snapshot does not append another copy of every flow.
+
+### DNS on repeated samples
+
+The DNS history can expire before a retained flow sample reappears. During
+normalization, Console may preserve a previous exact, high-confidence DNS link
+when the new observation contains only an IP and no DNS match. The original
+answer must match the destination IP and carry a source timestamp. The fact
+and sample IDs, client identity and address, channel, event time, destination
+address and port, protocol and byte counts in both directions must agree.
+
+A different flow to the same IP cannot inherit the name. Conflicting names
+for a single sample leave it `shared` even after one answer expires. The newest
+observation supplies route evidence. Replaying a sample adds no second copy
+of its bytes. See the [replay fixtures](../app/tests/flow-dns-retention.test.mjs).
 
 ## Goals
 
@@ -331,11 +360,10 @@ and unclassified traffic stay visible as diagnostics and coverage debt.
 
 ## Client And DNS Policy
 
-Top-client prepared rows are operator-client rows only: non-zero
-`traffic_class in ('client', 'personal_cloud')` traffic that resolves through the
-private device-attribution registry. Service channels, DNS-interest rows,
-accounting buckets and pseudo clients such as channel labels are retained for
-diagnostics, but they are not ranked as clients.
+Top clients ranks measured device or profile identities for the selected
+window. A stable identity can have measured traffic before an operator
+assigns an alias. Service labels and DNS queries alone never create a
+ranked client.
 
 Device Inventory is a union view, not a direct dump of the prepared `clients`
 payload. It combines active prepared rows, client lane/destination aggregates,
@@ -354,14 +382,19 @@ is not yet registry-attributed. Prepared DNS windows resolve raw IP,
 canonical client resolver used by flow and destination rows, so DNS evidence
 and byte rows for one physical device land on the same `client_key`.
 
-The Clients page, Apps page and Dashboard ranking/API cards use one site/DNS
-evidence selector. Exact domain/SNI byte rows stay factual. Provider/category
-byte rows provide coarse evidence, with app-match confidence separate from byte
-confidence. DNS interest and connection logs never distribute residual bytes.
-The selected-client volume comes from the total pyramid; destination rows
-explain only their observed portion. The unexplained remainder stays separate
-as `Other / uncategorized`. Synthetic `all` lanes are not summed together with
-class-specific lanes, and global/router totals never manufacture client bytes.
+Dashboard and mobile Home share a prepared destination ranking. Apps and
+Clients read evidence for an individual device. The device total comes from
+the volume pyramid. Destination rows explain only the observed portion.
+
+For a selected device, Apps filters destination rows by route, channel,
+confidence and traffic class before grouping all matches into families.
+Pagination applies after grouping. Named apps excludes unknown families and
+residuals. The named group includes estimates and provider families. Read
+the confidence and samples before interpreting a family as a specific app.
+Unassigned is the difference between the family total across all
+pages and Named apps. Only the unfiltered view can include the unexplained
+whole-device remainder as `Other / uncategorized`. DNS query counts cannot
+allocate those bytes. Never add synthetic `all` lanes to class-specific lanes.
 
 When one registry client is seen through several lanes, channel labels are
 normalized as a small deduplicated set such as
@@ -376,9 +409,8 @@ router summaries and partial destination evidence are not forced to equal that
 all-channel client volume. Browser coverage additionally compares the Dashboard
 API with every page of the Clients API.
 
-Latest DNS domains uses the same selector, but ranks by recency/query count and
-keeps DNS query counts visible as evidence. Service DNS stays excluded unless
-the operator explicitly enables it.
+Latest DNS domains orders device queries by recency and query count.
+Service DNS stays excluded unless the operator explicitly enables it.
 
 Unresolved loopback, router-local and private source addresses are not displayed
 as normal clients. Registry-backed DNS sources use the canonical device label;
