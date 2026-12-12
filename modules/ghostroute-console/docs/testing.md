@@ -41,6 +41,29 @@ fixtures. `./tests/run-console.sh --fast` includes module JSON contracts,
 deployment and maintenance fixtures, unit checks and the build. The
 `run-traffic.sh` and `run-console.sh` flags select different suites.
 
+## Refresh the Console preview
+
+From the repository root, build the local server and run the
+[capture script](../tests/capture-console.mjs) with the same Node and browser
+versions used for GUI tests.
+
+```bash
+cd modules/ghostroute-console/app
+npm run build
+node scripts/prepare-e2e-server.mjs
+node ../tests/capture-console.mjs
+```
+
+The script seeds a temporary database with a fixed clock, verifies the
+fixture markers, starts a loopback server and blocks off-origin requests.
+It uses Chromium for the desktop view and a WebKit phone profile for Mobile
+Home. The browser replaces fixture captions with neutral examples. Review
+both PNGs for labels, clipping and layout before committing them. Never use a
+live session for documentation images. When responsibilities change, update
+the [architecture diagram](../../../docs/ghostroute-console-architecture.md#architecture-at-a-glance),
+its [Russian edition](../../../docs/assets/diagrams/ghostroute-console-ru.png)
+and the detailed flow below together.
+
 ## From facts to a rendered page
 
 ```mermaid

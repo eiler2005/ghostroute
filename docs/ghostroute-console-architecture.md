@@ -7,9 +7,21 @@ second source of truth for router runtime state.
 
 ## Architecture At A Glance
 
-Console v2 changes the presentation layer. Both browser editions and the JSON
-APIs continue to read the existing SQLite models. Collectors, storage schemas
-and routing policy have independent release boundaries.
+![Collector reports flow through SQLite and shared selectors to both interfaces and the JSON API](assets/diagrams/ghostroute-console-en.png)
+
+Console v2 shares a server-side data model between the
+[desktop and mobile interfaces](../modules/ghostroute-console/README.md#console-preview).
+The collector validates traffic facts and retains verified DNS matches for
+identical samples. SQLite stores device volume separately from destination
+detail. Selectors apply the requested scope and prepare totals before pagination.
+The JSON API and server-rendered pages read those results independently.
+
+Prepared aggregates can change between source snapshots. Dashboard and Budget
+include the prepared version in their cache keys. Apps also observes changes
+to the underlying destination rows. The event stream reuses the freshness and
+alarm logic of the diagnostics view without loading its entire device history.
+The [test architecture](../modules/ghostroute-console/docs/testing.md) covers
+these boundaries.
 
 ```text
 Layer 0 source modules

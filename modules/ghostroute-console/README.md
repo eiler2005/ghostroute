@@ -85,6 +85,18 @@ Operational details live in
 
 ---
 
+## Console preview
+
+| Desktop dashboard | Mobile Home |
+| --- | --- |
+| [![Desktop dashboard with daily volumes, routes, clients and destinations](docs/images/console-desktop.png)](docs/images/console-desktop.png) | [![Mobile Home with channel totals, clients and destinations](docs/images/console-mobile.png)](docs/images/console-mobile.png) |
+
+These [local captures](docs/testing.md#refresh-the-console-preview) use synthetic
+traffic and neutral display names. Select a destination on Mobile Home to
+search for it in Flow Explorer. The desktop rankings show how much measured
+flow detail has an identifiable destination or app. Open Apps for a device
+to compare named families with its unassigned remainder.
+
 ## TL;DR
 
 The VPS deployment keeps up to 14 days of traffic detail. Daily client

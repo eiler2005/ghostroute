@@ -14,8 +14,8 @@ test("the GUI fixture has daily and historical samples in the first seconds of a
   execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { mock } from "node:test";
     mock.timers.enable({ apis: ["Date"], now: Date.parse("${now}") });
-    await import("./scripts/seed-gui-test-db.mjs");
-  `], {
+    await import(process.argv[1]);
+  `, new URL("../scripts/seed-gui-test-db.mjs", import.meta.url).href], {
     cwd: join(import.meta.dirname, ".."),
     env: { ...process.env, GHOSTROUTE_CONSOLE_DATA_DIR: dir, GHOSTROUTE_CONSOLE_REPO_ROOT: dir },
   });

@@ -252,6 +252,15 @@ For `deploy.sh`, `./verify.sh` and health reports, the shared helper uses `ROUTE
 
 ---
 
+## GhostRoute Console
+
+![Collector, SQLite, server selectors and Console views](docs/assets/diagrams/ghostroute-console-en.png)
+
+The [desktop and mobile dashboards](modules/ghostroute-console/README.md#console-preview)
+show the same daily destinations. Device counters measure traffic volume.
+An app can account for only a fraction of that volume when a connection
+has no verified name. See [how the totals and rankings are calculated](modules/ghostroute-console/docs/data-pyramid.md#accounting-and-attribution-boundaries).
+
 ## Key Features
 
 - Domain-based routing with `dnsmasq` + `ipset`.

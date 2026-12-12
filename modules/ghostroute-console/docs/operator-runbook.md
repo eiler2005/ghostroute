@@ -433,6 +433,29 @@ run the [live performance gate](#live-vps-performance-gate) and complete the
 smoke fails, confirm the running build before touching public CSS. If the
 second step fails, correct the partial release or roll back both parts.
 
+### Retire Console release artifacts
+
+For a Git-only release, confirm the baseline tag on the remote. In a separate
+Git index, restore the application from that tag and check for a clean diff
+against the tag. Complete the release checks before retiring old artifacts.
+Deleting an old database copy permanently removes that recovery point. Git
+can restore code and styles only.
+
+With explicit authorization to remove Console backups, inventory each dated
+set under `rollback/`, `rollback-app/` and `rollback-report/` and any legacy
+proxy copies. Verify the running build, live configuration, mount paths and
+database location. Remove only identified superseded sets. Keep current data,
+configuration, client material, traffic origins and unrelated services intact.
+Follow the [retention policy](../../../docs/maintenance-and-retention.md) for
+anything outside the approved release cleanup.
+
+Compare full Docker image IDs with the images referenced by **all**
+containers. Remove obsolete Console commit and rollback tags by exact name.
+Preserve the running image and its build tag. After the test runner exits,
+remove the task's temporary workspace and unused test image. Avoid broad
+Docker cleanup on a shared host. Recheck storage, the running build, collection
+and public delivery.
+
 ### Return to the previous UI
 
 Use a clean checkout and a new corrective commit. For an isolated, non-merge

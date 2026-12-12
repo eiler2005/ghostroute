@@ -237,6 +237,16 @@ Mac, ASUS и оба VPS используют Tailscale 1.106.4. На тунне�
 
 ---
 
+## GhostRoute Console
+
+![Как сборщик, SQLite и серверная выборка передают данные консоли](docs/assets/diagrams/ghostroute-console-ru.png)
+
+[На компьютере и телефоне](modules/ghostroute-console/README.md#console-preview)
+видны одни и те же популярные назначения за день. Счётчики устройств показывают
+объём трафика. Если у соединения нет достоверной привязки к домену или приложению,
+его байты могут остаться без категории. Доли приложений считаются от объёма
+измеренных потоков, включая потоки без имени. [Подробнее о расчёте](modules/ghostroute-console/docs/data-pyramid.md#accounting-and-attribution-boundaries).
+
 ## Возможности
 
 - Domain-based routing через `dnsmasq` + `ipset`.
