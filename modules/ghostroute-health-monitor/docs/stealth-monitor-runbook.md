@@ -47,7 +47,13 @@ remote-router endpoint, который использует `/opt/ghostroute-con
 Отдельно запускайте `channel-anyt-check`. Проверка ждёт освобождения
 блокировки и готовности локального порта своего процесса в пределах лимита.
 Она сверяет одобренные импорты, состояние восстановления и результат
-аутентифицированного HTTPS. При отказе сохраните код `reason`, проверьте
+аутентифицированного HTTPS. Для чтения статуса и проверки локальной конфигурации
+выделено по 20 секунд. С 8 и 10 секунд соответственно проверка выводит
+`slow=status` или `slow=probe-config` и время в миллисекундах. Сопоставьте
+задержки с ожиданием диска. `probe-config-timeout` означает, что проверка
+не успела завершиться. Отказ валидатора даёт `probe-config-failed`.
+Тайм-ауты HTTPS и проверка сертификата сохраняются.
+При отказе сохраните код `reason`, проверьте
 соответствующий этап и не меняйте профили для повторной диагностики.
 
 Для Channel C проверка требует, чтобы публичный C1 порт имел ровно один NAT
@@ -106,9 +112,10 @@ GHOSTROUTE_STATUS_WITH_TRAFFIC=1 ./modules/ghostroute-health-monitor/bin/status
 
 `leak-check` запускай после жалобы на LTE/YouTube/Telegram, после изменений
 каталога или после правок router/VPS transport. Команда проверяет Reality exit,
-DNS/IPv6 policy и rule-set sync. Если router curl не умеет сделать активный
-SOCKS exit-IP probe, результат будет `SKIP` с fallback evidence по recent
-`reality-out`, а не ложный `CRIT`.
+DNS/IPv6 policy и rule-set sync. При неудачной активной проверке выхода
+сборщик смотрит последние записи `reality-out`. С ними результат пробы
+будет `UNKNOWN`, без них — `CRIT`. Сводка `leak-check` относит `UNKNOWN`
+к уровню `SKIP`. Успешные пробы SOCKS и TCP обходятся без чтения журнала.
 
 `managed-egress-check` запускай при подозрении, что primary VPS path заблокирован
 провайдером или upstream-сетью, и после переключения `reality-out` на резервный
@@ -228,8 +235,10 @@ production routing state.
 
 ### `channel_a_reality` CRIT
 
-Смысл: Channel A router-side SOCKS path `127.0.0.1:<router-socks-port> -> reality-out -> VPS` не вернул
-exit IP.
+Проба требует завершённый HTTPS-ответ с кодом 2xx и единственным корректным
+IPv4 в теле. Для адреса сервера в виде IPv4 несовпадение даёт `WARN`.
+Для доменного имени `exit_identity=unverified` означает, что сравнение
+не проводилось. Если ответ неполный, проверьте `curl_rc` и `http_code`.
 
 Read-only диагностика:
 

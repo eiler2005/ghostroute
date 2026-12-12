@@ -14,16 +14,25 @@ class GateError(ValueError):
     """Only fixed, public reason codes may reach the operator."""
 
 
+def report_slow(stage, started, threshold):
+    elapsed = time.monotonic() - started
+    if elapsed >= threshold:
+        print(f'anyT gate: slow={stage} elapsed_ms={int(elapsed * 1000)}', file=sys.stderr)
+
+
 def read_status(base):
     busy = {'Channel anyT operation is already running',
             'Egress transition busy; retry observation later'}
-    deadline = time.monotonic() + 8
+    started = time.monotonic()
+    deadline = started + 20
     for attempt in range(1, 5):
         try:
             data = subprocess.check_output(['/opt/bin/python3', str(base / 'channel-anytls.py'), 'status'],
                                            stderr=subprocess.PIPE, text=True,
                                            timeout=max(.1, deadline - time.monotonic()))
-            return json.loads(data)
+            status = json.loads(data)
+            report_slow('status', started, 8)
+            return status
         except subprocess.CalledProcessError as error:
             reason = (error.stderr or '').strip()
             if reason == 'Interrupted egress transition requires recovery':
@@ -110,8 +119,12 @@ def run():
         path = Path(tmp) / 'config.json'
         path.write_text(json.dumps(config))
         binary = str(base / 'sing-box-atls')
+        started = time.monotonic()
         try:
-            subprocess.run([binary, 'check', '-c', str(path)], check=True, capture_output=True, timeout=10)
+            subprocess.run([binary, 'check', '-c', str(path)], check=True, capture_output=True, timeout=20)
+            report_slow('probe-config', started, 10)
+        except subprocess.TimeoutExpired:
+            raise GateError('probe-config-timeout') from None
         except (OSError, subprocess.SubprocessError):
             raise GateError('probe-config-failed') from None
         with (Path(tmp) / 'log').open('wb') as log:

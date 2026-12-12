@@ -193,10 +193,18 @@ or signed-in application behavior; tunnel identity is checked separately.
 
 The scheduled `channel_a_reality` and `vps_path` probes cannot infer availability
 from retained `reality-out` log entries. A failed active check with such entries
-is `UNKNOWN`; a failed check without them remains `CRIT`. The TCP probe reads
-the active outbound's configured port and reports missing configuration as
-`UNKNOWN`. TCP success establishes listener reachability only. Run the local
-regression with `python3 modules/ghostroute-health-monitor/tests/test-probe-availability.py`.
+is `UNKNOWN`. A failed check without them remains `CRIT`. The Channel A SOCKS
+probe requires a complete HTTPS transfer, a 2xx status and a single valid IPv4
+address in the response. A different observed address triggers `WARN` when
+the configured `reality-out` server is an IPv4 literal. With a hostname,
+`OK` confirms SOCKS reachability and `exit_identity=unverified` records that
+the observed address could not be compared with a configured IPv4 address.
+The response is limited to 64 bytes. Both SOCKS and TCP probes consult the
+recent service log only after an unsuccessful active check.
+The TCP probe reads the active outbound's configured port and reports missing
+configuration as `UNKNOWN`. TCP success establishes listener reachability only.
+Run the local regression with
+`python3 modules/ghostroute-health-monitor/tests/test-probe-availability.py`.
 
 Use `egress-dpi-probe --from both` for a sanitized control/router comparison,
 and read-only server diagnostics when needed. Confirm the actual control

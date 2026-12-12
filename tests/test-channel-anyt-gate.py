@@ -112,6 +112,14 @@ class GateTests(unittest.TestCase):
                 gate.read_status(ROOT)
             self.assertEqual(status.call_count, 4)
 
+    def test_slow_status_still_requires_a_valid_result_and_reports_elapsed_time(self):
+        with patch.object(gate.time, 'monotonic', side_effect=[0, 0, 11.5]), patch.object(
+                gate.subprocess, 'check_output', return_value='{}') as status, patch.object(
+                gate.sys, 'stderr', new_callable=io.StringIO) as diagnostic:
+            self.assertEqual(gate.read_status(ROOT), {})
+            self.assertEqual(status.call_args.kwargs['timeout'], 20)
+            self.assertEqual(diagnostic.getvalue(), 'anyT gate: slow=status elapsed_ms=11500\n')
+
     def test_status_errors_are_sanitized_without_retry(self):
         for error, code in (
             (subprocess.CalledProcessError(1, ['fixture'], stderr='fixture-secret'), 'status-failed'),
@@ -160,6 +168,12 @@ class GateTests(unittest.TestCase):
                 return Path(value)
             https_calls=[]
             def run(argv, **kwargs):
+                if argv[1]=='check':
+                    self.assertEqual(kwargs['timeout'], 20)
+                    if failure=='probe-config-timeout':
+                        raise subprocess.TimeoutExpired(argv, 20)
+                    if failure=='probe-config-failed':
+                        raise subprocess.CalledProcessError(1, argv, stderr='fixture-secret')
                 if argv[0]=='/opt/bin/curl':
                     https_calls.append(argv)
                     self.assertEqual(argv[argv.index('--noproxy')+1], '')
@@ -182,13 +196,13 @@ class GateTests(unittest.TestCase):
                     with self.assertRaisesRegex(gate.GateError, '^' + code + '$'): gate.run()
                 else: gate.run()
             self.assertEqual(len(https_calls), 1 if failure in (None, 'https', 'https-timeout') else 0)
-            if failure not in ('watch','cron','firewall'):
+            if failure not in ('watch','cron','firewall','probe-config-timeout','probe-config-failed'):
                 proc.terminate.assert_called_once()
                 proc.wait.assert_called_once()
     def test_authenticated_success_and_cleanup(self): self.exercise()
     def test_failures_block_and_probe_is_cleaned(self):
         for failure in ('watch','cron','firewall','https','https-timeout','probe-start-timeout',
-                        'probe-exited','probe-listener-mismatch'):
+                        'probe-config-failed','probe-config-timeout','probe-exited','probe-listener-mismatch'):
             with self.subTest(failure=failure): self.exercise(failure)
 
 

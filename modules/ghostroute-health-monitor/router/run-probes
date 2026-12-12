@@ -32,40 +32,70 @@ hm_runtime_port() {
   printf '%s\n' "$value"
 }
 
+hm_read_ipv4() {
+  awk -F '[.]' '
+    NR == 1 && NF == 4 {
+      sub(/\r$/, "")
+      for (octet = 1; octet <= NF; octet++) {
+        if ($octet !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $octet + 0 > 255) next
+      }
+      address = $0
+    }
+    END { if (NR == 1 && address != "") print address }
+  '
+}
+
 probe_channel_a_reality() {
   should_run channel_a_reality || should_run channel_b_reality || return 0
   socks_port="$(hm_runtime_port channel_a_reality "${HEALTH_MONITOR_SOCKS_PORT:-}" dnscrypt-socks-in)" || return 0
   socks="${HEALTH_MONITOR_SOCKS:-127.0.0.1:$socks_port}"
   expected="$(hm_extract_reality_server 2>/dev/null || true)"
-  log="$(hm_singbox_log)"
-  recent_reality="$(tail -1000 "$log" 2>/dev/null | grep -c 'outbound/vless\[reality-out\]' || true)"
-  curl_err="/tmp/health-monitor-curl.$$"
-  exit_ip="$(hm_curl -sS --max-time 8 --proxy "socks5h://$socks" https://api.ipify.org 2>"$curl_err")"
+  expected_ipv4="$(printf '%s' "$expected" | hm_read_ipv4)"
+  response="$(hm_curl -q -sS --max-time 8 --max-filesize 64 --proxy "socks5h://$socks" --noproxy '' \
+    -w '\n%{http_code}' https://api.ipify.org 2>/dev/null)"
   curl_rc=$?
-  curl_error="$(head -c 120 "$curl_err" 2>/dev/null | tr '\n' ' ')"
-  rm -f "$curl_err"
+
+  newline='
+'
+  http_code="${response##*"$newline"}"
+  case "$http_code" in
+    [0-9][0-9][0-9]) ;;
+    *) http_code=000 ;;
+  esac
+  exit_ip=""
+  case "$curl_rc:$http_code" in
+    0:2[0-9][0-9]) exit_ip="$(printf '%s' "${response%"$newline"*}" | hm_read_ipv4)" ;;
+  esac
 
   if [ -z "$exit_ip" ]; then
+    log="$(hm_singbox_log)"
+    recent_reality="$(tail -1000 "$log" 2>/dev/null | grep -c 'outbound/vless\[reality-out\]' || true)"
     if [ "${recent_reality:-0}" -gt 0 ]; then
       hm_emit channel_a_reality UNKNOWN "Channel A / Reality path down" \
-        "Active exit-IP probe failed; log entries alone cannot establish availability." \
-        "active_check=unavailable curl_rc=$curl_rc recent_reality_out=$recent_reality expected=${expected:-unknown}" \
+        "Active probe did not return a valid IPv4 address in a complete HTTPS success response. Log entries alone cannot establish availability." \
+        "active_check=unavailable curl_rc=$curl_rc http_code=$http_code recent_reality_out=$recent_reality expected=${expected:-unknown}" \
         "Verify a complete authenticated application request."
     else
       hm_emit channel_a_reality CRIT "Channel A / Reality path down" \
-        "SOCKS path through sing-box did not return an exit IP and no recent reality-out traffic was visible." \
-        "socks=$socks curl_rc=$curl_rc curl_error=$curl_error expected=${expected:-unknown}" \
+        "The SOCKS probe did not return a valid IPv4 address in a complete HTTPS success response." \
+        "curl_rc=$curl_rc http_code=$http_code" \
         "Check sing-box, Caddy/Xray on VPS, and the VPS path before changing routing."
     fi
-  elif printf '%s\n' "$expected" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && [ "$exit_ip" != "$expected" ]; then
+  elif [ -n "$expected_ipv4" ] && [ "$exit_ip" != "$expected_ipv4" ]; then
     hm_emit channel_a_reality WARN "Managed traffic exits via unexpected IP" \
       "Reality path works, but the observed exit IP differs from the configured VPS IP." \
-      "exit_ip=$exit_ip expected=$expected" \
+      "exit_ip=$exit_ip expected=$expected_ipv4 exit_identity=mismatch" \
       "Confirm the VPS address, DNS, and any planned VPS IP rotation."
   else
+    exit_identity=match
+    message="Reality SOCKS path is reachable and the exit matches the configured IPv4 address."
+    if [ -z "$expected_ipv4" ]; then
+      exit_identity=unverified
+      message="Reality SOCKS path is reachable. The exit identity has no configured IPv4 address for comparison."
+    fi
     hm_emit channel_a_reality OK "Channel A / Reality path down" \
-      "Reality SOCKS path is reachable." \
-      "exit_ip=$exit_ip expected=${expected:-not_ipv4_literal}" \
+      "$message" \
+      "exit_ip=$exit_ip expected=${expected_ipv4:-not_ipv4_literal} exit_identity=$exit_identity" \
       "No action."
   fi
 }
@@ -86,14 +116,16 @@ probe_vps_path() {
     return 0
   fi
 
-  log="$(hm_singbox_log)"
-  recent_reality="$(tail -1000 "$log" 2>/dev/null | grep -c 'outbound/vless\[reality-out\]' || true)"
   if hm_tcp_open "$server" "$port"; then
     hm_emit vps_path OK "VPS path unavailable" \
       "Router can open the configured Reality TCP listener." \
       "server=$server port=$port" \
       "No action."
-  elif [ "${recent_reality:-0}" -gt 0 ]; then
+    return 0
+  fi
+  log="$(hm_singbox_log)"
+  recent_reality="$(tail -1000 "$log" 2>/dev/null | grep -c 'outbound/vless\[reality-out\]' || true)"
+  if [ "${recent_reality:-0}" -gt 0 ]; then
     hm_emit vps_path UNKNOWN "VPS path unavailable" \
       "TCP probe failed; log entries alone cannot establish availability." \
       "server=$server port=$port active_check=unavailable recent_reality_out=$recent_reality" \
