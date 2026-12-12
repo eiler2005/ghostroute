@@ -151,9 +151,10 @@ advancing, check the SQLite store and follow the
 - A baseline, restart, reset, missing collector or invalid record is a coverage
   gap. A process is identified by boot ID, PID and process start ticks; an API
   sample is discarded if the instance changes during the query. Counter
-  updates and the spool cursor are committed atomically. The router spool is
-  retained for eight days to bridge collection outages, while Console aggregate
-  retention is capped separately at 90 days.
+  updates and the spool cursor are committed atomically. On healthy writable
+  USB the router retains up to eight days of intervals and gaps. During
+  read-only recovery, a reboot clears the RAM log mount and its spool.
+  Console aggregate retention is capped separately at 90 days.
 - A completed interval is assigned to its end time. If it crosses a reporting
   boundary, the result has interval-level precision, not exact midnight
   attribution. Older traffic that was never measured cannot be recovered.
@@ -203,6 +204,49 @@ configuration, remove the sampler's private `enabled` marker and its
 `IsolatedChannelCounters` cron entry; retain the spool and backups until their
 retention or an explicitly approved cleanup. Restore the saved supervisor and
 restricted router gate/policy together when rolling back their changes.
+
+### Live event timestamps
+
+`live-events-report` treats timestamps with an explicit UTC offset as
+absolute times. For lines without an offset the Ruby parser uses the
+router's log timezone (`GHOSTROUTE_TRAFFIC_WINDOW_TZ`, default
+`Europe/Moscow`). A VPS set to UTC must still interpret the router's local
+clock correctly. During January, a December syslog entry without a year
+belongs to the preceding year. Native fractions take priority over the
+stable order added within a second.
+
+After a [Console reset](../../ghostroute-console/docs/operator-runbook.md#explicit-traffic-history-reset),
+compare source times with the cutoff and collection time. Live events
+whose only timestamp is the collection time are excluded. The tail cursor
+still advances. Updating the parser alone leaves stored timestamps as they
+were.
+
+### Restoring the Channel D log reader
+
+Defer updates to `channel_d_spool.py` while the filesystem reports errors.
+First complete [offline storage recovery](../../recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
+and verify that `/opt/etc` and `/opt/var/log` use the healthy writable volume.
+Keep an encrypted off-router copy of the installed helper, SQLite store and
+sidecars, sanitized JSONL export and private profile mapping.
+
+Run `python3 modules/traffic-observatory/tests/test_channel_d_spool.py` locally.
+The source is `modules/traffic-observatory/lib/channel_d_spool.py`. The full
+`27-isolated-channel-sampler.yml` playbook installs it as
+`/opt/etc/ghostroute-observability/channel_d_spool.py` with mode `0600`.
+Neither `traffic_cadence` nor `isolated_channel_recovery` installs this helper.
+For an approved helper-only update, compare the installed sampler and
+`channel_d_log.py` with the reviewed versions, then replace only the helper
+atomically between polls. The sampler imports it on each run. Keep the existing
+profile map and cursors. No Channel D restart or accounting activation is needed.
+
+Keep archived access logs outside the active log directory after migration.
+Sample identities include the device, inode and byte offset. Copying an old
+log to another filesystem can replay previously imported intervals under new
+IDs. Verify two scheduled polls, the JSONL export and a completed authenticated
+stream when available. An idle log can retain its cursor timestamp for a day.
+If the update fails, restore the saved helper and check the next poll.
+
+## Reporting overview
 
 Этот документ описывает систему отчётности GhostRoute: как понять, сколько
 трафика прошло через домашний интернет, сколько ушло через VPS, какие
@@ -379,9 +423,10 @@ operator-readable debugging:
 
 ### Traffic Facts v3
 
-Console should consume `traffic-facts --json`, not scrape the human
-`traffic-report` sections. The v3 contract reads `traffic-evidence --json` by
-default and separates:
+Console consumes `traffic-facts --json` (schema v3). By default it reads raw
+`traffic-evidence --json` (schema v1). The exporter selects the requested
+window from retained observations. A historical request cannot restore LAN
+detail lost to eviction or reboot. The v3 output includes the following fields.
 
 - `clients[]`: observed client/device identity and exact route byte totals where
   counters exist.
@@ -402,31 +447,21 @@ Every fact carries evidence fields: identity confidence, byte confidence,
 destination confidence, allocation basis, evidence level, source list, route
 source/basis, matched ipset, intended route, route verification, route status,
 DNS link confidence, DNS status, DNS timestamp source and accounting status.
-LAN/Wi-Fi destination bytes now prefer the asynchronous router
-`lan-flow-facts.tsv` layer when available. Route labels from ipset/policy
-evidence are intent-only until real outbound/egress evidence exists. When
-allocated route evidence is available for the same window, `traffic-facts` may
-mark GUI route proof as `counter_allocated` and distribute bytes by a
-route-split allocation. LAN uses per-client VPN/WAN/other counter deltas;
-ingress lanes use sing-box inbound/outbound route mix for the same channel or
-profile. This lowers route-unknown accounting while keeping allocation proof
-separate from exact per-destination byte proof. Fully unverified bytes stay in
-`unknown_bytes` and every fact must satisfy
-`bytes = via_vps_bytes + direct_bytes + unknown_bytes`.
 
-For Channel A/Home Reality, encrypted ingress counters are still the byte
-authority. When sing-box route evidence contains profile-level destinations for
-the same window, `traffic-facts` can allocate those exact profile-counter bytes
-across observed destinations by connection share. The resulting destination and
-app-family rows are estimated, keep `dns_status=no_match`, and do not imply that
-dnsmasq saw client-attributed DNS rows. If route evidence is absent, the
-residual `Home Reality ingress` counter row is retained.
-For current-day windows, `traffic-evidence` may also append a read-only live
-counter fallback: it pairs same-day sing-box `reality-in` profile evidence with
-current `RC_MOBILE_REALITY_*` counters so an active profile is not hidden just
-because the last scheduled router snapshot is stale. Unpaired source addresses
-remain generic remote-source labels; this fallback does not refresh counters or
-change routing state.
+LAN device counter intervals supply volume and their measured route split.
+When an interval covers a sampled LAN connection, `measurement_role=detail`
+keeps that observation out of the volume total. An uncovered sample can
+contribute observed bytes as volume. Policy and ipset matches establish
+intent. A sampled destination needs matching outbound evidence to verify
+its route. Unverified destination bytes stay in `unknown_bytes`. Every fact
+must satisfy `bytes = via_vps_bytes + direct_bytes + unknown_bytes`.
+
+Home Reality profile counters supply volume. The machine exporter keeps
+destination and route unknown for those bytes even if a log contains
+connection events. For `today`, `week` and `month`, the evidence reader may
+append current LAN and Home Reality counters to a temporary copy. It leaves
+the original histories and accounting rules untouched. Unprofiled Home
+Reality counters remain diagnostic evidence.
 
 Keep these boundaries stable:
 
@@ -440,6 +475,9 @@ Keep these boundaries stable:
 - `dns_status` is `exact`, `shared`, `no_match` or `approximate_ts`.
 - `dns_ts_source` is `parsed_log` or `snapshot_approx`; approximate DNS
   timestamps must cap attribution confidence.
+
+The allocation labels above are retained for compatibility. The current
+evidence pipeline does not distribute counter bytes by connection share.
 
 Domain correlation comes from DNS evidence in `traffic-facts`; the router only
 writes read-only bottom-layer evidence and status/gap files. DNS TSV/JSON uses
@@ -495,6 +533,48 @@ hour?”. DNS forensics show interest, not traffic volume:
 ```
 
 ---
+
+## Starting a new accounting period on the Console host
+
+`traffic-evidence`, its default consumer `traffic-facts`, and `traffic-summary`
+can start accounting from a saved set of counter readings. Set
+`GHOSTROUTE_TRAFFIC_ORIGIN_DIR` to an absolute directory. Only the installed
+`/opt/ghostroute-console/repo` checkout automatically uses its sibling
+`/opt/ghostroute-console/traffic-origin` when present and the variable is
+unset. Other checkouts keep their existing behavior by default.
+
+Collect a complete set in a private staging directory. Keep it outside the
+repository and publish it as one unit while imports are paused. Use a real
+directory and regular files owned by root or the reporting user. Recommended
+modes are `0750` and `0640` with a dedicated reader group. Group and other
+users must have no write permission. Keep the four files below together.
+
+- `cutoff.txt` contains one UTC second in `YYYY-MM-DDTHH:MM:SSZ` form.
+- `interface-counters.tsv` contains at least one `time|interface|rx|tx` row.
+- `lan-device-counters.tsv` contains the timestamp followed by each raw LAN
+  reading, including the optional pair of MAC and hostname fields.
+- `mobile-reality-counters.tsv` contains `time|ip|profile|up|down` rows.
+  Preserve the profile associated with each reading.
+
+Include one reading per interface or source IP at or after the cutoff.
+Use whole-second timestamps with an explicit UTC offset or `Z`, and
+non-negative integer counters. The two client files can be empty if there
+were no sources. The limit is 4 MiB per file. An incomplete or malformed
+origin stops the report. Removing the automatically discovered directory
+would expose retained history to subsequent imports.
+
+Each window starts at the later of its requested start and the cutoff.
+Earlier periods are empty. Counter intervals require two readings inside
+the window. For each key the saved reading supersedes history through that
+second. DNS and route events must follow the cutoff. Isolated intervals
+must start at or after it. LAN flow rows carry only their end time, so the
+reader omits the first retained batch at or after the cutoff across all
+clients. Eviction or reboot can make that first surviving batch newer.
+
+This boundary leaves router files and counters intact. It does not purge
+Console storage, reset rollups, or filter independent DNS, live or legacy
+reports. Prebuilt evidence supplied directly to `traffic-facts` bypasses
+the reader. Coordinate those sources separately before restarting imports.
 
 ## Device Labels
 
@@ -561,9 +641,17 @@ This is intentional drift detection. If the report complains about `VPN_DOMAINS`
 
 ## Snapshot Collection
 
+### `cron-traffic-evidence`
+
+Every five minutes this job runs the LAN sampler and the DNS and route-log
+readers. The LAN sampler keeps its [window in RAM](../README.md#lan-detail-in-ram)
+in both storage modes. Neither of the snapshot directories below is a fallback
+for this window.
+
 ### `cron-traffic-snapshot`
 
-Runs on the router and stores:
+The six-hour job refreshes accounting rules and starts the LAN sampler followed
+by the router rollup in the background. It also saves these snapshots.
 
 - interface counters: `wan0`, `br0`, radios, and other active non-Channel-A interfaces
 - LAN per-device mangle counters:
@@ -572,21 +660,17 @@ Runs on the router and stores:
   `RC_MOBILE_REALITY_IN/OUT`
 - `tailscale status --json`
 
-Primary storage:
-
-```text
-/opt/var/log/router_configuration
-```
-
-Fallback:
-
-```text
-/jffs/addons/router_configuration/traffic
-```
+With Entware installed, the job uses `/opt/var/log/router_configuration`.
+The [storage mode](../../../docs/router-runtime-map.md#storage-ownership-and-operating-modes)
+determines whether those histories survive reboot. The script selects
+`/jffs/addons/router_configuration/traffic` when `/opt/bin/opkg` is unavailable.
+It does not retry failed USB writes on JFFS.
 
 ### `cron-traffic-daily-close`
 
-Stores end-of-day conntrack snapshots for local LAN clients.
+When invoked, this script runs the counter snapshot job and saves a separate
+private daily snapshot of leases and conntrack. The LAN sampler and evidence
+exporter never use this file to rebuild their window.
 
 ### DNS forensics
 
@@ -663,7 +747,7 @@ For current-day reports it combines:
 - Home Reality destination attribution from `sing-box.log`;
 - routing mistake heuristics.
 
-For closed day/week/month reports it uses the saved snapshot backend
+For yesterday, a specific date, week or month it uses the saved snapshot backend
 (`traffic-daily-report`) and keeps the same high-level section names where the
 data exists.
 
@@ -671,12 +755,12 @@ The saved snapshot backend builds period deltas from:
 
 - `interface-counters.tsv` for WAN/LAN bridge/Wi-Fi totals
 - `lan-device-counters.tsv` for LAN `Reality` / direct `WAN` / `Other`
-- `lan-flow-facts.tsv` for asynchronous LAN `client_ip -> destination_ip`
-  conntrack byte deltas, when router load and source limits allow it
 - `mobile-reality-counters.tsv` for Home Reality upload/download bytes
 
-The script takes a fresh snapshot first, then computes first-to-last deltas
-inside the requested nominal window.
+By default `traffic-daily-report` requests a fresh `cron-traffic-snapshot`
+before reading these histories. That job also performs accounting maintenance.
+Set `TRAFFIC_REPORT_SKIP_REFRESH=1` to read saved snapshots without triggering
+the job. These period totals do not depend on the LAN detail TSV.
 
 Important interpretation:
 
@@ -687,17 +771,22 @@ Important interpretation:
 - `lan-flow-facts-snapshot` is a read-only observer with lock, max-row/fact and
   load guards. The explicit accounting-maintenance owner provisions
   `nf_conntrack_acct` and saves its previous value. The observer reports a disabled
-  counter instead of enabling it. Rollback is `/jffs/scripts/lan-flow-facts-rollback`.
+  counter instead of enabling it. The legacy `lan-flow-facts-rollback` command
+  changes that kernel switch and cannot recover a lost evidence window.
 - `TrafficEvidence` polls flow/DNS/route evidence every five minutes; the existing
   six-hour `TrafficSnapshot` remains maintenance, not the detail polling cadence.
   DNS cursors prevent repeated-log inflation and retain parsed source timestamps.
   DNS and route logs use hourly compaction with 20% row-count headroom.
   Quiet route-log polls leave the retained history untouched.
-- LAN detail uses a [bounded RAM window](../README.md) with one batch per
-  poll. Both the machine export and the operator report read that window.
-  The rollup job keeps its last published layers while the window is empty.
-  A cold start or a missed poll leaves gaps in destination detail. Use the
-  independent device counters for total volume.
+- Each active poll publishes one batch to the [bounded RAM window](../README.md#lan-detail-in-ram)
+  at `/tmp/ghostroute-lan-flow/lan-flow-facts.tsv`. The limit is 50,000 rows
+  or 12 MiB, whichever comes first. The evidence exporter and the current-day
+  operator report read this window. After boot the first observation establishes
+  a baseline. Until another sample records a delta, the rollup job reports
+  `missing_source` and leaves existing layers intact. Never fall back to the
+  retired disk TSV. Counter histories and published layers normally survive
+  on writable USB. In temporary read-only recovery they share the volatile
+  `/opt/var/log` mount.
 - `HOME REALITY INGRESS CLIENTS` combines two signals:
   - byte totals from router-side TCP/<home-reality-port> counters
     (`RC_MOBILE_REALITY_IN/OUT`)
@@ -969,8 +1058,8 @@ LAN/Wi-Fi RU direct:       365.4 MiB
 
 Important:
 
-- day/week/month reports retain exact interface, LAN device and Home Reality
-  ingress byte deltas;
+- day/week/month reports cover the available interface, LAN device and Home
+  Reality counter intervals. Missing snapshots can leave gaps.
 - they do not retain destination-level sing-box logs;
 - use `today` for current destination popularity and routing mistake checks;
 - use DNS forensics for historical “who queried what” questions.

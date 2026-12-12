@@ -27,6 +27,19 @@ by date under **Unreleased** as they land on `master`.
 - README "Engineering Highlights" section and a Mermaid architecture diagram.
 
 ### Changed
+- Keep the five-minute LAN flow window in bounded RAM. Both deployment paths
+  install the readers and rollup dependencies. Console accepts the two fixed
+  RAM reads and rejects the retired disk reads.
+- Verify C and D listener identity during TLS checks. Keep authenticated anyT
+  application checks in the release procedure.
+- Serialize Console collection and keep published sessions available during
+  rebuilds. Compare traffic totals per UTC bucket across the retained overlap
+  and report older lane buckets separately.
+- Start a fresh accounting period from saved per-source counters. Filter
+  earlier observations before publication and retain reviewed decisions,
+  alarm identities and operator settings during an authorized reset.
+- Interpret live event timestamps in the router's timezone when no explicit
+  offset is present. Retry the initial Console health request during startup.
 - Refined the Telegram managed-domain and static-CIDR coverage.
 - Refreshed the contributor review gate and repository conventions framing.
 

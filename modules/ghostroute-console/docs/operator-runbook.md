@@ -329,14 +329,45 @@ snapshots, checks integrity, and atomically replaces the old database. Settings,
 audit, catalog reviews, notification settings and external attribution/operator
 state remain intact. Unknown non-traffic tables are preserved.
 
-Delete matching traffic/DNS/live snapshot JSON files and explicitly approved old
-traffic database backups as part of the same stopped maintenance window; otherwise
-old evidence remains on disk. A new small clean database backup can serve as the
-data baseline for code rollback. Removing old traffic backups intentionally ends
-recovery of that deleted history; retain the reviewed image/source/configuration.
-Always restart Console, including after a failed reset, and verify API health and
-channel observations after collection. This procedure does not reset router
-counters, so fresh snapshots can again show cumulative current-day usage.
+Keep a private rollback copy before replacement. Remove only traffic, DNS
+and live JSON snapshots from the active snapshot directory while stopped.
+Otherwise the fallback reader can republish old data. Keep the approved
+rollback archives, reviewed decisions, settings and alarm identities. The
+budget retains its settings but loses previous usage. Its forecast needs
+new observations.
+
+**Restarting measurement at a specific instant.** Resetting SQLite alone
+allows the next report to reimport earlier observations. To start fresh,
+use the same UTC cutoff for reports and all three collectors.
+
+1. Before stopping Console, use the existing restricted report identity
+   with its configured router environment. Run
+   `python3 modules/ghostroute-console/bin/capture-traffic-origin <private-stage>`
+   with a new directory under a private parent. This samples interface, LAN
+   and mobile counters through existing approved commands. It leaves the
+   routing rules, kernel counters and client identities in place.
+2. While stopped, place the reviewed directory at
+   `/opt/ghostroute-console/traffic-origin` outside the report checkout.
+   Keep the directory owned by root with mode `0750` and the files `0640`,
+   readable by the report group. Keep only the matching `cutoff.txt` under
+   `data/traffic-origin/` for the application. Check the two files are
+   identical and readable by their respective processes. Preserve these
+   directories across releases and pair them with the matching database.
+3. Run the reset and remove the fallback files described above. Restart
+   Console and verify all three jobs, API health and strict bucket checks.
+   Check source timestamps, including the first complete interval after the
+   cutoff. An empty initial window is expected until a new sample arrives.
+   DNS and router summaries that span the cutoff are excluded. The profile
+   settings and the operator's policy decisions must match their saved state.
+4. If the operation fails, restore the matching image, database, snapshot
+   files and both origin directories as a unit before resuming collection.
+   An older collector that ignores the cutoff can reimport history. Do not
+   delete a baseline to clear a validation error. Keep cold backups outside
+   the live snapshot directory. Delete them only with explicit approval.
+
+Router storage cleanup is separate. Follow the [storage recovery procedure](../../recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
+when the volume reports filesystem errors. Never open the retired disk LAN
+history to prepare a new baseline.
 
 Offline verification:
 `python3 modules/ghostroute-console/tests/test-reset-traffic-history.py`.
@@ -405,6 +436,11 @@ place. The collector cannot perform control-machine checks requiring Vault.
 If the stored gate reports missing control tooling, verify the same checks
 from the trusted control checkout and retain the original result.
 
+The initial health request has six retries at five-second intervals so a
+slow application start can complete. Failure after that still triggers
+the image rollback. Verify the running image and build metadata together
+after any rollback.
+
 After smoke tests, verify a full collection through the restricted service
 account. Check that the run finished, the error count is zero and the latest
 `traffic_facts` and `deploy_gate` snapshots postdate the release. Review the
@@ -418,13 +454,13 @@ cd ansible
 ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml ../modules/ghostroute-console/vps/deploy-readonly.yml
 ```
 
-After the container is replaced, a startup collector may already be running. If
-`collector:once` says another run is active, wait and retry; do not delete lock
-files unless PID-based stale-lock recovery has failed and the operator has
-inspected the process table. The normal post-deploy sequence is:
+When scheduled collection is enabled, let the startup queue finish. A
+successful startup collection already satisfies the full-run requirement.
+Run `npm run collector:once` only if automatic collection is off or a failed
+job needs a retry after diagnosis. Check process ownership before treating a
+lock as stale. With the writer idle, run the following checks.
 
 ```bash
-npm run collector:once
 npm run verify:post-deploy
 npm run verify:aggregates
 npm run verify:timezone
@@ -432,12 +468,14 @@ npm run bench:dashboard
 npm run report:db-size
 ```
 
-`verify:post-deploy` is the fast guard for the class-aware traffic pipeline. It
-checks that no collector locks are active, the latest full collector completed
-without errors, required full-collector snapshots (`traffic_summary`,
-`router_rollups`, `traffic_evidence`, `traffic_facts`) are present,
-Dashboard/Clients/reports prepared windows exist for all traffic classes, and
-aggregate byte splits still satisfy `bytes = via_vps_bytes + direct_bytes +
+`verify:post-deploy` scans retained history. Allow time for the database
+reads and confirm completion before declaring success. The check requires
+no active collector locks, a completed full run without blocking errors,
+and fresh required snapshots (`traffic_summary`,
+`router_rollups`, `traffic_evidence`, `traffic_facts`). Review optional health
+errors separately. The check also verifies [retained bucket totals](data-pyramid.md#verification-at-the-retention-boundary),
+prepared windows for every traffic class and the aggregate byte split
+`bytes = via_vps_bytes + direct_bytes +
 unknown_bytes`. This is the guard that catches a release where `/clients` or
 Dashboard would accidentally show only `client` traffic while hiding
 `personal_cloud` or `service_background` clients from the `all` view.

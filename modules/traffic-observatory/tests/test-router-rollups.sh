@@ -121,4 +121,44 @@ events_json="$(GHOSTROUTE_LIVE_SINGBOX_LOG_FILE="$TMPDIR/sing-box.log" \
   "${PROJECT_ROOT}/modules/traffic-observatory/bin/live-events-report" --json)"
 node -e 'const j = JSON.parse(process.argv[1]); const rows = j.events || []; if (!rows.some(r => r.sing_box_outbound === "sensitive-out" && r.route === "VPS" && r.matched_rule === "SENSITIVE_SITES")) process.exit(1);' "$events_json"
 
+# Local router time is already January on a UTC collector still in December.
+cat > "$TMPDIR/clock.rb" <<'EOF'
+class Time
+  def self.now
+    Time.utc(2026, 12, 31, 21, 5).getlocal
+  end
+end
+EOF
+cat > "$TMPDIR/dnsmasq.log" <<'EOF'
+Dec 31 23:59:59 dnsmasq: query[A] first.example.invalid from 192.0.2.1
+Dec 31 23:59:59 dnsmasq: query[A] second.example.invalid from 192.0.2.1
+Jan  1 00:01:00 dnsmasq: query[A] jan.example.invalid from 192.0.2.1
+2026/12/31 23:59:59,812 dnsmasq: query[A] local.example.invalid from 192.0.2.1
+2026-12-31T20:59:59.875Z dnsmasq: query[A] utc.example.invalid from 192.0.2.1
+2026-12-31T22:59:59.911+02:00 dnsmasq: query[A] offset.example.invalid from 192.0.2.1
+2026-12-31 16:59:59.987 -0400 dnsmasq: query[A] west.example.invalid from 192.0.2.1
+EOF
+for zone in "" UTC; do
+  TZ=UTC GHOSTROUTE_TRAFFIC_WINDOW_TZ="$zone" RUBYOPT="-r$TMPDIR/clock.rb" \
+    GHOSTROUTE_LIVE_SINGBOX_LOG_FILE="$TMPDIR/sing-box.log" \
+    GHOSTROUTE_LIVE_DNSMASQ_LOG_FILE="$TMPDIR/dnsmasq.log" \
+    GHOSTROUTE_LIVE_DOMAIN_ACTIVITY_LOG_FILE=/dev/null \
+    "${PROJECT_ROOT}/modules/traffic-observatory/bin/live-events-report" --json > "$TMPDIR/events.json"
+  node -e '
+    const assert = require("node:assert/strict");
+    const report = require(process.argv[1]);
+    const event = name => report.events.find(row => row.dns_qname === name + ".example.invalid");
+    const route = report.route_events.find(row => row.destination === "api.example.invalid");
+    assert.equal(route.ts, "2026-05-11T09:39:59.001Z");
+    assert.equal(event("utc").ts, "2026-12-31T20:59:59.875Z");
+    assert.equal(event("offset").ts, "2026-12-31T20:59:59.911Z");
+    assert.equal(event("west").ts, "2026-12-31T20:59:59.987Z");
+    const local = process.argv[2] === "UTC" ? "23" : "20";
+    assert.equal(event("local").ts, "2026-12-31T" + local + ":59:59.812Z");
+    assert.equal(event("first").ts, "2026-12-31T" + local + ":59:59.001Z");
+    assert.equal(event("second").ts, "2026-12-31T" + local + ":59:59.002Z");
+    if (local === "20") assert.equal(event("jan").ts, "2026-12-31T21:01:00.001Z");
+  ' "$TMPDIR/events.json" "$zone"
+done
+
 echo "router rollup fixture test passed"

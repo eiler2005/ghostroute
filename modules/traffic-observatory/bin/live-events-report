@@ -65,7 +65,7 @@ else
   router_ssh "LOG=/opt/var/log/domain-activity.log; [ -f \"\$LOG\" ] && tail -n '$LIMIT' \"\$LOG\" || true" > "$DOMAIN_LOG" || : > "$DOMAIN_LOG"
 fi
 
-ruby -rjson -rtime -rdigest - "$SINCE" "$LIMIT" "$SINGBOX_LOG" "$DNSMASQ_LOG" "$DOMAIN_LOG" <<'RUBY'
+TZ="${GHOSTROUTE_TRAFFIC_WINDOW_TZ:-Europe/Moscow}" ruby -rjson -rtime -rdigest - "$SINCE" "$LIMIT" "$SINGBOX_LOG" "$DNSMASQ_LOG" "$DOMAIN_LOG" <<'RUBY'
 since, limit, singbox_path, dnsmasq_path, domain_path = ARGV
 limit = limit.to_i
 
@@ -75,7 +75,7 @@ def ordered_second(time, _source)
   key = time.utc.iso8601
   TIME_SEQUENCE[key] += 1
   millis = [TIME_SEQUENCE[key], 999].min
-  (time.utc + (millis / 1000.0)).iso8601(3)
+  (time.utc + Rational(millis, 1000)).iso8601(3)
 end
 
 def parsed_timestamp(ts, source, native_fraction)
@@ -89,24 +89,26 @@ def collector_timestamp
   { ts: Time.now.utc.iso8601(3), ts_precision: 'collector_time' }
 end
 
+LOG_ZONE = /Z\b|[+-]\d{2}:?\d{2}\b/
+LOG_CLOCK = /(\d{2}:\d{2}:\d{2})([.,]\d{1,9})?(?:\s*(#{LOG_ZONE}))?/
+DATED_TIMESTAMP = /(?:(#{LOG_ZONE})\s+)?(\d{4}[-\/]\d{2}[-\/]\d{2})[ T]#{LOG_CLOCK}/
+SYSLOG_TIMESTAMP = /\A([A-Z][a-z]{2})\s+(\d{1,2})\s+#{LOG_CLOCK}/
+
 def parse_time(line, source)
-  if line =~ /(\d{4}[-\/]\d{2}[-\/]\d{2})[ T](\d{2}:\d{2}:\d{2})([.,]\d{1,9})?/
-    fraction = Regexp.last_match(3).to_s.tr(',', '.')
-    return parsed_timestamp(
-      "#{Regexp.last_match(1).tr('/', '-')}T#{Regexp.last_match(2)}#{fraction}",
-      source,
-      !fraction.empty?
-    )
+  if (match = DATED_TIMESTAMP.match(line))
+    prefix, date, clock, fraction, zone = match.captures
+    stamp = "#{date.tr('/', '-')}T#{clock}"
+    zone ||= prefix
+  elsif (match = SYSLOG_TIMESTAMP.match(line))
+    month, day, clock, fraction, zone = match.captures
+    # The first January poll can still include December syslog lines.
+    now = Time.now
+    year = now.month == 1 && month == 'Dec' ? now.year - 1 : now.year
+    stamp = "#{year} #{month} #{day} #{clock}"
+  else
+    return collector_timestamp
   end
-  if line =~ /\A([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})([.,]\d{1,9})?/
-    fraction = Regexp.last_match(4).to_s.tr(',', '.')
-    return parsed_timestamp(
-      "#{Time.now.year} #{Regexp.last_match(1)} #{Regexp.last_match(2)} #{Regexp.last_match(3)}#{fraction}",
-      source,
-      !fraction.empty?
-    )
-  end
-  collector_timestamp
+  parsed_timestamp("#{stamp}#{fraction.to_s.tr(',', '.')}#{zone}", source, !fraction.nil?)
 rescue ArgumentError
   collector_timestamp
 end

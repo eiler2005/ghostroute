@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { trafficRetentionDays, pruneTrafficHistory } from "./lib/traffic-retention.mjs";
+import { filterTrafficOrigin, readTrafficOrigin } from "./lib/traffic-origin.mjs";
 import { pruneSnapshotFiles, pruneSnapshotMetadata } from "./lib/snapshot-retention.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,6 +16,7 @@ const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const moduleDir = path.resolve(appDir, "..");
 const repoRoot = process.env.GHOSTROUTE_CONSOLE_REPO_ROOT || path.resolve(moduleDir, "../..");
 const dataDir = process.env.GHOSTROUTE_CONSOLE_DATA_DIR || path.resolve(moduleDir, "data");
+const trafficOrigin = readTrafficOrigin(dataDir);
 const snapshotDir = path.join(dataDir, "snapshots");
 const backupsDir = path.join(dataDir, "backups");
 const collectMaxBuffer = Math.max(1024 * 1024, Number(process.env.GHOSTROUTE_COLLECT_MAX_BUFFER_BYTES || 128 * 1024 * 1024));
@@ -159,8 +161,9 @@ const collected = [];
 for (const [type, command, args, options = {}] of commands) {
   try {
     const stdout = runReadOnlyCommand(command, args, options);
-    const payload = normalizePayloadContract(type, command, args, JSON.parse(stdout));
-    validateSnapshotPayload(type, payload);
+    const report = normalizePayloadContract(type, command, args, JSON.parse(stdout));
+    validateSnapshotPayload(type, report);
+    const payload = filterTrafficOrigin(type, report, trafficOrigin);
     const collectedAt = payload.generated_at || new Date().toISOString();
     const file = path.join(snapshotDir, `${type}-${collectedAt.replace(/[:.]/g, "-")}.json`);
     collected.push({ type, command, args, payload, collectedAt, file });

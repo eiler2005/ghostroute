@@ -279,9 +279,15 @@ esac
 append_current_lan_counters
 append_current_mobile_counters
 
+if [ -z "${GHOSTROUTE_TRAFFIC_ORIGIN_DIR+x}" ] && [ "$PROJECT_ROOT" = /opt/ghostroute-console/repo ] &&
+   { [ -d /opt/ghostroute-console/traffic-origin ] || [ -L /opt/ghostroute-console/traffic-origin ]; }; then
+  export GHOSTROUTE_TRAFFIC_ORIGIN_DIR=/opt/ghostroute-console/traffic-origin
+fi
+
 TRAFFIC_EVIDENCE_PERIOD="$PERIOD_ARG" \
 TRAFFIC_EVIDENCE_STATE_DIR="$STATE_DIR" \
-ruby -rjson -rdigest -rtime -rdate -r"${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic_measurements" - <<'RUBY'
+ruby -rjson -rdigest -rtime -rdate -r"${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic_measurements" \
+  -r"${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic_origin" - <<'RUBY'
 def text(value, fallback = '')
   value.nil? || value.to_s.empty? ? fallback : value.to_s
 end
@@ -372,8 +378,10 @@ timezone = ENV.fetch('GHOSTROUTE_TRAFFIC_WINDOW_TZ', 'Europe/Moscow')
 state_dir = text(ENV['TRAFFIC_EVIDENCE_STATE_DIR'])
 generated_at = Time.now.utc.iso8601(3)
 window = window_for(period, timezone)
-window_start = Time.parse(window['start_ts_utc'])
+origin = TrafficOrigin.new
 window_end = Time.parse(window['end_ts_utc'])
+window_start = origin.window_start(Time.parse(window['start_ts_utc']), window_end)
+window['start_ts_utc'] = window_start.utc.iso8601(3)
 warnings = []
 flow_samples = []
 dns_queries = []
@@ -395,6 +403,7 @@ else
         raise ArgumentError unless row.is_a?(Hash) && %w[anyT Snell Amn D].include?(row['channel'])
         if row['kind'] == 'gap'
           gap_ts = parse_time(row['ts'])
+          next if origin.cutoff && gap_ts && gap_ts <= origin.cutoff
           raise ArgumentError unless gap_ts && row['reason'].is_a?(String) && row['reason'].match?(/\A(?:initial_baseline|process_changed|sampling_failed|inactive|invalid_log|unmapped_profile|unsupported_protocol|(?:anyT|Snell|Amn)-\d{2}:counter_reset)\z/)
           warnings << { 'code' => 'isolated_channel_collection_gap', 'channel' => row['channel'], 'reason' => row['reason'], 'ts' => gap_ts.utc.iso8601(3) } if in_window?(gap_ts, window_start, window_end)
           next
@@ -410,6 +419,7 @@ else
         end_ts = parse_time(row['ts'])
         raise ArgumentError unless start_ts && end_ts && start_ts < end_ts
         next unless in_window?(end_ts, window_start, window_end)
+        next if origin.cutoff && start_ts < origin.cutoff
         if start_ts < window_start
           warnings << { 'code' => 'isolated_channel_cross_window_interval', 'source' => 'isolated-channel-deltas.jsonl', 'line' => index + 1 }
         end
@@ -423,6 +433,7 @@ else
   end
   lan_path = File.join(state_dir, 'lan-flow-facts.tsv')
   if File.file?(lan_path) && !File.zero?(lan_path)
+    first_batch = nil
     File.readlines(lan_path, chomp: true).each_with_index do |line, index|
       next if line.strip.empty?
       parts = line.split('|', -1)
@@ -431,6 +442,13 @@ else
       unless parsed_ts
         warnings << { 'code' => 'unparsable_timestamp', 'source' => 'lan-flow-facts.tsv', 'line' => index + 1, 'raw_ts' => text(parts[0]) }
         next
+      end
+      # LAN deltas have an end timestamp only. Their first retained batch
+      # after the cutoff can include bytes from before it, across all clients.
+      if origin.cutoff
+        next if parsed_ts < origin.cutoff
+        first_batch ||= parsed_ts
+        next if parsed_ts <= first_batch
       end
       next unless in_window?(parsed_ts, window_start, window_end)
       ts = parsed_ts.iso8601(3)
@@ -498,6 +516,7 @@ else
         next
       end
       next unless in_window?(parsed_ts, window_start, window_end)
+      next if origin.cutoff && parsed_ts <= origin.cutoff
       row = {
         'id' => Digest::SHA1.hexdigest([line, index].join('|')),
         'ts' => parsed_ts.iso8601(3),
@@ -520,11 +539,8 @@ else
   lan_counters_path = File.join(state_dir, 'lan-device-counters.tsv')
   if File.file?(lan_counters_path)
     rows_by_ip = Hash.new { |hash, key| hash[key] = [] }
-    File.readlines(lan_counters_path, chomp: true).each_with_index do |line, index|
-      next if line.strip.empty?
-      parts = line.split('|', -1)
+    origin.each_counter(lan_counters_path, method(:parse_time)) do |parsed_ts, parts, index|
       next if parts.length < 9
-      parsed_ts = parse_time(parts[0])
       unless parsed_ts
         warnings << { 'code' => 'unparsable_timestamp', 'source' => 'lan-device-counters.tsv', 'line' => index + 1, 'raw_ts' => text(parts[0]) }
         next
@@ -597,6 +613,7 @@ else
         next
       end
       next unless in_window?(parsed_ts, window_start, window_end)
+      next if origin.cutoff && parsed_ts <= origin.cutoff
       row = {
         'id' => evidence_id('sing-box-route', line, index),
         'ts' => parsed_ts.iso8601(3),
@@ -639,11 +656,8 @@ else
     rows_by_key = Hash.new { |hash, key| hash[key] = [] }
     unprofiled_home_reality_sources = {}
     unprofiled_home_reality_bytes = 0
-    File.readlines(mobile_path, chomp: true).each_with_index do |line, index|
-      next if line.strip.empty?
-      parts = line.split('|', -1)
+    origin.each_counter(mobile_path, method(:parse_time)) do |parsed_ts, parts, index|
       next if parts.length < 5
-      parsed_ts = parse_time(parts[0])
       unless parsed_ts
         warnings << { 'code' => 'unparsable_timestamp', 'source' => 'mobile-reality-counters.tsv', 'line' => index + 1, 'raw_ts' => text(parts[0]) }
         next

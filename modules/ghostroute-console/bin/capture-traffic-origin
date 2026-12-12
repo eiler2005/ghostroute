@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Stage private counter baselines through the existing report account."""
+import argparse
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+REPORTS = ROOT / 'modules/traffic-observatory/bin'
+LAN = '[ -x /jffs/scripts/lan-device-counters-snapshot ] && /jffs/scripts/lan-device-counters-snapshot 2>/dev/null || true'
+CLOCK = "date '+%Y-%m-%dT%H:%M:%S%z'"
+
+
+def request(command, body=''):
+    # No CLI-supplied router commands, paths or arguments.
+    return subprocess.run(
+        ['bash', '-ec', '. modules/shared/lib/router-health-common.sh; router_ssh "$1"', 'capture', command],
+        cwd=ROOT, input=body, stdout=subprocess.PIPE, text=True, timeout=130, check=True
+    ).stdout
+
+
+def current_body(report, marker):
+    source = (REPORTS / report).read_text()
+    bodies = re.findall(r"<<'REMOTE'[^\n]*\n(.*?)^REMOTE\r?$", source, re.M | re.S)
+    body, = [code for code in bodies if marker in code]
+    return body
+
+
+def capture(directory):
+    directory = Path(directory)
+    if directory.exists() or directory.is_symlink():
+        raise FileExistsError('Refusing to overwrite an existing traffic origin')
+    when = datetime.strptime(request(CLOCK).strip(), '%Y-%m-%dT%H:%M:%S%z')
+    cutoff = when.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    if abs((datetime.now(timezone.utc) - when).total_seconds()) > 60:
+        raise RuntimeError('Check router and Console clock sync before resetting')
+    baseline = {
+        'interface-counters.tsv': request('sh -s', current_body('traffic-summary', '/sys/class/net/')),
+        'lan-device-counters.tsv': request(LAN),
+        'mobile-reality-counters.tsv': request('sh -s', current_body('traffic-evidence', 'TMP_CLIENT_MAP=')),
+    }
+    if not baseline['interface-counters.tsv'].strip() or not baseline['lan-device-counters.tsv'].strip():
+        raise RuntimeError('Missing current interface or LAN measurements')
+    with tempfile.TemporaryDirectory(dir=directory.parent) as stage:
+        root = Path(stage) / 'origin'
+        root.mkdir(mode=0o700)
+        (root / 'cutoff.txt').write_text(cutoff + '\n')
+        for filename, rows in baseline.items():
+            stamp = when.strftime('%Y-%m-%dT%H:%M:%S%z')
+            (root / filename).write_text(''.join(f'{stamp}|{row}\n' for row in rows.splitlines() if row))
+        root.rename(directory)
+
+
+if __name__ == '__main__':
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument('directory', type=Path)
+    os.umask(0o077)
+    capture(args.parse_args().directory)

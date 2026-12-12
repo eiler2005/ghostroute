@@ -2,11 +2,11 @@
 
 ## Accounting and attribution boundaries
 
-Source and presentation gates are separate. Router evidence polling runs every
-minute, while full Console ingestion defaults to fifteen minutes both day and
-night. Summary polling is independent. A fresh summary alone does not prove fresh
-destination detail. Source retention must cover ingestion gaps; poll sampling and
-offload can still leave genuine attribution gaps.
+Router evidence polling runs every five minutes. Console waits fifteen
+minutes after a full run before scheduling its next one. Summary and live
+polling have their own timers and share the queue. A fresh summary alone
+does not prove fresh destination detail. Source retention must cover
+ingestion gaps. Polling can still miss short connections.
 
 The full, summary and live collectors publish one snapshot at a time. Each
 stages a temporary file outside the JSON fallback selection, then commits the
@@ -49,8 +49,10 @@ read the total pyramid, while destination lanes retain their partial coverage.
 Completed proxy streams are independent events and do not use counter interval
 replacement.
 
-**Verification at the retention boundary.** Both `verify:aggregates` and
-`verify:post-deploy` compare the total pyramid with the `all` lane in one
+### Verification at the retention boundary
+
+Both `verify:aggregates` and `verify:post-deploy` compare the total
+pyramid with the `all` lane in one
 SQLite read transaction. They sum integer bytes for each UTC bucket and check
 both its presence and its exact sum at each granularity. A missing bucket on
 either side fails even at zero bytes. Opposite errors in different buckets
@@ -70,6 +72,8 @@ post-deployment JSON reports them in `excluded_lane_buckets`. These counts
 describe older retained rows. Neither check deletes history or starts repair.
 Before any repair, confirm source coverage and take a checked backup. A full
 rebuild from shorter-lived raw data can discard otherwise valid history.
+
+### Interval ownership
 
 The rebuild range expands to the latest counter snapshot's original interval
 start, including superseded partials older than the normal rolling horizon.

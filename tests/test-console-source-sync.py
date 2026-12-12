@@ -52,6 +52,19 @@ class ConsoleSourceSync(unittest.TestCase):
             path.chmod(0o755)
         shutil.copyfile(ROOT / '.gitignore', self.source / '.gitignore')
 
+    def test_startup_health_check_retries_before_rollback(self):
+        startup = PLAYBOOK.split('- name: Start prepared Console image and verify smoke routes', 1)[1]
+        checks, rescue = startup.split('      rescue:', 1)
+        health = checks.split('- name: Check local Console health endpoint', 1)[1].split('- name:', 1)[0]
+        lines = {line.strip() for line in health.splitlines()}
+        self.assertIn('status_code: 200', lines)
+        self.assertIn('register: console_health', lines)
+        self.assertIn('retries: 6', lines)
+        self.assertIn('delay: 5', lines)
+        self.assertIn('until: console_health.status | default(-1) == 200', lines)
+        self.assertNotIn('ignore_errors', health)
+        self.assertIn('- name: Roll back Console image after failed start or smoke', rescue)
+
     def test_check_runs_before_sync_and_as_service_user_after_sync(self):
         self.assertIn("console_source_root: \"{{ ghostroute_console_release_root | default(playbook_dir ~ '/../../..') }}\"", PLAYBOOK)
         before, after = PLAYBOOK.split('- name: Sync repo sources without secrets or generated artifacts', 1)

@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 
 TRAFFIC_TABLES = {
@@ -14,7 +15,7 @@ TRAFFIC_TABLES = {
     'router_traffic_rollups', 'traffic_clients', 'traffic_dns_links',
     'traffic_attribution_gaps', 'hourly_traffic', 'dns_query_log', 'flow_sessions',
     'route_decisions', 'events', 'live_cursors', 'filter_decisions',
-    'device_inventory', 'destination_enrichment', 'decision_candidates',
+    'device_inventory', 'destination_enrichment',
     'client_route_evidence_defects', 'traffic_window_snapshots',
     'top_clients_window', 'top_destinations_window', 'read_model_state',
     'aggregate_state', 'console_page_summaries',
@@ -26,6 +27,31 @@ TRAFFIC_SNAPSHOTS = ('traffic', 'traffic_summary', 'traffic_facts', 'traffic_evi
 
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
+
+
+def preserved_filter(name, columns):
+    fields = columns[name]
+    if name == 'decision_candidates' and 'status' in fields:
+        # A reviewed candidate is operator state, even if it was declined.
+        where = " where status is not 'pending'"
+        if 'applied' in fields:
+            where += ' or applied is not 0'
+        return where, ()
+
+    placeholders = ','.join('?' for _ in TRAFFIC_SNAPSHOTS)
+    if name == 'snapshots' and 'type' in fields:
+        return f' where type is null or type not in ({placeholders})', TRAFFIC_SNAPSHOTS
+    source_field = {'normalized_alerts': 'snapshot_type', 'alarm_events': 'source'}.get(name)
+    if not source_field:
+        return '', ()
+
+    # Older databases may have only a snapshot link or only a source label.
+    traffic = []
+    if source_field in fields:
+        traffic.append(f"coalesce({source_field}, '') in ({placeholders})")
+    if 'snapshot_id' in fields and {'id', 'type'}.issubset(columns.get('snapshots', ())):
+        traffic.append(f'exists (select 1 from snapshots s where s.id = original.snapshot_id and s.type in ({placeholders}))')
+    return (' where not (' + ' or '.join(traffic) + ')' if traffic else ''), TRAFFIC_SNAPSHOTS * len(traffic)
 
 
 def reset(database):
@@ -42,28 +68,34 @@ def reset(database):
         source.execute('begin immediate')
         schema = source.execute("select type,name,sql from sqlite_master where sql is not null and name not like 'sqlite_%' order by case type when 'table' then 0 when 'index' then 1 else 2 end").fetchall()
         target = sqlite3.connect(str(temporary))
-        tables = [name for kind, name, _ in schema if kind == 'table']
-        for kind, _, sql in schema:
-            if kind == 'table':
-                target.execute(sql)
+        tables = {name: sql for kind, name, sql in schema if kind == 'table'}
+        columns = {}
+        for name, sql in tables.items():
+            target.execute(sql)
+            columns[name] = [row[1] for row in source.execute('pragma table_info(' + quote(name) + ')')]
         preserved = {}
         cleared = []
         for name in tables:
             if name in TRAFFIC_TABLES or name.startswith(TRAFFIC_PREFIXES):
                 cleared.append(name)
                 continue
-            sql = 'select * from ' + quote(name)
-            parameters = ()
-            if name == 'snapshots':
-                sql += ' where type not in (' + ','.join('?' for _ in TRAFFIC_SNAPSHOTS) + ')'
-                parameters = TRAFFIC_SNAPSHOTS
-            cursor = source.execute(sql, parameters)
+            fields = ','.join(quote(field) for field in columns[name])
+            # Alarm identifiers refer to the original normalized_alerts rowid.
+            if name in ('normalized_alerts', 'alarm_events') and not re.search(r'\bwithout\s+rowid\b', tables[name], re.I):
+                fields = '_rowid_,' + fields
+            where, parameters = preserved_filter(name, columns)
+            cursor = source.execute(f'select {fields} from {quote(name)} as original{where}', parameters)
             placeholders = ','.join('?' for _ in cursor.description)
             count = 0
             while rows := cursor.fetchmany(1000):
-                target.executemany('insert into ' + quote(name) + ' values (' + placeholders + ')', rows)
+                target.executemany(f'insert into {quote(name)} ({fields}) values ({placeholders})', rows)
                 count += len(rows)
             preserved[name] = count
+        # Replaying retained rows alone loses high IDs of deleted or empty tables.
+        if target.execute("select 1 from sqlite_master where name='sqlite_sequence'").fetchone():
+            target.execute('delete from sqlite_sequence')
+            target.executemany('insert into sqlite_sequence(name,seq) values(?,?)',
+                               source.execute('select name,seq from sqlite_sequence'))
         for kind, _, sql in schema:
             if kind != 'table':
                 target.execute(sql)

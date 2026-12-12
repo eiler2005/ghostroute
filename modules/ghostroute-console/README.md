@@ -2,6 +2,12 @@
 
 ### Collector ownership and freshness
 
+Use the [traffic reset procedure](docs/operator-runbook.md#explicit-traffic-history-reset)
+to begin a new accounting period. It pairs the SQLite reset with starting
+counter readings and a shared UTC cutoff. Keep this state with the data
+across upgrades. Full and light jobs reject older accounting windows.
+Live and DNS jobs check event and source window times before publication.
+
 Scheduled full, light and live jobs run one at a time in arrival order.
 A full run has 35 minutes for collection and publication. The 15-minute
 interval starts after completion. A waiting job starts its own timeout

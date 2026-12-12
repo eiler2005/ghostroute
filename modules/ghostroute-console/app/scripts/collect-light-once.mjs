@@ -10,11 +10,13 @@ import { publishSnapshot } from "./lib/publish-snapshot.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { recordCollectorError } from "./lib/collector-errors.mjs";
 import { validateSnapshotPayload } from "./lib/snapshot-contracts.mjs";
+import { filterTrafficOrigin, readTrafficOrigin } from "./lib/traffic-origin.mjs";
 
 const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const moduleDir = path.resolve(appDir, "..");
 const repoRoot = process.env.GHOSTROUTE_CONSOLE_REPO_ROOT || path.resolve(moduleDir, "../..");
 const dataDir = process.env.GHOSTROUTE_CONSOLE_DATA_DIR || path.resolve(moduleDir, "data");
+const trafficOrigin = readTrafficOrigin(dataDir);
 const snapshotDir = path.join(dataDir, "snapshots");
 const collectMaxBuffer = Math.max(1024 * 1024, Number(process.env.GHOSTROUTE_LIGHT_COLLECT_MAX_BUFFER_BYTES || 16 * 1024 * 1024));
 fs.mkdirSync(snapshotDir, { recursive: true });
@@ -83,7 +85,7 @@ function cutoffIso(retentionDays) {
 
 try {
   const stdout = runReadOnlyCommand(["--json", "today"]);
-  const payload = JSON.parse(stdout);
+  const payload = filterTrafficOrigin("traffic_summary", JSON.parse(stdout), trafficOrigin);
   validateSnapshotPayload("traffic_summary", payload);
   const collectedAt = payload.generated_at || new Date().toISOString();
   const file = path.join(snapshotDir, `traffic_summary-${collectedAt.replace(/[:.]/g, "-")}.json`);

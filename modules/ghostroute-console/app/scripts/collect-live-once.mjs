@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { trafficRetentionDays } from "./lib/traffic-retention.mjs";
+import { filterTrafficOrigin, readTrafficOrigin } from "./lib/traffic-origin.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +15,7 @@ const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const moduleDir = path.resolve(appDir, "..");
 const repoRoot = process.env.GHOSTROUTE_CONSOLE_REPO_ROOT || path.resolve(moduleDir, "../..");
 const dataDir = process.env.GHOSTROUTE_CONSOLE_DATA_DIR || path.resolve(moduleDir, "data");
+const trafficOrigin = readTrafficOrigin(dataDir);
 const snapshotDir = path.join(dataDir, "snapshots");
 fs.mkdirSync(snapshotDir, { recursive: true });
 fs.mkdirSync(dataDir, { recursive: true });
@@ -114,8 +116,9 @@ if (since) args.push("--since", since);
 
 try {
   const stdout = runReadOnlyCommand(args);
-  const payload = JSON.parse(stdout);
-  validateSnapshotPayload("live", payload);
+  const report = JSON.parse(stdout);
+  validateSnapshotPayload("live", report);
+  const payload = filterTrafficOrigin("live", report, trafficOrigin);
   const collectedAt = payload.generated_at || new Date().toISOString();
   const file = path.join(snapshotDir, `live-${collectedAt.replace(/[:.]/g, "-")}.json`);
   const writerRelease = acquireSharedCollectorLock(dataDir, "live collector", 2000);

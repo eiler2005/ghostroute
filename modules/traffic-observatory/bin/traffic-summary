@@ -162,10 +162,17 @@ fi
 
 device_labels_build_map "$DEVICE_METADATA_MAP" "$DEVICE_METADATA_FILE"
 
+if [ -z "${GHOSTROUTE_TRAFFIC_ORIGIN_DIR+x}" ] && [ "$PROJECT_ROOT" = /opt/ghostroute-console/repo ] &&
+   { [ -d /opt/ghostroute-console/traffic-origin ] || [ -L /opt/ghostroute-console/traffic-origin ]; }; then
+  export GHOSTROUTE_TRAFFIC_ORIGIN_DIR=/opt/ghostroute-console/traffic-origin
+fi
+
 ruby -rjson - "$TRAFFIC_COUNTERS_LIB" "$PERIOD_ARG" "$HOURS" "$REPORT_REDACT_NAMES" "$NOW_VALUE" "$INTERFACE_COUNTERS" "$LAN_COUNTERS" "$MOBILE_COUNTERS" "$DEVICE_METADATA_MAP" <<'RUBY'
 traffic_counters_lib, period_arg, hours_arg, redact_names, now_value, interface_path, lan_path, mobile_path, metadata_path = ARGV
 require traffic_counters_lib
+require File.join(File.dirname(traffic_counters_lib), 'traffic_origin')
 
+origin = TrafficOrigin.new
 now = parse_time(ENV['TRAFFIC_SUMMARY_NOW'] || now_value) || Time.now
 case period_arg
 when 'recent'
@@ -176,11 +183,18 @@ else
   start_time = Time.new(now.year, now.month, now.day, 0, 0, 0, now.utc_offset)
 end
 end_time = now
+start_time = origin.window_start(start_time, end_time)
 
 metadata = load_device_metadata_map(metadata_path)
-interface_rows = rows_in_period(interface_path, start_time, end_time, include_end: true)
-lan_rows = rows_in_period(lan_path, start_time, end_time, include_end: true)
-mobile_rows = rows_in_period(mobile_path, start_time, end_time, include_end: true)
+interface_rows, lan_rows, mobile_rows = [interface_path, lan_path, mobile_path].map do |path|
+  next rows_in_period(path, start_time, end_time, include_end: true) unless origin.cutoff
+
+  rows = []
+  origin.each_counter(path, method(:parse_time)) do |ts, parts, _|
+    rows << [ts, parts] if ts && ts >= start_time && ts <= end_time
+  end
+  rows
+end
 
 interfaces = counter_delta(interface_rows, 1, [2, 3], single_row_as_current: true)
 lan_raw = counter_delta(lan_rows, 1, [3, 4, 5, 6, 7, 8], single_row_as_current: true)
