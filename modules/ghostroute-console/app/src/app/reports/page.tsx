@@ -1,3 +1,4 @@
+import { FileJson, FileText, ShieldCheck, Eye } from "lucide-react";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { EmptyState, StatusBadge } from "@/components/Widgets";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
@@ -25,7 +26,7 @@ export default async function ReportsPage({ searchParams }: { searchParams?: Sea
         <div className="toolbar">
           <div>
             <h2>Privacy / Redaction Mode</h2>
-            <p>Safe review export: real names, addresses and raw identifiers pass through the sanitizer.</p>
+            <p>Compare one sample flow with its sanitized export before sharing.</p>
           </div>
           <StatusBadge value="OK" />
         </div>
@@ -34,7 +35,7 @@ export default async function ReportsPage({ searchParams }: { searchParams?: Sea
         ) : (
           <div className="redaction-grid">
             <section>
-              <h3>Real view</h3>
+              <h3><Eye size={16} />Real view</h3>
               <div className="detail-list">
                 <div className="detail-row"><span>Client</span><strong>{sampleFlow.client || "Device"}</strong></div>
                 <div className="detail-row"><span>Domain</span><strong>{sampleFlow.destination || "example.invalid"}</strong></div>
@@ -43,7 +44,7 @@ export default async function ReportsPage({ searchParams }: { searchParams?: Sea
               </div>
             </section>
             <section>
-              <h3>Redacted view</h3>
+              <h3><ShieldCheck size={16} />Redacted view</h3>
               <div className="detail-list">
                 <div className="detail-row"><span>Client</span><strong>{redactedFlow.client || "Device A"}</strong></div>
                 <div className="detail-row"><span>Domain</span><strong>{redactedFlow.destination || "managed-service.example"}</strong></div>
@@ -54,7 +55,7 @@ export default async function ReportsPage({ searchParams }: { searchParams?: Sea
           </div>
         )}
       </section>
-      <div className="grid three" style={{ marginTop: 14 }}>
+      <div className="grid report-sections" style={{ marginTop: 14 }}>
         <section className="card">
           <h2>LLM-safe snapshot</h2>
           <div className="detail-list">
@@ -74,8 +75,8 @@ export default async function ReportsPage({ searchParams }: { searchParams?: Sea
         <section className="card">
           <h2>Exports</h2>
           <div className="operator-actions">
-            <a className="muted-button" href="/api/reports/llm-safe?format=json">JSON</a>
-            <a className="muted-button" href="/api/reports/llm-safe?format=markdown">Markdown</a>
+            <a className="muted-button" href="/api/reports/llm-safe?format=json"><FileJson size={16} aria-hidden />JSON</a>
+            <a className="muted-button" href="/api/reports/llm-safe?format=markdown"><FileText size={16} aria-hidden />Markdown</a>
           </div>
         </section>
       </div>

@@ -1,8 +1,10 @@
 "use client";
 
+import "./globals.css";
+
 export default function GlobalError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   return (
-    <html lang="ru">
+    <html lang="en">
       <body>
         <main className="app-shell">
           <section className="hero-panel">

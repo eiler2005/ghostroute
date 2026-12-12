@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ComponentType, ReactNode } from "react";
-import { ArrowLeft, CheckCircle2, CircleDot, Download, Eye, Globe2, Network, Router, Server, Share2, ShieldCheck, User, Waypoints } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CheckCircle2, CircleDot, Download, Eye, Globe2, Network, Router, Server, Share2, ShieldCheck, User, Waypoints } from "lucide-react";
 import { bytes, measuredTrafficBytes, ChannelBadge, ConfidenceBadge, RawEvidence, RouteBadge } from "@/components/Widgets";
 
 type Evidence = Record<string, any>;
@@ -94,22 +94,20 @@ export function FlowDetailPanel({ evidence }: { evidence: Evidence | null }) {
   }
 
   return (
-    <aside className="flow-detail-panel">
+    <aside className="flow-detail-panel" aria-label="Selected flow">
       <div className="flow-detail-header">
-        <div>
-          <span>Flow</span>
-          <h2>{evidence.client}</h2>
-        </div>
-        <Link className="muted-button" href={`/traffic/${encodeURIComponent(evidence.id)}`}>Open</Link>
+        <h2>Selected flow</h2>
+        <Link className="muted-button" href={`/traffic/${encodeURIComponent(evidence.id)}`}>Open <ArrowUpRight size={14} /></Link>
       </div>
 
       <div className="flow-route-summary">
         <div>
+          <User size={15} aria-hidden="true" />
           <strong>{evidence.client}</strong>
           <small>{evidence.clientIp}</small>
         </div>
-        <span>{"->"}</span>
         <div>
+          <Globe2 size={15} aria-hidden="true" />
           <strong>{evidence.displayDestination || evidence.destination}</strong>
           <small>{evidence.destinationTechnical || evidence.destinationIp}:{evidence.destinationPort}</small>
         </div>
@@ -122,20 +120,22 @@ export function FlowDetailPanel({ evidence }: { evidence: Evidence | null }) {
       </div>
 
       <section className="flow-detail-section">
+        <h3><ShieldCheck size={16} /> Why this route?</h3>
+        <p>{evidence.operatorView.decision}</p>
+        <div className="flow-reason-box">
+          <strong>{evidence.matchedRule}</strong>
+          {(evidence.matchedRuleDetail || evidence.confidenceReason) !== evidence.matchedRule
+            ? <span>{evidence.matchedRuleDetail || evidence.confidenceReason}</span>
+            : null}
+        </div>
+      </section>
+
+      <section className="flow-detail-section">
         <h3><User size={16} /> Client details</h3>
         <div className="detail-list compact-detail-list">
           {observedDetailRows(evidence.clientDetails).map(([label, value]) => (
             <div className="detail-row" key={String(label)}><span>{label}</span><strong>{String(value)}</strong></div>
           ))}
-        </div>
-      </section>
-
-      <section className="flow-detail-section">
-        <h3><ShieldCheck size={16} /> Why this route?</h3>
-        <p>{evidence.operatorView.decision}</p>
-        <div className="flow-reason-box">
-          <strong>{evidence.matchedRule}</strong>
-          <span>{evidence.matchedRuleDetail || evidence.confidenceReason}</span>
         </div>
       </section>
 
@@ -194,7 +194,7 @@ export function FlowDetailPanel({ evidence }: { evidence: Evidence | null }) {
 export function RouteExplanation({ evidence, all }: { evidence: Evidence; all: Evidence[] }) {
   const directExample = all.find((row) => row.id !== evidence.id && row.route === "Direct");
   return (
-    <div className="route-layout route-layout-wide">
+    <div className="route-layout route-layout-wide route-inspection">
       <section className="route-main">
         <div className="route-breadcrumbs">
           <Link href="/traffic"><ArrowLeft size={16} /> Traffic Explorer</Link>
@@ -209,7 +209,7 @@ export function RouteExplanation({ evidence, all }: { evidence: Evidence; all: E
         <div className="toolbar route-titlebar">
           <div>
             <h2>Why this route?</h2>
-            <p>Route decision from factual evidence: DNS, catalog, sing-box, counters, and channel lane.</p>
+            <p>Route evidence from DNS, catalog rules, sing-box, counters and the access channel.</p>
           </div>
           <div className="button-row">
             <Link className="muted-button" href={`/api/routes/${evidence.id}/export?format=markdown`}><Download size={15} /> Export report</Link>
@@ -249,7 +249,7 @@ export function RouteExplanation({ evidence, all }: { evidence: Evidence; all: E
               detail={`${evidence.connections} connections · SNI ${evidence.sni} · ${evidence.outbound}`}
             />
             <EvidenceCard title="Decision" value={<RouteBadge value={evidence.route} />} detail={evidence.operatorView.decision} />
-        <EvidenceCard title="Transferred" value={measuredTrafficBytes(evidence.flow || evidence)} detail="snapshot/event counters" />
+            <EvidenceCard title="Transferred" value={measuredTrafficBytes(evidence.flow || evidence)} detail="snapshot/event counters" />
             <EvidenceCard title="Visible egress IP" value={evidence.visibleIpLabel || evidence.visibleIp} detail={evidence.siteView.countryAs} />
             <EvidenceCard title="Event time" value={evidence.eventTimeLabel} detail={evidence.flow.ts_confidence || evidence.sourceKind} />
             <EvidenceCard title="Confidence" value={evidence.confidence} detail={evidence.confidenceReason} tone="evidence-confidence" />

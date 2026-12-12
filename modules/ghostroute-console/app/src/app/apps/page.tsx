@@ -113,6 +113,9 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
     ? "Byte counters are shown above as aggregate residual; no domain/DNS attribution was tied to this device in the current window."
     : "No DNS rows were tied to this selected device in the current window.";
   const extraParams = {
+    desktop: scalar(params.desktop),
+    search: filters.search,
+    confidence: filters.confidence !== "all" ? filters.confidence : undefined,
     period: filters.period !== "today" ? filters.period : undefined,
     route: filters.route !== "all" ? filters.route : undefined,
     channel: filters.channel !== "all" ? filters.channel : undefined,
@@ -124,15 +127,15 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
 
   return (
     <ConsoleShell active="/apps" model={model} filters={filters}>
-      <section className="card">
+      <section className="card inventory-card app-devices">
         <div className="toolbar">
           <div>
             <h2>App Families</h2>
-            <p className="subtle">Device-focused application view. Byte traffic, DNS evidence, and nDPI diagnostics stay separate.</p>
+            <p className="subtle">Select a device to inspect traffic, DNS evidence and nDPI diagnostics.</p>
           </div>
-          <span className="subtle">Selected: {selectedTitle}</span>
+          <span className="subtle">Selected · <strong>{selectedTitle}</strong></span>
         </div>
-        <div className="clients-table-scroll">
+        <div className="clients-table-scroll explorer-scroll" role="region" aria-label="App devices" tabIndex={0}>
           <table className="table clients-table">
             <thead>
               <tr>
@@ -151,7 +154,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
                 const isSelected = selectedClientId ? selectedClientValue(row) === selectedClientId || matchesClientFilter(row, selectedClientId) : false;
                 return (
                   <tr key={row.id || row.label} className={`clickable-row ${isSelected ? "selected" : ""}`}>
-                    <td><a className="row-link" href={appHref(row, extraParams)}>{appDeviceLabel(row)}</a></td>
+                    <td><a className="row-link" href={appHref(row, extraParams)} aria-current={isSelected ? "true" : undefined} title={appDeviceLabel(row)}>{appDeviceLabel(row)}</a></td>
                     <td><a className="row-link row-link-with-badges" href={appHref(row, extraParams)}><ChannelBadge value={row.channel} /></a></td>
                     <td><a className="row-link" href={appHref(row, extraParams)}>{bytes(row.total_bytes || 0)}</a></td>
                     <td><a className="row-link" href={appHref(row, extraParams)}>{row.owner || row.client_label || "Inventory"}</a></td>
@@ -167,68 +170,73 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
         </div>
       </section>
 
-      <section className="card" style={{ marginTop: 14 }}>
+      <section className="card app-families">
         <div className="toolbar">
           <div>
             <h2>App families for {selectedTitle}</h2>
-            <p className="subtle">Byte-ranked prepared application families. DNS query counts are shown as evidence only.</p>
+            <p className="subtle">Ranked by bytes. DNS queries are shown separately as evidence.</p>
           </div>
           <span className="subtle">{apps.total} families · {compactBytes(totalBytes)} on this page</span>
         </div>
-        <div className="status-grid" style={{ marginBottom: 14 }}>
+        <div className="app-diagnostics">
           {totalBytes > Number(selected?.total_bytes || 0) && Number(selected?.total_bytes || 0) > 0 ? (
             <p className="subtle" role="status">Evidence exceeds measured window traffic ({bytes(selected!.total_bytes)}). Application samples may overlap or cover a different observation interval.</p>
           ) : null}
-          <div className="status-card">
-            <span className="subtle">nDPI diagnostic prototype</span>
-            <strong>read-only</strong>
-            <p className="subtle">Shows expected nDPI protocol beside our app-family label. It does not change routing or byte accounting.</p>
-          </div>
+          <p className="subtle"><strong>nDPI diagnostic prototype</strong> · Read-only protocol estimates leave routing and byte accounting unchanged.</p>
         </div>
         {apps.rows.length === 0 ? (
           <EmptyState title="No app-family rows" detail="No prepared destination rows matched the selected device and filters." />
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>App family</th>
-                <th>Traffic</th>
-                <th>Route</th>
-                <th>DNS signals</th>
-                <th>nDPI</th>
-                <th>Samples</th>
-                <th>Confidence</th>
-              </tr>
-            </thead>
-            <tbody>
-              {apps.rows.map((row: Record<string, any>) => {
-                const ndpi = ndpiDiagnosticForApp(row);
-                return (
-                  <tr key={row.app_family}>
-                    <td>
-                      <strong>{row.rank}. {row.app_family}</strong>
-                      <small className="subtle block-detail">{row.app_category || "uncategorized"}</small>
-                    </td>
-                    <td>{compactBytes(row.bytes || row.total_bytes || 0)}</td>
-                    <td><RouteBadge value={row.route} /></td>
-                    <td>
-                      {row.dns_queries || 0} queries
-                      <small className="subtle block-detail">{row.app_source ? labelToken(row.app_source) : "byte evidence"}</small>
-                    </td>
-                    <td>
-                      <strong>{ndpi.protocol || ndpi.expected || "n/a"}</strong>
-                      <small className="subtle block-detail">{ndpi.status} · {ndpi.detail}</small>
-                    </td>
-                    <td>{(row.sample_domains || []).join(", ") || "not observed"}</td>
-                    <td>
-                      {row.byte_confidence || row.confidence || "unknown"} bytes
-                      <small className="subtle block-detail">App match: {[row.app_confidence, row.matched_pattern].filter(Boolean).map(labelToken).join(" · ") || "unknown"}</small>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="explorer-scroll" role="region" aria-label="Application families" tabIndex={0}>
+            <table className="table family-table">
+              <thead>
+                <tr>
+                  <th>App family</th>
+                  <th>Traffic</th>
+                  <th>Route</th>
+                  <th>DNS signals</th>
+                  <th>nDPI</th>
+                  <th>Samples</th>
+                  <th>Confidence</th>
+                </tr>
+              </thead>
+              <tbody>
+                {apps.rows.map((row: Record<string, any>) => {
+                  const ndpi = ndpiDiagnosticForApp(row);
+                  return (
+                    <tr key={row.app_family}>
+                      <td>
+                        <strong>{row.rank}. {row.app_family}</strong>
+                        <small className="subtle block-detail">{row.app_category || "uncategorized"}</small>
+                      </td>
+                      <td>
+                        {compactBytes(row.bytes || row.total_bytes || 0)}
+                        {totalBytes > 0 ? (
+                          <div className="family-share" title="Share of bytes on this page">
+                            <span style={{ width: `${100 * Number(row.bytes || row.total_bytes || 0) / totalBytes}%` }} />
+                          </div>
+                        ) : null}
+                      </td>
+                      <td><RouteBadge value={row.route} /></td>
+                      <td>
+                        {row.dns_queries || 0} queries
+                        <small className="subtle block-detail">{row.app_source ? labelToken(row.app_source) : "byte evidence"}</small>
+                      </td>
+                      <td>
+                        <strong>{ndpi.protocol || ndpi.expected || "n/a"}</strong>
+                        <small className="subtle block-detail">{ndpi.status} · {ndpi.detail}</small>
+                      </td>
+                      <td>{(row.sample_domains || []).join(", ") || "not observed"}</td>
+                      <td>
+                        {row.byte_confidence || row.confidence || "unknown"} bytes
+                        <small className="subtle block-detail">App match: {[row.app_confidence, row.matched_pattern].filter(Boolean).map(labelToken).join(" · ") || "unknown"}</small>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
         <Pagination
           basePath="/apps"
@@ -240,7 +248,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
         />
       </section>
 
-      <section className="card client-popular-sites-list" style={{ marginTop: 14 }}>
+      <section className="card client-popular-sites-list app-domains">
         <div className="toolbar">
           <h2>Latest DNS domains for {selectedTitle}</h2>
           <div className="clients-toolbar-meta">

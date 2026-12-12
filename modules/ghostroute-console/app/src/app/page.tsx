@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
+import { channelColors } from "@/lib/channel-colors";
 import { observedClientLabel } from "@/lib/device-attribution.mjs";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { bytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
@@ -13,6 +15,12 @@ import { trafficRankingMetrics } from "@/lib/traffic-ranking.mjs";
 
 function share(value: number, total: number) {
   return total > 0 ? Math.round((value / total) * 100) : 0;
+}
+
+function formatShare(value: number, total: number) {
+  if (!total) return "—";
+  const percent = 100 * value / total;
+  return percent > 0 && percent < 0.1 ? "<0.1%" : `${percent.toFixed(1)}%`;
 }
 
 function observedBytes(row: Record<string, any>) {
@@ -237,11 +245,17 @@ function maxSeries(points: Array<Record<string, any>>, keys: string[]) {
   return Math.max(1, ...points.flatMap((point) => keys.map((key) => Number(point[key] || 0))));
 }
 
+function chartPosition(point: Record<string, any>, index: number, count: number) {
+  return String(point.measurement || "").startsWith("cumulative_")
+    ? Number.parseInt(point.hour, 10) / 23
+    : count === 1 ? 0 : index / (count - 1);
+}
+
 function linePath(points: Array<Record<string, any>>, key: string, max: number, width = 100, height = 54) {
   if (points.length === 0) return "";
   return points.map((point, idx) => {
-    const x = String(point.measurement || "").startsWith("cumulative_") ? Number.parseInt(point.hour, 10) / 23 * width : points.length === 1 ? 0 : (idx / (points.length - 1)) * width;
-    const y = height - (Number(point[key] || 0) / max) * (height - 8) - 2;
+    const x = chartPosition(point, idx, points.length) * width;
+    const y = height * (1 - Number(point[key] || 0) / max);
     return `${idx === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
   }).join(" ");
 }
@@ -249,42 +263,133 @@ function linePath(points: Array<Record<string, any>>, key: string, max: number, 
 function areaPath(points: Array<Record<string, any>>, key: string, max: number, width = 100, height = 54) {
   const path = linePath(points, key, max, width, height);
   if (!path) return "";
-  const x = (point: Record<string, any>, index: number) => String(point.measurement || "").startsWith("cumulative_")
-    ? Number.parseInt(point.hour, 10) / 23 * width : points.length === 1 ? 0 : index / (points.length - 1) * width;
+  const x = (point: Record<string, any>, index: number) => chartPosition(point, index, points.length) * width;
   return `${path} L ${x(points[points.length - 1], points.length - 1).toFixed(2)} ${height} L ${x(points[0], 0).toFixed(2)} ${height} Z`;
 }
 
+const series = [
+  { id: "total", key: "totalBytes", label: "Total" },
+  { id: "vps", key: "viaVpsBytes", label: "Via VPS" },
+  { id: "direct", key: "directBytes", label: "Direct" },
+  { id: "unknown", key: "unknownBytes", label: "Unknown" },
+] as const;
+
 function TrafficTodayChart({ points }: { points: Array<Record<string, any>> }) {
-  const max = maxSeries(points, ["totalBytes", "viaVpsBytes", "directBytes", "unknownBytes"]);
-  const ticks = ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "23:00"];
+  const peak = maxSeries(points, series.map(({ key }) => key));
+  const unit = 1024 ** Math.min(4, Math.floor(Math.log(peak) / Math.log(1024)));
+  const step = Math.max(1, unit * 10 ** Math.floor(Math.log10(peak / unit / 4)));
+  const max = Math.ceil(peak / (4 * step)) * 4 * step;
+  const cumulative = points.some(point => String(point.measurement || "").startsWith("cumulative_"));
   return (
-    <section className="card dashboard-chart-card dashboard-traffic-card">
+    <section className="card dashboard-traffic-card">
       <div className="dashboard-card-head">
         <h2>Traffic today</h2>
-        <div className="dashboard-card-actions"><span>{points.some(point => String(point.measurement || "").startsWith("cumulative_")) ? "Cumulative observations" : "Observed intervals"}</span></div>
+        <span className="dashboard-caption">{cumulative ? "Cumulative observations" : "Observed intervals"}</span>
       </div>
       <div className="chart-legend">
-        <span className="legend-total">Total</span>
-        <span className="legend-vps">Via VPS</span>
-        <span className="legend-direct">Direct</span>
-        <span className="legend-unknown">Unknown</span>
+        {series.map(item => <span className={`legend-${item.id}`} key={item.id}>{item.label}</span>)}
       </div>
-      <div className="dashboard-chart-wrap">
-        <div className="chart-scale">
-          <span>{compactBytes(max)}</span>
-          <span>{compactBytes(max / 2)}</span>
-          <span>0</span>
+      {points.length === 0 ? <EmptyState title="No traffic observations today" /> : (
+        <div className="traffic-plot">
+          {[4, 3, 2, 1, 0].map(tick => (
+            <div className="traffic-guide" key={tick} style={{ bottom: `${tick * 25}%` }}>
+              <span>{tick ? compactBytes(Math.round(max * tick / 4)).replace(".0 ", " ") : "0"}</span>
+            </div>
+          ))}
+          {[0, 4, 8, 12, 16, 20, 23].map(hour => (
+            <span className="traffic-tick" key={hour} style={{ left: `${hour / 23 * 100}%` }}>{String(hour).padStart(2, "0")}:00</span>
+          ))}
+          <svg className="traffic-traces" viewBox="0 0 100 54" role="img" aria-label="Traffic today chart" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="total-wash" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0" stopColor="currentColor" stopOpacity=".16" />
+                <stop offset="1" stopColor="currentColor" stopOpacity=".01" />
+              </linearGradient>
+              <linearGradient id="vps-wash" x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0" stopColor="var(--mint)" stopOpacity=".22" />
+                <stop offset="1" stopColor="var(--mint)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <path className="area-total" d={areaPath(points, "totalBytes", max)} />
+            <path className="area-vps" d={areaPath(points, "viaVpsBytes", max)} />
+            {series.map(item => <path className={`line-${item.id}`} key={item.id} d={linePath(points, item.key, max)} />)}
+          </svg>
+          {points.map((point, index) => {
+            const x = chartPosition(point, index, points.length);
+            return (
+              <div className="traffic-sample" tabIndex={0} role="group" key={point.hour} style={{ left: `${x * 100}%` }}
+                aria-label={`${point.hour} · ${series.map(item => `${item.label} ${bytes(point[item.key])}`).join(", ")}`}>
+                {series.map(item => <i key={item.id} className={`legend-${item.id}`} style={{ bottom: `${Number(point[item.key] || 0) / max * 100}%` }} />)}
+                <div className={`traffic-readout${x > 0.5 ? " readout-left" : ""}`} aria-hidden="true">
+                  <strong>{point.hour} MSK</strong>
+                  {series.map(item => (
+                    <div className={`legend-${item.id}`} key={item.id}><span>{item.label}</span>{bytes(point[item.key])}</div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
-        <svg className="dashboard-line-chart" viewBox="0 0 100 58" role="img" aria-label="Traffic today chart" preserveAspectRatio="none">
-          <path className="area-total" d={areaPath(points, "totalBytes", max, 100, 54)} />
-          <path className="area-vps" d={areaPath(points, "viaVpsBytes", max, 100, 54)} />
-          <path className="line-total" d={linePath(points, "totalBytes", max, 100, 54)} />
-          <path className="line-vps" d={linePath(points, "viaVpsBytes", max, 100, 54)} />
-          <path className="line-direct" d={linePath(points, "directBytes", max, 100, 54)} />
-          <path className="line-unknown" d={linePath(points, "unknownBytes", max, 100, 54)} />
-        </svg>
+      )}
+    </section>
+  );
+}
+
+function RouteSplit({ observed, viaVps, direct, windowLabel }: {
+  observed: number;
+  viaVps: number;
+  direct: number;
+  windowLabel: string;
+}) {
+  const unknown = Math.max(0, observed - viaVps - direct);
+  const routes = [
+    { ...series[1], value: viaVps },
+    { ...series[2], value: direct },
+    { ...series[3], value: unknown },
+  ];
+  // Keep the ribbons proportional to measured volume at both ends.
+  const scale = observed > 0 ? 56 / observed : 0;
+  return (
+    <section className="card dashboard-split">
+      <div className="dashboard-card-head">
+        <h2>Route split</h2>
+        <span className="dashboard-caption">{windowLabel}</span>
       </div>
-      <div className="chart-axis-labels">{ticks.map((tick) => <span key={tick}>{tick}</span>)}</div>
+      <div className="split-total"><strong>{bytes(observed)}</strong><span>Observed traffic</span></div>
+      <div className="split-layout">
+        <div className="split-graphic">
+          {observed > 0 ? (
+            <svg viewBox="0 0 160 204" preserveAspectRatio="none" aria-hidden="true">
+              {routes.map(({ value, id }, index) => {
+                if (!value) return null;
+                const size = value * scale;
+                const y = 74 + [0, viaVps, viaVps + direct][index] * scale;
+                const end = 34 + index * 68 - size / 2;
+                return (
+                  <g key={id} className={`legend-${id}`}>
+                    <linearGradient id={`ribbon-${id}`}>
+                      <stop offset="0" stopColor="currentColor" stopOpacity=".24" />
+                      <stop offset=".76" stopColor="currentColor" stopOpacity=".82" />
+                      <stop offset="1" stopColor="currentColor" stopOpacity=".55" />
+                    </linearGradient>
+                    <path fill={`url(#ribbon-${id})`} d={`M 4 ${y} H 26 C 85 ${y} 78 ${end} 139 ${end} H 156 v ${size} H 139 C 78 ${end + size} 85 ${y + size} 26 ${y + size} H 4 Z`} />
+                    <rect fill="currentColor" x="156" y={end} width="4" height={size} rx="1" />
+                  </g>
+                );
+              })}
+              <rect fill="var(--text)" fillOpacity=".85" x="0" y="74" width="4" height="56" rx="1" />
+            </svg>
+          ) : <span>No observed volume</span>}
+        </div>
+        <dl>
+          {routes.map(({ value, id, label }) => (
+            <div key={id} className={`legend-${id}`}>
+              <dt>{label}</dt>
+              <dd>{bytes(value)}<span>{formatShare(value, observed)}</span></dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </section>
   );
 }
@@ -295,14 +400,14 @@ function RankedClients({ rows }: { rows: Array<Record<string, any>> }) {
     <section className="card dashboard-rank-card">
       <div className="dashboard-card-head">
         <h2>Top clients</h2>
-        <Link className="dashboard-card-link" href="/clients">Open all</Link>
+        <Link className="dashboard-card-link" href="/clients">Open all <ArrowUpRight size={14} aria-hidden="true" /></Link>
       </div>
       {rows.length === 0 ? <EmptyState title="No client traffic observed" /> : (
         <div className="dashboard-rank-list">
           {rows.map((row) => (
             <div className="dashboard-rank-row" key={row.key || row.label}>
               <span className="rank-index">{row.rank}</span>
-              <div className="rank-title"><strong>{row.label}</strong><small>{row.channel || "not observed"}</small></div>
+              <div className="rank-title"><strong title={row.label}>{row.label}</strong><small title={row.channel}>{row.channel || "not observed"}</small></div>
               <div className="rank-meter">
                 <strong>{compactBytes(observedBytes(row))}</strong><span>{row.sharePct || 0}%</span>
                 <small title="Traffic without route evidence cannot be attributed to VPS or direct">{routeSplitLabel(row.viaVpsBytes || row.via_vps_bytes, row.directBytes || row.direct_bytes, row.unknownBytes || unknownBytes(row), compactBytes)}</small>
@@ -320,18 +425,18 @@ function RankedClients({ rows }: { rows: Array<Record<string, any>> }) {
 function RankedDestinations({ rows }: { rows: Array<Record<string, any>> }) {
   const metrics = trafficRankingMetrics(rows, observedBytes);
   return (
-    <section className="card dashboard-rank-card">
+    <section className="card dashboard-rank-card dashboard-destinations">
       <div className="dashboard-card-head">
         <h2>Top destinations</h2>
-        <Link className="dashboard-card-link" href="/traffic">Open all</Link>
+        <Link className="dashboard-card-link" href="/traffic">Open all <ArrowUpRight size={14} aria-hidden="true" /></Link>
       </div>
-      <p className="subtle">Shares of displayed destination evidence; not total channel traffic.</p>
+      <p className="subtle">Shares of displayed destination evidence only.</p>
       {rows.length === 0 ? <EmptyState title="No attributed destinations in collected detail" /> : (
         <div className="dashboard-rank-list">
           {rows.map((row, index) => (
             <div className="dashboard-rank-row destination-row" key={row.key || row.label}>
               <span className="rank-index">{row.rank}</span>
-              <div className="rank-title"><strong>{row.label}</strong><small>{row.detail || "not observed"}</small></div>
+              <div className="rank-title"><strong title={row.label}>{row.label}</strong><small title={row.detail}>{row.detail || "not observed"}</small></div>
               <RouteBadge value={row.route} />
               <div className="rank-meter">
                 <strong>{compactBytes(observedBytes(row))}</strong><span>{metrics[index].sharePct}%</span>
@@ -354,14 +459,14 @@ function RankedApps({ rows }: { rows: Array<Record<string, any>> }) {
         <h2>Top app families</h2>
         <Link className="dashboard-card-link" href="/apps">Open Apps</Link>
       </div>
-      <p className="subtle">Shares of displayed app evidence; encrypted or unattributed bytes may be absent.</p>
+      <p className="subtle">Shares of displayed app evidence. Some encrypted traffic may be missing.</p>
       {rows.length === 0 ? <EmptyState title="No attributed applications in collected detail" /> : (
         <div className="dashboard-rank-list">
           {rows.map((row, index) => (
             <div className="dashboard-rank-row destination-row" key={row.app_family}>
               <span className="rank-index">{row.rank}</span>
               <div className="rank-title">
-                <strong>{row.app_family}</strong>
+                <strong title={row.app_family}>{row.app_family}</strong>
                 <small>{(row.sample_domains || []).slice(0, 3).join(", ") || row.app_category || "not observed"}</small>
               </div>
               <RouteBadge value={row.route} />
@@ -413,8 +518,12 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
   const model = buildDashboardModel(filters);
   const channelTraffic = channelTrafficForPeriod(filters.period || "today");
   const channelHistory = recentChannelTraffic();
-  const total = model.totals.observedBytes || 1;
-  const trafficWindow = [model.totals.periodLabel, model.totals.windowLabel].filter(Boolean).join(" · ");
+  const total = model.totals.observedBytes;
+  const maxChannel = Math.max(1, ...channelTraffic.map(row => row.bytes));
+  const { periodLabel, windowLabel } = model.totals;
+  const trafficWindow = periodLabel && windowLabel?.toLowerCase().startsWith(periodLabel.toLowerCase())
+    ? windowLabel
+    : [periodLabel, windowLabel].filter(Boolean).join(" · ");
   const trafficWindowText = trafficWindow || "today, window not observed";
   const analytics = model.dashboardAnalytics || {};
   const observedFlowRows = [...(model.flows || [])]
@@ -445,36 +554,26 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
   return (
     <ConsoleShell active="/" model={model} filters={filters}>
       <div className="dashboard-analytics">
-        <TrafficTodayChart points={analytics.trafficToday?.points || []} />
-        <div className="grid four">
-          <MetricCard label="Observed traffic" value={bytes(model.totals.observedBytes)} detail={`Data for ${trafficWindowText} · refresh about 5 minutes`} />
-          <MetricCard label="Via VPS" value={bytes(model.totals.viaVpsBytes)} detail={`${share(model.totals.viaVpsBytes, total)}% observed · current-day KPI`} />
-          <MetricCard label="Direct" value={bytes(model.totals.directBytes)} detail={`${share(model.totals.directBytes, total)}% observed · current-day KPI`} />
-          <MetricCard label="Unknown" value={bytes(Math.max(0, model.totals.observedBytes - model.totals.viaVpsBytes - model.totals.directBytes))} detail="not attributed to VPS or direct yet" />
+        <div className="dashboard-hero">
+          <TrafficTodayChart points={analytics.trafficToday?.points || []} />
+          <RouteSplit observed={total} viaVps={model.totals.viaVpsBytes} direct={model.totals.directBytes} windowLabel={trafficWindowText} />
         </div>
-        <div className="dashboard-rank-grid">
-          {analytics.trafficReconciliation && <section className="card">
-            <h2>Traffic accounting coverage</h2>
-            <p>The total and client ranking use the same client-volume sources. Router summary covers LAN and Home Reality; destination evidence is a separately measured subset.</p>
-            <div className="detail-list">
-              <div className="detail-row"><span>Router summary · LAN and Home Reality</span><strong>{analytics.trafficReconciliation.summaryBytes === null ? "Not observed" : bytes(analytics.trafficReconciliation.summaryBytes)}</strong></div>
-              <div className="detail-row"><span>Prepared client evidence</span><strong>{bytes(analytics.trafficReconciliation.clientEvidenceBytes)}</strong></div>
-              <div className="detail-row"><span>Destination evidence</span><strong>{bytes(analytics.trafficReconciliation.destinationEvidenceBytes)}</strong></div>
+        <section className="card dashboard-channels">
+          <div className="dashboard-card-head">
+            <h2>Traffic by channel</h2>
+            <a className="dashboard-card-link" href={`/channels?period=${filters.period || "today"}`}>Open all <ArrowUpRight size={14} aria-hidden="true" /></a>
+          </div>
+          {channelTraffic.length ? <div className="dashboard-channel-list">{channelTraffic.map((row, index) => (
+            <div key={row.channel}>
+              <span>{row.channel}</span>
+              <strong>{bytes(row.bytes)}</strong>
+              <i><b style={{ width: `${100 * row.bytes / maxChannel}%`, minWidth: row.bytes ? 1 : 0, background: channelColors[index % channelColors.length] }} /></i>
             </div>
-          </section>}
-          <RankedClients rows={inventoryTopClients} />
-          <RankedDestinations rows={topDestinations} />
-          <RankedApps rows={topApps} />
-        </div>
-        <section className="card" style={{ marginTop: 14 }}>
-          <h2>Traffic by channel</h2>
-          <p>Client traffic evidence for the selected period, across all channels and filters. Coverage differs by channel and may include estimates; these values are not the VPS interface total.</p>
-          {channelTraffic.length ? <div className="detail-list">{channelTraffic.map((row) => (
-            <div className="detail-row" key={row.channel}><span>{row.channel}</span><strong>{bytes(row.bytes)}</strong></div>
           ))}</div> : <EmptyState title="No channel traffic observed" />}
+          <p>Client traffic evidence may include estimates. Only the period filter applies. VPS totals are measured separately.</p>
           <details>
-            <summary>Last 30 days: channels and top clients</summary>
-            <p>Older history can be incomplete or assigned to the wrong interval; new channel measurements start when collection is enabled. Completed Channel D sessions are recorded when they close.</p>
+            <summary>Channels and top clients · Last 30 days</summary>
+            <p>Older history may be incomplete or assigned to the wrong interval. New measurements start when collection is enabled. Completed Channel D sessions are recorded when they close.</p>
             <h3>Top client profiles</h3>
             {channelHistory.clients.length ? <div className="detail-list">{channelHistory.clients.map((row) => (
               <div className="detail-row" key={row.client}><span>{row.label || row.client}</span><strong>{bytes(row.bytes)}</strong></div>
@@ -485,45 +584,59 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
             ))}</div> : <p>No channel history observed</p>}
           </details>
         </section>
-      </div>
-
-      <div className="grid cards">
-        {model.statusCards.map((card) => (
-          <section className="card" key={card.label}>
-            <h3>{card.label}</h3>
-            <StatusBadge value={card.status} />
-            <p>{card.detail}</p>
-          </section>
-        ))}
-      </div>
-
-      <section className="card" style={{ marginTop: 14 }}>
-        <div className="toolbar">
-          <h2>Traffic Intelligence Summary</h2>
-          <Link className="muted-button" href="/intelligence">Open review</Link>
+        <div className={topDestinations.length > 6 ? "dashboard-rank-grid" : "dashboard-rank-grid short-rankings"}>
+          <RankedClients rows={inventoryTopClients} />
+          <RankedDestinations rows={topDestinations} />
+          <RankedApps rows={topApps} />
         </div>
-        <div className="grid cards intelligence-summary-grid">
-          <MetricCard label="Client traffic" value={bytes(intelligenceSummary.client_observed)} detail="user-facing or encrypted client evidence" />
-          <MetricCard label="Service/system" value={bytes(intelligenceSummary.service_system)} detail="OS/app background that is usually allowed" />
-          <MetricCard label="Analytics/trackers" value={bytes(intelligenceSummary.privacy_risk)} detail={`${intelligenceSummary.block_candidate} block candidates`} />
-          <MetricCard label="CDN/shared infra" value={bytes(intelligenceSummary.shared_infra)} detail="monitor; do not block by IP alone" />
-          <MetricCard label="Unknown/review" value={bytes(intelligenceSummary.unknown_review)} detail={`${intelligenceSummary.ask_user} ask-user rows`} />
+        <div className="grid cards dashboard-status">
+          {model.statusCards.map((card) => (
+            <section className="card" key={card.label}>
+              <h3>{card.label}</h3>
+              <StatusBadge value={card.status} />
+              <p>{card.detail}</p>
+            </section>
+          ))}
         </div>
-      </section>
 
-      <section className="card" style={{ marginTop: 14 }}>
+        <section className="card">
           <div className="toolbar">
-            <h2>Operator overview</h2>
-            <span className={`freshness freshness-${model.freshnessStatus}`}>{model.freshnessStatus}</span>
+            <h2>Traffic Intelligence Summary</h2>
+            <Link className="muted-button" href="/intelligence">Open review</Link>
           </div>
-          <div className="detail-list">
-            <div className="detail-row"><span>Latest snapshot</span><strong>{model.freshnessMinutes === null ? "n/a" : `${model.freshnessMinutes}m ago`}</strong></div>
-            <div className="detail-row"><span>Collector run</span><strong>{model.collectorRun ? `${model.collectorRun.ok_count}/${Number(model.collectorRun.ok_count || 0) + Number(model.collectorRun.error_count || 0)} ok` : "n/a"}</strong></div>
-            <div className="detail-row"><span>Open alerts</span><strong>{model.alerts.length}</strong></div>
-            <div className="detail-row"><span>Route split</span><strong>{share(model.totals.viaVpsBytes, total)}% VPS / {share(model.totals.directBytes, total)}% direct</strong></div>
+          <div className="grid cards intelligence-summary-grid">
+            <MetricCard label="Client traffic" value={bytes(intelligenceSummary.client_observed)} detail="user-facing or encrypted client evidence" />
+            <MetricCard label="Service/system" value={bytes(intelligenceSummary.service_system)} detail="OS/app background that is usually allowed" />
+            <MetricCard label="Analytics/trackers" value={bytes(intelligenceSummary.privacy_risk)} detail={`${intelligenceSummary.block_candidate} block candidates`} />
+            <MetricCard label="CDN/shared infra" value={bytes(intelligenceSummary.shared_infra)} detail="monitor; do not block by IP alone" />
+            <MetricCard label="Unknown/review" value={bytes(intelligenceSummary.unknown_review)} detail={`${intelligenceSummary.ask_user} ask-user rows`} />
           </div>
-      </section>
-      <section className="card compact-warnings" style={{ marginTop: 14 }}>
+        </section>
+
+        <div className="dashboard-evidence">
+          {analytics.trafficReconciliation && <section className="card">
+            <h2>Traffic accounting coverage</h2>
+            <p>Totals and rankings use client volumes. Destination evidence covers a separately measured subset.</p>
+            <div className="detail-list">
+              <div className="detail-row"><span>Router summary · LAN and Home Reality</span><strong>{analytics.trafficReconciliation.summaryBytes === null ? "Not observed" : bytes(analytics.trafficReconciliation.summaryBytes)}</strong></div>
+              <div className="detail-row"><span>Prepared client evidence</span><strong>{bytes(analytics.trafficReconciliation.clientEvidenceBytes)}</strong></div>
+              <div className="detail-row"><span>Destination evidence</span><strong>{bytes(analytics.trafficReconciliation.destinationEvidenceBytes)}</strong></div>
+            </div>
+          </section>}
+          <section className="card">
+            <div className="toolbar">
+              <h2>Operator overview</h2>
+              <span className={`freshness freshness-${model.freshnessStatus}`}>{model.freshnessStatus}</span>
+            </div>
+            <div className="detail-list">
+              <div className="detail-row"><span>Latest snapshot</span><strong>{model.freshnessMinutes === null ? "n/a" : `${model.freshnessMinutes}m ago`}</strong></div>
+              <div className="detail-row"><span>Collector run</span><strong>{model.collectorRun ? `${model.collectorRun.ok_count}/${Number(model.collectorRun.ok_count || 0) + Number(model.collectorRun.error_count || 0)} ok` : "n/a"}</strong></div>
+              <div className="detail-row"><span>Open alerts</span><strong>{model.alerts.length}</strong></div>
+              <div className="detail-row"><span>Route split</span><strong>{formatShare(model.totals.viaVpsBytes, total)} VPS / {formatShare(model.totals.directBytes, total)} direct</strong></div>
+            </div>
+          </section>
+        </div>
+        <section className="card compact-warnings">
           <h2>Warnings</h2>
           {model.alerts.length === 0 ? (
             <EmptyState title="No active warnings" />
@@ -540,105 +653,105 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
               ))}
             </div>
           )}
-      </section>
+        </section>
 
-      <section className="card" style={{ marginTop: 14 }}>
-        <div className="toolbar">
-          <h2>Client traffic snapshot rows</h2>
-          <span className="subtle">{trafficWindowText}, sorted by volume</span>
+        <section className="card">
+          <div className="toolbar">
+            <h2>Client traffic snapshot rows</h2>
+            <span className="subtle">{trafficWindowText}, sorted by volume</span>
+          </div>
+          {latestDecisions.length === 0 ? (
+            <EmptyState title="No client traffic rows" />
+          ) : (
+            <table className="table">
+              <thead>
+                <tr><th>Client</th><th>Destination</th><th>Route</th><th>Traffic</th><th>Period</th><th>Confidence</th></tr>
+              </thead>
+              <tbody>
+                {latestDecisions.map((row, idx) => (
+                  <tr key={idx}>
+                    <td>{row.client || row.channel || "n/a"}</td>
+                    <td><Link title="Search today’s flows for this destination" href={`/traffic?search=${encodeURIComponent(trafficDisplayDestination(row))}`}>{trafficDisplayDestination(row)}</Link></td>
+                    <td><RouteBadge value={row.route} /></td>
+                    <td>{bytes(observedBytes(row))}<small className="subtle block-detail">{row.connections || 0} sessions</small></td>
+                    <td>{trafficWindowText}</td>
+                    <td><ConfidenceBadge value={row.confidence} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+
+        <div className="dashboard-evidence traffic-evidence">
+          <section className="card">
+            <div className="toolbar">
+              <h2>Service/background traffic</h2>
+              <Link className="muted-button" href="/traffic?trafficClass=service_background">Open service</Link>
+            </div>
+            {serviceTraffic.length === 0 ? (
+              <EmptyState title="No service/background traffic rows" />
+            ) : (
+              <div className="detail-list">
+                {serviceTraffic.map((row, idx) => (
+                  <div className="detail-row" key={idx}>
+                    <span>{trafficDisplayDestination(row)}</span>
+                    <strong>{bytes(observedBytes(row))} <RouteBadge value={row.route} /></strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          <section className="card">
+            <div className="toolbar">
+              <h2>Needs attribution</h2>
+              <Link className="muted-button" href="/traffic?trafficClass=unclassified">Open unknown</Link>
+            </div>
+            {needsAttribution.length === 0 ? (
+              <EmptyState title="No unclassified traffic rows" />
+            ) : (
+              <div className="detail-list">
+                {needsAttribution.map((row, idx) => (
+                  <div className="detail-row" key={idx}>
+                    <span>
+                      {trafficDisplayDestination(row)}
+                      {row.attributionDetail ? <small className="subtle block-detail">{row.attributionDetail}</small> : null}
+                    </span>
+                    <strong>{bytes(observedBytes(row))} <RouteBadge value={row.route} /></strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
-        {latestDecisions.length === 0 ? (
-          <EmptyState title="No client traffic rows" />
-        ) : (
-          <table className="table">
-            <thead>
-              <tr><th>Client</th><th>Destination</th><th>Route</th><th>Traffic</th><th>Period</th><th>Confidence</th></tr>
-            </thead>
-            <tbody>
-              {latestDecisions.map((row, idx) => (
-                <tr key={idx}>
-                  <td>{row.client || row.channel || "n/a"}</td>
-                  <td><Link href={`/traffic?flow=${idx}`}>{trafficDisplayDestination(row)}</Link></td>
-                  <td><RouteBadge value={row.route} /></td>
-                  <td>{bytes(observedBytes(row))}<small className="subtle block-detail">{row.connections || 0} sessions</small></td>
-                  <td>{trafficWindowText}</td>
-                  <td><ConfidenceBadge value={row.confidence} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
 
-      <div className="grid two" style={{ marginTop: 14 }}>
-        <section className="card">
-          <div className="toolbar">
-            <h2>Service/background traffic</h2>
-            <Link className="muted-button" href="/traffic?trafficClass=service_background">Open service</Link>
-          </div>
-          {serviceTraffic.length === 0 ? (
-            <EmptyState title="No service/background traffic rows" />
-          ) : (
-            <div className="detail-list">
-              {serviceTraffic.map((row, idx) => (
-                <div className="detail-row" key={idx}>
-                  <span>{trafficDisplayDestination(row)}</span>
-                  <strong>{bytes(observedBytes(row))} <RouteBadge value={row.route} /></strong>
-                </div>
-              ))}
+        <div className="grid two">
+          <section className="card">
+            <div className="toolbar">
+              <h2>Route topology</h2>
+              <span className="subtle">logical view</span>
             </div>
-          )}
-        </section>
-        <section className="card">
-          <div className="toolbar">
-            <h2>Needs attribution</h2>
-            <Link className="muted-button" href="/traffic?trafficClass=unclassified">Open unknown</Link>
-          </div>
-          {needsAttribution.length === 0 ? (
-            <EmptyState title="No unclassified traffic rows" />
-          ) : (
-            <div className="detail-list">
-              {needsAttribution.map((row, idx) => (
-                <div className="detail-row" key={idx}>
-                  <span>
-                    {trafficDisplayDestination(row)}
-                    {row.attributionDetail ? <small className="subtle block-detail">{row.attributionDetail}</small> : null}
-                  </span>
-                  <strong>{bytes(observedBytes(row))} <RouteBadge value={row.route} /></strong>
-                </div>
-              ))}
+            <div className="topology-strip">
+              <span>Client</span><i /><span>Router</span><i className={model.totals.viaVpsBytes > 0 ? "active" : ""} /><span>VPS</span><i className={model.totals.viaVpsBytes > 0 ? "active" : ""} /><span>Internet</span>
             </div>
-          )}
-        </section>
+            <div className="topology-strip direct">
+              <span>Client</span><i /><span>Router</span><i className={model.totals.directBytes > 0 ? "active direct" : ""} /><span>Direct</span><i /><span>Internet</span>
+            </div>
+          </section>
+          <section className="card">
+            <div className="toolbar">
+              <h2>Operator Actions</h2>
+              <span className="subtle">read-only safe entrypoints</span>
+            </div>
+            <div className="operator-actions">
+              <Link className="muted-button" href="/live">Open Live mode</Link>
+              <Link className="muted-button" href="/health">Review alarms</Link>
+              <Link className="muted-button" href="/catalog">Review catalog</Link>
+              <Link className="muted-button" href="/reports">LLM-safe report</Link>
+            </div>
+          </section>
+        </div>
       </div>
-
-      <div className="grid two" style={{ marginTop: 14 }}>
-        <section className="card">
-          <div className="toolbar">
-            <h2>Route topology</h2>
-            <span className="subtle">logical view</span>
-          </div>
-          <div className="topology-strip">
-            <span>Client</span><i /><span>Router</span><i className={model.totals.viaVpsBytes > 0 ? "active" : ""} /><span>VPS</span><i className={model.totals.viaVpsBytes > 0 ? "active" : ""} /><span>Internet</span>
-          </div>
-          <div className="topology-strip direct">
-            <span>Client</span><i /><span>Router</span><i className={model.totals.directBytes > 0 ? "active direct" : ""} /><span>Direct</span><i /><span>Internet</span>
-          </div>
-        </section>
-        <section className="card">
-          <div className="toolbar">
-            <h2>Operator Actions</h2>
-            <span className="subtle">read-only safe entrypoints</span>
-          </div>
-          <div className="operator-actions">
-            <Link className="muted-button" href="/live">Open Live mode</Link>
-            <Link className="muted-button" href="/health">Review alarms</Link>
-            <Link className="muted-button" href="/catalog">Review catalog</Link>
-            <Link className="muted-button" href="/reports">LLM-safe report</Link>
-          </div>
-        </section>
-      </div>
-
     </ConsoleShell>
   );
 }

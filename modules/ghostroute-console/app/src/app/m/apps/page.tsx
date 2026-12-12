@@ -6,7 +6,7 @@ import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { dnsInterestTrafficClass, filterDnsInterestRows } from "@/lib/traffic-window.mjs";
 import { ndpiDiagnosticForApp } from "@/lib/ndpi-diagnostics.mjs";
-import { mobilePageSize, MobileSection, scalar } from "../mobile-ui";
+import { clientDetail, mobilePageSize, MobileSection, scalar } from "../mobile-ui";
 
 function normalizeToken(value: unknown) {
   return String(value || "").trim().toLowerCase();
@@ -39,9 +39,10 @@ function matchesClientFilter(client: Record<string, any>, value?: string) {
   return Boolean(target) && clientTokens(client).some((token) => normalizeToken(token) === target);
 }
 
-function appHref(row: Record<string, any>, includeServiceDns: boolean) {
+function appHref(row: Record<string, any>, includeServiceDns: boolean, search?: string) {
   const next = new URLSearchParams();
   next.set("client", String(selectedClientValue(row)));
+  if (search) next.set("search", search);
   if (includeServiceDns) next.set("showServiceDns", "1");
   return `/m/apps?${next.toString()}`;
 }
@@ -86,6 +87,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
   const selectedTitle = selected?.label || selected?.client_label || selected?.id || "selected device";
   const totalBytes = apps.rows.reduce((sum: number, row: Record<string, any>) => sum + Number(row.bytes || row.total_bytes || 0), 0);
   const dnsModeParams = new URLSearchParams();
+  if (filters.search) dnsModeParams.set("search", filters.search);
   if (selected) dnsModeParams.set("client", String(selectedClientId));
   if (!includeServiceDns) dnsModeParams.set("showServiceDns", "1");
 
@@ -94,10 +96,10 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
       <MobileSection title="Device Inventory" detail={`${appDeviceRows.length} active >= 1 MiB`}>
         <div className="mobile-list">
           {appDeviceRows.map((row: Record<string, any>) => (
-            <a className="mobile-row" href={appHref(row, includeServiceDns)} key={row.id || row.label}>
+            <a className="mobile-row" href={appHref(row, includeServiceDns, filters.search)} key={row.id || row.label} aria-current={selectedClientId && selectedClientValue(row) === selectedClientId ? "true" : undefined}>
               <span>
                 <strong>{appDeviceLabel(row)}</strong>
-                <small>{row.owner || row.client_label || row.device_type || row.role || "Inventory"}</small>
+                <small>{clientDetail(row, appDeviceLabel(row))}</small>
               </span>
               <span className="mobile-row-meta">
                 <ChannelBadge value={row.channel} />

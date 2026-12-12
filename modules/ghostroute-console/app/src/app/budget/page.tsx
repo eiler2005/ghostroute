@@ -20,6 +20,27 @@ function tone(value: number) {
   return "ok";
 }
 
+function Allowance({ title, used, limit }: { title: string; used: number; limit: number }) {
+  const share = pct(used, limit);
+  const fraction = limit > 0 ? Math.min(100, used * 100 / limit) : 0;
+  return (
+    <section className={`card allowance allowance-${tone(share)}`}>
+      <div>
+        <h2>{title}</h2>
+        <strong>{bytes(used)}</strong>
+        <p>{limit ? `of ${bytes(limit)}` : "Quota not configured"}</p>
+      </div>
+      <div className="allowance-dial">
+        <svg viewBox="0 0 80 80" aria-hidden="true">
+          <circle cx="40" cy="40" r="36" />
+          <circle cx="40" cy="40" r="36" pathLength="100" strokeDasharray={`${fraction} 100`} />
+        </svg>
+        <b>{limit ? `${share}%` : "—"}</b>
+      </div>
+    </section>
+  );
+}
+
 export default async function BudgetPage({ searchParams }: { searchParams?: SearchParams }) {
   const filters = await filtersFromSearchParams(searchParams);
   const model = buildBudgetModel(filters);
@@ -34,22 +55,20 @@ export default async function BudgetPage({ searchParams }: { searchParams?: Sear
 
   return (
     <ConsoleShell active="/budget" model={model} filters={filters}>
-      <div className="grid cards" style={{ marginBottom: 14 }}>
-        <MetricCard label="VPS traffic" value={bytes(vpsUsed)} detail={vpsQuota ? `${vpsPct}% of ${bytes(vpsQuota)}` : "quota env not set"} />
-        <MetricCard label="LTE / direct reserve" value={bytes(directUsed)} detail={lteQuota ? `${ltePct}% of ${bytes(lteQuota)}` : "quota env not set"} />
+      <div className="budget-overview">
+        <Allowance title="VPS traffic" used={vpsUsed} limit={vpsQuota} />
+        <Allowance title="LTE / direct reserve" used={directUsed} limit={lteQuota} />
         <MetricCard label="VPS cycle forecast" value={forecast === null ? "n/a" : bytes(forecast)} detail={`Next reset ${cycle.end} MSK`} />
         <MetricCard label="Largest consumer" value={top?.label || "n/a"} detail={top ? bytes(top.total_bytes || 0) : "no factual devices"} />
-        <MetricCard label="Freshness" value={model.freshnessMinutes === null ? "n/a" : `${model.freshnessMinutes}m`} detail={model.freshnessStatus} />
-        <MetricCard label="Alerts" value={String(model.alerts.length)} detail="read-only signals" />
       </div>
 
-      <div className="grid two">
+      <div className="grid two budget-columns">
         <section className="card">
           <h2>Device usage</h2>
           {model.devices.length === 0 ? (
             <EmptyState title="No factual traffic snapshots" />
           ) : (
-            <table className="table">
+            <table className="table budget-usage">
               <thead>
                 <tr><th>Device</th><th>VPS</th><th>Direct</th><th>Total</th><th>Share</th></tr>
               </thead>
@@ -62,7 +81,7 @@ export default async function BudgetPage({ searchParams }: { searchParams?: Sear
                       <td>{bytes(row.via_vps_bytes || 0)}</td>
                       <td>{bytes(row.direct_bytes || 0)}</td>
                       <td>{bytes(row.total_bytes || 0)}</td>
-                      <td>{share}%</td>
+                      <td><span className="budget-share"><i aria-hidden="true" style={{ width: `${Math.min(share, 100)}%` }} />{share}%</span></td>
                     </tr>
                   );
                 })}

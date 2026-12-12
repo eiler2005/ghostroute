@@ -81,7 +81,7 @@ export default async function IntelligencePage({ searchParams }: { searchParams?
       route: filters.route !== "all" ? filters.route : undefined,
       channel: filters.channel !== "all" ? filters.channel : undefined,
       confidence: filters.confidence !== "all" ? filters.confidence : undefined,
-      trafficClass: "all",
+      trafficClass: filters.trafficClass,
       search: filters.search,
       view: view !== "all" ? view : undefined,
     }).forEach(([key, value]) => {
@@ -91,11 +91,10 @@ export default async function IntelligencePage({ searchParams }: { searchParams?
   };
 
   return (
-    <ConsoleShell active="/intelligence" model={model} filters={filters}>
-      <div className="traffic-workbench-heading">
+    <ConsoleShell active="/intelligence" model={model} filters={filters} keep={{ view: activeView }}>
+      <div className="toolbar">
         <div>
-          <h2>Traffic Intelligence</h2>
-          <p>Local read-only labels and review candidates derived from traffic facts, DNS links, and deterministic rules.</p>
+          <p>Read-only classifications based on traffic evidence, DNS associations and local rules.</p>
         </div>
         <div className="traffic-workbench-actions">
           <a className="muted-button" href="/intelligence">Reset filters</a>
@@ -103,28 +102,28 @@ export default async function IntelligencePage({ searchParams }: { searchParams?
         </div>
       </div>
 
-      <div className="flow-kpi-grid intelligence-kpis">
-        <section className="card flow-kpi">
+      <div className="intelligence-kpis">
+        <section className="compact-kpi">
           <span>Client traffic</span>
           <strong>{clientCount}</strong>
           <small>client-observed labels</small>
         </section>
-        <section className="card flow-kpi">
+        <section className="compact-kpi">
           <span>Service/background</span>
           <strong>{serviceCount}</strong>
           <small>system, analytics, CDN delivery</small>
         </section>
-        <section className="card flow-kpi">
+        <section className="compact-kpi">
           <span>Analytics/trackers</span>
           <strong>{trackerCount}</strong>
           <small>privacy-risk labels</small>
         </section>
-        <section className="card flow-kpi">
+        <section className="compact-kpi">
           <span>CDN/shared</span>
           <strong>{cdnCount}</strong>
           <small>monitor or ask user</small>
         </section>
-        <section className="card flow-kpi flow-kpi-warn">
+        <section className="compact-kpi">
           <span>Needs review</span>
           <strong>{unknownCount}</strong>
           <small>{summary.pendingCandidates} pending among recent advisory records</small>
@@ -200,7 +199,10 @@ export default async function IntelligencePage({ searchParams }: { searchParams?
 
         <aside className="card side-panel intelligence-panel">
           <h2>Advisory candidates</h2>
-          <p>Dry-run only; no rules are applied. IP-only entries lack a safe DNS match and do not identify an application. The list uses up to 200 recent advisory records. Identical recommendations are grouped while their evidence remains separate. The review count describes destination labels; pending candidates count advisory records in that sample.</p>
+          <p>Dry-run only. IP-only entries lack a reliable DNS match and cannot identify an application.</p>
+          <details className="sample-details"><summary>How to read the counts</summary>
+            <p>Up to 200 recent advisory records are grouped by recommendation, with separate evidence for each. Review counts refer to destination labels. Pending counts refer to records in this sample.</p>
+          </details>
           <div className="detail-list">
             {candidateGroups.slice(0, 12).map((row) => (
               <div className="detail-row intelligence-candidate" key={row.candidate_id}>

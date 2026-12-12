@@ -36,11 +36,11 @@ function RoutingPolicySection({ policy }: { policy: Record<string, any> }) {
   const profiles = Array.isArray(policy.channel_profiles) ? policy.channel_profiles : [];
   const summary = policy.summary || {};
   return (
-    <section className="card settings-policy-section">
+    <section className="card settings-policy-section" id="policy">
       <div className="section-heading-row">
         <div>
           <h2>Routing policy</h2>
-          <p>Readonly view of selected full-VPS sets and Channel A/B/C/D/anyT/Snell profile policy from the sanitized local policy snapshot.</p>
+          <p>Read-only inventory from the sanitized policy snapshot. Credentials appear only as configured or missing.</p>
         </div>
         <StatusBadge value={policy.status || "missing"} />
       </div>
@@ -141,12 +141,14 @@ export default async function SettingsPage({ searchParams }: { searchParams?: Se
   const inventory = model.settingsInventory || {};
   return (
     <ConsoleShell active="/settings" model={model} filters={filters}>
-      <section className="card" style={{ marginBottom: 14 }}>
-        <h2>Settings</h2>
-        <p>Readonly inventory of Console runtime, routing policy, collectors, caches, access profile and safety gates. Secret-like values are shown only as configured/missing.</p>
-      </section>
+      <nav className="section-index" aria-label="Settings sections">
+        <a href="#policy">Routing policy</a>
+        <a href="#inventory">Runtime inventory</a>
+        <a href="#rebuild">Read models</a>
+        <a href="#terms">Glossary</a>
+      </nav>
       <RoutingPolicySection policy={model.routingPolicy || inventory.routingPolicy || {}} />
-      <div className="grid two">
+      <div className="grid settings-inventory" id="inventory">
         <SettingsSection title="Routing Policy Source" rows={inventory.routingPolicyOverview || []} />
         <SettingsSection title="Runtime" rows={inventory.runtime || []} />
         <SettingsSection title="Collectors" rows={inventory.collectors || []} />
@@ -168,7 +170,7 @@ export default async function SettingsPage({ searchParams }: { searchParams?: Se
           </div>
         </section>
       </div>
-      <section className="card" style={{ marginTop: 14 }}>
+      <section id="rebuild" className="card" style={{ marginTop: 14 }}>
         <h2>Read-model rebuild state</h2>
         {(inventory.readModelState || []).length === 0 ? (
           <p>No read-model state rows yet.</p>
@@ -197,7 +199,7 @@ export default async function SettingsPage({ searchParams }: { searchParams?: Se
           </table>
         )}
       </section>
-      <section className="card terms-card" style={{ marginTop: 14 }}>
+      <section className="card terms-card" id="terms" style={{ marginTop: 14 }}>
         <div>
           <h2>What the terms mean</h2>
           <p>Short reference for ingress, egress, rules and confidence labels.</p>

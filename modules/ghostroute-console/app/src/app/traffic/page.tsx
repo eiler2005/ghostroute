@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RotateCcw, ScanLine } from "lucide-react";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { EmptyState, Pagination, bytes, measuredTrafficBytes, ChannelBadge, ConfidenceBadge, RouteBadge, timeWithMillis } from "@/components/Widgets";
 import { FlowDetailPanel } from "@/components/RouteExplanation";
@@ -138,17 +139,18 @@ function groupedVpsPresentationRows(rows: Array<Record<string, any>>) {
   return Array.from(grouped.values()).sort((a, b) => b.bytes - a.bytes || b.factualBytes - a.factualBytes);
 }
 
-function Sparkline({ values, tone = "ok" }: { values: number[]; tone?: "ok" | "warn" | "danger" }) {
-  const clean = values.length ? values : [0];
-  const max = Math.max(...clean, 1);
-  const points = clean.map((value, index) => {
-    const x = clean.length === 1 ? 100 : (index / (clean.length - 1)) * 100;
-    const y = 40 - (Math.max(0, value) / max) * 34;
-    return `${x.toFixed(2)},${y.toFixed(2)}`;
-  }).join(" ");
+function VolumeBars({ values }: { values: number[] }) {
+  const max = Math.max(...values, 0);
+  if (!values.length) return null;
   return (
-    <svg className={`flow-sparkline flow-sparkline-${tone}`} viewBox="0 0 100 42" preserveAspectRatio="none" aria-hidden="true">
-      <polyline points={points} />
+    <svg className="flow-volume-bars" viewBox={`0 0 ${Math.max(values.length, 12) * 4} 24`} preserveAspectRatio="none" aria-hidden="true">
+      <title>Relative bytes per row in table order</title>
+      <path d={`M0 23h${values.length * 4}`} stroke="var(--line)" strokeWidth="2" strokeDasharray="2.8 1.2" />
+      {values.map((value, index) => {
+        if (value <= 0) return null;
+        const height = 24 * value / max;
+        return <rect key={index} x={index * 4} y={24 - height} width="2.8" height={height} rx="0.8" />;
+      })}
     </svg>
   );
 }
@@ -195,8 +197,8 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
   const vpsPresentationBytes = vpsRows.reduce((sum, row) => sum + rowPresentationBytes(row), 0);
   const vpsShare = totalPresentationBytes ? (vpsPresentationBytes / totalPresentationBytes) * 100 : 0;
   const topVps = groupedVpsPresentationRows(vpsRows).slice(0, 3);
-  const spark = rows.slice(0, 18).map(rowBytes).reverse();
   const filterParams = {
+    desktop: mobile ? "1" : undefined,
     route: filters.route !== "all" ? filters.route : undefined,
     channel: filters.channel !== "all" ? filters.channel : undefined,
     confidence: filters.confidence !== "all" ? filters.confidence : undefined,
@@ -227,30 +229,26 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
   };
 
   return (
-    <ConsoleShell active="/traffic" model={model} filters={filters}>
-      <div className="traffic-workbench-heading">
-        <div>
-          <h2>Flow Explorer</h2>
-          <p>Read-only analysis of prepared flows and routing decisions for the selected snapshot/read-model window.</p>
-        </div>
+    <ConsoleShell active="/traffic" model={model} filters={filters} keep={{ diagnostics: diagnostics ? "1" : undefined, pageSize: scalar(params.pageSize) }}>
+      <div className="traffic-workbench-heading flow-controls">
+        <p>Read-only analysis of prepared flows and routing decisions from the selected snapshot.</p>
         <div className="traffic-workbench-actions">
-          <Link className="muted-button" href="/traffic">Reset filters</Link>
-          <Link className="muted-button" href={modeHref()}>{diagnostics ? "Traffic only" : "Diagnostics"}</Link>
+          <Link className="muted-button" href={mobile ? "/traffic?desktop=1" : "/traffic"}><RotateCcw size={14} /> Reset filters</Link>
+          <Link className={`muted-button${diagnostics ? " active" : ""}`} href={modeHref()}><ScanLine size={15} />{diagnostics ? "Traffic only" : "Diagnostics"}</Link>
         </div>
       </div>
 
-      <div className="flow-kpi-grid">
+      <div className="flow-kpi-grid explorer-metrics">
         <section className="card flow-kpi">
           <span>Active flows</span>
-          <strong>{compactNumber(trafficPage.total)}</strong>
-          <small>{diagnostics ? "traffic + diagnostic evidence rows" : "traffic rows in selected window"}</small>
-          <Sparkline values={spark} />
+          <strong>{compactNumber(trafficPage.total)} <VolumeBars values={rows.map(rowBytes)} /></strong>
+          <small>{diagnostics ? "Traffic and diagnostic rows" : "Traffic rows in this window"}</small>
         </section>
         <section className="card flow-kpi flow-kpi-wide">
           <div>
             <span>Top routed via VPS</span>
             <strong>{bytes(vpsPresentationBytes)}</strong>
-            <small>{vpsRows.length} rows shown · noisy domains weighted · factual {bytes(vpsBytes)}</small>
+            <small>{vpsRows.length} rows · noisy domains weighted · factual {bytes(vpsBytes)}</small>
           </div>
           <div className="flow-vps-breakdown">
             <Donut value={vpsShare} />
@@ -264,17 +262,15 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
             </div>
           </div>
         </section>
-        <section className="card flow-kpi flow-kpi-danger">
+        <section className={`card flow-kpi${suspiciousRows ? " flow-kpi-danger" : ""}`}>
           <span>Suspicious direct flows</span>
-          <strong>{suspiciousRows}</strong>
-          <small>direct rows with elevated risk</small>
-          <Sparkline values={rows.map((row) => row.route === "Direct" && ["medium", "high"].includes(String(row.risk || "")) ? rowBytes(row) : 0)} tone="danger" />
+          <strong>{suspiciousRows} <VolumeBars values={rows.map((row) => row.route === "Direct" && ["medium", "high"].includes(String(row.risk || "")) ? rowBytes(row) : 0)} /></strong>
+          <small>Elevated risk on this page</small>
         </section>
-        <section className="card flow-kpi flow-kpi-warn">
+        <section className={`card flow-kpi${unknownRows ? " flow-kpi-warn" : ""}`}>
           <span>Unknown destinations</span>
-          <strong>{unknownRows}</strong>
-          <small>needs attribution or DNS link</small>
-          <Sparkline values={rows.map((row) => (!row.destination || row.destination === "unknown destination" || row.route === "Unknown" || row.accounting_bucket) ? rowBytes(row) : 0)} tone="warn" />
+          <strong>{unknownRows} <VolumeBars values={rows.map((row) => (!row.destination || row.destination === "unknown destination" || row.route === "Unknown" || row.accounting_bucket) ? rowBytes(row) : 0)} /></strong>
+          <small>Need attribution or a DNS link</small>
         </section>
       </div>
 
@@ -284,11 +280,11 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
         </section>
       ) : (
         <div className="traffic-workbench">
-          <section className="card live-stream-card route-table-card traffic-stream-card">
+          <section className="card live-stream-card route-table-card traffic-stream-card explorer-log">
             <div className="live-stream-toolbar">
               <div className="live-stream-title">
-                <h2>Flow Explorer</h2>
-                <span>{trafficPage.total} rows · shown {rows.length}</span>
+                <h2>{diagnostics ? "Diagnostic evidence" : "Traffic by volume"}</h2>
+                <span>{rows.length} rows on this page</span>
               </div>
               <div className="live-stream-actions">
                 <div className="dense-top-pager">
@@ -309,22 +305,22 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
                 : `${trafficClassLabel(filters.trafficClass || "all")} flows by volume with policy, route and risk context.`}
             </div>
             <div className="live-stream-meta traffic-stream-meta">
-              Detailed traffic: latest full snapshot, refreshed less often · estimated - counters/log summaries · hidden system/no-byte evidence: {trafficPage.hiddenCount}
+              Latest full snapshot · Less frequent updates · Estimates from counters and logs · hidden system/no-byte evidence: {trafficPage.hiddenCount}
             </div>
-            <div className="live-table-wrap traffic-table-wrap">
+            <div className="live-table-wrap traffic-table-wrap explorer-scroll" role="region" aria-label="Flow explorer table" tabIndex={0}>
               <table className="live-events-table traffic-table flow-events-table">
                 <thead>
                   <tr>
-                    <th className="col-time">Time</th>
                     <th className="col-client">Client</th>
-                    <th className="col-channel">Channel</th>
                     <th className="col-destination">Site / group</th>
                     <th className="col-route">Route</th>
-                    <th>Role</th>
-                    <th>Decision</th>
+                    <th className="col-traffic">Traffic</th>
+                    <th className="col-channel">Channel</th>
+                    <th className="col-time">Time</th>
+                    <th className="col-role">Role</th>
+                    <th className="col-decision">Decision</th>
                     <th className="col-evidence">Evidence</th>
                     <th className="col-policy">Policy / Rule</th>
-                    <th className="col-traffic">Traffic</th>
                     <th className="col-duration">Duration</th>
                     <th className="col-domain">Domain</th>
                     <th className="col-risk">Risk</th>
@@ -339,9 +335,7 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
                     const intel = trafficIntelligenceFor(row);
                     return (
                       <tr key={row.id} className={`clickable-row ${row.id === selectedId ? "selected" : ""}`}>
-                        <td className="col-time"><Link className="row-link" href={href}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</Link></td>
-                        <td className="col-client" title={row.client}><Link className="row-link" href={href}>{row.client}</Link></td>
-                        <td className="col-channel"><Link className="row-link row-link-with-badges" href={href}><ChannelBadge value={row.channel} /></Link></td>
+                        <td className="col-client" title={row.client}><Link className="row-link" aria-current={row.id === selectedId ? "true" : undefined} href={href}>{row.client}</Link></td>
                         <td className="col-destination" title={`${destination.label} · ${destination.kind}`}>
                           <Link className="row-link row-link-with-badges destination-cell" href={href}>
                             <span>{destination.label}</span>
@@ -350,6 +344,12 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
                           </Link>
                         </td>
                         <td className="col-route"><Link className="row-link row-link-with-badges" href={href}><RouteBadge value={row.route} /></Link></td>
+                        <td className="col-traffic"><Link className="row-link" href={href} title={`${row.connections || 0} connection observations`}>
+                          <strong>{measuredTrafficBytes(row)}</strong>
+                          <small>{row.connections || 0} observations{noisy ? ` · display ${bytes(rowPresentationBytes(row))}` : ""}</small>
+                        </Link></td>
+                        <td className="col-channel"><Link className="row-link row-link-with-badges" href={href}><ChannelBadge value={row.channel} /></Link></td>
+                        <td className="col-time"><Link className="row-link" href={href}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</Link></td>
                         <td><Link className="row-link row-link-with-badges" href={href}>
                           <span className="badge">{String(intel.traffic_role || "unknown").replace(/_/g, " ")}</span>
                           <span className="badge">{String(intel.dns_category || intel.category || "unknown").replace(/_/g, " ")}</span>
@@ -366,10 +366,6 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
                         <td className="col-policy" title={`${row.policy || row.rule_set || row.matched_rule || "DEFAULT"} ${row.matched_rule || row.outbound || ""}`}>
                           <Link className="row-link" href={href}>{row.policy || row.rule_set || row.matched_rule || "DEFAULT"}</Link>
                         </td>
-                        <td className="col-traffic"><Link className="row-link" href={href}>
-                          {measuredTrafficBytes(row)} · {row.connections || 0} connection observations
-                          {noisy ? <small>display {bytes(rowPresentationBytes(row))}</small> : null}
-                        </Link></td>
                         <td className="col-duration"><Link className="row-link" href={href}>{durationLabel(row.duration_seconds)}</Link></td>
                         <td className="col-domain" title={flowDomain(row)}><Link className="row-link" href={href}>{flowDomain(row)}</Link></td>
                         <td className="col-risk"><Link className="row-link row-link-with-badges" href={href}>{riskBadge(row.risk)}</Link></td>

@@ -36,9 +36,9 @@ export function CatalogReviewPanel({ candidates }: { candidates: Array<Record<st
 
   return (
     <div className="action-panel">
-      <h3>Review/apply flow</h3>
-      <input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="candidate domain" />
-      <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="reason/comment" />
+      <h3>Review candidate</h3>
+      <input value={domain} onChange={(event) => setDomain(event.target.value)} aria-label="Candidate domain" placeholder="Candidate domain" />
+      <input value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Reason for review" placeholder="Reason for review" />
       <div className="button-row">
         <button className="muted-button" onClick={() => review("approve")} type="button">Approve</button>
         <button className="muted-button" onClick={() => review("reject")} type="button">Reject</button>
@@ -46,7 +46,7 @@ export function CatalogReviewPanel({ candidates }: { candidates: Array<Record<st
         <button className="muted-button primary" disabled={!dryRun || confirmation !== dryRun?.confirmation_phrase} onClick={apply} type="button">Apply prepared</button>
       </div>
       {dryRun ? <div className="page-note">Confirmation phrase: <strong>{dryRun.confirmation_phrase}</strong></div> : null}
-      <input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder="type confirmation phrase before apply" />
+      <input value={confirmation} onChange={(event) => setConfirmation(event.target.value)} aria-label="Confirmation phrase" placeholder="Confirmation phrase" />
       {status ? <pre className="codebox">{status}</pre> : null}
     </div>
   );

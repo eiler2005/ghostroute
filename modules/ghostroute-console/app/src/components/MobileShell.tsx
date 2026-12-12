@@ -1,18 +1,8 @@
+import { Bell, ChevronDown, ChevronRight, Monitor, Search } from "lucide-react";
+import { mobileDock, mobileMore } from "@/app/m/mobile-navigation";
+import { RouteMark } from "@/components/RouteMark";
 import { shortDateTime } from "@/components/Widgets";
 import type { ConsoleFilters, ConsoleModel } from "@/lib/server/types";
-
-const nav = [
-  ["Home", "/m"],
-  ["Flows", "/m/traffic"],
-  ["DNS", "/m/dns"],
-  ["Clients", "/m/clients"],
-  ["Channels", "/m/channels"],
-  ["Apps", "/m/apps"],
-  ["Health", "/m/health"],
-  ["Live", "/m/live"],
-  ["Catalog", "/m/catalog"],
-  ["Settings", "/m/settings"],
-] as const;
 
 function withDesktopBypass(path: string) {
   const [base, query = ""] = path.split("?");
@@ -43,48 +33,59 @@ export function MobileShell({
 }) {
   const freshnessLabel =
     model.freshnessMinutes === null
-      ? "snapshots n/a"
+      ? "No snapshot"
       : model.freshnessMinutes === 0
-        ? "fresh now"
-        : `${model.freshnessMinutes}m ago`;
+        ? "Updated now"
+        : `${model.freshnessStatus === "stale" ? "Stale" : "Updated"} ${model.freshnessMinutes}m ago`;
   const trafficTimestamp = model.runtime.latestSnapshots.traffic_facts || model.runtime.latestSnapshots.traffic_summary || model.runtime.latestSnapshots.traffic;
+  const showSearch = active === "/m/apps" || active === "/m/catalog";
+  const inMore = mobileMore.some(([, href]) => href === active);
+  const search = (
+    <form className="mobile-filter" action={active === "/m" ? "/m/traffic" : active} role="search">
+      <label className="mobile-search">
+        <Search size={17} aria-hidden />
+        <input type="search" aria-label="Search" name="search" defaultValue={filters.search || ""} placeholder={active === "/m" ? "Search flows" : "Search"} />
+      </label>
+      <button type="submit">Go</button>
+    </form>
+  );
   return (
     <main className="mobile-shell">
       <header className="mobile-header">
-        <div>
-          <strong>GhostRoute Console</strong>
-          <span>Mobile</span>
-        </div>
-        <a href={mobileDesktopHref(desktopPath)}>Desktop version</a>
+        <a className="mobile-brand" href="/m" aria-label="GhostRoute Mobile"><RouteMark size={28} /><strong>GhostRoute <span>Mobile</span></strong></a>
+        <details className="mobile-more">
+          <summary className={inMore ? "active" : undefined}>More <ChevronDown size={16} aria-hidden /></summary>
+          <nav className="mobile-nav" aria-label="More sections">
+            {mobileMore.map(([label, href]) => (
+              <a aria-current={active === href ? "page" : undefined} href={href} key={href}>{label}<ChevronRight size={15} aria-hidden /></a>
+            ))}
+          </nav>
+        </details>
       </header>
 
-      <nav className="mobile-nav" aria-label="Mobile Console navigation">
-        {nav.map(([label, href]) => (
-          <a className={active === href ? "active" : ""} href={href} key={href}>{label}</a>
+      <nav className="mobile-dock" aria-label="Mobile Console navigation">
+        {mobileDock.map(([label, href, path]) => (
+          <a aria-current={active === href ? "page" : undefined} href={href} key={href}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
+            {label}
+          </a>
         ))}
       </nav>
 
-      <section className="mobile-status">
-        <div>
-          <span>Freshness</span>
-          <strong className={`mobile-freshness mobile-freshness-${model.freshnessStatus}`}>{freshnessLabel}</strong>
-        </div>
-        <div>
-          <span>Traffic</span>
-          <strong title={trafficTimestamp ? shortDateTime(trafficTimestamp) : undefined}>{trafficTimestamp ? shortDateTime(trafficTimestamp).split(" ").pop()?.slice(0, 8) : "n/a"}</strong>
-        </div>
-        <div>
-          <span>Build</span>
-          <strong>{model.runtime.buildCommit}</strong>
-        </div>
-      </section>
+      <div className="mobile-status">
+        <span className={`mobile-freshness mobile-freshness-${model.freshnessStatus}`}>{freshnessLabel}</span>
+        <a className={model.alerts.length ? "mobile-alerts" : undefined} href="/m/health#alarms">
+          <Bell size={15} aria-hidden />{model.alerts.length} {model.alerts.length === 1 ? "alert" : "alerts"}
+        </a>
+      </div>
 
-      {active !== "/m/channels" && <form className="mobile-filter" action={active}>
-        <input name="search" defaultValue={filters.search || ""} placeholder="Search" />
-        <button type="submit">Go</button>
-      </form>}
-
+      {showSearch && search}
       {children}
+      <footer className="mobile-footer">
+        {active === "/m" && search}
+        <a href={mobileDesktopHref(desktopPath)}><Monitor size={16} aria-hidden /> Desktop version</a>
+        <span>Traffic {trafficTimestamp ? shortDateTime(trafficTimestamp).split(" ").pop()?.slice(0, 8) : "n/a"} · Build {model.runtime.buildCommit}</span>
+      </footer>
     </main>
   );
 }

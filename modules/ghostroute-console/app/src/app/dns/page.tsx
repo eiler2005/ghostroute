@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { ConfidenceBadge, EmptyState, MetricCard, Pagination, RouteBadge, StatusBadge, timeWithMillis } from "@/components/Widgets";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
@@ -78,6 +79,7 @@ export default async function DnsPage({ searchParams }: { searchParams?: SearchP
   const topDomains = grouped(dnsPage.rows, "domain", 7);
   const topClients = grouped(dnsPage.rows.filter((row) => row.client_attributed && row.client_key), "client", 7);
   const filterParams = {
+    desktop: mobile ? "1" : undefined,
     route: filters.route !== "all" ? filters.route : undefined,
     channel: filters.channel !== "all" ? filters.channel : undefined,
     confidence: filters.confidence !== "all" ? filters.confidence : undefined,
@@ -89,35 +91,32 @@ export default async function DnsPage({ searchParams }: { searchParams?: SearchP
 
   return (
     <ConsoleShell active="/dns" model={model} filters={{ ...filters, trafficClass: "all" }}>
-      <div className="grid cards dns-kpis">
-        <MetricCard label="DNS rows" value={String(dnsPage.total)} detail={`latest log window, page ${dnsPage.page}/${dnsPage.totalPages}`} />
-        <MetricCard label="Managed catalog hits" value={String(managedCount)} detail="catalog_status=managed" />
-        <MetricCard label="Direct decisions" value={String(directCount)} detail="allowed/local/direct answers" />
-        <MetricCard label="Suspicious/new" value={String(suspiciousCount)} detail="blocked, review or elevated risk" />
-        <MetricCard label="Top client rows" value={String(topClients.length)} detail="visible page grouping" />
-        <MetricCard label="Alerts" value={String(alarms.length)} detail="linked alarm center signals" />
+      <div className="grid cards dns-kpis explorer-metrics">
+        <MetricCard label="DNS rows" value={dnsPage.total.toLocaleString("en-US")} detail={`Latest log · Page ${dnsPage.page} of ${dnsPage.totalPages}`} />
+        <MetricCard label="Managed catalog hits" value={String(managedCount)} detail="Queries on this page" />
+        <MetricCard label="Direct decisions" value={String(directCount)} detail="Direct answers on this page" />
+        <MetricCard label="Suspicious / new" value={String(suspiciousCount)} detail="Blocked, review or at risk" />
+        <MetricCard label="Top clients" value={String(topClients.length)} detail="Ranked on this page" />
+        <MetricCard label="Alerts" value={String(alarms.length)} detail="Linked alarm signals" />
       </div>
 
-      <section className="card live-stream-card dns-log-card">
+      <section className="card live-stream-card dns-log-card explorer-log">
         <div className="live-stream-toolbar">
           <div className="live-stream-title">
-            <h2>DNS Query Log</h2>
-            <span>Showing {dnsPage.rows.length} of {dnsPage.total} latest DNS rows</span>
+            <h2>Latest queries</h2>
+            <span>{totalCount.toLocaleString("en-US")} queries on this page</span>
           </div>
           <div className="live-stream-actions">
             <div className="dense-top-pager">
               <Pagination basePath="/dns" page={dnsPage.page} pageSize={dnsPage.pageSize} total={dnsPage.total} totalPages={dnsPage.totalPages} extraParams={filterParams} />
             </div>
-            <Link className="muted-button dns-flow-button" href="/traffic">Open Flow Explorer</Link>
+            <Link className="muted-button dns-flow-button" href="/traffic">Open Flow Explorer <ArrowUpRight size={14} /></Link>
           </div>
-        </div>
-        <div className="live-stream-meta">
-          Client, DNS domain, channel, traffic type, route and catalog status · pageSize up to 1000
         </div>
         {dnsPage.rows.length === 0 ? (
           <div className="dns-empty-wrap"><EmptyState title="No DNS query rows" /></div>
         ) : (
-          <div className="live-table-wrap dns-table-wrap">
+          <div className="live-table-wrap dns-table-wrap explorer-scroll" role="region" aria-label="DNS queries" tabIndex={0}>
             <table className="live-events-table dns-events-table">
                 <thead>
                   <tr>
@@ -150,11 +149,10 @@ export default async function DnsPage({ searchParams }: { searchParams?: SearchP
                           {clientHref ? <Link href={clientHref}>{clientLabel}</Link> : clientLabel}
                         </td>
                         <td className="live-col-destination dns-col-domain" title={`${domain} · count ${row.count || 1}`}>
-                          <span className="event-dot event-dns" />
                           <Link href={`/traffic?search=${encodeURIComponent(domain)}`}>{domain}</Link>
-                          {Number(row.count || 1) > 1 ? <small> x{row.count}</small> : null}
+                          {Number(row.count || 1) > 1 ? <small>×{row.count}</small> : null}
                         </td>
-                        <td className="dns-col-type">{dnsChannel(row)}</td>
+                        <td className="dns-col-type" title={dnsChannel(row)}>{dnsChannel(row)}</td>
                         <td className="dns-col-answer" title={answer === "n/a" ? "DNS answer not observed" : `DNS answer ${answer}`}>{dnsTrafficType(row, intel)}</td>
                         <td className="live-col-route"><RouteBadge value={dnsRoute(row)} /></td>
                         <td><span className="badge" title={intel.human_explanation}>{String(intel.dns_category || intel.category).replace(/_/g, " ")}</span></td>

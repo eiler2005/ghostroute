@@ -1,4 +1,5 @@
 import { getChannelHealthRows, getConsolePageSummary } from "@/lib/server/selectors/health";
+import { mobileDock, mobileMore } from "../mobile-navigation";
 
 export const dynamic = "force-dynamic";
 
@@ -128,50 +129,71 @@ function rowCard(row: Record<string, any>, tone: string, title: string, meta: st
 
 function styles() {
   return `<style>
-    :root { color-scheme: dark; --bg:#07111f; --panel:#10243a; --panel2:#0c1b2d; --line:#294663; --text:#eef5ff; --muted:#aebed2; --blue:#63a8ff; --green:#62e795; --yellow:#ffc65f; --red:#ff7d7d; }
+    :root { color-scheme: dark; --bg:#101214; --panel:#181b1f; --raised:#22262b; --line:#30353b; --text:#f2f4f5; --muted:#a1a9b2; --green:#62e6bc; --yellow:#f5bb62; --red:#ff737e; }
     * { box-sizing: border-box; }
-    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { padding: 14px; }
-    a { color: #9fc7ff; text-decoration: none; }
-    .shell { max-width: 760px; margin: 0 auto 28px; }
-    .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-    .brand strong { display: block; font-size: 20px; line-height: 1.1; }
-    .brand span, .muted, small { color: var(--muted); }
-    .desktop { border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; background: #0c1a2b; }
-    .nav { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 12px; }
-    .nav a { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 999px; padding: 8px 11px; color: var(--muted); background: #0b1728; }
-    .nav a.active { color: var(--blue); border-color: #2f75bf; background: #0f2947; }
-    .status-strip, .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-    .status-strip div, .summary span, .card, .hero { border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(180deg, var(--panel), var(--panel2)); padding: 12px; }
-    .status-strip span, .summary span { color: var(--muted); font-size: 12px; }
-    .status-strip strong, .summary b { display: block; margin-top: 4px; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
-    .hero { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 12px; }
-    h1 { margin: 0; font-size: 28px; letter-spacing: 0; }
-    h2 { margin: 0; font-size: 20px; }
-    p { margin: 7px 0 0; color: var(--muted); line-height: 1.35; overflow-wrap: anywhere; }
-    .badge { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 999px; padding: 5px 8px; color: var(--muted); font-weight: 800; font-size: 12px; }
-    .tone-ok .badge, .tone-ok .row-head span, .status-ok { color: var(--green); border-color: #2d8d60; }
-    .tone-warning .badge, .tone-warning .row-head span, .status-warning { color: var(--yellow); border-color: #a87822; }
-    .tone-critical .badge, .tone-critical .row-head span, .status-critical { color: var(--red); border-color: #a94b4b; }
-    .tone-unknown .badge, .tone-unknown .row-head span, .status-unknown { color: var(--muted); }
-    .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-    .card-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-    .filter { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; margin-bottom: 10px; }
-    input, select, button { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: #081626; color: var(--text); font: inherit; }
-    button { color: #9fc7ff; font-weight: 800; }
-    .row { border-top: 1px solid rgba(127, 162, 197, .24); padding: 10px 0; }
-    .row:first-child { border-top: 0; }
-    .row-head { display: flex; justify-content: space-between; gap: 10px; }
-    .row-head strong { min-width: 0; overflow-wrap: anywhere; }
-    .row-head span { flex: 0 0 auto; font-weight: 800; }
-    .row small { display: block; margin-top: 6px; overflow-wrap: anywhere; }
-    .meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .meta span { border-top: 1px solid rgba(127, 162, 197, .22); padding-top: 8px; color: var(--muted); }
-    .meta b { display: block; color: var(--text); margin-top: 3px; overflow-wrap: anywhere; }
-    .pagination { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; color: var(--muted); }
-    .pagination a, .pagination span.nav-disabled { border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; margin-left: 5px; }
-    .empty { color: var(--muted); border: 1px dashed var(--line); border-radius: 12px; padding: 14px; }
-    @media (max-width: 520px) { body { padding: 10px; } .status-strip, .summary, .cards, .meta { grid-template-columns: 1fr; } .filter { grid-template-columns: 1fr; } h1 { font-size: 25px; } }
+    body.health { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+    .shell { max-width:720px; margin:auto; padding:10px clamp(14px,4vw,24px) calc(96px + env(safe-area-inset-bottom)); }
+    a { color:inherit; text-decoration:none; }
+    :focus-visible { outline:2px solid var(--green); outline-offset:3px; }
+    .top, .status-strip, .hero, .card-title, .row-head, .health .pagination { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .brand, summary, .status-strip a, .desktop { display:inline-flex; align-items:center; gap:6px; min-height:44px; font-size:14px; font-weight:550; }
+    .brand { font-size:19px; gap:9px; font-weight:700; letter-spacing:-.035em; }
+    .brand span { color:var(--muted); font-weight:450; }
+    details { position:relative; }
+    summary { cursor:pointer; padding-left:8px; list-style:none; }
+    summary::-webkit-details-marker { display:none; }
+    details[open] svg { transform:rotate(180deg); }
+    .more { position:absolute; z-index:5; right:0; top:100%; min-width:182px; padding:4px 14px; background:var(--raised); border:1px solid var(--line); border-radius:16px; box-shadow:0 12px 40px #0007; }
+    .more a { display:flex; justify-content:space-between; align-items:center; min-height:47px; }
+    .more a+a { border-top:1px solid var(--line); }
+    .dock { position:fixed; z-index:4; bottom:0; inset-inline:0; margin:auto; max-width:720px; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); padding:0 4px env(safe-area-inset-bottom); background:var(--panel); border-top:1px solid var(--line); }
+    .dock a { position:relative; display:grid; justify-items:center; align-content:center; min-height:64px; gap:5px; font-size:11px; font-weight:550; color:var(--muted); }
+    .dock [aria-current] { color:var(--green); }
+    .dock [aria-current]::before { content:""; position:absolute; top:-1px; width:32px; height:2px; border-radius:2px; background:currentColor; }
+    .status-strip, .muted, small, .desktop { color:var(--muted); font-size:13px; }
+    .status-strip a { font-size:13px; }
+    .status-strip>span::before { content:""; display:inline-block; width:7px; height:7px; background:currentColor; border-radius:50%; margin:0 9px 1px 0; }
+    .status-strip>span { background:none; }
+    .status-strip>.status-ok { color:var(--muted); }
+    .status-strip>.status-ok::before { background:var(--green); box-shadow:0 0 0 4px #62e6bc12; }
+    .hero { margin:8px 0 16px; }
+    h1, h2 { margin:0; line-height:1.2; letter-spacing:-.025em; font-weight:650; }
+    h1 { font-size:26px; }
+    h2 { font-size:18px; }
+    p { margin:6px 0 0; color:var(--muted); font-size:13px; line-height:1.45; }
+    .card, .summary { border:1px solid var(--line); border-radius:18px; background:var(--panel); padding:16px; margin:0 0 14px; }
+    .summary, .cards, .meta { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .summary { grid-template-columns:repeat(3,minmax(0,1fr)); padding:15px 10px; text-align:center; gap:0; }
+    .summary span, .meta span { color:var(--muted); font-size:12px; }
+    .summary span+span { border-left:1px solid var(--line); }
+    .summary b, .meta b { display:block; margin-top:4px; color:var(--text); font-weight:600; font-size:14px; }
+    .summary b { font-size:24px; }
+    .cards { margin-bottom:14px; }
+    .cards .card { margin:0; padding:13px; border-radius:14px; }
+    .cards h2 { margin-top:4px; }
+    .card-title { flex-wrap:wrap; margin-bottom:10px; }
+    .health .badge { background:var(--raised); border:none; border-radius:7px; padding:5px 8px; color:var(--muted); font-weight:600; font-size:13px; }
+    .health .tone-ok .badge, .tone-ok .row-head span, .tone-ok h2, .status-ok { color:var(--green); }
+    .health .tone-warning .badge, .tone-warning .row-head span, .tone-warning h2, .status-warning, .summary .status-warning { color:var(--yellow); }
+    .health .tone-critical .badge, .tone-critical .row-head span, .tone-critical h2, .status-critical, .summary .status-critical { color:var(--red); }
+    .tone-unknown .row-head span, .status-unknown { color:var(--muted); }
+    .filter { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; margin-bottom:12px; }
+    input, select, button { min-width:0; min-height:44px; border:1px solid var(--line); border-radius:11px; padding:0 12px; color:var(--text); background:var(--raised); font:inherit; font-size:16px; }
+    input { grid-column:1/-1; }
+    select { appearance:none; -webkit-appearance:none; height:44px; padding-right:28px; background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%); background-position:right 15px center,right 10px center; background-size:5px 5px; background-repeat:no-repeat; }
+    input::placeholder { color:var(--muted); }
+    button { background:var(--green); color:var(--bg); font-size:14px; font-weight:600; cursor:pointer; }
+    .row { border-top:1px solid var(--line); margin-top:12px; padding-top:12px; }
+    .row-head { align-items:start; }
+    .row-head strong { font-weight:600; }
+    .row-head span { font-size:13px; font-weight:600; text-align:right; }
+    .row small { display:block; margin-top:6px; }
+    .health .pagination { margin-top:16px; flex-wrap:wrap; color:var(--muted); font-size:12px; }
+    .health .pagination a, .health .pagination span.nav-disabled { display:inline-flex; align-items:center; min-height:44px; padding:0 14px; background:var(--raised); color:var(--text); border-radius:11px; }
+    .health .pagination span.nav-disabled { opacity:.5; }
+    .empty { color:var(--muted); }
+    .desktop { display:flex; justify-content:center; }
+    @media(min-width:500px) { .filter { grid-template-columns:minmax(0,1fr) auto auto; } input { grid-column:auto; } }
   </style>`;
 }
 
@@ -221,26 +243,41 @@ export async function GET(request: Request) {
     <title>Health Center - GhostRoute Console</title>
     ${styles()}
   </head>
-  <body>
+  <body class="health">
     <main class="shell">
       <header class="top">
-        <div class="brand"><strong>GhostRoute Console</strong><span>Mobile health</span></div>
-        <a class="desktop" href="/health?desktop=1">Desktop version</a>
+        <a href="/m" class="brand">
+          <svg width="28" height="28" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path fill="#62E6BC" d="M3 32V16a15 15 0 0 1 30 0v16a1.5 1.5 0 0 1-2.4 1.2L26 30l-4 3-4-3-4 3-4-3-4.6 3.2A1.5 1.5 0 0 1 3 32Z"/>
+            <path d="M12 14v2a4 4 0 0 0 4 4h3a5 5 0 0 0 5-5v-1M18 20v5" stroke="#101214" stroke-width="2.5" stroke-linecap="round"/>
+            <g fill="#101214"><circle cx="12" cy="13" r="2.7"/><circle cx="24" cy="13" r="2.7"/></g>
+          </svg>
+          <strong>GhostRoute <span>Mobile</span></strong>
+        </a>
+        <details>
+          <summary>More <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+          <nav class="more" aria-label="More sections">
+            ${mobileMore.map(([label, href]) => `<a href="${href}">${label}<span aria-hidden="true">›</span></a>`).join("")}
+          </nav>
+        </details>
       </header>
-      <nav class="nav" aria-label="Mobile Console navigation">
-        <a href="/m">Home</a><a href="/m/traffic">Flows</a><a href="/m/dns">DNS</a><a href="/m/clients">Clients</a><a class="active" href="/m/health">Health</a><a href="/m/live">Live</a><a href="/m/catalog">Catalog</a>
+      <nav class="dock" aria-label="Mobile Console navigation">
+        ${mobileDock.map(([label, href, path]) => `<a href="${href}"${href === "/m/health" ? ' aria-current="page"' : ""}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>
+          ${label}</a>`).join("")}
       </nav>
       <section class="status-strip">
-        <div><span>Freshness</span><strong>${freshnessMinutes === null ? "snapshots n/a" : freshnessMinutes === 0 ? "fresh now" : `${freshnessMinutes}m ago`}</strong></div>
-        <div><span>Traffic</span><strong>${escapeHtml(summary?.snapshotTimes?.traffic_summary ? shortDateTime(summary.snapshotTimes.traffic_summary) : "n/a")}</strong></div>
-        <div><span>Summary</span><strong>${escapeHtml(summaryRecord?.rebuilt_at ? shortDateTime(summaryRecord.rebuilt_at) : "n/a")}</strong></div>
+        <span class="status-${statusTone(freshnessStatus)}">${freshnessMinutes === null ? "No snapshot" : freshnessMinutes === 0 ? "Updated now" : `${freshnessStatus === "stale" ? "Stale" : "Updated"} ${freshnessMinutes}m ago`}</span>
+        <a class="${active ? "status-warning" : ""}" href="#alarms">Alarm Center ↓</a>
       </section>
-      <section class="hero tone-${statusTone(overall)}">
-        <div><h1>Health Center</h1><p>Remote triage view for system status, collector freshness and actionable alarms.</p></div>
-        <span class="badge">${escapeHtml(overall)}</span>
+      <section class="hero tone-${summary ? statusTone(overall) : "unknown"}">
+        <h1>Health Center</h1>
+        <span class="badge">${summary ? escapeHtml(overall) : "Unknown"}</span>
       </section>
       <section class="summary">
-        <span>Critical <b>${critical}</b></span><span>Warnings <b>${warning}</b></span><span>Open signals <b>${active}</b></span>
+        <span>Critical <b class="${critical ? "status-critical" : ""}">${summary ? critical : "—"}</b></span>
+        <span>Warnings <b class="${warning ? "status-warning" : ""}">${summary ? warning : "—"}</b></span>
+        <span>Open signals <b>${summary ? active : "—"}</b></span>
       </section>
       ${!summary ? `<section class="card"><div class="empty">No prepared health summary yet.</div></section>` : ""}
       <section class="cards" aria-label="Health status summary">
@@ -251,17 +288,17 @@ export async function GET(request: Request) {
         <p>Runtime observations; application checks and traffic coverage are separate.</p>
         ${getChannelHealthRows().map((row: any) => `<article class="row tone-${statusTone(row.status)}" data-channel="${escapeHtml(row.channel)}"><div class="row-head"><strong>${escapeHtml(row.label)}</strong><span>${escapeHtml(row.status)}</span></div><p>${escapeHtml(row.protocol)} · ${escapeHtml(row.lifecycle)} · ${row.profiles} configured profiles</p><p>${escapeHtml(row.runtime)}</p><p>${escapeHtml(row.application)}</p><p>${escapeHtml(row.coverage)}</p><small>Observed: ${escapeHtml(row.generated_at ? shortDateTime(row.generated_at) : "not observed")}</small></article>`).join("")}
       </section>
-      <section class="card">
+      <section class="card" id="alarms">
         <div class="card-title"><h2>Alarm Center</h2><span class="muted">${filteredAlarms.length} ${escapeHtml(status)} alarms</span></div>
-        <form class="filter" action="/m/health" method="get">
-          <input name="search" value="${escapeHtml(scalar(url.searchParams.get("search")))}" placeholder="Search alarms">
-          <select name="status">
+        <form class="filter" action="/m/health#alarms" method="get">
+          <input type="search" aria-label="Search alarms" name="search" value="${escapeHtml(scalar(url.searchParams.get("search")))}" placeholder="Search alarms">
+          <select aria-label="Alarm status" name="status">
             ${["active", "open", "acknowledged", "snoozed", "all"].map((item) => `<option value="${item}"${item === status ? " selected" : ""}>${item === "acknowledged" ? "Acked" : item[0].toUpperCase() + item.slice(1)}</option>`).join("")}
           </select>
           <button type="submit">Apply</button>
         </form>
         ${alarmRows.length === 0 ? `<div class="empty">No alarm rows.</div>` : alarmRows.map((row: Record<string, any>) => rowCard(row, alarmTone(row), row.title || "Alarm", row.severity || row.status || "info", row.evidence || "no evidence attached", row.suggested_action ? compactText(row.suggested_action, 220) : "")).join("")}
-        <div class="pagination"><span>${pageInfo}</span><div>${page > 1 ? `<a href="${escapeHtml(prevHref)}">Prev</a>` : `<span class="nav-disabled">Prev</span>`}<strong> ${page} / ${totalPages} </strong>${page < totalPages ? `<a href="${escapeHtml(nextHref)}">Next</a>` : `<span class="nav-disabled">Next</span>`}</div></div>
+        <div class="pagination"><span>${pageInfo}</span><div>${page > 1 ? `<a href="${escapeHtml(prevHref)}#alarms">Prev</a>` : `<span class="nav-disabled">Prev</span>`}<strong> ${page} / ${totalPages} </strong>${page < totalPages ? `<a href="${escapeHtml(nextHref)}#alarms">Next</a>` : `<span class="nav-disabled">Next</span>`}</div></div>
       </section>
       <section class="card">
         <div class="card-title"><h2>Deploy Gate</h2><span class="badge status-${statusTone(deployStatus)}">${escapeHtml(deployStatus)}</span></div>
@@ -277,8 +314,9 @@ export async function GET(request: Request) {
       </section>
       <section class="card">
         <div class="card-title"><h2>Freshness</h2><span class="status-${statusTone(freshnessStatus)}">${escapeHtml(freshnessStatus)}</span></div>
-        <div class="meta"><span>latest <b>${freshnessMinutes === null ? "n/a" : `${freshnessMinutes}m ago`}</b></span><span>summary <b>${escapeHtml(summaryRecord?.rebuilt_at ? shortDateTime(summaryRecord.rebuilt_at) : "n/a")}</b></span><span>threshold <b>75m</b></span><span>open signals <b>${active}</b></span></div>
+        <div class="meta"><span>Latest <b>${freshnessMinutes === null ? "n/a" : `${freshnessMinutes}m ago`}</b></span><span>Summary <b>${escapeHtml(summaryRecord?.rebuilt_at ? shortDateTime(summaryRecord.rebuilt_at) : "n/a")}</b></span><span>Threshold <b>75m</b></span><span>Traffic <b>${escapeHtml(summary?.snapshotTimes?.traffic_summary ? shortDateTime(summary.snapshotTimes.traffic_summary) : "n/a")}</b></span></div>
       </section>
+      <a class="desktop" href="/health?desktop=1">Desktop version</a>
     </main>
   </body>
   </html>`;

@@ -7,8 +7,9 @@ second source of truth for router runtime state.
 
 ## Architecture At A Glance
 
-This is the current Console v1 data path. It is intentionally documented as a
-plain text model because the read-model and cache layer will continue to evolve.
+Console v2 changes the presentation layer. Both browser editions and the JSON
+APIs continue to read the existing SQLite models. Collectors, storage schemas
+and routing policy have independent release boundaries.
 
 ```text
 Layer 0 source modules
@@ -153,6 +154,8 @@ Layer 5 public interfaces
     -> /dns DNS Query Log
     -> /intelligence Traffic Intelligence review
     -> /clients Device Inventory
+    -> /channels channel comparison, clients and history
+    -> /apps application families and device evidence
     -> /health Health Center, Alarm Center, Deploy Gate, leaks
     -> /live event snapshots and client activity
     -> /catalog read-only catalog review
@@ -165,6 +168,8 @@ Layer 5 public interfaces
     -> /m/traffic lightweight flow list
     -> /m/dns lightweight DNS list
     -> /m/clients lightweight clients list
+    -> /m/channels channel comparison and history
+    -> /m/apps compact application activity
     -> /m/health raw no-JS health triage
     -> /m/live compact event stream
     -> /m/catalog lightweight catalog list
@@ -522,16 +527,35 @@ before host UFW or nginx can receive traffic. The data directory is
 `/opt/ghostroute-console/data`; repo sources are mounted read-only at
 `/opt/ghostroute-console/repo`.
 
-The operator UI intentionally keeps first-page HTML small. Dashboard analytics
-are derived from scoped read models and render SVG/CSS charts for today's route
-split and forecasted cumulative usage without adding a browser chart dependency.
-The primary observed traffic cards sit directly under the daily chart; quota
-cards are intentionally omitted from the Dashboard so current route accounting
-stays visually separated from billing/reserve views. The `today` route chart
-uses cumulative `traffic_summary` deltas when available so it stays in the same
-accounting scope as the Dashboard KPI. The route series use explicit read-model
-split evidence, so `Total` is always the sum of `Via VPS`, `Direct` and
-`Unknown`, including rows whose route badge is `Mixed`.
+## Console v2 presentation
+
+The Next.js App Router renders both editions on the server. `ConsoleShell`
+groups the desktop sidebar into Overview, Traffic, Analysis and System. The
+header shows snapshot freshness and an alarm link. Opening Snapshot details
+shows collection times, data source and build metadata. These reflect current
+collection state even when a historical traffic window is selected.
+
+Dashboard period links retain the selected traffic class in the query string.
+The header offers only the filters supported by each page. The shared parser
+in `src/lib/server/page.ts` supplies parameters to the existing selectors.
+The cards use different evidence windows.
+
+- Traffic today plots the current day's observations in Moscow time. The
+  caption distinguishes cumulative counts from interval measurements. Hover
+  or keyboard focus reveals the four series at a sample.
+- Route split shows the selected window and divides its observed bytes into
+  Via VPS, Direct and Unknown. The SVG bands share the same scale.
+- Traffic by channel uses only the chosen period. The mobile Home total and
+  ring use today's channel rows from the same selector. Device and profile
+  counts can include estimates and have different coverage from VPS counters.
+- Flow Explorer, DNS Query Log and Live use today's data on both surfaces.
+  They normalize stale period parameters to `today`. A dashboard destination
+  opens a search in today's flows. A snapshot position is never a session ID.
+- Mobile Flows and the Live activity list use the paged session reader, including
+  on the first page. Their links use the same session IDs as Flow Explorer.
+  The mobile Home search goes to Flows. Catalog search narrows displayed
+  inventory fields before pagination in both editions.
+
 Dashboard `Top clients` uses the same union Device Inventory selector as
 `/clients`, so the card and the Clients page share client labels, active-window
 traffic totals and route splits. The older lower duplicate `Top clients` and
@@ -544,31 +568,39 @@ traffic-active client at or above 1 MiB, including low-signal and unattributed
 sources. When a selected client has counter bytes but no site/app evidence, Apps
 shows a residual `Other / uncategorized` app row with zero DNS queries instead
 of hiding the client or rendering an empty app-family table.
-Large evidence
-surfaces use paging and explicit exports instead of rendering full datasets in
+Large tables use pagination and explicit exports to bound the data in
 one response. `/traffic`, `/dns` and `/live` default to compact first pages and
 allow larger page sizes only when the operator asks for them. First-render pages
 use scoped read models rather than the full report model: Dashboard, Flow
 Explorer, DNS Query Log, Clients, Health, Catalog, Budget, Live, Reports and
 Settings load only the data each view renders.
 
-Mobile browsers, especially iPhone Safari behind the Console auth/proxy path,
-use a separate `/m` surface rather than the desktop workbench shell. Middleware
-redirects mobile requests for `/`, `/traffic`, `/dns`, `/clients`, `/health`,
-`/live`, `/catalog` and `/settings` to matching `/m` pages, while `desktop=1`, `/api/*`,
-`/_next/*`, `/m/*` and shared route-detail URLs bypass the redirect. The mobile
-pages use the same read-only selectors, cap page size to 25 rows, omit side
-panels and desktop charts, and keep navigation as plain document links. Mobile
-Health Center renders status cards, Alarm Center, Deploy Gate, Health Center
-probes, Leak-check evidence and freshness from the same health/alarm read
-models. `/m/health` is intentionally a raw no-JS HTML route instead of a React
-page so iOS Safari can show the triage state from one authenticated document
-without depending on hydration chunks. Mobile Live renders the event stream plus
-a compact Client activity summary from `flow_sessions`; Mobile Settings renders
-the same sanitized routing-policy snapshot as desktop Settings. No `m.` subdomain is
-used in v1, so public nginx/TLS stays on the same listener; only immutable
-`/_next/static/` chunks and browser metadata probes bypass Basic Auth to keep
-iOS Safari navigation reliable.
+### Mobile navigation and first paint
+
+Middleware maps `/`, `/traffic`, `/dns`, `/clients`, `/channels`, `/apps`,
+`/health`, `/live`, `/catalog` and `/settings` to matching `/m` pages on mobile.
+It preserves the query string. A request with `desktop=1`, an API or static
+asset request, a mobile URL or a shared flow-detail URL bypasses this redirect.
+
+`MobileShell` and the standalone HTML handler for `/m/health` share the link
+definitions in `src/app/m/mobile-navigation.ts`. Home, Flows, Clients, Channels
+and Health stay in the bottom bar. More is a native disclosure containing
+Live, DNS, Apps, Catalog and Settings. Plain links and GET forms allow
+navigation and filtering without hydration. Mobile lists cap page sizes at
+25 rows. Live includes a compact client activity summary. Health embeds its
+own CSS for alarm and probe triage without JavaScript.
+
+The root layout imports `globals.css`, `dashboard.css`, `explorer.css` and
+`operations.css`. The shared mobile rules in `app/public/mobile-components.css`
+reach browsers in two ways. The Next.js build includes them through
+`globals.css`. For public mobile HTML with scripts disabled, the buffer proxy
+removes external Next stylesheets and injects critical CSS including its own
+installed copy of the shared file. It reads the file at process startup.
+[Release the application and mobile CSS together](../modules/ghostroute-console/docs/operator-runbook.md#console-ui-release-and-git-rollback)
+and verify computed styles on the public URL after either an upgrade or a
+rollback.
+
+### Request caching and selection
 
 Read-only derived selectors use a short in-process cache inside the Console
 Node process. The default TTL is 300 seconds and can be disabled with
@@ -595,11 +627,11 @@ groups. Device Inventory uses `?client=<device-or-client-id>` for the right
 detail panel while the table itself remains an inventory list; row cells are
 plain document links to keep selection reliable over Safari/proxy paths.
 
-Each deployed build carries both a short git commit and a UTC build timestamp.
-The source strip renders them together as `build <commit> - <date>`, and
-`/api/health` exposes the same `runtime.buildCommit` and `runtime.buildAt`
-values. This makes it possible to confirm from the UI that the browser is
-seeing the freshly deployed container rather than a stale image or cached page.
+### Release verification
+
+The desktop Snapshot details panel and `/api/health` expose the short Git
+commit and build time (`runtime.buildCommit` and `runtime.buildAt`). Compare
+them with the release revision to identify a stale container or cached page.
 Playwright functional checks cover content, redirects, row selection and JSON
 contracts without timing assertions. Playwright performance checks are a separate
 local seeded-GUI suite that owns timing budgets: 2.5 seconds for page content and

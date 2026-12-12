@@ -17,6 +17,8 @@ const pages = [
   { path: "/dns", nav: "DNS Query Log", markers: ["DNS Query Log", "No DNS query rows"] },
   { path: "/clients", nav: "Clients", markers: ["Device Inventory"] },
   { path: "/channels", nav: "Channels", markers: ["Runtime health"] },
+  { path: "/apps", nav: "Apps", markers: ["App Families"] },
+  { path: "/intelligence", nav: "Intelligence", markers: ["Destination intelligence"] },
   { path: "/health", nav: "Health Center", markers: ["Health Center"] },
   { path: "/catalog", nav: "Catalog", markers: ["Diff preview"] },
   { path: "/budget", nav: "Budget", markers: ["Device usage"] },
@@ -33,7 +35,9 @@ const mobilePages = [
   { path: "/m/channels", markers: ["Runtime health"] },
   { path: "/m/health", markers: ["Health Center", "Alarm Center"] },
   { path: "/m/live", markers: ["Live event stream", "Client activity summary"] },
+  { path: "/m/apps", markers: ["App families"] },
   { path: "/m/catalog", markers: ["Catalog"] },
+  { path: "/m/settings", markers: ["Routing policy"] },
 ];
 
 const apiPaths = [
@@ -62,7 +66,7 @@ for (const item of pages) {
   test(`page performance ${item.path}`, async ({ page }) => {
     const started = performance.now();
     await gotoReady(page, item.path);
-    await Promise.any(item.markers.map((marker) => page.getByText(marker).first().waitFor({ state: "visible", timeout: 5_000 })));
+    await Promise.any(item.markers.map((marker) => page.getByText(marker).filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5_000 })));
     const elapsed = performance.now() - started;
     expect(elapsed, `${item.path} rendered in ${Math.round(elapsed)}ms`).toBeLessThan(PAGE_BUDGET_MS);
   });
@@ -77,7 +81,7 @@ for (const item of mobilePages) {
     });
     const started = performance.now();
     await gotoReady(page, item.path);
-    await Promise.any(item.markers.map((marker) => page.getByText(marker).first().waitFor({ state: "visible", timeout: 5_000 })));
+    await Promise.any(item.markers.map((marker) => page.getByText(marker).filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5_000 })));
     const elapsed = performance.now() - started;
     expect(elapsed, `${item.path} rendered in ${Math.round(elapsed)}ms`).toBeLessThan(PAGE_BUDGET_MS);
     await page.close();
@@ -90,7 +94,7 @@ test("rapid sidebar navigation stays responsive", async ({ page }) => {
     const started = performance.now();
     const label = item.nav;
     await page.locator(".sidebar").getByRole("link", { name: new RegExp(label, "i") }).click();
-    await Promise.any(item.markers.map((marker) => page.getByText(marker).first().waitFor({ state: "visible", timeout: 5_000 })));
+    await Promise.any(item.markers.map((marker) => page.getByText(marker).filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5_000 })));
     const elapsed = performance.now() - started;
     expect(elapsed, `${item.path} navigation rendered in ${Math.round(elapsed)}ms`).toBeLessThan(item.path === "/live" ? 3000 : PAGE_BUDGET_MS);
   }

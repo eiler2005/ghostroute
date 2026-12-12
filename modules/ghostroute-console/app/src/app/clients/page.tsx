@@ -1,4 +1,5 @@
 import { ConsoleShell } from "@/components/ConsoleShell";
+import { ArrowUpRight, MonitorSmartphone } from "lucide-react";
 import {
   bytes,
   ChannelBadge,
@@ -87,7 +88,11 @@ function ClientActivityChart({ rows }: { rows: Array<Record<string, any>> }) {
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Client hourly traffic">
         <polygon points={area} />
         <polyline points={line} />
-        {points.map((point, idx) => <circle key={idx} cx={point.x} cy={point.y} r="3.5" />)}
+        {points.map((point, idx) => (
+          <circle key={idx} cx={point.x} cy={point.y} r="3.5">
+            <title>{hourLabel(point.row.hour_key)}h · {bytes(point.row.bytes)}</title>
+          </circle>
+        ))}
       </svg>
       <div className="chart-axis">
         {rows.map((row) => <span key={row.hour_key}>{hourLabel(row.hour_key)}h</span>)}
@@ -449,11 +454,12 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   const selectedRouteEvidence = selected ? listRouteEvidenceDefects(filters.period || "today", { client: selected, limit: 12 }) : [];
   const selectedEvidenceSummary = evidenceSummary(selectedRouteEvidence, Number(selected?.total_bytes || 0));
   const filterParams = {
+    desktop: mobile ? "1" : undefined,
     period: filters.period,
     route: filters.route !== "all" ? filters.route : undefined,
     channel: filters.channel !== "all" ? filters.channel : undefined,
     confidence: filters.confidence !== "all" ? filters.confidence : undefined,
-    trafficClass: filters.trafficClass !== "client" ? filters.trafficClass : undefined,
+    trafficClass: filters.trafficClass !== "all" ? filters.trafficClass : undefined,
     search: filters.search,
     showInactive: showInactive ? "1" : undefined,
   };
@@ -489,15 +495,15 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   };
   const isSelectedRow = (row: Record<string, any>) => selectedClientId ? selectedClientValue(row) === selectedClientId || matchesClientFilter(row, selectedClientId) : false;
   return (
-    <ConsoleShell active="/clients" model={model} filters={filters}>
-      <div className="grid cards" style={{ marginBottom: 14 }}>
+    <ConsoleShell active="/clients" model={model} filters={filters} keep={{ showInactive: showInactive ? "1" : undefined }}>
+      <div className="grid cards clients-kpis explorer-metrics">
         <MetricCard label="Traffic-active" value={String(activeRows.length)} detail="clients with traffic in selected window" />
         <MetricCard label="Known/trusted" value={String(knownRows.length)} detail="operator-attributed or inferred" />
-        <MetricCard label="Needs attribution" value={String(unattributedRows.length)} detail="review queue: raw, stale, service, low-signal" />
+        <MetricCard label="Needs attribution" value={String(unattributedRows.length)} detail="raw, stale, service or low-signal sources" />
         <MetricCard label="Inactive hidden" value={String((clientsPage as any).hiddenInactive || 0)} detail={showInactive ? "shown from client repo" : "registered clients without window traffic"} />
       </div>
       <div className="grid two clients-layout">
-        <section className="card clients-card">
+        <section className="card clients-card inventory-card">
           <div className="toolbar">
             <h2>Device Inventory</h2>
             <div className="clients-toolbar-meta">
@@ -519,7 +525,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
             <EmptyState title="No factual inventory" />
           ) : (
             <>
-              <div className="clients-table-scroll">
+              <div className="clients-table-scroll explorer-scroll" role="region" aria-label="Device inventory" tabIndex={0}>
                 <table className="table clients-table">
                   <thead>
                     <tr>
@@ -536,7 +542,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                   <tbody>
                     {primaryRows.map((row) => (
                       <tr key={row.id || row.label} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
-                        <td><a className="row-link" href={clientHref(row)}>{inventoryDeviceLabel(row)}</a></td>
+                        <td><a className="row-link" href={clientHref(row)} aria-current={isSelectedRow(row) ? "true" : undefined} title={inventoryDeviceLabel(row)}>{inventoryDeviceLabel(row)}</a></td>
                         <td><a className="row-link row-link-with-badges" href={clientHref(row)}><ChannelBadge value={row.channel} /></a></td>
                         <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>
                         <td><a className="row-link" href={clientHref(row)}>{row.owner || row.client_label || "Inventory"}</a></td>
@@ -564,7 +570,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                       <p className="subtle">Raw IP usually means a missing IP/MAC alias. Service sources are diagnostics. Low-signal rows should wait for more traffic evidence.</p>
                     </div>
                   </div>
-                  <div className="clients-table-scroll">
+                  <div className="clients-table-scroll explorer-scroll" role="region" aria-label="Sources needing attribution" tabIndex={0}>
                     <table className="table clients-table">
                       <thead>
                         <tr>
@@ -582,7 +588,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                       <tbody>
                         {unattributedRows.map((row) => (
                           <tr key={row.id || row.label} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
-                            <td><a className="row-link" href={clientHref(row)}>{row.label || "Unknown LAN device"}</a></td>
+                            <td><a className="row-link" href={clientHref(row)} aria-current={isSelectedRow(row) ? "true" : undefined} title={row.label}>{row.label || "Unknown LAN device"}</a></td>
                             <td><a className="row-link row-link-with-badges" href={clientHref(row)}><ChannelBadge value={row.channel} /></a></td>
                             <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>
                             <td>
@@ -616,10 +622,14 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
         {mobile ? null : <aside className="card side-panel">
           <div className="panel-title">
             <h2>{selected?.label || "Client details"}</h2>
-            <ConfidenceBadge value={selected?.confidence} />
+            {selected ? <ConfidenceBadge value={selected.confidence} /> : null}
           </div>
           {!selected ? (
-            <EmptyState title="Select a device to inspect details" />
+            <div className="device-placeholder">
+              <MonitorSmartphone size={32} strokeWidth={1.5} />
+              <strong>Select a device to inspect details</strong>
+              <span>View routes, traffic lanes and activity for the selected window.</span>
+            </div>
           ) : (
             <>
               <div className="detail-list">
@@ -654,7 +664,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
               {Number(selected.unknown_bytes || 0) > 0 ? <p className="subtle">Unknown means the route of these bytes was not measured. Client identity and measured volume are independent of route and destination evidence.</p> : null}
               <div className="toolbar compact-toolbar" style={{ marginTop: 16 }}>
                 <h3>App/DNS detail</h3>
-                <a className="muted-button" href={appsHref()}>Open Apps</a>
+                <a className="muted-button" href={appsHref()}>Open Apps <ArrowUpRight size={14} /></a>
               </div>
               <h3>Traffic lanes</h3>
               <div className="detail-list">

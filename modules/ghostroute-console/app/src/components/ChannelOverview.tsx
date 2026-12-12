@@ -1,3 +1,4 @@
+import { channelColors } from "@/lib/channel-colors";
 import { bytes, shortDateTime, StatusBadge } from "@/components/Widgets";
 
 type Traffic = { channel: string; bytes: number };
@@ -6,7 +7,7 @@ type Health = { channel: string; label: string; status: string; runtime: string;
 type Day = Traffic & { day: string };
 type App = Traffic & { client: string; label: string; app: string; last_seen: string };
 
-export function ChannelOverview({ traffic, clients, apps, daily, health, period, channel = "all", client = "all", search = "", sort = "traffic", view = "overview" }: { traffic: Traffic[]; clients: Client[]; apps: App[]; daily: Day[]; health: Health[]; period: string; channel?: string; client?: string; search?: string; sort?: string; view?: string }) {
+export function ChannelOverview({ desktop, traffic, clients, apps, daily, health, period, channel = "all", client = "all", search = "", sort = "traffic", view = "overview" }: { desktop?: boolean; traffic: Traffic[]; clients: Client[]; apps: App[]; daily: Day[]; health: Health[]; period: string; channel?: string; client?: string; search?: string; sort?: string; view?: string }) {
   const channels = Array.from(new Set([...traffic.map(row => row.channel), ...health.map(row => row.label)])).sort();
   const channelClients = clients.filter(row => channel === "all" || row.channel === channel);
   const chosenClient = client;
@@ -14,25 +15,28 @@ export function ChannelOverview({ traffic, clients, apps, daily, health, period,
   const filteredClients = channelClients.filter(row => (chosenClient === "all" || row.client === chosenClient) && (!needle || `${row.label} ${row.client}`.toLowerCase().includes(needle))).sort((a,b) => sort === "name" ? String(a.label).localeCompare(String(b.label)) : sort === "recent" ? String(b.last_seen).localeCompare(String(a.last_seen)) : b.bytes - a.bytes);
   const filteredApps = apps.filter(row => (channel === "all" || row.channel === channel) && (chosenClient === "all" || row.client === chosenClient) && (!needle || `${row.label} ${row.client} ${row.app}`.toLowerCase().includes(needle)));
   const filteredTraffic = chosenClient === "all" ? traffic.filter(row => channel === "all" || row.channel === channel) : channelClients.filter(row => row.client === chosenClient).map(row => ({ channel: row.channel, bytes: row.bytes }));
+  const largestChannel = Math.max(1, ...filteredTraffic.map(row => row.bytes));
   const filteredDaily = daily.filter(row => channel === "all" || row.channel === channel);
   const filteredHealth = health.filter(row => channel === "all" || row.label === channel || row.channel === channel);
   const activeView = ["overview", "clients", "apps", "history"].includes(view) ? view : "overview";
   const periodLabel: Record<string, string> = { today: "Today", last7: "Last 7 days", last30: "Last 30 days", week: "This week", month: "This month" };
   const viewHref = (next: string) => {
     const params = new URLSearchParams({ period, channel, client: chosenClient, search, sort, view: next });
+    if (desktop) params.set("desktop", "1");
     return `?${params.toString()}`;
   };
   return <>
-    <section className="card" style={{ marginTop: 14 }}>
-      <h2>Channels</h2>
+    <section className="card channel-overview">
+      <h2 className="channel-heading">Channels</h2>
       <form className="filters channel-filters" method="get">
+        {desktop && <input type="hidden" name="desktop" value="1" />}
         <input type="hidden" name="view" value={activeView} />
         <label>Period <select name="period" defaultValue={period}><option value="today">Today</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="week">This week</option><option value="month">This month</option></select></label>
         <label>Channel <select name="channel" defaultValue={channel}><option value="all">All channels</option>{channels.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>Client <select name="client" defaultValue={chosenClient}><option value="all">All clients</option>{chosenClient !== "all" && !channelClients.some(row => row.client === chosenClient) && <option value={chosenClient}>Selected client (no traffic in this period)</option>}{channelClients.map(row => <option key={`${row.channel}:${row.client}`} value={row.client}>{row.label || row.client}</option>)}</select></label>
         <label>Search <input name="search" defaultValue={search} placeholder="Client or app" /></label>
         <label>Sort clients <select name="sort" defaultValue={["traffic", "recent", "name"].includes(sort) ? sort : "traffic"}><option value="traffic">Traffic</option><option value="recent">Recent</option><option value="name">Name</option></select></label>
-        <div className="channel-filter-actions"><button type="submit">Apply</button><a className="muted-button" href="?">Reset</a></div>
+        <div className="channel-filter-actions"><button type="submit">Apply</button><a className="muted-button" href={desktop ? "?desktop=1" : "?"}>Reset</a></div>
       </form>
       <nav className="intelligence-tabs" aria-label="Channel views">{[["overview", "Overview"], ["clients", "Clients"], ["apps", "Apps"], ["history", "History"]].map(([key, label]) => <a key={key} className={`muted-button ${activeView === key ? "active" : ""}`} aria-current={activeView === key ? "page" : undefined} href={viewHref(key)}>{label}</a>)}</nav>
       <details className="channel-evidence-notes"><summary>About traffic and collection · {periodLabel[period] || period}</summary>
@@ -50,7 +54,19 @@ export function ChannelOverview({ traffic, clients, apps, daily, health, period,
       </div>)}</div>
       {!filteredHealth.length && <p>Runtime status is not available in this view; see Health Center.</p>}
       <h3>Traffic by channel</h3>
-      {filteredTraffic.length ? <div className="detail-list">{filteredTraffic.map(row => <div className="detail-row" key={row.channel}><span>{row.channel}</span><strong>{bytes(row.bytes)}</strong></div>)}</div> : <p>No channel traffic observed for this period.</p>}
+      {filteredTraffic.length ? (
+        <div className="detail-list channel-volumes">
+          {filteredTraffic.map((row, index) => (
+            <div className="detail-row" key={row.channel}>
+              <span>{row.channel}</span>
+              <i className="channel-volume" aria-hidden="true" hidden>
+                <i style={{ width: `${100 * row.bytes / largestChannel}%`, backgroundColor: channelColors[index % channelColors.length] }} />
+              </i>
+              <strong>{bytes(row.bytes)}</strong>
+            </div>
+          ))}
+        </div>
+      ) : <p>No channel traffic observed for this period.</p>}
       </>}
     </section>
     {activeView === "clients" && <section className="card" style={{ marginTop: 14 }}>

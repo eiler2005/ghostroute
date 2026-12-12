@@ -1,3 +1,4 @@
+import { Search } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
 import { Pagination } from "@/components/Widgets";
 import { listClientInventory } from "@/lib/server/selectors/clients";
@@ -21,15 +22,18 @@ export default async function MobileClientsPage({ searchParams }: { searchParams
   return (
     <MobileShell active="/m/clients" model={model} filters={filters} desktopPath="/clients">
       <MobileSection title="Clients" detail={`${clientsPage.total} devices`}>
-        <form className="mobile-filter" action="/m/clients">
-          {filters.search ? <input type="hidden" name="search" value={filters.search} /> : null}
+        <form className="mobile-filter mobile-filter-grid" action="/m/clients" role="search">
+          <label className="mobile-search">
+            <Search size={17} aria-hidden />
+            <input type="search" aria-label="Search" name="search" defaultValue={filters.search || ""} placeholder="Search clients" />
+          </label>
           <label className="mobile-check-label">
             <input type="checkbox" name="showInactive" value="1" defaultChecked={showInactive} />
             Show inactive registered clients
           </label>
           <button type="submit">Apply</button>
         </form>
-        <MobileClientList rows={clientsPage.rows} />
+        <MobileClientList rows={clientsPage.rows} search={filters.search} showInactive={showInactive} />
         <Pagination basePath="/m/clients" page={clientsPage.page} pageSize={clientsPage.pageSize} total={clientsPage.total} totalPages={clientsPage.totalPages} extraParams={filterParams} />
       </MobileSection>
     </MobileShell>

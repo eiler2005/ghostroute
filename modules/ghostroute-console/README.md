@@ -138,8 +138,8 @@ Console has two operator surfaces over the same prepared data:
 
 | Edition | Routes | Intended use | Shape |
 |---|---|---|---|
-| Full Console | `/`, `/traffic`, `/dns`, `/clients`, `/health`, `/live`, `/catalog`, `/budget`, `/reports`, `/settings` | Desktop/laptop investigations, wide tables, charts and evidence panels. | Next.js workbench with sidebar, filters, selected-row panels and deeper raw evidence where appropriate. |
-| Mobile Console | `/m`, `/m/traffic`, `/m/dns`, `/m/clients`, `/m/health`, `/m/live`, `/m/catalog`, `/m/settings` | Remote triage from iPhone/Safari or constrained networks. | Capped rows, plain document links, compact cards and raw no-JS `/m/health`; every page links back to the full desktop route with `desktop=1`. |
+| Full Console | `/`, `/traffic`, `/dns`, `/clients`, `/channels`, `/apps`, `/health`, `/live`, `/intelligence`, `/catalog`, `/budget`, `/reports`, `/settings` | Desktop/laptop investigations, wide tables, charts and evidence panels. | Next.js workbench with sidebar, filters, selected-row panels and deeper raw evidence where appropriate. |
+| Mobile Console | `/m`, `/m/traffic`, `/m/dns`, `/m/clients`, `/m/channels`, `/m/apps`, `/m/health`, `/m/live`, `/m/catalog`, `/m/settings` | Remote triage from iPhone/Safari or constrained networks. | Capped rows, plain document links, compact cards and raw no-JS `/m/health`; every page links back to the full desktop route with `desktop=1`. |
 
 | Surface | Status | Evidence source | Notes |
 |---|---|---|---|
@@ -147,8 +147,11 @@ Console has two operator surfaces over the same prepared data:
 | Flow Explorer `/traffic` | Active | `flow_sessions` | Dense flow workbench with URL-selected detail panel. |
 | DNS Query Log `/dns` | Active | `dns_query_log` | Paged DNS evidence with client and catalog context. |
 | Clients `/clients` | Active | `device_inventory`, flow rows | Physical-device inventory with channel and traffic evidence. |
+| Channels `/channels` | Active | channel traffic, client and health summaries | Channel comparison, history and client drilldown. |
+| Apps `/apps` | Active | app families, device and DNS evidence | Application activity by device. |
 | Health Center `/health` | Active | prepared health summaries, alarms, probes | Desktop triage with Deploy Gate, leaks and Alarm Center. |
 | Live `/live` | Active | append-only live events and bounded summaries | Event snapshots and client activity, not a continuous per-second stream. |
+| Intelligence `/intelligence` | Active | classified traffic and advisories | Destination evidence and candidate rules for review. |
 | Catalog `/catalog` | Active | catalog snapshot read models | Review surface; runtime deploy remains separate. |
 | Budget `/budget` | Active | traffic quota settings and summaries | VPS/LTE usage and quota posture. |
 | Reports `/reports` | Active | stored snapshots and summaries | Read-only reporting surface. |
@@ -161,8 +164,11 @@ Full Console
   /traffic       Flow Explorer workbench
   /dns           DNS Query Log
   /clients       Device Inventory
+  /channels      Channel comparison and history
+  /apps          Application activity
   /health        Health Center, Alarm Center, Deploy Gate and leaks
   /live          Event snapshots and client activity
+  /intelligence  Destination and rule review
   /catalog       Read-only catalog review
   /budget        Quota posture
   /reports       Stored reports
@@ -173,11 +179,27 @@ Mobile Console
   /m/traffic     Lightweight flow list
   /m/dns         Lightweight DNS list
   /m/clients     Lightweight clients list
+  /m/channels    Compact channel comparison
+  /m/apps        Compact application activity
   /m/health      Raw no-JS triage page
   /m/live        Compact event stream
   /m/catalog     Lightweight catalog list
   /m/settings    Routing policy and runtime posture
 ```
+
+### Console navigation
+
+The graphite layout uses mint for the active selection and lilac for comparison.
+The desktop sidebar groups pages under Overview, Traffic, Analysis and System.
+The header shows snapshot freshness and links to alerts. The dashboard keeps
+current status separate from traffic for the selected period. Chart details are
+available on keyboard focus as well as hover.
+
+On mobile, Home, Flows, Clients, Channels and Health stay in the bottom bar.
+More opens Live, DNS, Apps, Catalog and Settings. These are native links.
+The compact views keep the client and VPS traffic labels visible with their
+values. The mobile first paint uses inline styles and Health remains a
+standalone HTML page that works without JavaScript.
 
 ## Why This Exists
 
@@ -468,9 +490,9 @@ payloads. If a prepared historical window is absent, the UI should render a
 bounded empty/fallback state until the next collector rebuild rather than doing
 heavy request-time work. The root Dashboard combines the prepared dashboard
 window with lightweight shell summaries so cold opens do not rebuild full
-health/alarm evidence on the request path. Mobile Traffic uses the same
-prepared first-page rows for unfiltered opens and falls back to the full Flow
-Explorer selector when filters, search or deeper pagination are requested.
+health/alarm evidence on the request path. Mobile Traffic uses the fast
+session list on every page, including an unfiltered first page. Detail links
+carry session IDs, so filtering, paging and opening a row share one source.
 
 The [VPS retention profile](docs/data-pyramid.md#compact-vps-profile) expires
 superseded heavy traffic payloads after six hours. The full collector also
@@ -519,18 +541,11 @@ explicit registry clients. Pseudo channels, DNS-interest rows, accounting
 buckets without a registry client, and zero-byte rows are excluded from client
 rankings and client APIs.
 
-For Console-only deployment use the Console playbook, not root `./deploy.sh`.
-When changing attribution collection or deliberately discarding polluted
-snapshots, run from `ansible/`:
-
-```bash
-ansible-playbook ../modules/ghostroute-console/vps/deploy-readonly.yml -e ghostroute_console_reset_db=true
-```
-
-The reset quarantines old SQLite files under the VPS Console data backups
-directory and starts fresh collection from the new registry/collector contract.
-
-More detail: [operator-runbook.md](docs/operator-runbook.md).
+For a UI release, follow [Console UI release and Git rollback](docs/operator-runbook.md#console-ui-release-and-git-rollback).
+The application and public mobile stylesheet must come from the same revision.
+Keep the existing database and accounting history in place. Quarantining a
+polluted database with `ghostroute_console_reset_db=true` requires separate
+approval and starts collection from scratch.
 
 ## Local Development
 
@@ -540,9 +555,14 @@ seeded database is synthetic, gitignored and lives under
 
 ```bash
 cd modules/ghostroute-console/app
-npm run seed:gui
+export GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test
 npm run dev:gui
 ```
+
+`dev:gui` rebuilds the test database before starting Next.js. Keep the test
+directory selected for the local GUI and performance checks. Compare the same
+seed on desktop and iPhone, including the first paint, selected flow, filters,
+pagination and navigation through More.
 
 Use the local UI to inspect desktop wide, laptop and mobile layouts. The seeded
 data includes enough flows, DNS rows, clients, live events and dashboard
@@ -558,12 +578,14 @@ Module-owned checks live under `modules/ghostroute-console/app`. The root
 
 ```bash
 cd modules/ghostroute-console/app
+export GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test
+npm run seed:gui
 npm test
 npm run build
 npm run verify:timezone
-GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test npm run verify:aggregates
-GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test npm run bench:dashboard
-GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test npm run report:db-size
+npm run verify:aggregates
+npm run bench:dashboard
+npm run report:db-size
 npm run test:e2e:gui
 npm run test:perf
 ```
@@ -635,12 +657,26 @@ For one local pre-deploy gate:
 
 ```bash
 cd modules/ghostroute-console/app
-npm run test:gui:all
+GHOSTROUTE_CONSOLE_DATA_DIR=../data/gui-test npm run test:gui:all
+python3 -B ../tests/test-mobile-styles.py
 ```
 
 ## Deployment Notes
 
-The playbook defaults to `ghostroute_console_preserve_release=false`.
+For presentation changes, record the previous revision in Git. Use the
+[Console playbooks and Git rollback steps](docs/operator-runbook.md#console-ui-release-and-git-rollback)
+to release both the container and the stylesheet read by the public proxy.
+Both deploy and rollback require the local and public browser checks above.
+
+For a running installation, use `deploy-readonly.yml --tags console_ui` with
+`ghostroute_console_release_root` set to an extracted `git archive HEAD`. This
+tag checks the export, syncs only the app and updates the build identity after
+smoke. Follow with `expose-caddy-readonly.yml --tags console_mobile_styles` and
+`-e ghostroute_console_preserve_mobile=false` for Git-only recovery. For an
+older UI, restore the app files from Git while retaining these deployment
+controls.
+
+The full container playbook defaults to `ghostroute_console_preserve_release=false`.
 It tags the previous image for the switch and smoke checks. To retain that
 rollback image and save the sources, configuration and a consistent SQLite
 copy, pass `-e ghostroute_console_preserve_release=true` to

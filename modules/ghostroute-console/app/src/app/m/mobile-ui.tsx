@@ -1,5 +1,6 @@
+import { ArrowUpRight, Search } from "lucide-react";
 import { bytes, measuredTrafficBytes, ChannelBadge, ConfidenceBadge, Pagination, RouteBadge, shortDateTime, timeWithMillis } from "@/components/Widgets";
-import { trafficDisplayDestination } from "@/lib/traffic-window.mjs";
+import { isGenericTrafficDestination, trafficDisplayDestination } from "@/lib/traffic-window.mjs";
 
 export const MOBILE_PAGE_SIZE = 10;
 export const MOBILE_MAX_PAGE_SIZE = 25;
@@ -25,9 +26,12 @@ export function routeFilterForm({
   search?: string;
 }) {
   return (
-    <form className="mobile-filter mobile-filter-grid" action={action}>
-      <input name="search" defaultValue={search || ""} placeholder="Search" />
-      <select name="route" defaultValue={route || "all"}>
+    <form className="mobile-filter mobile-filter-grid" action={action} role="search">
+      <label className="mobile-search">
+        <Search size={17} aria-hidden />
+        <input type="search" aria-label="Search" name="search" defaultValue={search || ""} placeholder="Search" />
+      </label>
+      <select name="route" aria-label="Route" defaultValue={route || "all"}>
         <option value="all">All routes</option>
         <option value="VPS">VPS</option>
         <option value="Direct">Direct</option>
@@ -35,7 +39,7 @@ export function routeFilterForm({
         <option value="Unknown">Unknown</option>
       </select>
       {trafficClass !== undefined ? (
-        <select name="trafficClass" defaultValue={trafficClass || "all"}>
+        <select name="trafficClass" aria-label="Traffic class" defaultValue={trafficClass || "all"}>
           <option value="all">All traffic</option>
           <option value="client">Client</option>
           <option value="personal_cloud">Personal cloud</option>
@@ -66,7 +70,7 @@ export function MobileSection({
           <h2>{title}</h2>
           {detail ? <p>{detail}</p> : null}
         </div>
-        {href ? <a href={href}>Open</a> : null}
+        {href ? <a href={href} aria-label={`Open ${title}`}>Open <ArrowUpRight size={15} aria-hidden /></a> : null}
       </div>
       {children}
     </section>
@@ -77,18 +81,22 @@ export function MobileFlowList({ rows }: { rows: Array<Record<string, any>> }) {
   if (rows.length === 0) return <div className="mobile-empty">No flow rows.</div>;
   return (
     <div className="mobile-list">
-      {rows.map((row) => (
-        <a className="mobile-row" href={`/traffic/${encodeURIComponent(row.id)}`} key={row.id}>
-          <span>
-            <strong>{trafficDisplayDestination(row)}</strong>
-            <small>{row.client || "Unknown client"} · {timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</small>
-          </span>
-          <span className="mobile-row-meta">
-            <RouteBadge value={row.route} />
-            <b>{measuredTrafficBytes(row)}</b>
-          </span>
-        </a>
-      ))}
+      {rows.map((row) => {
+        const destination = trafficDisplayDestination(row);
+        const clientFirst = row.client && (isGenericTrafficDestination(destination) || destination === "n/a" || destination === "No site evidence");
+        return (
+          <a className="mobile-row" href={`/traffic/${encodeURIComponent(row.id)}`} key={row.id}>
+            <span>
+              <strong>{clientFirst ? row.client : destination}</strong>
+              <small>{clientFirst ? destination : row.client || "Unknown client"} · {timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</small>
+            </span>
+            <span className="mobile-row-meta">
+              <RouteBadge value={row.route} />
+              <b>{measuredTrafficBytes(row)}</b>
+            </span>
+          </a>
+        );
+      })}
     </div>
   );
 }
@@ -113,15 +121,26 @@ export function MobileDnsList({ rows }: { rows: Array<Record<string, any>> }) {
   );
 }
 
-export function MobileClientList({ rows }: { rows: Array<Record<string, any>> }) {
+export function clientDetail(row: Record<string, any>, title: string) {
+  return [row.owner, row.client_label, row.device_type, row.role].find(value => value && value !== title);
+}
+
+export function MobileClientList({ rows, search, showInactive }: { rows: Array<Record<string, any>>; search?: string; showInactive?: boolean }) {
+  function clientHref(row: Record<string, any>) {
+    const params = new URLSearchParams({ client: row.id || row.label || "" });
+    if (search) params.set("search", search);
+    if (showInactive) params.set("showInactive", "1");
+    return `/m/clients?${params}`;
+  }
+
   if (rows.length === 0) return <div className="mobile-empty">No client rows.</div>;
   return (
     <div className="mobile-list">
       {rows.map((row) => (
-        <a className="mobile-row" href={`/m/clients?client=${encodeURIComponent(row.id || row.label || "")}`} key={row.id || row.label}>
+        <a className="mobile-row" href={clientHref(row)} key={row.id || row.label}>
           <span>
             <strong>{row.device_label || row.label || row.id}</strong>
-            <small>{row.owner || row.client_label || row.device_type || row.role || "Inventory"} · {shortDateTime(row.last_seen || row.collected_at)}</small>
+            <small>{[clientDetail(row, row.device_label || row.label || row.id), shortDateTime(row.last_seen || row.collected_at)].filter(Boolean).join(" · ")}</small>
           </span>
           <span className="mobile-row-meta">
             <ChannelBadge value={row.channel} />

@@ -15,6 +15,6 @@ export default async function ChannelsPage({ searchParams }: { searchParams?: Se
   const clients = channelClientsForPeriod(period);
   const client = filters.client || "all";
   return <ConsoleShell active="/channels" model={buildHealthModel(filters)} filters={filters}>
-    <ChannelOverview period={period} channel={channel} client={client} search={filters.search} sort={sort} view={view} health={health} traffic={traffic} clients={clients} apps={view === "apps" ? channelAppsForPeriod(period, { channel, client, search: filters.search }) : []} daily={view === "history" ? recentChannelTraffic(client, period).daily : []} />
+    <ChannelOverview desktop={params.desktop === "1"} period={period} channel={channel} client={client} search={filters.search} sort={sort} view={view} health={health} traffic={traffic} clients={clients} apps={view === "apps" ? channelAppsForPeriod(period, { channel, client, search: filters.search }) : []} daily={view === "history" ? recentChannelTraffic(client, period).daily : []} />
   </ConsoleShell>;
 }

@@ -511,7 +511,7 @@ test("mobile first paint applies shell CSS", async ({ page, isMobile }, testInfo
   await page.goto("/");
   await expect(page).toHaveURL(/\/m(?:\?|$)/);
   await expect(page.locator(".mobile-shell")).toBeVisible();
-  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(7, 17, 31)");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(16, 18, 20)");
   const styled = await page.locator(".mobile-shell").evaluate((element) => {
     const style = getComputedStyle(element);
     return style.boxSizing === "border-box" && parseFloat(style.paddingLeft) > 0;
@@ -759,6 +759,8 @@ test("mobile channel components keep styled controls and separated traffic value
   await expect(page.locator('.mobile-kpis')).toContainText('Client traffic');
   await expect(page.locator('.mobile-kpis')).toContainText('Channels');
   const row = page.locator('.mobile-card .detail-row').first();
+  // Next can stream this row inside a hidden container before revealing it.
+  await expect(row).toBeVisible();
   await expect(row).toHaveCSS('display', 'grid');
   expect(await row.evaluate(element => {
     const label=element.querySelector('span')!.getBoundingClientRect();
@@ -768,10 +770,94 @@ test("mobile channel components keep styled controls and separated traffic value
   await expect(page.getByRole('link',{name:'30-day history'})).toBeVisible();
   await page.goto('/m/channels');
   await expect(page.locator('.channel-filters')).toHaveCSS('display','grid');
-  await expect(page.locator('.channel-filters select').first()).toHaveCSS('background-color','rgb(13, 27, 46)');
+  await expect(page.locator('.channel-filters select').first()).toHaveCSS('background-color','rgb(34, 38, 43)');
   await expect(page.locator('.channel-health-grid')).toHaveCSS('display','grid');
   await expect(page.locator('.intelligence-tabs')).toHaveCSS('display','flex');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   await page.goto('/m/channels?period=last30&view=history');
   await expect(page.locator('.channel-history-row').first()).toHaveCSS('display','grid');
+});
+
+test("overview keeps period, filters and chart details accessible", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop dashboard");
+  await page.goto("/");
+  await expect(page.locator(".sidebar a.nav")).toHaveCount(13);
+  await expect(page.getByRole("heading", { name: "Route split" })).toBeVisible();
+  const point = page.locator(".traffic-sample").last();
+  await point.focus();
+  await expect(point.locator(".traffic-readout")).toBeVisible();
+  await page.locator(".overview-filters summary").click();
+  await page.locator(".page-filters select[name='trafficClass']").selectOption("client");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.getByRole("navigation", { name: "Traffic period" }).getByText("Week").click();
+  await expect(page).toHaveURL(/period=week/);
+  await expect(page.locator(".page-filters select[name='trafficClass']")).toHaveValue("client");
+  await page.locator(".snapshot-info summary").click();
+  await expect(page.locator(".source-strip")).toContainText("Traffic");
+  await page.locator(".alerts-link").click();
+  await expect(page.locator("#alarms")).toBeInViewport();
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await expect(page.locator(".sidebar").getByRole("link", { name: "Clients" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("mobile navigation works with native links and a single search field", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "compact mobile navigation");
+  await page.goto("/");
+  const dock = page.getByRole("navigation", { name: "Mobile Console navigation" });
+  await expect(dock.getByRole("link")).toHaveText(["Home", "Flows", "Clients", "Channels", "Health"]);
+  await dock.getByRole("link", { name: "Flows" }).click();
+  await expect(page.locator("input[name=search]")).toHaveCount(1);
+  expect(await page.locator("select[name=route]").evaluate(field => field.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  await page.locator(".mobile-more summary").click();
+  await page.locator(".mobile-more").getByText("Live", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Client activity summary" })).toBeVisible();
+  await dock.getByRole("link", { name: "Health" }).click();
+  await expect(page.getByRole("heading", { name: "Alarm Center" })).toBeVisible();
+  await expect(page.locator("script[src*='_next']")).toHaveCount(0);
+  await page.getByRole("link", { name: "Clients", exact: true }).click();
+  await expect(page).toHaveURL(/\/m\/clients/);
+});
+
+test("empty flow searches preserve selected filters until reset, including desktop mode", async ({ page, isMobile }) => {
+  await page.goto("/traffic?desktop=1");
+  const form = page.getByRole("form", { name: "Filters" });
+  await form.locator("[name=route]").selectOption("VPS");
+  const channel = form.locator("[name=channel]");
+  const chosen = (await channel.selectOption({ index: 1 }))[0];
+  await form.getByRole("textbox").fill("no-such-destination.invalid");
+  await form.getByRole("button").click();
+  await expect(page.getByText("No traffic rows", { exact: true })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/traffic");
+  if (isMobile) expect(new URL(page.url()).searchParams.get("desktop")).toBe("1");
+  await expect(channel).toHaveValue(chosen);
+  await expect(form.locator("[name=route]")).toHaveValue("VPS");
+  await page.getByText("Reset filters", { exact: true }).click();
+  await expect(page.locator(".flow-events-table tbody tr").first()).toBeVisible();
+  await expect(channel).toHaveValue("all");
+  await expect(form.locator("[name=route]")).toHaveValue("all");
+  await expect(form.getByRole("textbox")).toHaveValue("");
+});
+
+test("desktop filters follow the available data on each screen", async ({ page }) => {
+  await page.goto("/dns?desktop=1");
+  const form = page.getByRole("form", { name: "Filters" });
+  await expect(form.locator("[name=period]")).toBeDisabled();
+  await expect(form.locator("[name=trafficClass]")).toHaveCount(0);
+  await form.locator("[name=route]").selectOption("Direct");
+  await form.getByRole("button").click();
+  await expect(page).toHaveURL(/route=Direct/);
+  await expect(form.locator("[name=route]")).toHaveValue("Direct");
+  await page.goto("/catalog?desktop=1");
+  await form.getByRole("textbox").fill("absent-from-fixture.invalid");
+  await form.getByRole("button").click();
+  await expect(page.getByText("No matching catalog entries")).toBeVisible();
+  await page.goto("/settings?desktop=1");
+  await expect(form).toHaveCount(0);
+  await page.goto("/?desktop=1");
+  const row = page.locator("section").filter({ has: page.getByText("Client traffic snapshot rows", { exact: true }) }).locator("tbody a").first();
+  const destination = await row.innerText();
+  const href = new URL((await row.getAttribute("href"))!, page.url());
+  expect(href.searchParams.get("search")).toBe(destination);
+  expect(href.searchParams.has("flow")).toBe(false);
 });

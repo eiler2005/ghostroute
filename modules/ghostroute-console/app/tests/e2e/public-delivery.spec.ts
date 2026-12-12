@@ -5,7 +5,7 @@ test('public iPhone delivery keeps styled mobile pages and channel health', asyn
   test.skip(!isMobile, 'iPhone/WebKit contract');
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/m(?:\?|$)/);
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(7, 17, 31)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(16, 18, 20)');
   await expect(page.locator('.mobile-shell')).toBeVisible();
   expect(await page.locator('.mobile-shell').evaluate(element => getComputedStyle(element).boxSizing === 'border-box' && parseFloat(getComputedStyle(element).paddingLeft) > 0)).toBe(true);
   await page.goto('/m/live', { waitUntil: 'domcontentloaded' });
@@ -36,7 +36,7 @@ test('public mobile channel design survives unavailable external CSS', async ({ 
   await expect(page.locator('.mobile-card .detail-row').first()).toHaveCSS('display','grid');
   await page.goto('/m/channels');
   await expect(page.locator('.channel-filters')).toHaveCSS('display','grid');
-  await expect(page.locator('.channel-filters select').first()).toHaveCSS('background-color','rgb(13, 27, 46)');
+  await expect(page.locator('.channel-filters select').first()).toHaveCSS('background-color','rgb(34, 38, 43)');
   await expect(page.locator('.channel-health-grid')).toHaveCSS('display','grid');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   await page.goto('/m/channels?view=history');

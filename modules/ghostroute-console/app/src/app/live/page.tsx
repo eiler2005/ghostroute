@@ -54,6 +54,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
       }));
   const serviceTotal = serviceEvents.rows.length > 0 ? serviceEvents.total : model.dnsQueries.length;
   const filterParams = {
+    desktop: mobile ? "1" : undefined,
     route: filters.route !== "all" ? filters.route : undefined,
     channel: filters.channel !== "all" ? filters.channel : undefined,
     confidence: filters.confidence !== "all" ? filters.confidence : undefined,
@@ -90,13 +91,13 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
   return (
     <ConsoleShell active="/live" model={model} filters={filters}>
       <div className="grid live-kpis">
-        <section className="card compact-kpi"><h3>Mode</h3><strong className="kpi-pill">SSE</strong><p>events snapshot with polling fallback</p></section>
-        <section className="card compact-kpi"><h3>Freshness</h3><strong>{model.freshnessMinutes === null ? "n/a" : `${model.freshnessMinutes}m`}</strong><p>{model.freshnessStatus}</p></section>
-        <section className="card compact-kpi"><h3>Update</h3><strong>~10m</strong><p>Live events refresh cadence</p></section>
-        <section className="card compact-kpi"><h3>Flows</h3><strong>{trafficPage.total}</strong><p>client activity rows</p></section>
-        <section className="card compact-kpi"><h3>Clients</h3><strong>{activeClients.length}</strong><p>top observed devices</p></section>
-        <section className="card compact-kpi"><h3>DNS</h3><strong>{model.dnsQueries.length}</strong><p>DNS-interest rows</p></section>
-        <section className="card compact-kpi"><h3>Alerts</h3><strong>{model.alerts.length}</strong><p>open signals</p></section>
+        <section className="compact-kpi"><h3>Mode</h3><strong className="kpi-pill">SSE</strong><p>events snapshot with polling fallback</p></section>
+        <section className="compact-kpi"><h3>Freshness</h3><strong>{model.freshnessMinutes === null ? "n/a" : `${model.freshnessMinutes}m`}</strong><p>{model.freshnessStatus}</p></section>
+        <section className="compact-kpi"><h3>Update</h3><strong>~10m</strong><p>Live events refresh cadence</p></section>
+        <section className="compact-kpi"><h3>Flows</h3><strong>{trafficPage.total}</strong><p>client activity rows</p></section>
+        <section className="compact-kpi"><h3>Clients</h3><strong>{activeClients.length}</strong><p>top observed devices</p></section>
+        <section className="compact-kpi"><h3>DNS</h3><strong>{model.dnsQueries.length}</strong><p>DNS-interest rows</p></section>
+        <section className="compact-kpi"><h3>Alerts</h3><strong>{model.alerts.length}</strong><p>open signals</p></section>
       </div>
 
       <div className="live-primary">
@@ -117,75 +118,6 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
           {liveEventsPagination}
         </div>
       </div>
-
-      {mobile ? null : <section className="card live-stream-card service-events-card">
-        <div className="live-stream-toolbar">
-          <div className="live-stream-title">
-            <h2>Service/background live events</h2>
-            <span>showing {serviceRows.length} of {serviceTotal}</span>
-          </div>
-        </div>
-        <div className="live-stream-meta">Service DNS/CDN/Apple/system events are separated so the client live stream stays readable.</div>
-        {serviceRows.length === 0 ? (
-          <EmptyState title="No service/background events" />
-        ) : (
-          <div className="live-table-wrap service-table-wrap">
-            <table className="live-events-table service-events-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Event</th>
-                  <th>Route / Destination</th>
-                  <th>Client</th>
-                  <th>Channel / Route</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {serviceRows.map((row, idx) => {
-                  const rowAny = row as Record<string, any>;
-                  const eventType = row.event_type || "event";
-                  const origin = row.origin || row.client || "System";
-                  const destination = trafficDisplayDestination(row);
-                  const clientIp = rowAny.client_ip;
-                  return (
-                    <tr key={`${eventType}-${row.id || idx}`}>
-                      <td className="live-col-time">{timeWithMillis(rowAny.display_ts_utc || rowAny.event_ts_utc || row.occurred_at, true)}</td>
-                      <td className="live-col-event">
-                        <span className={`event-dot event-${String(eventType).split(".")[0]}`} />
-                        <strong>{eventType}</strong>
-                      </td>
-                      <td className="live-col-destination">
-                        <span>{origin}</span>
-                        <i>→</i>
-                        <strong>{destination}</strong>
-                      </td>
-                      <td className="live-col-client">{row.client || clientIp || "service/background"}</td>
-                      <td className="live-col-route route-stack">
-                        <ChannelBadge value={row.channel} />
-                        <RouteBadge value={row.route || "Unknown"} />
-                      </td>
-                      <td className="live-col-status status-text-ok">OK</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <div className="live-card-footer">
-          <Pagination
-            basePath="/live"
-            page={servicePage}
-            pageParam="servicePage"
-            pageSizeParam="servicePageSize"
-            pageSize={servicePageSize}
-            total={serviceTotal}
-            totalPages={Math.max(1, Math.ceil(serviceTotal / servicePageSize))}
-            extraParams={{ ...filterParams, eventsPage: liveEvents.page, activityPage: trafficPage.page }}
-          />
-        </div>
-      </section>}
 
       {mobile ? null : <div className="grid two live-secondary-grid">
         <section className="card live-stream-card client-activity-card">
@@ -261,6 +193,75 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
           )}
         </aside>
       </div>}
+
+      {mobile ? null : <section className="card live-stream-card service-events-card">
+        <div className="live-stream-toolbar">
+          <div className="live-stream-title">
+            <h2>Service/background live events</h2>
+            <span>showing {serviceRows.length} of {serviceTotal}</span>
+          </div>
+        </div>
+        <div className="live-stream-meta">System and background activity is separated from client events.</div>
+        {serviceRows.length === 0 ? (
+          <EmptyState title="No service/background events" />
+        ) : (
+          <div className="live-table-wrap service-table-wrap">
+            <table className="live-events-table service-events-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Event</th>
+                  <th>Route / Destination</th>
+                  <th>Client</th>
+                  <th>Channel / Route</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {serviceRows.map((row, idx) => {
+                  const rowAny = row as Record<string, any>;
+                  const eventType = row.event_type || "event";
+                  const origin = row.origin || row.client || "System";
+                  const destination = trafficDisplayDestination(row);
+                  const clientIp = rowAny.client_ip;
+                  return (
+                    <tr key={`${eventType}-${row.id || idx}`}>
+                      <td className="live-col-time">{timeWithMillis(rowAny.display_ts_utc || rowAny.event_ts_utc || row.occurred_at, true)}</td>
+                      <td className="live-col-event">
+                        <span className={`event-dot event-${String(eventType).split(".")[0]}`} />
+                        <strong>{eventType}</strong>
+                      </td>
+                      <td className="live-col-destination">
+                        <span>{origin}</span>
+                        <i>→</i>
+                        <strong>{destination}</strong>
+                      </td>
+                      <td className="live-col-client">{row.client || clientIp || "service/background"}</td>
+                      <td className="live-col-route route-stack">
+                        <ChannelBadge value={row.channel} />
+                        <RouteBadge value={row.route || "Unknown"} />
+                      </td>
+                      <td className="live-col-status status-text-ok">OK</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="live-card-footer">
+          <Pagination
+            basePath="/live"
+            page={servicePage}
+            pageParam="servicePage"
+            pageSizeParam="servicePageSize"
+            pageSize={servicePageSize}
+            total={serviceTotal}
+            totalPages={Math.max(1, Math.ceil(serviceTotal / servicePageSize))}
+            extraParams={{ ...filterParams, eventsPage: liveEvents.page, activityPage: trafficPage.page }}
+          />
+        </div>
+      </section>}
 
       {mobile ? null : <div className="grid three" style={{ marginTop: 14 }}>
         <section className="card">

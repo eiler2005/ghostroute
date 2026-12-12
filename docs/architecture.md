@@ -493,6 +493,14 @@ evidence in SQLite, and renders route/traffic/client/live/intelligence views
 over that factual data. Console must not become a second source of truth for
 routing state.
 
+[Console v2](ghostroute-console-architecture.md#console-v2-presentation) renders
+the same prepared data in 13 desktop and 10 mobile views. URL filters and row
+selection scope the read on the server. Snapshot freshness and alarm state are
+independent of the traffic period. The redesign leaves the JSON APIs, collector
+jobs, SQLite schema and routing ownership unchanged. A Console UI release
+pairs the application build with the public mobile stylesheet from the same
+Git revision. See the [release and rollback procedure](../modules/ghostroute-console/docs/operator-runbook.md#console-ui-release-and-git-rollback).
+
 The current traffic accounting architecture is:
 
 ```text

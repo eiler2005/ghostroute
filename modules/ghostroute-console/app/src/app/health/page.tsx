@@ -52,8 +52,8 @@ export default async function HealthPage({ searchParams }: { searchParams?: Sear
   const deployGateChecks = (deployGateSnapshot?.checks || []).map(displayDeployGateCheck);
   const leakSnapshot = healthSummary?.leaks || null;
   return (
-    <ConsoleShell active="/health" model={model} filters={filters}>
-      <div className="grid cards" style={{ marginBottom: 14 }}>
+    <ConsoleShell active="/health" model={model} filters={filters} keep={{ status: alarmStatus }}>
+      <div className="health-snapshot" style={{ marginBottom: 14 }}>
         {model.statusCards.map((card) => (
           <section className="card" key={card.label}>
             <h3>{card.label}</h3>
@@ -62,32 +62,15 @@ export default async function HealthPage({ searchParams }: { searchParams?: Sear
           </section>
         ))}
       </div>
-      <section className="card" style={{ marginBottom: 14 }}>
-        <h2>Channel health</h2>
-        <p>Runtime observations for the selected-client lanes. Application checks and traffic coverage are separate.</p>
-        <div className="grid three">
-          {getChannelHealthRows().map((row: any) => (
-            <section key={row.channel} data-channel={row.channel}>
-              <h3>{row.label}</h3>
-              <StatusBadge value={row.status} />
-              <p>{row.protocol} · {row.lifecycle} · {row.profiles} configured profiles</p>
-              <p>{row.runtime}</p>
-              <p>{row.application}</p>
-              <p>{row.coverage}</p>
-              <small>Observed: {row.generated_at ? shortDateTime(row.generated_at) : "not observed"}</small>
-            </section>
-          ))}
-        </div>
-      </section>
-      <section className="card" style={{ marginBottom: 14 }}>
+      <section id="alarms" className="card" style={{ marginBottom: 14 }}>
         <div className="toolbar">
           <div>
             <h2>Alarm Center</h2>
-            <p>Critical, Warning and Info events with evidence and suggested action.</p>
+            <p>Review active signals, supporting evidence and suggested actions.</p>
           </div>
           <div className="button-row">
             {["active", "open", "acknowledged", "snoozed", "all"].map((value) => (
-              <a className={`muted-button ${alarmStatus === value ? "primary" : ""}`} href={`/health?status=${value}`} key={value}>{value}</a>
+              <a className={`muted-button ${alarmStatus === value ? "primary" : ""}`} href={`/health?${new URLSearchParams({ status: value, period: filters.period || "today", search: filters.search || "" })}#alarms`} key={value}>{value}</a>
             ))}
           </div>
         </div>
@@ -100,39 +83,57 @@ export default async function HealthPage({ searchParams }: { searchParams?: Sear
         {alarms.length === 0 ? (
           <EmptyState title="No active alarm events" />
         ) : (
-          <table className="table alarm-table">
-            <thead>
-              <tr>
-                <th>Severity</th>
-                <th>Source</th>
-                <th>Event</th>
-                <th>Evidence</th>
-                <th>Suggested action</th>
-                <th>Status</th>
-                <th>State</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {alarms.map((row) => (
-                <tr key={row.id}>
-                  <td><span className={`badge severity-${String(row.severity || "warning").toLowerCase()}`}>{row.severity}</span></td>
-                  <td>{row.source || "snapshot"}</td>
-                  <td>{row.title}</td>
-                  <td>{row.evidence || "n/a"}</td>
-                  <td>{row.suggested_action || "Review source evidence before changing runtime state."}</td>
-                  <td><StatusBadge value={row.status || "open"} /></td>
-                  <td>
-                    <span className="subtle">{row.state_source || "derived"}</span>
-                    {row.snoozed_until ? <small className="block-detail">until {shortDateTime(row.snoozed_until)}</small> : null}
-                    {row.operator_updated_at ? <small className="block-detail">updated {shortDateTime(row.operator_updated_at)}</small> : null}
-                  </td>
-                  <td><AlarmActions id={row.id} status={row.status} /></td>
+          <div className="alarm-scroll">
+            <table className="table alarm-table">
+              <thead>
+                <tr>
+                  <th>Severity</th>
+                  <th>Source</th>
+                  <th>Event</th>
+                  <th>Evidence</th>
+                  <th>Suggested action</th>
+                  <th>Status</th>
+                  <th>State</th>
+                  <th>Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {alarms.map((row) => (
+                  <tr key={row.id}>
+                    <td><span className={`badge severity-${String(row.severity || "warning").toLowerCase()}`}>{row.severity}</span></td>
+                    <td>{row.source || "snapshot"}</td>
+                    <td>{row.title}</td>
+                    <td>{row.evidence || "n/a"}</td>
+                    <td>{row.suggested_action || "Review source evidence before changing runtime state."}</td>
+                    <td><StatusBadge value={row.status || "open"} /></td>
+                    <td>
+                      <span className="subtle">{row.state_source || "derived"}</span>
+                      {row.snoozed_until ? <small className="block-detail">until {shortDateTime(row.snoozed_until)}</small> : null}
+                      {row.operator_updated_at ? <small className="block-detail">updated {shortDateTime(row.operator_updated_at)}</small> : null}
+                    </td>
+                    <td><AlarmActions id={row.id} status={row.status} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
+      </section>
+      <section className="card" style={{ marginBottom: 14 }}>
+        <h2>Channel health</h2>
+        <p>Runtime observations for the selected-client lanes. Application checks and traffic coverage are separate.</p>
+        <div className="channel-runtime">
+          {getChannelHealthRows().map((row: any) => (
+            <section key={row.channel} data-channel={row.channel}>
+              <div className="toolbar"><h3>{row.label}</h3><StatusBadge value={row.status} /></div>
+              <p>{row.protocol} · {row.lifecycle} · {row.profiles} configured profiles</p>
+              <p>{row.runtime}</p>
+              <p>{row.application}</p>
+              <p>{row.coverage}</p>
+              <small>Observed: {row.generated_at ? shortDateTime(row.generated_at) : "not observed"}</small>
+            </section>
+          ))}
+        </div>
       </section>
       <section className="card" style={{ marginBottom: 14 }}>
         <div className="toolbar">
@@ -176,7 +177,7 @@ export default async function HealthPage({ searchParams }: { searchParams?: Sear
       </section>
       <section className="card">
         <div className="toolbar">
-          <h2>Health Center</h2>
+          <h2>Health checks</h2>
           <span className="subtle">Router / VPS / Reality / DNS / leaks</span>
         </div>
         {checks.length === 0 ? (
