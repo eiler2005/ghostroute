@@ -90,6 +90,9 @@ loads TypeScript selectors directly with Node, reconciles the three periods
 across five traffic classes and compares channel totals, application selection,
 DNS visibility and evidence totals at different page sizes. It always opens
 the local GUI fixture. The seed command rejects a nonempty custom directory.
+The generator spreads daily samples across the elapsed part of the Moscow
+day and leaves the historical offsets intact. [A clock-controlled test](../app/tests/seed-midnight.test.mjs)
+checks both sets of rows and the prepared rankings just after midnight.
 [Pagination fixtures](../app/tests/list-pagination.test.mjs) cover a late
 matching session, refreshed DNS results and a retained stream of 55,000 events
 and decisions, without relying on HTML labels. For background and unclassified

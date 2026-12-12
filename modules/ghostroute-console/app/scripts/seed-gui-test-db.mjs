@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { mskWindowBounds } from "../src/lib/time/window.mjs";
 import { buildPreparedMobileHomeSummary, ensureConsoleSchema, rebuildPreparedWindows } from "./lib/normalize.mjs";
 
 const appDir = path.resolve(import.meta.dirname, "..");
@@ -16,15 +17,23 @@ const seededUnknownBytes = seededObservedBytes - seededViaVpsBytes - seededDirec
 
 process.env.GHOSTROUTE_CONSOLE_DATA_DIR = dataDir;
 
+const now = new Date();
+const elapsedToday = now.getTime() - Date.parse(mskWindowBounds("today", now).startUtc);
+const dayMs = 86_400_000;
+
 function iso(now, offsetMs = 0) {
-  return new Date(now.getTime() - offsetMs).toISOString();
+  // Keep the daily fixture inside today's window, even just after midnight.
+  // Leave intentionally historical samples at their original offsets.
+  const age = offsetMs < dayMs ? Math.min(offsetMs, elapsedToday) : offsetMs;
+  return new Date(now.getTime() - age).toISOString();
 }
 
 function flowOffsetMs(index) {
   if (index < 144) {
     const hour = index % 24;
     const sample = Math.floor(index / 24);
-    return (hour * 60 * 60 + sample * 7 * 60 + (index % 11) * 9) * 1000;
+    const offset = (hour * 60 * 60 + sample * 7 * 60 + (index % 11) * 9) * 1000;
+    return Math.floor(offset * elapsedToday / dayMs);
   }
   const day = 1 + (index % 30);
   const hour = (index * 5) % 24;
@@ -263,7 +272,6 @@ function insertSnapshot(db, now, type, offsetMs, payload) {
 }
 
 function seed(db) {
-  const now = new Date();
   insertSnapshot(db, now, "channel_health", 1000, {
     confidence: "exact", source: { command: "channel-health-report" },
     channels: [
@@ -1057,12 +1065,12 @@ db.pragma("busy_timeout = 10000");
 createSchema(db);
 ensureConsoleSchema(db);
 db.transaction(() => seed(db))();
-rebuildPreparedWindows(db);
+rebuildPreparedWindows(db, now.toISOString());
 // Simulate metadata arriving after accounting: a new hint must not merge an
 // already prepared raw source into a registered row and drop its byte volume.
 db.prepare(`insert into normalized_devices(snapshot_id,snapshot_type,collected_at,device_id,label,ip,hostname,mac,route,confidence,total_bytes,via_vps_bytes,direct_bytes,raw_json,channel)
   values (1,'traffic_summary',?,'test-home-laptop','Test/Home Laptop','192.0.2.90','','','Unknown','exact',0,0,0,'{}','Home Wi-Fi/LAN')`)
-  .run(new Date().toISOString());
+  .run(now.toISOString());
 const seededHome = db.prepare("select rebuilt_at, payload_json from console_page_summaries where page = 'health_mobile'").get();
 db.prepare("update console_page_summaries set payload_json = ? where page = 'mobile_home'")
   .run(JSON.stringify(buildPreparedMobileHomeSummary(db, seededHome.rebuilt_at, JSON.parse(seededHome.payload_json))));
