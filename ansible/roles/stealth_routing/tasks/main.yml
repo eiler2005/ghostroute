@@ -52,6 +52,9 @@
     - cron-traffic-snapshot
     - cron-traffic-evidence
     - traffic-evidence-lib
+    - traffic-rollup-lib
+    - traffic-rollup-snapshot
+    - traffic-rollup-export
     - lan-flow-facts-snapshot
     - dns-query-snapshot
     - sing-box-route-evidence-snapshot

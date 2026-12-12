@@ -6,6 +6,36 @@ ROOT=Path(__file__).resolve().parents[1]
 R=ROOT/'modules/traffic-observatory/router'
 
 class CadenceTests(unittest.TestCase):
+    def test_router_deployments_install_evidence_dependencies(self):
+        import yaml
+        def copies(tasks):
+            installed = set()
+            for task in tasks:
+                copy = task.get('ansible.builtin.copy', {})
+                if copy.get('src') != '{{ playbook_dir }}/../../modules/traffic-observatory/router/{{ item }}':
+                    continue
+                self.assertEqual(copy.get('dest'), '/jffs/scripts/{{ item }}')
+                self.assertEqual(copy.get('mode'), '0755')
+                installed.update(task['loop'])
+            return installed
+
+        role = copies(yaml.safe_load((ROOT/'ansible/roles/stealth_routing/tasks/main.yml').read_text()))
+        plays = yaml.safe_load((ROOT/'ansible/playbooks/20-stealth-router.yml').read_text())
+        full = copies(next(play['post_tasks'] for play in plays if 'stealth_routing' in play.get('roles', [])))
+        deploy = (ROOT/'deploy.sh').read_text().replace('\\\n  ', '')
+        accounting = {'lan-traffic-accounting-refresh', 'lan-device-counters-snapshot'}
+        self.assertTrue(role.isdisjoint(accounting))
+        for name in ('cron-traffic-evidence', 'traffic-evidence-lib', 'dns-query-snapshot',
+                     'sing-box-route-evidence-snapshot', 'lan-flow-facts-snapshot', 'traffic-rollup-lib',
+                     'traffic-rollup-snapshot', 'traffic-rollup-export', *sorted(accounting)):
+            with self.subTest(script=name):
+                self.assertTrue((R/name).is_file())
+                self.assertIn(name, full if name in accounting else role)
+                source = f'"${{PROJECT_ROOT}}/modules/traffic-observatory/router/{name}"'
+                self.assertTrue(f'require_local_file {source}' in deploy)
+                self.assertTrue(f'upload_file {source} "${{REMOTE_STAGE}}/scripts/{name}"' in deploy)
+                self.assertTrue(f'install_fully_managed_script "$REMOTE_STAGE/scripts/{name}" /jffs/scripts/{name}\n' in deploy)
+
     def test_counter_readers_do_not_invoke_accounting_maintenance(self):
         for name in ['lan-device-counters-snapshot','mobile-reality-counters-snapshot']:
             with self.subTest(reader=name), tempfile.TemporaryDirectory() as d:

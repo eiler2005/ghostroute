@@ -363,6 +363,12 @@ works with either storage layout. See the
 [storage ownership table](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 and [temporary-mode runbook](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
+In both modes the five-minute LAN sampler keeps a [bounded flow history](modules/traffic-observatory/README.md)
+in RAM. Rebooting discards detail that Console has yet to import. Independent
+device counters provide volume totals. If EXT4 reports errors, follow the
+[offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
+before relying on the volume again.
+
 ---
 
 ## Operational Modules

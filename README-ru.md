@@ -341,6 +341,12 @@ Dropbear работает из прошивки, а постоянные пра�
 [Что и где хранится](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 и [инструкция временного режима](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
+В обоих режимах сборщик раз в пять минут обновляет [детализацию LAN](modules/traffic-observatory/README.md)
+в оперативной памяти. После перезагрузки теряется ещё не переданная в Console
+детализация. Общий объём трафика измеряют отдельные счётчики устройств.
+При ошибках EXT4 запланируйте [проверку отключённого накопителя](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors).
+Даже если новые ошибки перестали появляться, целостность раздела нужно проверить.
+
 ---
 
 ## Операционные модули

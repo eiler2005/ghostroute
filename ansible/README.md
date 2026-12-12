@@ -485,6 +485,25 @@ ansible-playbook playbooks/99-verify.yml
 
 ### Scoped watchdog and traffic scheduling updates
 
+The `stealth_routing` role and `deploy.sh` both install `cron-traffic-evidence`,
+`traffic-evidence-lib` and the LAN, DNS and route evidence samplers in
+`/jffs/scripts`. They install `lan-flow-facts-snapshot` alongside
+`traffic-rollup-lib`, `traffic-rollup-snapshot` and `traffic-rollup-export`.
+
+The full `20-stealth-router.yml` playbook also copies
+`lan-traffic-accounting-refresh` and `lan-device-counters-snapshot` after
+supervisor recovery. This copy step leaves execution to existing firewall
+and snapshot jobs. The five-minute evidence job reads counters and logs
+without changing accounting rules.
+The `traffic_cadence` tag updates the supervisor and cron entries while
+leaving the installed samplers in place.
+
+The six-hour rollup reads the [LAN window in RAM](../modules/traffic-observatory/README.md)
+at `/tmp/ghostroute-lan-flow/lan-flow-facts.tsv`. After a reboot, the first
+sample establishes a baseline. Until a new delta appears, the rollup reports
+`missing_source` and keeps the previous layers if available. Keep the retired
+disk TSV out of both collection and rollback.
+
 For watchdog-only maintenance of an already working Channel M, run
 `ansible-playbook playbooks/23-channel-m-reverse.yml --tags channel_m_watchdogs`.
 This installs the two validated scripts with backups. The existing timer and

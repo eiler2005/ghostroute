@@ -41,8 +41,8 @@ VPN/WAN/other counter deltas, and `traffic-rollup-snapshot` builds portable
 `sing-box-route-evidence-snapshot` is an optional read-only tail of sing-box
 outbound lines for route proof/mismatch diagnostics. All jobs are asynchronous,
 guarded by lock/load/row limits, and do not change Channels A/B/C, managed
-domains, iptables routing rules or sing-box policy. The VPS/Console remains the
-warehouse/read-model layer and imports router rollups as preferred totals.
+domains, iptables routing rules or sing-box policy. Console retains imported
+history. Router rollups cover the sampled LAN window and can be incomplete.
 
 ## Architecture
 
@@ -71,9 +71,9 @@ The supervisor starts `TrafficEvidence` at minutes 1, 6, 11 and so on,
 `IsolatedChannelCounters` at minutes 4, 9, 14 and so on. The staggered starts
 spread router work while retaining five-minute sampling for each job.
 Kernel byte visibility (`nf_conntrack_acct`) is provisioned by the explicit
-`lan-traffic-accounting-refresh` owner, which saves the prior value; the sampler
-reports `accounting_disabled` rather than changing it. The rollback helper remains
-available for operator-directed restoration.
+`lan-traffic-accounting-refresh` owner, which saves the prior value. The sampler
+reports `accounting_disabled` without changing it. The legacy rollback helper
+changes the kernel accounting switch. Keep it out of storage recovery.
 
 DNS collection uses an inode/offset/prefix cursor: repeated polls do not duplicate
 queries, rotation/truncation resets the cursor, incomplete lines wait for completion
@@ -84,9 +84,10 @@ An unobserved destination cannot be reconstructed from client totals or DNS popu
 
 The five-minute interval balances bounded detail collection with router CPU and
 storage activity. Readers append only new evidence; quiet route-log polls do not
-rewrite the retained TSV. The shared `traffic-evidence-lib` compacts histories
-hourly to 50,000 rows, or earlier at a 60,000-row safety ceiling (20% headroom).
-Those limits apply independently to each history, not to total device traffic.
+rewrite the retained TSV. The shared `traffic-evidence-lib` compacts DNS and
+route evidence histories hourly to 50,000 rows, or earlier at a 60,000-row
+safety ceiling (20% headroom).
+The [LAN detail window](#lan-detail-in-ram) uses separate limits on every batch.
 Compaction removes only old records; retained timestamps and byte values are unchanged.
 Storage occupied and bytes written are separate measures: an append/compaction
 budget does not imply that the drive fills by that amount every day.
@@ -149,7 +150,13 @@ but the canonical live A/B/C health owner is
 
 ## Runtime Storage & Artifacts
 
-- Router traffic counters and snapshot files.
+- The [LAN detail window](#lan-detail-in-ram) always lives in RAM.
+- Counter histories, published rollups and the isolated-channel spool normally
+  live under `/opt/var/log/router_configuration` on writable USB. In
+  [temporary read-only recovery](../../docs/router-runtime-map.md#storage-ownership-and-operating-modes),
+  `/opt/var/log` is a RAM bind mount. Its contents disappear on reboot.
+- Completed Console imports follow Console retention independently of router
+  storage. Check the last successful import before planned maintenance.
 - Local report output on stdout.
 - Optional local `reports/` artifacts when called by health/report workflows.
 
@@ -175,6 +182,8 @@ coverage. [Scoped recovery command](../../ansible/README.md)
 The sampler records Snell as inactive while its enable marker is absent.
 Resumed sampling establishes a new baseline after an inactive period.
 
+### LAN detail in RAM
+
 The LAN conntrack sampler calculates deltas per connection tuple, including the
 client port, before grouping by destination. Closing one parallel connection
 must not reset a destination's aggregate and replay the surviving connection's
@@ -184,36 +193,44 @@ All bounded observed connections retain a baseline even when the output fact
 limit is smaller. Conntrack detail remains a sampled lower bound: short-lived
 connections between polls and initial baseline bytes cannot be reconstructed.
 
-The five-minute LAN sampler keeps the connection baseline, status and detail
-window in a private tmpfs directory at `/tmp/ghostroute-lan-flow`. The published
-window holds up to 50,000 complete rows or 12 MiB, whichever limit comes first.
+The five-minute sampler publishes one batch per active poll under
+`/tmp/ghostroute-lan-flow` (root-owned, mode `0700`). The window
+`lan-flow-facts.tsv` holds up to 50,000 complete rows or 12 MiB, whichever
+limit comes first. The connection baseline, status, lock and pending batch
+share this volatile directory. A later poll finishes an interrupted publication
+before calculating new deltas.
 Allow additional RAM for the next batch, baseline and rollup calculation.
 Sampling skips a cycle below 64 MiB available and rollups below 128 MiB.
 The rollup lock protects staging and cleanup. Each published layer is replaced
 atomically. If publication stops between layers, check their timestamps and
 wait for one complete pass before comparing layers.
-A reboot discards uncollected detail. A first observation establishes a new
-baseline and the next measured change produces detail. Compare the sampler
-status and time with the last successful Console import. The device counters,
-published rollups and already imported Console history remain persistent.
-Keep the old disk TSV out of collection and out of rollback on damaged media.
-On minimal firmware check both the baseline and the status after the first
-run, then verify the TSV on a later active cycle. The jobs use numeric root
-ownership and private staging paths without requiring `id` or `mktemp`.
 
-The Channel D log reader saves cursors after consuming complete records.
-An unchanged cursor is refreshed once per day, so a disappeared source
-ages out after seven to eight days. Interval retention is unchanged.
+A reboot clears the window in both storage modes. Look for
+`baseline_initialized` in `lan-flow-facts.status` and a new `lan-flow-facts.prev`
+after the first successful observation. A subsequent measured increase produces
+detail. The six-hour rollup reports `missing_source` while the window is empty
+and leaves any existing layers intact. Never seed the new window from retired
+disk files. Follow the [storage recovery procedure](../recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
+if the filesystem reports errors.
 
 Corrected rows use `conntrack_connection_delta`. Legacy grouped
-`conntrack_snapshot_delta` rows remain in raw history for diagnosis but are
-excluded by evidence export and edge rollups with an explicit evidence warning.
+`conntrack_snapshot_delta` rows in retained inputs are excluded by evidence
+export and edge rollups. The evidence exporter issues a warning.
 Do not use them to reconstruct historical app bytes. The independent LAN and
 profile counters remain the volume sources. Test the actual router awk stages
 with `python3 tests/test-lan-flow-connection-deltas.py` before deployment.
 The collection suite also checks that exported destination rollups preserve the
 byte totals and route split at every bucket size, and that isolated-channel
 facts pass through the same export contract.
+
+### Channel D log cursors
+
+The Channel D log reader saves cursors after consuming complete records.
+For unchanged nonempty logs it refreshes the cursor once a day. See the
+[helper restoration checks](docs/traffic-observability.md#restoring-the-channel-d-log-reader)
+before resuming collection after storage work.
+
+### Traffic fact processing
 
 `traffic-facts` indexes DNS answers by destination IP and route observations by
 client and destination, with pre-parsed timestamps and bounded time lookup.

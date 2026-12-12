@@ -92,6 +92,8 @@ to RAM and restored from a small private JFFS archive after reboot.
 | USB ext4: `/opt/bin`, `/opt/sbin`, `/opt/lib` | Entware programs and libraries; package installation and upgrades write to USB | Existing programs and libraries are still read from USB; package writes remain unavailable | Yes, while the USB remains readable |
 | `/opt/etc` | Configurations, service init scripts, TLS material and rule-sets stored on writable USB | RAM bind mount restored from the private JFFS seed | USB files persist; temporary changes require a refreshed seed |
 | `/opt/var/run`, `/opt/var/log`, `/opt/var/cache/dnscrypt-proxy`, `/opt/tmp` | Entware service directories on writable USB in the normal layout | RAM bind mounts; resolver cache is seeded, PID/log/tmp directories start empty | RAM content does not persist |
+| LAN detail under `/tmp/ghostroute-lan-flow` | Private RAM window, connection baseline, status and locks | Same private RAM window | No |
+| Traffic history under `/opt/var/log/router_configuration` | Saved counter snapshots, DNS and route evidence, published rollups and isolated-channel spool on USB | Volatile files under the RAM log mount | Only in normal writable USB mode, subject to retention |
 | `/tmp`, running processes, live iptables/ipset/conntrack state | Volatile runtime, reconstructed by firmware and GhostRoute startup | Volatile runtime, reconstructed after RAM directory preparation | No |
 | Control-machine private backup under ignored `reports/router-backups/` | Recovery copy outside the router | Recovery copy for replacing the USB and restoring current config | Yes on the control machine; not an offsite copy |
 
@@ -99,6 +101,14 @@ to RAM and restored from a small private JFFS archive after reboot.
 `/tmp/opt`. A USB mountpoint can be under `/tmp/mnt/<volume>` while its files
 still live on USB; the path prefix alone does not identify the storage medium.
 In temporary mode the same `/opt/etc` path instead resolves to a RAM bind mount.
+
+`TrafficEvidence` samples LAN connection deltas every five minutes. Its
+[RAM window](../modules/traffic-observatory/README.md#lan-detail-in-ram)
+is bounded by 50,000 complete rows and 12 MiB. The first observation after boot
+establishes a baseline. New deltas feed `traffic-evidence --json` and the
+six-hour router rollup. Retired disk detail is never a recovery source.
+Uncollected detail can expire or disappear on reboot. Completed Console
+imports remain subject to their own retention policy.
 
 Normal startup mounts writable USB, establishes the Entware link and starts
 `rc.unslung`; the runtime supervisor reconciles DNS, listeners, routing and cron.
@@ -134,6 +144,7 @@ sites mode is a separate routing policy and can operate in either storage mode.
 | Channel M reverse lane | `/jffs/keys/channel-m-reverse-key`, `/jffs/scripts/channel-m-reverse-tunnel.sh`, supervisor-owned cron, supervisor `channel-m-recover`/`channel-m-status` | `23-channel-m-reverse.yml`, runtime supervisor | local router ingress, `ChannelMReverse` cron, on-demand Channel M control and VPS reverse listener validation |
 | Recovery supervisor/watchdogs | `/jffs/scripts/ghostroute-runtime-supervisor.sh`, `/jffs/scripts/singbox-watchdog.sh`, `/jffs/scripts/dnscrypt-watchdog.sh`, Channel M reverse watchdog cron | `stealth_routing`, `singbox_client`, `dnscrypt_proxy`, `23-channel-m-reverse.yml` | `services-start` single-owner bootstrap, delayed LAN REDIRECT / UDP/443 DROP stabilization, minute-level listener probes, Channel M on-demand recovery and targeted restarts or stale tunnel replacement |
 | Health monitor | `/jffs/scripts/health-monitor/run-probes`, `aggregate`, `daily-digest`, `lib.sh` | `health_monitor` | hourly probes, aggregate state and daily digest cron jobs |
+| LAN traffic evidence | `/jffs/scripts/cron-traffic-evidence`, `lan-flow-facts-snapshot`, `traffic-rollup-snapshot` | `stealth_routing` or `deploy.sh` | Fresh `lan-flow-facts.status` in the RAM directory, measured deltas after the baseline and a successful Console import |
 | Operator SSH | Firmware Dropbear, Entware Tailscale, `/jffs/scripts/router-management-ssh` and its private JFFS config | Merlin, operator enrollment, `26-router-management-access.yml` and `firewall-start` | Fresh private SSH from the registered Mac, another tailnet peer denied, physical LAN and independent bastion checked separately |
 | Console router SSH boundary | `/jffs/addons/ghostroute-console-readonly/` gate/policy, live authorized keys and persistent `sshd_authkeys` | staged `29-console-router-access.yml` | dedicated service key accepts reports and rejects shell/uploads/forwarding; operator key is separate |
 | Security log forwarding | Native Merlin syslog sender over Tailscale, private rsyslog archive on VPS | Merlin logging settings on the router, companion VPS project on the receiver | After rotation an earlier marker is in the rotated file and a new one reaches the active file |
@@ -324,6 +335,7 @@ Docker-bridge scoped on the VPS side.
 | `DnscryptWatchdog` | every minute | Probes the dnscrypt listener and restarts only dnscrypt-proxy when needed. |
 | `ChannelMReverse` | every minute | Starts a missing reverse tunnel and requires three failed proxy checks before replacing a stale session. |
 | `TrafficEvidence` | every 5 minutes from minute 1 | Reads LAN flow, DNS and route-log evidence. |
+| `TrafficSnapshot` | every 6 hours | Refreshes accounting rules, saves counter snapshots and schedules a rollup of the current LAN window. |
 | `MobileRealityCounters` | every 5 minutes from minute 3 | Maintains Home Reality accounting rules. |
 | `IsolatedChannelCounters` | every 5 minutes from minute 4 | Reads isolated-channel evidence when the sampler is enabled. |
 | `RotateSingBoxLog` | hourly | Rotates the sing-box log without changing routing state. |

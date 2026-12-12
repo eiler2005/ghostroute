@@ -131,6 +131,8 @@ require_local_file "${PROJECT_ROOT}/modules/recovery-verification/router/emergen
 require_local_file "${PROJECT_ROOT}/modules/routing-core/router/update-singbox-rule-sets.sh"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-snapshot"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-daily-close"
+require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/traffic-evidence-lib"
+require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-evidence"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-traffic-accounting-refresh"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-device-counters-snapshot"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-facts-snapshot"
@@ -190,6 +192,8 @@ upload_file "${PROJECT_ROOT}/modules/recovery-verification/router/emergency-enab
 upload_file "${PROJECT_ROOT}/modules/routing-core/router/update-singbox-rule-sets.sh" "${REMOTE_STAGE}/scripts/update-singbox-rule-sets.sh"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-snapshot" "${REMOTE_STAGE}/scripts/cron-traffic-snapshot"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-daily-close" "${REMOTE_STAGE}/scripts/cron-traffic-daily-close"
+upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/traffic-evidence-lib" "${REMOTE_STAGE}/scripts/traffic-evidence-lib"
+upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-evidence" "${REMOTE_STAGE}/scripts/cron-traffic-evidence"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-traffic-accounting-refresh" "${REMOTE_STAGE}/scripts/lan-traffic-accounting-refresh"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-device-counters-snapshot" "${REMOTE_STAGE}/scripts/lan-device-counters-snapshot"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-facts-snapshot" "${REMOTE_STAGE}/scripts/lan-flow-facts-snapshot"
@@ -382,6 +386,10 @@ install_fully_managed_script \
   /jffs/scripts/cron-traffic-daily-close
 
 install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/traffic-evidence-lib" \
+  /jffs/scripts/traffic-evidence-lib
+
+install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-traffic-accounting-refresh" \
   /jffs/scripts/lan-traffic-accounting-refresh
 
@@ -400,6 +408,10 @@ install_fully_managed_script \
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/sing-box-route-evidence-snapshot" \
   /jffs/scripts/sing-box-route-evidence-snapshot
+
+install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/cron-traffic-evidence" \
+  /jffs/scripts/cron-traffic-evidence
 
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-flow-facts-rollback" \

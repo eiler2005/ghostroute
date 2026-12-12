@@ -97,6 +97,15 @@
       ansible.builtin.raw: "{{ ghostroute_runtime_supervisor_path }} recover"
       changed_when: false
 
+    - name: Install LAN accounting scripts for the existing firewall and snapshot jobs
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../modules/traffic-observatory/router/{{ item }}"
+        dest: "/jffs/scripts/{{ item }}"
+        mode: "0755"
+      loop:
+        - lan-traffic-accounting-refresh
+        - lan-device-counters-snapshot
+
     - name: Wait for dnsmasq TCP listener after router service restarts
       ansible.builtin.wait_for:
         host: 127.0.0.1

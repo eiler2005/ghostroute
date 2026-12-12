@@ -10,19 +10,56 @@ bastion and keep it available. [Management and recovery paths](../../../docs/rou
 
 ## Active filesystem errors
 
-Check the mounted volume's EXT4 error count and last error time before and
-after a sampling interval. Use directory entry inode numbers to correlate a
-reported inode without reading the affected file. Avoid opening a known bad
-file for diagnosis or backup. A quiet counter after moving LAN detail to RAM
-does not establish filesystem integrity or the cause of the damage.
+Compare the mounted volume's EXT4 error count and last error time across a
+sampling interval. A quiet counter after moving LAN detail to RAM does not
+establish filesystem integrity or the cause of the damage. Keep the retired
+`/opt/var/log/router_configuration/lan-flow-facts.tsv` out of diagnostics,
+backup, restore and rollback. Avoid opening, inspecting metadata, renaming or
+deleting a known damaged file. Avoid recursive scans of its directory.
 
-Confirm a usable encrypted backup and a separate management path. Arrange
-an approved maintenance window for the affected services, including anyT.
-Check the unmounted filesystem offline following the
-[e2fsck manual](https://man7.org/linux/man-pages/man8/e2fsck.8.html).
-Preserve the original media for recovery. For recurring faults, check power,
-USB connection and device health before returning storage to service.
-Recheck issued client imports, recovery ownership and authenticated probes.
+**Before interruption**, verify a known-good encrypted backup on a separate
+machine. Check the archive checksum, decrypt it privately and verify that the
+expected files can be read under the documented restore paths. Include the
+latest live configuration and the anyT server identity, probe credential,
+approved imports and private approval manifest. A client-only ZIP cannot
+restore the server. If the backup is incomplete, preserve the original media
+and resolve the missing recovery material before a destructive repair.
+
+Record the last successful Console import. The
+[LAN detail window](../../traffic-observatory/README.md#lan-detail-in-ram)
+is volatile in both modes. During temporary read-only recovery, counter
+histories, published rollups and the isolated-channel spool also live in RAM.
+Preserve any required healthy state privately before shutdown. The bridge
+still uses USB binaries, so removing that device interrupts service.
+
+Obtain explicit approval for the maintenance window, including anyT and
+other affected channels. Check the
+executables, open files and mapped libraries on the target volume. Shared DNS,
+proxy engines, logging and management tools can all keep it busy. Pausing
+anyT alone does not release a shared volume. Verify independent firmware
+SSH over LAN or the approved bastion before stopping any service. Preserve
+the emergency controller's selected profile, latch and ownership. If a
+transition is running, defer maintenance until the owner completes it.
+Confirm independent management access and complete the
+[anyT maintenance checks](../../routing-core/docs/channel-anytls-lab.md#maintenance-acceptance-checklist)
+before and after storage work. Verify the current policy, both owned processes,
+enabled marker, cron, boot and firewall recovery, authenticated application
+probes and all eight unchanged client imports. Never regenerate identities
+during recovery.
+
+**Offline check.** Stop applications, scheduled jobs and watchdogs using the
+volume during the approved window. Release bind mounts and confirm that the
+identified filesystem is unmounted everywhere, including after connecting
+it to a maintenance host. If it is busy, stop and identify the remaining
+owner. Follow the [e2fsck manual](https://man7.org/linux/man-pages/man8/e2fsck.8.html)
+for an offline assessment. For a check without repairs, use `e2fsck -fn`
+on the confirmed unmounted filesystem. Record the exit status and findings
+privately. A mounted check cannot establish filesystem integrity. If the
+check reports damage, obtain a separate repair or replacement decision.
+Preserve the original media and prefer a separate
+recovery copy for repairs. Check power, USB connections and device health
+before returning storage to service. Confirm writable mounts and compare EXT4
+error counters again after normal sampling resumes.
 
 ## Preparation
 
@@ -69,6 +106,8 @@ Recheck issued client imports, recovery ownership and authenticated probes.
    temporary downloads while replacing the base configuration with the live
    overlay. Keep the complete original backup intact. Preserve installed
    programs, package metadata, persistent application data and symlinks.
+   Keep archived Channel D access logs outside the active sampler directory.
+   On a new volume their changed file identities can cause duplicate accounting.
 7. Remove stale runtime PID/lock/temp state from the replacement before startup.
    Restore the normal `/opt` link, start existing Entware services and reconcile
    the existing runtime supervisor/watchdogs.
@@ -80,6 +119,9 @@ Recheck issued client imports, recovery ownership and authenticated probes.
 10. Check DNS, managed/sensitive egress, client ingress, collector and SSH source
     restriction. Perform the authorized controlled reboot with independent
     internet, then verify persistent config/marker and all required services.
+    If a `channel_d_spool.py` update was deferred, follow the
+    [Channel D reader restoration checks](../../traffic-observatory/docs/traffic-observability.md#restoring-the-channel-d-log-reader)
+    only after healthy writable storage is confirmed.
 
 The bastion is a TCP forwarder, not a backup store. Private keys and decrypted
 archives are not copied to it. A pass-through SSH connection keeps backup data
