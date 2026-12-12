@@ -19,6 +19,10 @@ for (const period of ['today', 'week', 'month']) {
       expect(amounts(budget.clients)).toEqual(amounts(clients.clients));
       await page.goto(`/budget?${query}`);
       await expect(page.getByRole('heading', { name: 'Device usage' })).toBeVisible();
+      await expect(page.getByText(`Next reset ${budget.history.cycle.end} MSK`)).toBeVisible();
+      if (budget.history.forecast_vps_bytes === null) {
+        await expect(page.getByText('Waiting for complete daily history.')).toBeVisible();
+      }
     });
   }
 }

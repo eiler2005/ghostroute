@@ -446,41 +446,51 @@
     /jffs/scripts/update-singbox-rule-sets.sh --no-restart
   changed_when: false
 
-- name: Render sing-box config
-  ansible.builtin.template:
-    src: config.json.j2
-    dest: "{{ singbox_config_path }}"
-    mode: "0600"
-  register: singbox_config_render
-
 - name: Install stable sing-box init script
   ansible.builtin.template:
     src: S99singbox.j2
     dest: "{{ singbox_init_path }}"
     mode: "0755"
 
-- name: Validate changed sing-box config before restart
+- name: Validate and publish sing-box configuration under the recovery lease
+  when: not ansible_check_mode
   block:
-    - name: Stop Channel D Caddy before sing-box config check when active
-      ansible.builtin.raw: |
-        if [ -x "{{ channel_d_naiveproxy_caddy_init_path | default('/opt/etc/init.d/S99caddy-channel-d-naiveproxy') }}" ]; then
-          {{ channel_d_naiveproxy_caddy_init_path | default('/opt/etc/init.d/S99caddy-channel-d-naiveproxy') }} stop || true
-        fi
+    - name: Allocate a private candidate on the target filesystem
+      ansible.builtin.tempfile:
+        state: file
+        path: "{{ singbox_config_path | dirname }}"
+        prefix: .singbox-candidate-
+        suffix: .json
+      register: singbox_candidate
       changed_when: false
-      when: channel_d_naiveproxy_enabled | default(false) | bool
 
-    - name: Validate sing-box config before restart
-      ansible.builtin.raw: "{{ singbox_init_path | quote }} check-config {{ singbox_config_path | quote }}"
+    - name: Render sing-box config to the candidate only
+      ansible.builtin.template:
+        src: config.json.j2
+        dest: "{{ singbox_candidate.path }}"
+        mode: "0600"
+      no_log: true
+      diff: false
       changed_when: false
-  always:
-    - name: Restart Channel D Caddy after sing-box config check
+
+    - name: Check changed candidate and atomically replace the live configuration
       ansible.builtin.raw: |
-        if [ -x "{{ channel_d_naiveproxy_caddy_init_path | default('/opt/etc/init.d/S99caddy-channel-d-naiveproxy') }}" ]; then
-          {{ channel_d_naiveproxy_caddy_init_path | default('/opt/etc/init.d/S99caddy-channel-d-naiveproxy') }} start || true
-        fi
+        /opt/bin/python3 -I -B - publish \
+          {{ singbox_config_path | quote }} {{ singbox_candidate.path | quote }} \
+          {{ singbox_init_path | quote }} \
+          {{ (channel_d_naiveproxy_caddy_init_path | default('/opt/etc/init.d/S99caddy-channel-d-naiveproxy')
+              if channel_d_naiveproxy_enabled | default(false) | bool else '') | quote }} <<'PY'
+        {{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/router-config-release.py') }}
+        PY
+      register: singbox_publish
+      changed_when: "singbox_publish.stdout | default('') | trim == 'published'"
+  always:
+    - name: Remove any rejected or unchanged private candidate
+      ansible.builtin.file:
+        path: "{{ singbox_candidate.path }}"
+        state: absent
+      when: singbox_candidate.path is defined
       changed_when: false
-      when: channel_d_naiveproxy_enabled | default(false) | bool
-  when: singbox_config_render.changed | default(true)
 
 - name: Install sing-box watchdog
   ansible.builtin.template:

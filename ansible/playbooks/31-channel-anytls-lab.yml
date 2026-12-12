@@ -14,7 +14,7 @@
   tasks:
     - name: Validate explicit lab action
       ansible.builtin.assert:
-        that: channel_anytls_action in ['start', 'stop', 'status', 'enable', 'disable', 'reconcile']
+        that: channel_anytls_action in ['start', 'stop', 'status', 'enable', 'disable', 'reconcile', 'recover-disabled']
 
     - name: Read AnyTLS lab state only
       ansible.builtin.raw: >-
@@ -42,7 +42,7 @@
       when: channel_anytls_action == 'start'
 
     - name: Prepare and start the isolated AnyTLS lab
-      when: channel_anytls_action in ['start', 'enable']
+      when: channel_anytls_action in ['start', 'enable', 'recover-disabled']
       block:
         - name: Verify approved imports before any mutation
           ansible.builtin.command:
@@ -75,6 +75,11 @@
             path: "{{ channel_anytls_remote_dir }}/settings.json"
           register: channel_anytls_existing
 
+        - name: Require existing server settings for disabled recovery
+          ansible.builtin.assert:
+            that: channel_anytls_existing.stat.exists and channel_anytls_existing.stat.isreg
+          when: channel_anytls_action == 'recover-disabled'
+
         - name: Capture previous identity without exposing credentials
           ansible.builtin.fetch:
             src: "{{ channel_anytls_remote_dir }}/settings.json"
@@ -83,14 +88,15 @@
           when: channel_anytls_existing.stat.exists
           no_log: true
 
-        - name: Reject credential or ingress changes before stopping the service
+        - name: Verify the captured server identity against the approved imports
           ansible.builtin.command:
             argv:
               - "{{ ansible_playbook_python }}"
               - "{{ playbook_dir }}/../../modules/routing-core/bin/channel-anytls-profile"
-              - --check-update
+              - --verify-approved
+              - "{{ channel_anytls_local_dir }}"
+              - --settings
               - "{{ channel_anytls_local_dir }}/previous.private.json"
-              - "{{ channel_anytls_local_dir }}/settings.json"
           delegate_to: localhost
           when: channel_anytls_existing.stat.exists
           changed_when: false
@@ -103,7 +109,7 @@
               - "{{ playbook_dir }}/../../modules/ghostroute-health-monitor/bin/channel-anyt-check"
           delegate_to: localhost
           changed_when: false
-          when: channel_anytls_existing.stat.exists
+          when: channel_anytls_existing.stat.exists and channel_anytls_action != 'recover-disabled'
 
         - name: Capture current production policy without changing its owner
           ansible.builtin.fetch:
@@ -137,6 +143,23 @@
             strict_channel_marker: strict-tls-hybrid
             strict_channel_policy: "{{ channel_anytls_local_dir }}/policy.json"
 
+        - name: Refuse recovery unless the previous instance is disabled and stopped
+          ansible.builtin.raw: |
+            set -eu
+            test ! -e /opt/etc/ghostroute-anytls/enabled
+            test ! -e /tmp/ghostroute-anytls/owned.json
+            jobs="$(cru l)"
+            case "$jobs" in *ChannelAnyT*) exit 1 ;; esac
+            /opt/bin/python3 /opt/etc/ghostroute-anytls/channel-anytls.py status
+          register: channel_anytls_disabled
+          changed_when: false
+          failed_when: >-
+            channel_anytls_disabled.rc != 0 or
+            (channel_anytls_disabled.stdout | from_json).boot_persistent or
+            (channel_anytls_disabled.stdout | from_json).policy_running or
+            (channel_anytls_disabled.stdout | from_json).watch_running
+          when: channel_anytls_action == 'recover-disabled'
+
         - name: Mark the beginning of scoped runtime changes
           ansible.builtin.set_fact:
             channel_anytls_mutation_started: true
@@ -151,6 +174,7 @@
               fi;
             fi
           no_log: true
+          when: channel_anytls_action != 'recover-disabled'
 
         - name: Create private Entware lab directory
           ansible.builtin.file:
@@ -182,7 +206,7 @@
           loop:
             - {src: ghostroute-runtime-supervisor, dest: /jffs/scripts/ghostroute-runtime-supervisor.sh}
             - {src: firewall-start, dest: /jffs/scripts/firewall-start}
-          when: channel_anytls_action == 'enable'
+          when: channel_anytls_action in ['enable', 'recover-disabled']
 
         - name: Validate exact binary syntax and unused resources
           ansible.builtin.raw: /opt/bin/python3 /opt/etc/ghostroute-anytls/channel-anytls.py preflight
@@ -190,7 +214,7 @@
           no_log: true
 
         - name: Start only AnyTLS lab and its scoped INPUT rule
-          ansible.builtin.raw: "/opt/bin/python3 /opt/etc/ghostroute-anytls/channel-anytls.py {{ channel_anytls_action }}"
+          ansible.builtin.raw: "/opt/bin/python3 /opt/etc/ghostroute-anytls/channel-anytls.py {{ 'start' if channel_anytls_action == 'start' else 'enable' }}"
           no_log: true
 
         - name: Production health gate after lab mutation
@@ -203,7 +227,7 @@
               - "{{ playbook_dir }}/../../modules/ghostroute-health-monitor/bin/channel-anyt-check"
           delegate_to: localhost
           changed_when: false
-          when: channel_anytls_action == 'enable'
+          when: channel_anytls_action in ['enable', 'recover-disabled']
       rescue:
         - name: Contain the failed AnyTLS lab only
           ansible.builtin.raw: >-

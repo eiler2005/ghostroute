@@ -339,10 +339,13 @@ the gate itself.
 ## Safety Contract
 
 - Playbooks `00`, `10` and `20` are mutating and should be run intentionally.
-- Playbooks `10`, `11`, `20`, `21` and `22` are protected by the deploy gate.
+- Playbooks `10`, `11`, `20`, `21`, `22` and `24` are protected by the deploy gate.
   Use `-e ghostroute_skip_deploy_gate=true` only for emergency recovery.
 - Playbook `30` writes local generated artifacts only.
-- Playbook `99` is read-only and is safe as a post-change health gate.
+- Playbook `99` checks the existing router rules and ipset contents. It does
+  not run route initialization or issue DNS lookups to populate an empty set.
+  A cold empty set therefore fails verification. Preserve the evidence before
+  any separately authorized recovery, then repeat verification.
 - Secrets live in Vault or gitignored local files only.
 - Generated QR payloads, UUIDs, keys, short IDs, public endpoints and real
   client configs must not be committed or pasted into public docs.
@@ -352,6 +355,24 @@ the gate itself.
   recovery is complete.
 - Keep `xui_admin_web_port` and `xui_admin_web_path` aligned with live 3x-ui
   settings. A credentials reset should preserve live port/path values.
+
+Before `20`, `21`, `22` or `24`, follow the
+[emergency controller maintenance procedure](../modules/routing-core/docs/emergency-egress.md#manual-return-and-incident-recovery).
+The first task requires an idle recovery lease, disabled automation, no pending
+transition and no emergency selection or latch. Skipping the live gate leaves
+these checks in place. A busy lease is a reason to wait and recheck status.
+Deployment never clears the latch or authorizes a profile switch.
+
+The shared role renders a private candidate beside the live sing-box config.
+It reacquires the exclusive recovery lease, repeats the controller checks and
+validates changed content with the installed init script before atomic replacement.
+An active Channel D Caddy is stopped for this check and started again even on
+validation failure. A rejected candidate leaves the live configuration file in
+place and stops the play before its final restart. Earlier package, certificate
+and rule-set changes are outside that single-file transaction. An unchanged
+candidate skips replacement and the Channel D check window. Run
+`python3 tests/test-router-config-release.py` from the repository root for
+offline coverage of these boundaries.
 
 Router sing-box restarts and rule-set refreshes that can interrupt the SSH
 transport are launched asynchronously. The playbook waits for management

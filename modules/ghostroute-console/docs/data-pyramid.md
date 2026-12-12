@@ -8,6 +8,15 @@ night. Summary polling is independent. A fresh summary alone does not prove fres
 destination detail. Source retention must cover ingestion gaps; poll sampling and
 offload can still leave genuine attribution gaps.
 
+The full, summary and live collectors publish one snapshot at a time. Each
+stages a temporary file outside the JSON fallback selection, then commits the
+snapshot ID and its normalized rows in one SQLite transaction. If staging or
+normalization fails, the previous snapshot stays visible. The final JSON rename
+follows the commit. If it fails, SQLite still has the complete new snapshot
+and the collector reports a disk publication error. Check disk space and
+permissions, then retry collection. A disk-only reader may still see the older
+snapshot until a successful publication.
+
 Prepared Dashboard destination rows use the same local IP/provider metadata as
 detail selectors, and app rankings are built from measured detail before display
 limits. A provider label is a hint, not a DNS/SNI observation. The collector and
@@ -23,6 +32,9 @@ The reader applies interval ownership to retained legacy samples as well, so a
 new complete counter does not add the same sampled bytes twice. Uncovered
 samples remain partial evidence. LAN counter intervals are emitted by the source
 instead of being used only as route-allocation weights.
+Five-minute volume and destination rows use the route implied by the measured
+byte split as part of the grouping key. Different source labels that resolve
+to the same route share a single row and retain their combined bytes.
 Live LAN and profile reads use a temporary copy and append a fresh counter
 endpoint. A containing counter interval supersedes its earlier partial
 observations; adjacent intervals remain additive. All-lane client summaries
@@ -368,6 +380,31 @@ Historical correction is explicit:
 Date-only arguments are Moscow-day boundaries; `--to` is exclusive. Repair uses
 retained facts only. If retention has removed the source, it records
 `missing_source` and keeps existing aggregates.
+
+For `traffic_facts`, both coverage checks and reconstruction use the normalized
+event timestamp, falling back to collection time if the event has no timestamp.
+The same rule applies to traffic-fact rows in the session fallback. A late
+sample belongs to the interval in which the event occurred. Other flow sources
+keep their collection-time semantics. A bounded repair replaces complete
+five-minute buckets. If an ISO boundary falls inside one, preview and execution
+report the expanded range and reconstruct the entire boundary bucket.
+
+Preview a full rebuild with `repair-aggregates --full --dry-run`. Full mode
+would replace all layers, including buckets outside any explicit date limits.
+Preview and application use the same plan. The check compares retained traffic
+volume, destination detail and DNS counts with each occupied canonical bucket
+and checks that lane time buckets still have evidence. A decrease is treated
+as incomplete coverage even if some samples remain in the same bucket.
+
+Both invocations return a nonzero exit code and `plan.allowed=false` for
+`missing_source` or `partial`. They preserve the entire existing pyramid.
+`plan.gaps` lists the affected tables, number of buckets and outer timestamps.
+An empty list can accompany a missing source or an excessive time gap at the
+edge of the requested range. Review retention and source availability first.
+For intentional corrections use a bounded repair after verifying the selected
+interval. A full execution creates a SQLite backup before checking coverage,
+even on refusal. A preview skips this backup. The rebuild commits all changes
+together and rolls back on an exception.
 
 ## Retention
 

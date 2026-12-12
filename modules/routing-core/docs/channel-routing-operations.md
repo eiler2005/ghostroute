@@ -153,7 +153,7 @@ For rollback, restore the previous pinned artifact and init configuration
 with the previous ingress flag, then check both C and anyT.
 [Build and qualification](../../ghostroute-health-monitor/docs/egress-qualification.md)
 
-For M, `vault_channel_m_maxtg_tls_strict_hybrid` limits only its public HTTPS
+For M, the strict hybrid TLS setting limits only its public HTTPS
 listener. It leaves the source admission rules, reverse SSH tunnel and
 local HTTP listener unchanged. Validate the existing hostname and chain,
 authenticated CONNECT and a classical-only rejection from an authorized
@@ -222,6 +222,21 @@ recovery and after a Merlin firewall rebuild. It cannot cover packets sent
 before Merlin invokes the hook. `ghostroute-runtime-supervisor.sh recover`
 checks the first FORWARD jump, its four set rules, REDIRECT and the existing
 UDP/443 rules; a missing rule is a recovery failure.
+
+Each stabilization attempt requires successful execution of both routing hooks
+and a complete rule check. Old rules left in place after a failed catalog load
+do not establish a successful refresh. Three failed attempts cause `recover`
+to return nonzero. A successful retry within the same pass clears that
+attempt's failure. Boot also checks the delayed stabilization pass. Failures
+in required services or enabled channel recovery are reported after independent
+steps have run. Disabled channels are skipped.
+
+Supervisor operations share a volatile lock with a process owner. A concurrent
+invocation waits briefly and fails if the owner stays active. Normal exit or a
+handled termination releases the owner's lock. After an abrupt process loss the
+next invocation checks the recorded PID and kernel start time before reclaiming
+an orphan. Never remove a live owner's lock. Exercise retries, competing callers
+and interruption locally with `bash tests/test-runtime-supervisor-static.sh`.
 
 `cron-save-ipset` writes the dynamic set through a private temporary file. If
 `ipset save` fails, emits no `STEALTH_DOMAINS` create header or contains fewer

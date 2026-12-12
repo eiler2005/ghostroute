@@ -31,7 +31,20 @@ init_templates.each do |relative_path|
     fail!("#{relative_path} must preserve a lock with a live owner") unless src.include?('kill -0 "$owner" 2>/dev/null && return 1')
   end
   fail!("#{relative_path} must check process existence only inside pid_is_live") unless src.include?('kill -0 "$pid"')
-  fail!("#{relative_path} start/status must use pid_is_live") unless src.include?('pid_is_live "$PID"')
+  ownership = {
+    "S99xray-channel-b-home.j2" => ["owned_pid", "-config"],
+    "S99caddy-channel-d-naiveproxy.j2" => ["owns_process", "--config"]
+  }[File.basename(relative_path)]
+  if ownership
+    check, flag = ownership
+    owner = src[/^#{check}\(\) \{.*?^\}/m].to_s
+    fail!("#{relative_path} must check liveness and process ownership") unless owner.include?('pid_is_live "$1" || return 1') &&
+      owner.include?('/proc/$1/cmdline') && owner.include?(%Q{"$BIN" run #{flag} "$CONFIG"})
+    fail!("#{relative_path} start/status must use the ownership check") unless src[/^start\(\) \{.*?^\}/m].to_s.include?(%Q{#{check} "$PID"}) &&
+      src.include?(%Q{#{check} "$PID" && echo "running"})
+  else
+    fail!("#{relative_path} start/status must use pid_is_live") unless src.include?('pid_is_live "$PID"')
+  end
   fail!("#{relative_path} must not trust raw pidfile kill -0") if src.match?(/kill -0 "\$\(cat "\$PIDFILE"/)
   fail!("#{relative_path} must not trust raw unquoted pidfile kill -0") if src.match?(/kill -0 \$\(cat "\$PIDFILE"/)
 end

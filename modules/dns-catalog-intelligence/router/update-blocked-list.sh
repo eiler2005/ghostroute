@@ -11,7 +11,6 @@
 # Cron: 0 5 * * * /jffs/addons/x3mRouting/update-blocked-list.sh
 
 CACHE="/opt/tmp/blocked-domains.lst"
-CACHE_TMP="${CACHE}.tmp"
 URL="https://community.antifilter.download/list/domains.lst"
 GHOSTROUTE_RUNTIME_ENV="${GHOSTROUTE_RUNTIME_ENV:-/jffs/scripts/ghostroute-runtime.env}"
 [ -r "$GHOSTROUTE_RUNTIME_ENV" ] && . "$GHOSTROUTE_RUNTIME_ENV"
@@ -25,23 +24,42 @@ else
 fi
 MAX_TIME=120
 
-# Download through Channel A SOCKS (use which — BusyBox ash lacks 'command -v').
-if which curl >/dev/null 2>&1; then
-  curl -sf --proxy "$SOCKS_PROXY" --max-time "$MAX_TIME" "$URL" -o "$CACHE_TMP" \
-    || curl -sf --max-time "$MAX_TIME" "$URL" -o "$CACHE_TMP"
-elif which wget >/dev/null 2>&1; then
-  wget -q -O "$CACHE_TMP" "$URL" 2>/dev/null
-else
-  logger -t blocked-list "Neither curl nor wget available"
-  exit 1
-fi
+umask 077
+CACHE_TMP=$(mktemp "$CACHE.tmp.XXXXXX") || exit 1
+trap 'rm -f "$CACHE_TMP"' EXIT
+trap 'exit 1' HUP INT TERM
 
-if [ -s "$CACHE_TMP" ]; then
-  mv "$CACHE_TMP" "$CACHE"
+download_list() {
+  if which curl >/dev/null 2>&1; then
+    curl -sf --proxy "$SOCKS_PROXY" --max-time "$MAX_TIME" "$URL" -o "$CACHE_TMP" && return 0
+    : > "$CACHE_TMP" || return 1
+    curl -sf --max-time "$MAX_TIME" "$URL" -o "$CACHE_TMP"
+  elif which wget >/dev/null 2>&1; then
+    wget -q -O "$CACHE_TMP" "$URL" 2>/dev/null
+  else
+    logger -t blocked-list "Neither curl nor wget available"
+    return 1
+  fi
+}
+
+valid_list() {
+  awk '
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      if (length($0) > 253 || split($0, labels, /\./) < 2) exit 1
+      for (i in labels) {
+        if (length(labels[i]) > 63 || labels[i] !~ /^[[:alnum:]]([[:alnum:]-]*[[:alnum:]])?$/) exit 1
+      }
+      count++
+    }
+    END { if (!count) exit 1 }
+  ' "$CACHE_TMP"
+}
+
+if download_list && valid_list && mv "$CACHE_TMP" "$CACHE"; then
   COUNT=$(wc -l < "$CACHE" | tr -d ' ')
   logger -t blocked-list "Updated blocked-domains.lst: $COUNT domains"
 else
-  rm -f "$CACHE_TMP"
   if [ -f "$CACHE" ]; then
     logger -t blocked-list "Download failed, using cached version"
   else

@@ -14,6 +14,8 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-traffic-measurement-core.py"
     bash "$ROOT/tests/test-traffic-summary-midnight.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-router-rollups.sh"
+    bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
+    ruby "$ROOT/tests/test-traffic-counter-intervals.rb"
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-home-reality.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
     ;;

@@ -276,6 +276,12 @@ for that repair path; date-only arguments are Moscow-day boundaries and `--to`
 is exclusive. Run `--dry-run` first on live data. If the retained source rows are
 already gone, the command records `missing_source` in `aggregate_state` and does
 not delete existing historical aggregate chunks.
+ISO intervals include the complete five-minute buckets touched by the request.
+For a full repair, examine `--full --dry-run` and its coverage plan. Both preview
+and apply return a nonzero exit code for a rejected full rebuild. Keep the
+existing history and investigate the gaps. A collector error after the SQLite
+commit can leave the JSON fallback older than the database. Check timestamps
+before treating that file as current.
 The detailed data-pyramid contract is documented in
 [data-pyramid.md](data-pyramid.md).
 
@@ -315,6 +321,16 @@ The explicit `ghostroute_console_preserve_release=true` option enables that copy
 when requested. The previous image is available during the switch and smoke
 checks; its temporary rollback tag is removed after successful smoke unless
 release preservation was explicitly enabled.
+
+If the control checkout contains unrelated work, prepare an empty private
+directory with a complete `git archive HEAD` export and pass its absolute path
+as `ghostroute_console_release_root`. Keep the control checkout at the same
+commit. Release sources come from the export, while private settings and
+identity verification still use the trusted control checkout. Never use a
+partial export with the deleting sync. Use `--skip-tags console_cleanup` to
+retain older rollback tags and leave the shared build cache untouched.
+Use `ghostroute_console_preserve_release=true` to save a consistent SQLite
+backup before updating collection or normalization.
 
 ```bash
 cd ansible

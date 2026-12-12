@@ -105,8 +105,16 @@ run_deploy_gate() {
   fi
 
   echo "Running GhostRoute deploy gate (${phase}); expected duration about 40-90 seconds..."
-  "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/live-check" --active-probe --deploy-gate
-  bash "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/channel-anyt-check"
+  local failed=0
+  "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/live-check" --active-probe --deploy-gate || {
+    echo "Main deploy gate failed (${phase})." >&2
+    failed=1
+  }
+  bash "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/channel-anyt-check" || {
+    echo "Channel anyT gate failed (${phase})." >&2
+    failed=1
+  }
+  return "$failed"
 }
 
 router_health_load_env || exit 1
@@ -150,6 +158,13 @@ fi
 echo "Router: ${ROUTER}"
 echo "SSH target: ${ROUTER_USER}@${ROUTER}:${ROUTER_PORT}"
 
+# Refuse active or interrupted emergency ownership before probing or staging.
+router_deploy_preflight() {
+  ssh_cmd 'if [ -x /opt/bin/python3 ]; then /opt/bin/python3 -I -B - preflight; else test ! -e /opt/etc/ghostroute-egress-emergency && test ! -e /tmp/ghostroute-egress-emergency.lock; fi' \
+    < "${PROJECT_ROOT}/ansible/scripts/router-config-release.py"
+}
+
+router_deploy_preflight
 run_deploy_gate "pre-deploy"
 
 ssh_cmd "mkdir -p '${REMOTE_STAGE}/configs' '${REMOTE_STAGE}/scripts/health-monitor' '${REMOTE_STAGE}/secrets' /jffs/configs /jffs/scripts"
@@ -200,6 +215,7 @@ if [ "${ENABLE_DNSMASQ_LOGGING}" = "1" ]; then
   upload_file "${PROJECT_ROOT}/configs/dnsmasq-logging.conf.add" "${REMOTE_STAGE}/configs/dnsmasq-logging.conf.add"
 fi
 
+router_deploy_preflight
 ssh_cmd "REMOTE_STAGE='${REMOTE_STAGE}' ENABLE_DNSMASQ_LOGGING='${ENABLE_DNSMASQ_LOGGING}' sh -s" <<'REMOTE'
 set -eu
 
@@ -213,36 +229,7 @@ backup_if_present() {
 }
 
 create_last_good_bundle() {
-  backup_dir=/jffs/backups/ghostroute-last-good
-  mkdir -p "$backup_dir"
-  bundle="$backup_dir/router-runtime-${timestamp}.tgz"
-  set --
-  for path in \
-    jffs/configs/dnsmasq.conf.add \
-    jffs/configs/dnsmasq-stealth.conf.add \
-    jffs/configs/dnsmasq-vps-managed.conf.add \
-    jffs/configs/domains-no-vpn.txt \
-    jffs/configs/router_configuration.static_nets \
-    jffs/configs/router_configuration.no_vpn_ip_ports \
-    jffs/scripts/ghostroute-runtime.env \
-    jffs/scripts/firewall-start \
-    jffs/scripts/nat-start \
-    jffs/scripts/services-start \
-    jffs/scripts/stealth-route-init.sh \
-    jffs/scripts/update-singbox-rule-sets.sh \
-    opt/etc/sing-box/config.json \
-    opt/etc/sing-box/rule-sets \
-    opt/etc/dnscrypt-proxy.toml
-  do
-    [ -e "/$path" ] && set -- "$@" "$path"
-  done
-  if [ "$#" -gt 0 ]; then
-    tar -czf "$bundle" -C / "$@"
-    ln -sf "$bundle" "$backup_dir/router-runtime-latest.tgz"
-    echo "last-good router runtime bundle: $bundle"
-  else
-    echo "No router runtime files found for last-good backup" >&2
-  fi
+  sh "$REMOTE_STAGE/scripts/restore-last-good-runtime.sh" --capture "$REMOTE_STAGE" "$timestamp"
 }
 
 merge_managed_block() {

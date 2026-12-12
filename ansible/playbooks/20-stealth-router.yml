@@ -6,9 +6,8 @@
     - ../group_vars/routers.yml
     - ../secrets/stealth.yml
   tasks:
-    - name: Require emergency controller disarmed before replacing router configuration
-      ansible.builtin.raw: test ! -f /opt/etc/ghostroute-egress-emergency/enabled
-      changed_when: false
+    - name: Require a disarmed and idle emergency controller
+      ansible.builtin.import_tasks: ../tasks/router-config-preflight.yml
 
     - name: GhostRoute deploy gate before router mutation
       ansible.builtin.include_tasks: ../tasks/deploy-gate.yml

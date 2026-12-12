@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+from jinja2 import Environment, StrictUndefined
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('gate', ROOT/'modules/ghostroute-health-monitor/router/channel-anyt-gate.py')
 gate = importlib.util.module_from_spec(spec)
@@ -14,6 +17,55 @@ spec.loader.exec_module(gate)
 
 
 class GateTests(unittest.TestCase):
+    def test_playbook_update_and_disabled_recovery_guards(self):
+        source = (ROOT/'ansible/playbooks/31-channel-anytls-lab.yml').read_text()
+        block = next(task for task in yaml.safe_load(source)[0]['tasks'] if 'block' in task)
+        tasks = block['block']
+        gate_before, gate_after = [t for t in tasks if 'bin/channel-anyt-check' in str(t)]
+        approved = next(t for t in tasks if '--settings' in str(t))
+        existing = next(t for t in tasks if 'channel_anytls_existing.stat.isreg' in str(t))
+        disabled = next(t for t in tasks if t.get('register') == 'channel_anytls_disabled')
+        mutation = next(t for t in tasks if 'ansible.builtin.set_fact' in t)
+        start = next(t for t in tasks if 'channel-anytls.py {{' in str(t))
+        rescue = block['rescue'][0]
+        self.assertIn('--verify-approved', approved['ansible.builtin.command']['argv'])
+        self.assertIn('previous.private.json', approved['ansible.builtin.command']['argv'][-1])
+        self.assertNotIn('ignore_errors', approved)
+        self.assertNotIn('failed_when', approved)
+        for task in (approved, existing, disabled, gate_before):
+            self.assertLess(tasks.index(task), tasks.index(mutation))
+        self.assertGreater(tasks.index(gate_after), tasks.index(start))
+        self.assertIn('channel-anytls.py disable', rescue['ansible.builtin.raw'])
+        env = Environment(undefined=StrictUndefined)
+        env.filters.update(from_json=json.loads, bool=bool)
+        for action in ('enable', 'recover-disabled'):
+            context = dict(channel_anytls_action=action, channel_anytls_existing={
+                'stat': {'exists': True, 'isreg': True}})
+
+            def evaluate(expr, **values):
+                return env.compile_expression(expr, undefined_to_none=False)(**context, **values)
+
+            recovering = action == 'recover-disabled'
+            self.assertTrue(evaluate(block['when']))
+            self.assertTrue(evaluate(approved['when']))
+            self.assertTrue(evaluate(gate_after['when']))
+            self.assertEqual(evaluate(gate_before['when']), not recovering)
+            self.assertEqual(evaluate(disabled['when']), recovering)
+            self.assertTrue(env.from_string(start['ansible.builtin.raw']).render(context).endswith(' enable'))
+            for started in (True, False):
+                self.assertEqual(evaluate(rescue['when'], channel_anytls_mutation_started=started), started)
+            if recovering:
+                status = dict(boot_persistent=False, policy_running=False, watch_running=False)
+                for active in (None, *status):
+                    state = {**status, active: True} if active else status
+                    result = dict(rc=0, stdout=json.dumps(state))
+                    self.assertEqual(evaluate(disabled['failed_when'], channel_anytls_disabled=result),
+                                     bool(active))
+                self.assertTrue(evaluate(disabled['failed_when'], channel_anytls_disabled={'rc': 1}))
+                context['channel_anytls_existing']['stat']['exists'] = False
+                self.assertTrue(evaluate(existing['when']))
+                self.assertFalse(evaluate(existing['ansible.builtin.assert']['that']))
+
     def test_deployment_entrypoints_include_protected_gate(self):
         self.assertIn('bin/channel-anyt-check', (ROOT/'deploy.sh').read_text())
         self.assertIn('bin/channel-anyt-check', (ROOT/'ansible/tasks/deploy-gate.yml').read_text())

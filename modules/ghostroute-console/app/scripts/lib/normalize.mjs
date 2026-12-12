@@ -12,6 +12,9 @@ import { CLIENT_TRAFFIC_LANE_TABLES, rebuildClientTrafficLaneReadModels } from "
 import { normalizeRouterRollups } from "./router-rollups.mjs";
 
 const MIGRATION_VERSION = 16;
+// Use the same time axis for indexed range reads, preflight and fallback sessions.
+const FLOW_TIME = "case when snapshot_type='traffic_facts' then coalesce(nullif(event_ts_utc,''),nullif(event_ts,''),collected_at) else collected_at end";
+const SESSION_TIME = "case when source_kind='traffic_facts' then coalesce(nullif(event_ts_utc,''),nullif(last_seen,''),collected_at) else collected_at end";
 const TRAFFIC_READ_MODEL_TABLES = [
   "client_traffic_5min",
   "client_traffic_hourly",
@@ -1918,6 +1921,8 @@ export function ensureConsoleSchema(db) {
     create index if not exists idx_normalized_flows_destination on normalized_flows(snapshot_id, destination, destination_ip, dns_qname);
     create index if not exists idx_normalized_devices_fast on normalized_devices(collected_at desc, label, device_id, channel, route);
     create index if not exists idx_normalized_flows_recent on normalized_flows(collected_at);
+    create index if not exists idx_normalized_flows_aggregate_time on normalized_flows(${FLOW_TIME});
+    create index if not exists idx_flow_sessions_aggregate_time on flow_sessions(${SESSION_TIME});
     create index if not exists idx_normalized_dns_recent on normalized_dns(collected_at);
     create index if not exists idx_normalized_devices_recent on normalized_devices(collected_at);
     create index if not exists idx_ct5_msk on client_traffic_5min(bucket_msk_key desc);
@@ -2082,23 +2087,36 @@ function aggregateDirtyStart(db, now) {
 function flowFactsFromNormalized(db, startUtc, endUtc) {
   const registry = loadDeviceAttributions();
   const networkHints = buildInventoryNetworkHints(db, registry);
-  const hasTrafficFacts = Boolean(
-    db.prepare("select 1 from traffic_facts where collected_at >= ? and collected_at < ? limit 1").get(startUtc, endUtc)
-  );
   let sourceRows = db
     .prepare(
-      `select rowid, *
+      `select rowid, *, ${FLOW_TIME} as aggregate_time
          from normalized_flows
-        where collected_at >= ? and collected_at < ?
-          ${hasTrafficFacts ? "and snapshot_type = 'traffic_facts'" : ""}
+        where ${FLOW_TIME} >= ? and ${FLOW_TIME} < ?
         order by collected_at asc, rowid asc`
     )
     .all(startUtc, endUtc);
+  if (sourceRows.length === 0) {
+    sourceRows = db
+      .prepare(
+        `select rowid, snapshot_id, source_kind as snapshot_type, collected_at, client, client_ip, device_key, channel,
+                destination, destination_ip, destination_port, route, confidence, bytes, connections,
+                protocol, dns_qname, dns_answer_ip, sni, outbound, matched_rule, policy as rule_set,
+                egress_ip, egress_asn, egress_country, last_seen as event_ts, ts_confidence,
+                source_kind as source_log, traffic_class, via_vps_bytes, direct_bytes, unknown_bytes,
+                evidence_json as raw_json, ${SESSION_TIME} as aggregate_time
+           from flow_sessions
+          where ${SESSION_TIME} >= ? and ${SESSION_TIME} < ?
+          order by collected_at asc, rowid asc`
+      )
+      .all(startUtc, endUtc);
+  }
+  const hasTrafficFacts = sourceRows.some(row => row.snapshot_type === "traffic_facts");
   if (hasTrafficFacts) {
     // Snapshots may contain only part of the evidence window. Retain the union
     // of stable fact identities; repeated observations replace the same fact.
     const uniqueRows = new Map();
     for (const row of sourceRows) {
+      if (row.snapshot_type !== "traffic_facts") continue;
       const raw = parseJson(row.raw_json, {});
       const stableKey = text(
         raw.fact_id ||
@@ -2120,21 +2138,6 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
       return collected || a.rowid - b.rowid;
     });
   }
-  if (sourceRows.length === 0) {
-    sourceRows = db
-      .prepare(
-        `select rowid, snapshot_id, 'traffic' as snapshot_type, collected_at, client, client_ip, device_key, channel,
-                destination, destination_ip, destination_port, route, confidence, bytes, connections,
-                protocol, dns_qname, dns_answer_ip, sni, outbound, matched_rule, policy as rule_set,
-                egress_ip, egress_asn, egress_country, last_seen as event_ts, ts_confidence,
-                source_kind as source_log, traffic_class, via_vps_bytes, direct_bytes, unknown_bytes,
-                evidence_json as raw_json
-           from flow_sessions
-          where collected_at >= ? and collected_at < ?
-          order by collected_at asc, rowid asc`
-      )
-      .all(startUtc, endUtc);
-  }
   const counterSamples = new Set(sourceRows.flatMap((row) => {
     const raw = parseJson(row.raw_json, {});
     return raw.destination_kind === 'unattributed_counter' && raw.sample_id ? [raw.sample_id] : [];
@@ -2150,10 +2153,7 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
         raw.measurement_role = 'volume';
         row = { ...row, route: 'Unknown', via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: row.bytes };
       }
-      const aggregateTime = row.snapshot_type === 'traffic_facts'
-        ? parseSourceTimestamp(row.event_ts_utc || raw.event_ts_utc || raw.event_ts || row.event_ts || row.collected_at)
-        : parseSourceTimestamp(row.collected_at);
-      if (row.snapshot_type === 'traffic_facts' && (aggregateTime < startUtc || aggregateTime >= endUtc)) return null;
+      const aggregateTime = parseSourceTimestamp(row.aggregate_time);
       const trafficClass = text(row.traffic_class || flowTrafficClass({ ...raw, ...row }), "client");
       const split = signedByteSplit({ ...raw, ...row }, row.route, number(row.bytes));
       const eligibility = trafficAggregateEligibility(row, raw, split);
@@ -2446,14 +2446,15 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
   if (useRouterTotals) {
     for (const row of routerTotals) {
       const bucket = bucketStartUtc(row.window_start_utc, "5min");
-      const totalKey = [bucket, row.client_key, row.channel, row.route, "exact", row.traffic_class].join("|");
+      const route = routeFromAggregate(row);
+      const totalKey = [bucket, row.client_key, row.channel, route, "exact", row.traffic_class].join("|");
       addToGroup(totalBuckets, totalKey, {
         bucket_start_utc: bucket,
         bucket_msk_key: toMskKey(bucket, "5min"),
         client_key: row.client_key,
         client_label: row.client_label,
         channel: row.channel,
-        route: row.route,
+        route,
         confidence: "exact",
         traffic_class: row.traffic_class,
         observed_bytes: 0,
@@ -2470,15 +2471,18 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
 
   for (const row of facts) {
     const bucket = bucketStartUtc(row.collected_at, "5min");
+    // The route belongs to the SQLite primary key. Canonicalize it before
+    // grouping so different source labels with the same split share one row.
+    const route = routeFromAggregate(row);
     if (!useRouterTotals && row.measurement_role !== 'detail') {
-      const totalKey = [bucket, row.client_key, row.channel, row.route, row.confidence, row.traffic_class].join("|");
+      const totalKey = [bucket, row.client_key, row.channel, route, row.confidence, row.traffic_class].join("|");
       addToGroup(totalBuckets, totalKey, {
         bucket_start_utc: bucket,
         bucket_msk_key: toMskKey(bucket, "5min"),
         client_key: row.client_key,
         client_label: row.client_label,
         channel: row.channel,
-        route: row.route,
+        route,
         confidence: row.confidence,
         traffic_class: row.traffic_class,
         observed_bytes: 0,
@@ -2487,14 +2491,14 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
     }
     const destination = text(row.destination_key || "", "");
     if (destination) {
-      const detailKey = [bucket, row.client_key, row.channel, row.route, row.confidence, row.traffic_class, destination].join("|");
+      const detailKey = [bucket, row.client_key, row.channel, route, row.confidence, row.traffic_class, destination].join("|");
       addToGroup(detailBuckets, detailKey, {
         bucket_start_utc: bucket,
         bucket_msk_key: toMskKey(bucket, "5min"),
         client_key: row.client_key,
         client_label: row.client_label,
         channel: row.channel,
-        route: row.route,
+        route,
         confidence: row.confidence,
         traffic_class: row.traffic_class,
         destination_key: destination,
@@ -3284,8 +3288,8 @@ function tableStatsForRange(db, table, timeColumn, startUtc, endUtc) {
 
 function sourceStatsForRange(db, startUtc, endUtc) {
   return {
-    normalized_flows: tableStatsForRange(db, "normalized_flows", "collected_at", startUtc, endUtc),
-    flow_sessions: tableStatsForRange(db, "flow_sessions", "collected_at", startUtc, endUtc),
+    normalized_flows: tableStatsForRange(db, "normalized_flows", FLOW_TIME, startUtc, endUtc),
+    flow_sessions: tableStatsForRange(db, "flow_sessions", SESSION_TIME, startUtc, endUtc),
     normalized_dns: tableStatsForRange(db, "normalized_dns", "collected_at", startUtc, endUtc),
     dns_query_log: tableStatsForRange(db, "dns_query_log", "collected_at", startUtc, endUtc),
   };
@@ -3294,8 +3298,8 @@ function sourceStatsForRange(db, startUtc, endUtc) {
 function earliestSourceTimestamp(db) {
   const candidates = [];
   for (const [table, column] of [
-    ["normalized_flows", "collected_at"],
-    ["flow_sessions", "collected_at"],
+    ["normalized_flows", FLOW_TIME],
+    ["flow_sessions", SESSION_TIME],
     ["normalized_dns", "collected_at"],
     ["dns_query_log", "collected_at"],
   ]) {
@@ -3337,6 +3341,62 @@ function repairStatusForSource(stats, startUtc, endUtc) {
 
 function repairRangeKey(startUtc, endUtc) {
   return `${startUtc}..${endUtc}`;
+}
+
+// A full rebuild discards every layer, even outside the requested range.
+// Check occupied buckets against the actual inputs, including holes between
+// the first and last samples and coarse history that outlived finer layers.
+function fullRepairPlan(db, status, facts, dnsRows) {
+  const covered = { traffic: new Map(), destinations: new Map(), dns: new Map() };
+  function add(map, bucket, amount) {
+    map.set(bucket, (map.get(bucket) || 0) + amount);
+  }
+  const fiveMinutes = ts => Math.floor(Date.parse(ts) / 300000) * 300000;
+  for (const fact of facts) {
+    const bucket = fiveMinutes(fact.collected_at);
+    if (fact.measurement_role !== "detail") add(covered.traffic, bucket, fact.bytes);
+    if (fact.destination_key) add(covered.destinations, bucket, fact.bytes);
+  }
+  for (const row of dnsRows) add(covered.dns, fiveMinutes(row.event_ts || row.collected_at), number(row.count || 1));
+  const layers = [
+    ["5min", "5min", "bucket_start_utc"], ["hour", "hourly", "hour_start_utc"],
+    ["day", "daily", "day_start_utc"], ["week", "weekly", "week_start_utc"],
+    ["month", "monthly", "month_start_utc"],
+  ];
+  const gaps = [];
+  function check(table, column, totals, layer) {
+    // Lanes overlap. Only the canonical tables can be compared by volume.
+    const metric = layer ? "0" : table.startsWith("dns_log_") ? "sum(query_count)" : "sum(bytes)";
+    const buckets = db.prepare(`select ${column} as ts, ${metric} as amount from ${table}
+      ${layer ? "where bucket_granularity=?" : ""} group by 1 order by 1`).all(...(layer ? [layer] : []));
+    const missing = buckets.filter(row => (totals.get(Date.parse(row.ts)) ?? -1) < row.amount);
+    if (missing.length) gaps.push({ table, layer, count: missing.length, first: missing[0].ts, last: missing.at(-1).ts });
+  }
+  for (const [layer, suffix, column] of layers) {
+    function starts(times) {
+      if (layer === "5min") return times;
+      const sums = new Map();
+      for (const [ts, amount] of times) add(sums, Date.parse(bucketStartUtc(new Date(ts), layer)), amount);
+      return sums;
+    }
+    const traffic = starts(covered.traffic);
+    const destinations = starts(covered.destinations);
+    const all = new Map([...traffic, ...destinations]);
+    check(`client_traffic_${suffix}`, column, traffic);
+    check(`client_destination_traffic_${suffix}`, column, destinations);
+    check(`dns_log_${suffix}`, column, starts(covered.dns));
+    for (const table of CLIENT_TRAFFIC_LANE_TABLES) check(table, "bucket_start_utc", all, layer);
+  }
+  // A restored database may contain the rankings without their lower layers.
+  if (!facts.length) {
+    for (const table of ["top_clients_window", "top_destinations_window"]) {
+      const old = db.prepare(`select count(*) as count, min(computed_at_utc) as first, max(computed_at_utc) as last from ${table}`).get();
+      if (old.count) gaps.push({ table, ...old });
+    }
+  }
+  if (!facts.length && !dnsRows.length) status = "missing_source";
+  else if (gaps.length) status = "partial";
+  return { allowed: status === "ok", status, gaps, traffic_facts: facts.length, dns_rows: dnsRows.length };
 }
 
 function writeAggregateLayerStates(db, { model, table, timeColumn, mskKeyColumn, metricColumn = "bytes", startUtc, endUtc, sourceVersion, status = "ok", detail = {} }) {
@@ -3489,15 +3549,29 @@ export function repairAggregateRange(db, options = {}) {
   const fromRaw = options.fromUtc || options.from || "";
   const toRaw = options.toUtc || options.to || computedAt;
   if (!fromRaw) throw new Error("repairAggregateRange requires fromUtc");
-  const fromUtc = parseSourceTimestamp(fromRaw);
-  const toUtc = parseSourceTimestamp(toRaw);
-  if (!fromUtc || !toUtc || Date.parse(fromUtc) >= Date.parse(toUtc)) {
+  const requestedStart = parseSourceTimestamp(fromRaw);
+  const requestedEnd = parseSourceTimestamp(toRaw);
+  if (Date.parse(requestedStart) >= Date.parse(requestedEnd)) {
     throw new Error("repairAggregateRange requires a valid [fromUtc, toUtc) range");
   }
+  // A bounded repair replaces complete five-minute buckets. Re-read both
+  // boundary buckets in full, even if the caller split a range inside one.
+  const fromUtc = options.full ? requestedStart : bucketStartUtc(requestedStart, "5min");
+  const toUtc = options.full ? requestedEnd : bucketRangeEndUtc(requestedEnd, "5min");
   const dryRun = Boolean(options.dryRun);
   const key = repairRangeKey(fromUtc, toUtc);
   const stats = sourceStatsForRange(db, fromUtc, toUtc);
-  const status = repairStatusForSource(stats, fromUtc, toUtc);
+  let status = repairStatusForSource(stats, fromUtc, toUtc);
+  const trafficSourceRows = sourceRowCount(stats, true);
+  const dnsSourceRows = number(stats.normalized_dns?.rows) || number(stats.dns_query_log?.rows);
+  let facts, plan;
+  if (options.full) {
+    facts = flowFactsFromNormalized(db, fromUtc, toUtc);
+    plan = fullRepairPlan(db, status, facts, dnsRowsForAggregateRange(db, fromUtc, toUtc));
+    status = plan.status;
+    if (dryRun || !plan.allowed) return { status, dryRun, repaired: false, fromUtc, toUtc, sourceVersion, source: stats, plan };
+    clearTrafficReadModels(db);
+  }
   const detail = {
     repair_from_utc: fromUtc,
     repair_to_utc: toUtc,
@@ -3513,9 +3587,7 @@ export function repairAggregateRange(db, options = {}) {
   }
   writeAggregateState(db, "repair_aggregates", key, toUtc, sourceVersion, "repairing", detail);
   try {
-    const trafficSourceRows = sourceRowCount(stats, true);
-    const dnsSourceRows = number(stats.normalized_dns?.rows) || number(stats.dns_query_log?.rows);
-    const facts = trafficSourceRows > 0 ? flowFactsFromNormalized(db, fromUtc, toUtc) : [];
+    facts ??= trafficSourceRows > 0 ? flowFactsFromNormalized(db, fromUtc, toUtc) : [];
     if (trafficSourceRows > 0) {
       rebuildTrafficAggregates(db, facts, computedAt, fromUtc, toUtc, sourceVersion);
       writeAggregateLayerStates(db, { model: "client_traffic_5min", table: "client_traffic_5min", timeColumn: "bucket_start_utc", mskKeyColumn: "bucket_msk_key", startUtc: bucketStartUtc(fromUtc, "5min"), endUtc: toUtc, sourceVersion, status, detail: { ...detail, fact_count: facts.length } });
@@ -3534,7 +3606,7 @@ export function repairAggregateRange(db, options = {}) {
     }
     const windows = rebuildPreparedWindowPayloads(db, sourceVersion, computedAt);
     writeAggregateState(db, "repair_aggregates", key, toUtc, sourceVersion, status, { ...detail, fact_count: facts.length, windows });
-    return { status, repaired: true, fromUtc, toUtc, sourceVersion, factCount: facts.length, windows, source: stats };
+    return { status, repaired: true, fromUtc, toUtc, sourceVersion, factCount: facts.length, windows, source: stats, plan };
   } catch (error) {
     writeAggregateState(db, "repair_aggregates", key, toUtc, sourceVersion, "error", { ...detail, error: error.message });
     throw error;
@@ -3542,10 +3614,13 @@ export function repairAggregateRange(db, options = {}) {
 }
 
 export function rebuildAllTrafficReadModels(db, options = {}) {
-  const computedAt = options.computedAt || new Date().toISOString();
-  const fromUtc = options.fromUtc || earliestSourceTimestamp(db) || mskWindowBounds("month", computedAt).startUtc;
-  clearTrafficReadModels(db);
-  return repairAggregateRange(db, { fromUtc, toUtc: options.toUtc || computedAt, computedAt });
+  return db.transaction(() => {
+    const computedAt = options.computedAt || new Date().toISOString();
+    const toUtc = options.toUtc || computedAt;
+    const first = earliestSourceTimestamp(db);
+    const fromUtc = options.fromUtc || (first && first < toUtc ? first : isoMinusHours(toUtc, 24));
+    return repairAggregateRange(db, { fromUtc, toUtc, computedAt, full: true, dryRun: options.dryRun });
+  })();
 }
 
 export function pruneOperationalTables(db, now = new Date().toISOString()) {

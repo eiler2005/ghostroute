@@ -40,7 +40,8 @@ assert_contains "modules/routing-core/router/firewall-start" 'ipset save include
 assert_not_contains "modules/routing-core/router/firewall-start" 'ipset restore -! < "\$STATE_FILE"'
 
 assert_contains "modules/dns-catalog-intelligence/router/update-blocked-list.sh" '--proxy "\$SOCKS_PROXY"'
-assert_contains "modules/dns-catalog-intelligence/router/update-blocked-list.sh" '\|\| curl -sf --max-time "\$MAX_TIME"'
+assert_contains "modules/dns-catalog-intelligence/router/update-blocked-list.sh" 'curl -sf --max-time "\$MAX_TIME"'
+assert_contains "modules/dns-catalog-intelligence/router/update-blocked-list.sh" 'if download_list && valid_list && mv'
 
 assert_contains "ansible/roles/stealth_routing/tasks/main.yml" 'Install managed routing-core boot hooks'
 assert_contains "ansible/roles/stealth_routing/tasks/main.yml" 'firewall-start'

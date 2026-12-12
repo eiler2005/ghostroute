@@ -13,7 +13,7 @@ const dbFile = path.join(dataDir, "ghostroute.db");
 
 function usage() {
   console.error("Usage: ghostroute-console repair-aggregates --from <YYYY-MM-DD|ISO> [--to <YYYY-MM-DD|ISO>] [--dry-run]");
-  console.error("       ghostroute-console repair-aggregates --full [--from <YYYY-MM-DD|ISO>] [--to <YYYY-MM-DD|ISO>]");
+  console.error("       ghostroute-console repair-aggregates --full [--from <YYYY-MM-DD|ISO>] [--to <YYYY-MM-DD|ISO>] [--dry-run]");
 }
 
 function parseArgs(argv) {
@@ -51,6 +51,7 @@ function compactResult(result) {
     status: result.status,
     dry_run: Boolean(result.dryRun),
     repaired: Boolean(result.repaired),
+    plan: result.plan,
     from_utc: result.fromUtc,
     to_utc: result.toUtc,
     fact_count: result.factCount || 0,
@@ -70,24 +71,6 @@ async function backupDbFile(db, dbFile) {
   const backupFile = path.join(backupDir, `${path.basename(dbFile)}.backup-${new Date().toISOString().replace(/[:.]/g, "-")}`);
   await db.backup(backupFile);
   return backupFile;
-}
-
-function earliestSourceTimestamp(db) {
-  const candidates = [];
-  for (const [table, column] of [
-    ["normalized_flows", "collected_at"],
-    ["flow_sessions", "collected_at"],
-    ["normalized_dns", "collected_at"],
-    ["dns_query_log", "collected_at"],
-  ]) {
-    try {
-      const row = db.prepare(`select min(${column}) as min_ts from ${table}`).get();
-      if (row?.min_ts) candidates.push(row.min_ts);
-    } catch {
-      // Best-effort helper for partial/local DBs.
-    }
-  }
-  return candidates.filter(Boolean).sort()[0] || "";
 }
 
 let lockRelease = null;
@@ -119,15 +102,13 @@ try {
   if (!args.dryRun) ensureConsoleSchema(db);
   let backupPath = "";
   if (args.full && !args.dryRun) backupPath = await backupDbFile(db, dbFile);
-  const fullFromUtc = fromUtc || earliestSourceTimestamp(db) || new Date(Date.now() - 86400000).toISOString();
   const result = args.full
-    ? (args.dryRun
-        ? repairAggregateRange(db, { fromUtc: fullFromUtc, toUtc, dryRun: true })
-        : db.transaction(() => rebuildAllTrafficReadModels(db, { fromUtc, toUtc }))())
+    ? rebuildAllTrafficReadModels(db, { fromUtc, toUtc, dryRun: args.dryRun })
     : (args.dryRun
         ? repairAggregateRange(db, { fromUtc, toUtc, dryRun: true })
         : db.transaction(() => repairAggregateRange(db, { fromUtc, toUtc }))());
   console.log(JSON.stringify({ ...compactResult(result), full_rebuild: Boolean(args.full), backup_path: backupPath }, null, 2));
+  if (args.full && !result.plan.allowed) process.exitCode = 1;
 } catch (error) {
   usage();
   console.error(`repair-aggregates failed: ${error.message}`);

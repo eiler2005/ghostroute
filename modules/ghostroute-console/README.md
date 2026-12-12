@@ -388,6 +388,12 @@ are never used to distribute the remaining bytes across apps. The unexplained
 remainder stays `Other / uncategorized`, with unknown route where route evidence
 is missing. Conflicting evidence is flagged instead of proportionally rescaled.
 
+Before a full rebuild after either enrichment operation below, preview with
+`npm run repair:aggregates -- --full --dry-run`. A full repair exits with
+code 1 if retained sources cannot reproduce existing history. Inspect
+`plan.gaps` and preserve the database. Only repair a narrower interval after
+checking its source coverage. See [the data pyramid](docs/data-pyramid.md).
+
 IP-only destinations can be enriched locally from an iptoasn TSV snapshot. For
 the current IPv4 traffic, download `ip2asn-v4-u32.tsv.gz` and run:
 
@@ -554,9 +560,16 @@ Root bridge commands:
 ./tests/run-console.sh --all
 ```
 
-`test:e2e:gui` is the functional desktop+mobile GUI/API smoke suite. It checks
-rendered content, filters, row selection, mobile redirects, compact mobile pages
-and JSON contracts. It must not contain timing assertions.
+`test:e2e:smoke` covers the core screens and dashboard volume. The complete
+seeded `test:e2e:gui` also covers Budget, mobile traffic and measurement evidence.
+Install Playwright Chromium and WebKit for both suites. Public delivery and
+performance have separate checks.
+
+Budget history uses Moscow days and the selected period and traffic class.
+The VPS forecast uses the same class over the billing cycle, independent of the
+history filter. It projects the mean for completed days to the actual cycle
+length. A missing day or a new cycle produces no estimate. Reset days beyond
+month end fall on the last day of that month.
 
 `test:perf` is the only local Playwright suite with timing budgets. Public
 operator-network or VPN curl timings are deployment diagnostics, not

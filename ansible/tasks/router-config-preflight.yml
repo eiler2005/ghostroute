@@ -1,0 +1,11 @@
+- name: Check the emergency controller before router deployment or active probes
+  ansible.builtin.raw: |
+    if [ -x /opt/bin/python3 ]; then
+      /opt/bin/python3 -I -B - preflight <<'PY'
+    {{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/router-config-release.py') }}
+    PY
+    else
+      # Only a fresh router without an installed controller can bootstrap Python.
+      test ! -e /opt/etc/ghostroute-egress-emergency && test ! -e /tmp/ghostroute-egress-emergency.lock
+    fi
+  changed_when: false

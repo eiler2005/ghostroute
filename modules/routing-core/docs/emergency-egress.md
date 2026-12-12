@@ -116,6 +116,20 @@ occurred before its PID was recorded; unrelated diagnostics are left untouched.
 
 ## Manual return and incident recovery
 
+The shared guard treats channel and supervisor status (including the supervisor's
+default action), preflight, strict preflight, configuration checks and isolated
+bank probes as observations. They take a nonblocking shared lease. A busy
+transition returns a retryable failure. A recorded interrupted transition
+returns a recovery-required error without starting the controller, changing
+the selected profile or restarting any process. The controller's own `status`
+remains available to inspect the transition. Only an authorized recovery owner
+may resume it. A diagnostic command never clears the transition record.
+
+This behavior lives in the installed `guard.py`. Existing wrappers keep their
+command format. Until the reviewed guard is installed, channel status on an
+older installation may still trigger recovery. Inspect controller status first
+and follow the maintenance and rollback rules before updating the guard.
+
 1. Inspect `status`: selected backend, enabled flag, transition and last checks.
    Disabling monitoring preserves the selected route, including emergency.
 2. Before router configuration deployment, use `disable` and wait for any active

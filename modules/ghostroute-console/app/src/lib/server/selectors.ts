@@ -69,6 +69,7 @@ import {
 import { buildDashboardAnalyticsFromRows } from "../dashboard-analytics.mjs";
 import { normalizeChannelLabel } from "../channel-labels.mjs";
 import { bucketStartUtc, mskWindowBounds, rollingMskDayStart, newestSourceTimestamp } from "../time/window.mjs";
+import { budgetHistory } from "./budget-history.mjs";
 
 const routes = new Set(["VPS", "Direct", "Mixed", "Unknown"]);
 const TRAFFIC_DETAIL_TYPES = new Set(["traffic_facts", "traffic"]);
@@ -4463,17 +4464,21 @@ function buildSettingsInventory(model: ConsoleModel) {
   };
 }
 
-export function buildBudgetModel(filters: ConsoleFilters = {}): ConsoleModel {
+type BudgetModel = ConsoleModel & { budget: ReturnType<typeof budgetHistory> };
+
+export function buildBudgetModel(filters: ConsoleFilters = {}): BudgetModel {
   return cacheGet(`build-budget-model:${latestSnapshotVersion()}:${filtersKey(filters)}`, () => buildBudgetModelUncached(filters));
 }
 
-function buildBudgetModelUncached(filters: ConsoleFilters = {}): ConsoleModel {
+function buildBudgetModelUncached(filters: ConsoleFilters = {}): BudgetModel {
   const period = filters.period || "today";
   const shell = buildLightweightShellModel(filters);
   const totals = authoritativeTotalsForPeriod(period, filters.trafficClass || "all");
+  const budget = budgetHistory(getDb(), period, filters.trafficClass || "all", process.env.GHOSTROUTE_CONSOLE_BILLING_RESET_DAY);
   return {
     ...shell,
-    hourlyTraffic: hourlyTraffic(96) as Array<Record<string, any>>,
+    budget,
+    hourlyTraffic: budget.hourly,
     totals: {
       ...shell.totals,
       observedBytes: totals.observed,

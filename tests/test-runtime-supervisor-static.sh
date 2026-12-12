@@ -88,4 +88,5 @@ assert_not_contains "ansible/roles/channel_d_naiveproxy/tasks/main.yml" 'Ensure 
 assert_not_contains "ansible/roles/dnscrypt_proxy/tasks/main.yml" 'Ensure services-start hook starts'
 assert_not_contains "ansible/roles/stealth_routing/tasks/main.yml" 'Ensure services-start hook starts'
 
-echo "runtime supervisor static tests passed"
+python3 "$PROJECT_ROOT/tests/test-runtime-supervisor.py"
+echo "runtime supervisor tests passed"

@@ -162,6 +162,11 @@ ansible-playbook --syntax-check playbooks/31-channel-anytls-lab.yml
 ansible-playbook playbooks/31-channel-anytls-lab.yml
 ```
 
+With the current [emergency guard](emergency-egress.md#manual-return-and-incident-recovery)
+status and the authenticated maintenance check report a busy or interrupted
+transition without initiating recovery. Check the installed guard version
+before relying on this behavior on a previously deployed router.
+
 The following actions mutate the router. `enable` and `disable` interrupt this
 production channel and require an explicitly approved maintenance window under
 the protected contract, beyond general deployment permission:
@@ -181,6 +186,28 @@ for diagnostics; `stop` is temporary while recovery is enabled. Use `disable`
 for a persistent operator stop. `reconcile` does nothing when the persistent
 enabled marker is absent; when already healthy it repairs only missing owned
 firewall state. It is not a profile generator.
+
+#### Restoring a disabled installation
+
+Ordinary `enable` requires a healthy existing service when server settings are
+present. If a failed update has already disabled the channel or an approved
+maintenance window included a persistent stop, use `recover-disabled` only with
+explicit operator approval and a reviewed, known-good checkout. This action
+requires the existing server identity and the approved private bundle. Missing
+or changed settings block recovery before installation. Restore missing material
+from the verified encrypted backup first.
+
+```bash
+# From ansible/ after explicit approval for this recovery.
+ansible-playbook playbooks/31-channel-anytls-lab.yml -e channel_anytls_action=recover-disabled
+```
+
+Recovery checks the strict engine and proposed policy, then requires no enabled
+marker, recovery cron, ownership journal or running anyT policy/watcher. It
+reinstalls the reviewed files, enables recovery and requires the same final
+authenticated check as an update. A failure after mutation starts triggers
+containment again. Report the outage and retain the evidence privately. Never
+regenerate imports to clear a mismatch.
 
 Persistent files: `/opt/etc/ghostroute-anytls/`. Volatile state:
 `/tmp/ghostroute-anytls/`. Only a TCP-port-scoped INPUT jump and `GR_ATLS_IN`
@@ -260,7 +287,8 @@ storage, supervisor or package maintenance that could affect it.
 5. **Failure:** the playbook's rescue path disables anyT after a failed mutation;
    it does not restore the previous version automatically. Restore the reviewed
    controller/settings/policy using the existing approved maintenance scope,
-   enable and recheck it, or explicitly report the unresolved outage. Never leave
+   use [disabled recovery](#restoring-a-disabled-installation) and recheck it,
+   or explicitly report the unresolved outage. Never leave
    a failed update described as complete or weaken TLS/routing guards to pass it.
 
 Keep server settings, the probe credential, issued artifacts and approval manifest
@@ -299,8 +327,9 @@ Other carriers, configured DNS behavior, idle/roaming, calls and sustained capac
 require separate client acceptance. Server bootstrap success is not signed-in
 messaging proof. Raw evidence and backups remain private.
 
-Rollback: `disable`, restore the previous private bundle/controller from encrypted
-backup, then deploy only the reviewed version. Restore shared hook backups only
+For rollback after approved containment, restore the previous private bundle
+from encrypted backup and use the reviewed checkout's
+[disabled recovery](#restoring-a-disabled-installation). Restore shared hook backups only
 if necessary and verify core routing. Existing imports remain valid because the
 listener and credentials are preserved.
 

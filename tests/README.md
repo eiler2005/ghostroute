@@ -10,7 +10,7 @@ Docs and health tests should assume the current production policy:
 br0 TCP     -> STEALTH_DOMAINS / VPN_STATIC_NETS -> nat REDIRECT :<lan-redirect-port> -> sing-box -> Reality
 br0 UDP/443 -> STEALTH_DOMAINS / VPN_STATIC_NETS -> DROP, forcing TCP fallback
 OUTPUT      -> main routing by default; explicit proxy only for router-local diagnostics
-wgs1        -> VPN_DOMAINS / VPN_STATIC_NETS    -> 0x1000 -> table wgc1
+wgs1 / wgc1 -> disabled in steady state, retained only for approved cold fallback
 ```
 
 Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or per-domain `@wgc1` DNS upstreams are not the normal state anymore.
@@ -27,9 +27,9 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 
 Run the smallest relevant layer first; `./tests/run-traffic.sh --all` executes
 them in that order and stops at the first failed layer. The collection gate is
-part of `run-fast.sh`; the data gate is used by `run-console.sh --fast`; the GUI
-gate is used by `run-console.sh --smoke`. Existing CI entrypoints therefore retain
-coverage with explicit layer labels. Production source freshness and browser
+part of `run-fast.sh`. The data gate is used by `run-console.sh --fast`.
+The GUI gate runs the full seeded functional suite. CI smoke uses the smaller
+selection below. Production source freshness and browser
 delivery/performance still require the separate post-deployment gates.
 
 The overnight data fixture deliberately combines gigabyte counters with smaller
@@ -99,6 +99,13 @@ This is the default local and CI gate. It runs shell syntax checks, the
 repo secret scan, fixture/static tests, Console JSON contracts, Console unit
 tests, and a production build. It does not run Playwright.
 
+The fast runner includes the public documentation and port checks,
+probe availability, supervisor recovery, deployment failure fixtures and
+configuration validation before replacement. The Console fast runner adds
+source synchronization, rollback, channel inventory, mobile styles and
+traffic-history reset fixtures. New offline tests belong in the nearest
+runner. Document manual prerequisites for tests that need external artifacts.
+
 Console checks are connected through the root bridge:
 
 ```bash
@@ -111,13 +118,17 @@ configuration, seeded GUI data and Console fixtures.
 
 ### Console smoke
 
+After installing the app dependencies, install both Playwright engines once.
+The desktop and mobile projects use Chromium. The iPhone project uses WebKit.
+
 ```bash
+npm --prefix modules/ghostroute-console/app exec -- playwright install chromium webkit
 ./tests/run-smoke.sh
 ```
 
-This compatibility entrypoint runs the seeded GUI gate, including the production
-build and desktop/mobile/iPhone browser coverage. Its historical `smoke` name does
-not mean that only the first screen is checked.
+The smoke runner calls `test:e2e:smoke`. It seeds a local GUI database, builds
+the app and selects `smoke.spec.ts` and `dashboard-volume.spec.ts` across the
+three projects. The CI smoke job installs both engines with system dependencies.
 
 Equivalent explicit bridge command:
 
@@ -144,15 +155,33 @@ checks.
 ./tests/run-all.sh --full
 ```
 
-`run-all.sh` runs fast checks plus Console smoke by default. `--full` runs the
-full Playwright e2e suite after fast checks against the seeded GUI database and
-the standalone production build.
+`run-all.sh` runs fast checks plus Console smoke by default or with `--smoke`.
+`--full` runs fast checks followed by `test:e2e:gui` against the seeded database
+and standalone production build. It selects the two smoke specs plus
+`budget-window.spec.ts`, `mobile-traffic.spec.ts` and
+`universal-measurement.spec.ts`. To run those five specs alone, use
+`./tests/run-traffic.sh --gui`. Both selections exclude the performance suite
+and `public-delivery.spec.ts`. Public delivery needs a separate live environment.
 
 For the complete module-owned Console local gate, use:
 
 ```bash
 ./tests/run-console.sh --all
 ```
+
+### Manual Home Reality fixture
+
+`test-home-reality-ingress-hybrid.py` needs a reviewed, locally executable
+patched sing-box binary supplied by the operator. Run it manually from the
+repository root after setting up Go and OpenSSL. Set `GO_BIN` or `OPENSSL_BIN`
+if the corresponding tool is outside the search path.
+
+```bash
+python3 tests/test-home-reality-ingress-hybrid.py /path/to/patched/sing-box
+```
+
+The test builds a temporary cover server and exercises hybrid and classical
+handshakes on loopback. Neither CI nor the standard runners supply this binary.
 
 ### Fixture tests
 
@@ -217,9 +246,14 @@ Live smoke reads the router/VPS and may require network access:
 cd ansible && ansible-playbook playbooks/99-verify.yml
 ```
 
+The router play in `99-verify.yml` inspects existing state without applying
+the routing hook or priming the managed set through DNS. A second verification
+should see the same missing rule while the router remains unchanged. Preserve
+failure evidence before separately authorized recovery, then verify again.
+
 Expected health semantics:
 
-- `STEALTH_DOMAINS` exists.
+- `STEALTH_DOMAINS` exists and has entries.
 - sing-box REDIRECT listener on `:<lan-redirect-port>` exists.
 - LAN TCP REDIRECT rules exist for `STEALTH_DOMAINS` and `VPN_STATIC_NETS`.
 - LAN UDP/443 DROP rules exist for `STEALTH_DOMAINS` and `VPN_STATIC_NETS`.
@@ -236,8 +270,8 @@ Expected health semantics:
 - legacy `fwmark 0x2000`, table `200`, and `singbox0` are absent.
 - `br0 -> RC_VPN_ROUTE` is disabled.
 - `OUTPUT -> RC_VPN_ROUTE` is disabled.
-- `wgs1 -> RC_VPN_ROUTE` is enabled.
-- `wgs1 -> STEALTH_DOMAINS` is disabled.
+- Legacy WireGuard is disabled. The `wgs1` interface and its legacy routing
+  jump are absent. The cold fallback configuration remains available.
 
 ## What Tests Do Not Cover
 

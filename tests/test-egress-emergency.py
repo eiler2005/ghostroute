@@ -136,6 +136,57 @@ class PreservationTests(unittest.TestCase):
                 code='import fcntl,sys\nf=open(sys.argv[1],"a")\ntry:fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept BlockingIOError:sys.exit(3)'
                 self.assertEqual(subprocess.run([sys.executable,'-c',code,str(path)]).returncode,3)
             self.assertEqual(subprocess.run([sys.executable,'-c',code,str(path)]).returncode,0)
+    def test_guard_observes_without_recovery_and_serializes_owner_repair(self):
+        guard = runpy.run_path(str(DIR/'egress-emergency-guard.py'))['main']
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            lock, marker = base/'lock', base/'transition.json'
+            calls = []
+
+            def execute(argv, **kwargs):
+                calls.append(argv[-1])
+                if argv[-1] == 'recover':
+                    marker.unlink()
+                else:
+                    with lock.open('a') as other, self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return subprocess.CompletedProcess(argv, 0)
+
+            def guarded(argv, expected):
+                with mock.patch.object(sys, 'argv', ['guard.py', *argv]), self.assertRaises(SystemExit) as result:
+                    guard()
+                self.assertEqual(result.exception.code, expected)
+
+            with mock.patch.dict(guard.__globals__, BASE=base, LOCK=lock), \
+                    mock.patch.object(subprocess, 'run', side_effect=execute):
+                commands = [
+                    ['--', 'python3', 'channel-anytls.py', 'status'],
+                    ['--', 'python3', 'channel-amn.py', 'preflight'],
+                    ['--', 'sh', 'ghostroute-runtime-supervisor.sh'],
+                    ['--', 'sh', 'ghostroute-runtime-supervisor', 'channel-m-status'],
+                    ['--', 'sh', 'init', 'strict-preflight'],
+                    ['--', 'sh', 'init', 'check-config', 'candidate'],
+                    ['--bank-probe', 'python3', '-I', '-'],
+                ]
+                for argv in commands:
+                    with self.subTest(command=argv):
+                        calls.clear()
+                        guarded(argv, 0)
+                        self.assertEqual(calls, [argv[-1]])
+                        calls.clear()
+                        marker.write_text('{}')
+                        guarded(argv, 'Interrupted egress transition requires recovery')
+                        self.assertEqual(marker.read_text(), '{}')
+                        with lock.open('a') as held:
+                            fcntl.flock(held, fcntl.LOCK_EX)
+                            guarded(argv, 'Egress transition busy; retry observation later')
+                        self.assertEqual(calls, [])
+                        marker.unlink()
+                marker.write_text('{}')
+                guarded(['--', 'python3', 'channel-anytls.py', 'reconcile'], 0)
+                self.assertEqual(calls, ['recover', 'reconcile'])
+                self.assertFalse(marker.exists())
+
     def test_guard_does_not_leak_lease_to_background_daemon(self):
         with tempfile.TemporaryDirectory() as directory:
             base=Path(directory);lock=base/'lock';script=base/'guard.py'

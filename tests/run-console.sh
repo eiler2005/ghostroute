@@ -17,12 +17,17 @@ EOF
 case "${1:-}" in
   --fast)
     "${PROJECT_ROOT}/modules/ghostroute-console/tests/test-json-contracts.sh"
+    python3 "${PROJECT_ROOT}/tests/test-console-router-policy-merge.py"
+    python3 "${PROJECT_ROOT}/tests/test-console-source-sync.py"
+    for fixture in channel-inventory console-rollback mobile-styles reset-traffic-history; do
+      python3 "${PROJECT_ROOT}/modules/ghostroute-console/tests/test-$fixture.py"
+    done
     "${PROJECT_ROOT}/tests/run-traffic.sh" --data
     npm --prefix "${CONSOLE_APP}" run build
     echo "console fast tests passed"
     ;;
   --smoke)
-    "${PROJECT_ROOT}/tests/run-traffic.sh" --gui
+    npm --prefix "${CONSOLE_APP}" run test:e2e:smoke
     echo "console smoke tests passed"
     ;;
   --perf)

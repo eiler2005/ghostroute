@@ -28,7 +28,7 @@ shapes live next to each `route.ts`.
 | `/api/flows` | — | Flow/session view. |
 | `/api/health` | — | Router/VPS health snapshot. |
 | `/api/system` | — | System/runtime status summary. |
-| `/api/budget` | — | Traffic budget / quota view. |
+| `/api/budget` | `period`, `trafficClass` | Usage and history for the selected window. Daily rows use Moscow dates. `history.cycle` gives the inclusive start and exclusive reset date. `history.forecast_vps_bytes` is null until all elapsed days of the cycle have data. |
 | `/api/audit` | — | Operator action audit log. |
 | `/api/alarms` | — | Current alarms list. |
 | `/api/notifications` | — | Notifications list. |

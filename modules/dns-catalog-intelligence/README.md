@@ -60,6 +60,11 @@ remain manual and explicit.
 - Broad static CIDR rules that should be split or reviewed.
 - DNS evidence missing because dnsmasq logs or snapshots are stale.
 - Auto-discovered child domains already covered by broader suffixes.
+- A failed or malformed list download leaves the existing candidate list in place.
+  The updater accepts a successful download with at least one valid domain,
+  stages it next to the cache and renames it only after validation. If no prior
+  list exists, automatic additions still skip unconfirmed candidates.
+  Exercise partial writes and retry with `python3 tests/test-operator-failures.py`.
 
 ## Tests
 

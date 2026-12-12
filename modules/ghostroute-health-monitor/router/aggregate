@@ -24,7 +24,7 @@ if [ ! -s "$RAW_FILE" ]; then
     "Wait for the probe cron or run run-probes manually."
 fi
 
-awk '
+awk -v now="$NOW_TS" '
   function json_get(line, key,   pat, rest, idx, end) {
     pat = "\"" key "\":\""
     idx = index(line, pat)
@@ -51,10 +51,14 @@ awk '
   }
   {
     raw_probe = json_get($0, "probe")
-    if (raw_probe == "") next
+    result = json_get($0, "status")
+    if ($0 !~ /^[[:space:]]*\{.*\}[[:space:]]*$/ || raw_probe == "" || result !~ /^(OK|WARN|CRIT|SKIP|UNKNOWN)$/) {
+      incomplete = 1
+      next
+    }
     probe = canonical_probe(raw_probe)
     ts[probe] = json_get($0, "ts")
-    status[probe] = json_get($0, "status")
+    status[probe] = result
     risk[probe] = canonical_risk(raw_probe, json_get($0, "risk"))
     message[probe] = canonical_message(raw_probe, json_get($0, "message"))
     evidence[probe] = json_get($0, "evidence")
@@ -62,6 +66,9 @@ awk '
     order[++n] = probe
   }
   END {
+    if (!n || incomplete) {
+      print "monitor_input\tUNKNOWN\tincomplete evidence\tMissing or malformed probe records.\tinvalid input\tReview the current probe journal.\t" now
+    }
     for (i = 1; i <= n; i++) {
       p = order[i]
       if (printed[p]) continue
@@ -75,7 +82,9 @@ awk '
   }' "$RAW_FILE" > "$LATEST_TSV"
 
 overall="OK"
-if awk -F'\t' '$2 == "CRIT" { found = 1 } END { exit(found ? 0 : 1) }' "$LATEST_TSV"; then
+if [ ! -s "$LATEST_TSV" ]; then
+  overall="WARN"
+elif awk -F'\t' '$2 == "CRIT" { found = 1 } END { exit(found ? 0 : 1) }' "$LATEST_TSV"; then
   overall="CRIT"
 elif awk -F'\t' '$2 == "WARN" || $2 == "UNKNOWN" { found = 1 } END { exit(found ? 0 : 1) }' "$LATEST_TSV"; then
   overall="WARN"

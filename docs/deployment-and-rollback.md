@@ -70,11 +70,15 @@ item fails, do not deploy.
    cd ansible && ansible-playbook playbooks/99-verify.yml
    ```
 
-7. **Deploy gate passes** (full A/B/C + DNS + VPS canary).
+7. **Both deployment checks pass** (shared health and protected anyT).
 
    ```bash
    ./modules/ghostroute-health-monitor/bin/live-check --active-probe --deploy-gate
+   bash modules/ghostroute-health-monitor/bin/channel-anyt-check
    ```
+
+   The shell entrypoint reports each failed check before and after deployment.
+   Both checks must succeed. A passing anyT probe cannot clear a shared failure.
 
    Normal duration: 40–90 seconds. Bypass (`GHOSTROUTE_SKIP_DEPLOY_GATE=1`) is
    reserved for emergency recovery only.
@@ -132,12 +136,12 @@ cd ..
 ./modules/traffic-observatory/bin/traffic-report today
 ```
 
-For router runtime hardening changes, include a reboot gate before treating the
-deploy as complete. After the router comes back, run `live-check --deploy-gate`
-before `99-verify.yml`; this proves the boot supervisor restored LAN REDIRECT
-and managed UDP/443 DROP rules without relying on the verify playbook to reapply
-`stealth-route-init.sh`. Then run router-only `99-verify.yml` and the health
-report for the full assertion set.
+For router runtime hardening changes, plan a separately approved reboot drill.
+Capture the initial state before running any recovery. Router-side `99-verify`
+observes existing rules and set membership without invoking route initialization
+or issuing lookups to warm the sets. An empty cold set can therefore fail a
+check. Record that result before client activity or an approved recovery changes
+the evidence. Check shared health and anyT separately after recovery.
 
 Expected invariants:
 
@@ -170,6 +174,18 @@ Roll back immediately if any of these are true after deploy:
 ## Per-component rollback
 
 Pick the narrowest path that recovers the regressed surface.
+
+For the shell installer, [the runtime bundle](../modules/recovery-verification/README.md)
+covers the selected configuration and the staged scripts. A restore is a separate
+mutating operation. Check emergency ownership first. Older archives and new files
+without a previous copy require manual review. Treat a failed service step as
+incomplete recovery. Confirm shared health and anyT after restoration.
+
+Router playbooks that replace the shared sing-box configuration check emergency
+ownership before work and again under the exclusive lease at publication. The
+private candidate must pass validation before replacing the active file. This
+guarantee covers that file only. Package, certificate and rule-set updates have
+separate recovery requirements.
 
 ### Router data plane (Channel A)
 

@@ -17,7 +17,8 @@ listener or passing a router probe does not complete them.
 
 P2 work covers full firewall/reboot recovery, a reproducible VPS image upgrade
 path, safe catalog lifecycle and backup cadence. Additional hops, automatic
-failover, blanket full-VPS routing and new lab transports remain conditional on
+switching beyond the [opt-in cold emergency pair](../modules/routing-core/docs/emergency-egress.md),
+blanket full-VPS routing and new lab transports remain conditional on
 measured benefit. A roadmap entry does not authorize a runtime or profile change.
 Two adjacent control-plane items also need triage: restoring reliable CI and
 reviewing dependency-audit findings. They are tracked as RA-10/RA-11 below;
@@ -196,6 +197,13 @@ guard. Эти изменения controller ещё не реализованы; 
 есть до документационного изменения. Полный CI нельзя считать пройденным на
 основании зелёных локальных проверок документации.
 
+В локальном наборе `run-fast.sh` выполняет в том числе проверку публикации,
+тесты доступности проб и проверки отката и синхронизации Console.
+`run-smoke.sh` запускает два сценарных файла Playwright. В `run-all.sh --full`
+после быстрых проверок запускаются эти два файла и ещё три для Budget,
+мобильного трафика и общего учёта. Обе выборки используют локальную тестовую
+БД, Chromium и WebKit. Проверка публичного адреса остаётся отдельной.
+
 Закрепить поддерживаемый runner и проверить, что fixture-режим действительно
 изолирован от operator SSH и live targets. Не выдавать CI доступ к реальному
 роутеру, чтобы заставить fixture пройти; не отключать обязательные проверки.
@@ -254,14 +262,19 @@ cron/hooks, exact scoped INPUT и HTTPS через anyT с диагностич�
 записью. Временный loopback клиент удаляется после успеха или ошибки. При
 отсутствии server settings и наличии локального bundle проверка отказывает.
 
-Реальный read-only запуск gate прошёл; fixture-тесты покрывают успешный запрос,
-отсутствующий watcher/cron, ошибку firewall/HTTPS и cleanup. Это не проверка
+Локальные тесты покрывают успешный запрос, отсутствие watcher или cron,
+ошибку firewall или HTTPS и удаление временного клиента. Это не проверка
 всех восьми клиентов, внешнего ingress, каждого exit role или мобильной сети.
 Playbooks, не использующие общий deploy gate, требуют явного вызова проверки.
 
-Автоматического rollback shared deployment пока нет. Rescue anyT при неудачной
-установке по-прежнему закрывает канал; восстановление предыдущей версии и
-реальная клиентская приёмка остаются по
+После ошибки установки anyT обработчик `rescue` закрывает канал.
+Для явно согласованного [восстановления отключённого экземпляра](../modules/routing-core/docs/channel-anytls-lab.md#restoring-a-disabled-installation)
+предусмотрено действие `recover-disabled`. Оно требует совпадения настроек с
+утверждённым комплектом, подтверждения остановки и итоговой проверки с
+аутентификацией. Обычное обновление сохраняет предварительную проверку
+работающего канала. Локальные тесты проверяют условия запуска и отказа.
+Автоматический откат общего деплоя остаётся отдельной задачей. Отработка
+восстановления на роутере и приёмка клиентами требуют согласованного окна по
 [maintenance checklist](../modules/routing-core/docs/channel-anytls-lab.md#maintenance-acceptance-checklist).
 Watcher и минутный reconcile сохраняют прежние polling-границы.
 
@@ -288,7 +301,7 @@ Production playbook выполняет проверку до первой мут
 | Разные transport ingress и Internet exit для managed VPS | Повторяемая блокировка IP транспорта или явно усиленная модель угроз | Второй hop добавляет доверие, задержку, стоимость и отдельный отказ; home-first уже отделяет клиентский первый hop от VPS |
 | WARP, дополнительные каскады, тотальная смена протокола | Измеренная проблема, которую кандидат устраняет на реальном приложении | Сам факт существования другого транспорта не даёт улучшения |
 | Все устройства/сайты через VPS | Явная потребность конкретного устройства | Уже есть selected full-VPS; общая миграция затронет direct-сервисы и географию |
-| Автоматический failover | Неприемлемое время ручного восстановления и готовая квалификация резервного egress | Работает ручной выбор роли; смена выхода меняет identity и требует отдельного проекта |
+| Расширение автоматического переключения | Неприемлемое время ручного восстановления и квалификация дополнительного выхода | [Клиентские каналы независимы](channels.md#no-automatic-failover). Только при явном включении [холодного резерва](../modules/routing-core/docs/emergency-egress.md) контроллер после 30 минут непрерывно наблюдаемого отказа может перевести общий выход с `backup_reality` на проверенный `backup_reality_emergency`. Активен один профиль, возврат ручной |
 | DNS-география ради красивого checker | Воспроизведённая несовместимость или утечка | Страна resolver сама по себе не доказывает выход DNS к оператору |
 | Автозапуск Amn / объявление lab production | Потребность в постоянной эксплуатации и готовность принять lifecycle ownership | Ручной lab сохраняет отдельные процессы, правила и восстановление |
 

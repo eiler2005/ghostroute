@@ -222,6 +222,15 @@
         creates: "{{ console_root }}/rollback/{{ console_build_at | regex_replace('[^0-9]', '') }}/image-tag"
       changed_when: false
 
+    - name: Require Console sources before synchronizing a clean release export
+      ansible.builtin.stat:
+        path: "{{ ghostroute_console_release_root }}/modules/ghostroute-console/app/package.json"
+      delegate_to: localhost
+      become: false
+      register: console_export
+      failed_when: not (console_export.stat.isreg | default(false))
+      when: ghostroute_console_release_root is defined
+
     - name: Sync repo sources without secrets or generated artifacts
       ansible.builtin.command:
         argv:
@@ -256,7 +265,7 @@
           - --exclude=*.db
           - --exclude=*.db-shm
           - --exclude=*.db-wal
-          - "{{ playbook_dir }}/../../../"
+          - "{{ ghostroute_console_release_root | default(playbook_dir ~ '/../../..') }}/"
           - "{{ ansible_user }}@{{ ansible_host }}:{{ console_root }}/repo/"
       delegate_to: localhost
       become: false
@@ -535,6 +544,7 @@
             msg: "Console start or smoke failed; rollback to {{ console_rollback_tag }} was attempted."
 
     - name: Remove stale Console rollback and commit image tags after successful smoke
+      tags: [console_cleanup]
       ansible.builtin.shell: |
         set -eu
         active_ids="$(docker ps --filter name=ghostroute-console --format '{% raw %}{{ .ID }}{% endraw %}' \
@@ -571,6 +581,7 @@
       changed_when: false
 
     - name: Prune unused Console Docker build cache after successful smoke
+      tags: [console_cleanup]
       ansible.builtin.command:
         cmd: docker builder prune -af
       changed_when: false

@@ -5,7 +5,35 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
-TEST_DAY="$(date +%Y-%m-%d)"
+export TZ=Europe/Moscow
+export TEST_DAY="$(date +%Y-%m-%d)"
+
+# The operator report always uses router_ssh, even with local flow files.
+# Keep credentials, discovery and the network out of all fixture commands.
+export ROUTER_HEALTH_INIT_DONE=1 ROUTER=fixture.invalid ROUTER_USER=fixture SSH_OPTS=fixture
+export DEVICE_METADATA_FILE="$TMPDIR/device-metadata.tsv"
+export FIXTURE_DIR="$TMPDIR"
+: > "$DEVICE_METADATA_FILE"
+cat > "$TMPDIR/ssh" <<'EOF'
+#!/bin/bash
+set -eu
+case "${!#}" in
+  'sh -s')
+    printf 'TODAY=%s\nBHOME|0|||0|0|0\n' "$TEST_DAY"
+    awk -F'|' '{ print "CUR|" $0 }' "$FIXTURE_DIR/current-interface.tsv"
+    cat "$FIXTURE_DIR/interface.tsv"
+    ;;
+  *tailscale*) printf '{}\n' ;;
+  *lan-device-counters.tsv*) cat "$FIXTURE_DIR/lan.tsv" ;;
+  *lan-device-counters-snapshot*) cat "$FIXTURE_DIR/current-lan.tsv" ;;
+  *mobile-reality-counters.tsv*) cat "$FIXTURE_DIR/mobile.tsv" ;;
+  *mobile-reality-counters-snapshot*) cat "$FIXTURE_DIR/current-mobile.tsv" ;;
+  *'ipset list'*|*sing-box.log*|*xray-channel-b-home.log*|*dns-forensics*) ;;
+  *) echo "Unexpected remote request in JSON fixture" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$TMPDIR/ssh"
+export PATH="$TMPDIR:$PATH"
 
 assert_json_valid() {
   local file="$1"
@@ -41,7 +69,7 @@ ${TEST_DAY}T01:00:00+0300|br0|210|420
 EOF
 cat > "$TMPDIR/lan.tsv" <<EOF
 ${TEST_DAY}T00:00:00+0300|192.168.50.10|phone|10|20|5|5|0|0
-${TEST_DAY}T01:00:00+0300|192.168.50.10|phone|110|220|55|45|5|5
+${TEST_DAY}T01:00:00+0300|192.168.50.10|phone|11000|22000|55|45|5|5
 EOF
 cat > "$TMPDIR/mobile.tsv" <<EOF
 ${TEST_DAY}T00:00:00+0300|iphone-1|iPhone|10|20
@@ -54,13 +82,12 @@ cat > "$TMPDIR/lan-flow-facts.status" <<EOF
 ${TEST_DAY}T01:00:00+0300|ok|reason=sampled|rows=10|facts=1|duration_ms=100|acct=1|source=conntrack
 EOF
 
+awk -F'|' '$1 ~ /T01:/ {sub(/^[^|]+\|/, ""); print}' "$TMPDIR/interface.tsv" > "$TMPDIR/current-interface.tsv"
+cut -d'|' -f2- "$TMPDIR/lan.tsv" | tail -1 > "$TMPDIR/current-lan.tsv"
+cut -d'|' -f2- "$TMPDIR/mobile.tsv" | tail -1 > "$TMPDIR/current-mobile.tsv"
 TRAFFIC_OUT="$TMPDIR/traffic.json"
-TRAFFIC_REPORT_SKIP_REFRESH=1 \
-  TRAFFIC_INTERFACE_COUNTERS_FILE="$TMPDIR/interface.tsv" \
-  TRAFFIC_LAN_COUNTERS_FILE="$TMPDIR/lan.tsv" \
-  TRAFFIC_LAN_FLOW_FACTS_FILE="$TMPDIR/lan-flow-facts.tsv" \
+TRAFFIC_LAN_FLOW_FACTS_FILE="$TMPDIR/lan-flow-facts.tsv" \
   TRAFFIC_LAN_FLOW_FACTS_STATUS_FILE="$TMPDIR/lan-flow-facts.status" \
-  TRAFFIC_MOBILE_COUNTERS_FILE="$TMPDIR/mobile.tsv" \
   "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-report" --json today > "$TRAFFIC_OUT"
 assert_json_valid "$TRAFFIC_OUT"
 assert_common_contract "$TRAFFIC_OUT"
@@ -90,8 +117,17 @@ ruby -rjson -e '
   end
 ' "$TRAFFIC_OUT"
 
+# Keep the legacy sample above for the operator report. Machine facts must
+# include only per-connection deltas and signal the excluded grouped sample.
+cat >> "$TMPDIR/lan-flow-facts.tsv" <<EOF
+${TEST_DAY}T01:00:00+0300|192.0.2.10|198.51.100.35|443|tcp|Direct|100|200|300|1|conntrack_connection_delta|observed_delta|ip|ok|conntrack|observed||||ESTABLISHED
+EOF
 TRAFFIC_FACTS_OUT="$TMPDIR/traffic-facts.json"
 GHOSTROUTE_TRAFFIC_STATE_DIR="$TMPDIR" \
+  GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN=0 \
+  GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE=0 \
+  GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE=0 \
+  GHOSTROUTE_TRAFFIC_WINDOW_NOW="${TEST_DAY}T01:00:00+0300" \
   "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-facts" --json today > "$TRAFFIC_FACTS_OUT"
 assert_json_valid "$TRAFFIC_FACTS_OUT"
 assert_common_contract "$TRAFFIC_FACTS_OUT"
@@ -116,20 +152,13 @@ ruby -rjson -e '
   end
   conntrack_rows=j.fetch("traffic_facts").select { |row| row["channel"] == "Home Wi-Fi/LAN" && row["allocation_basis"] == "observed_delta" }
   abort("missing LAN conntrack facts") if conntrack_rows.empty?
+  abort("grouped or duplicate LAN bytes") unless conntrack_rows.length == 1 && conntrack_rows.first["bytes"] == 300
+  abort("bad LAN conntrack source") unless conntrack_rows.first.fetch("sources").include?("conntrack_connection_delta")
+  abort("missing grouped flow warning") unless j.fetch("collector_metrics").fetch("warnings").any? { |row| row["code"] == "legacy_grouped_flow_bytes_excluded" }
   abort("bad conntrack byte confidence") unless conntrack_rows.all? { |row| row["byte_confidence"] == "observed" }
   abort("bad conntrack destination confidence") unless conntrack_rows.all? { |row| row["destination_confidence"] == "ip_only" || row["destination_confidence"].start_with?("dns_") }
 ' "$TRAFFIC_FACTS_OUT"
 
-cat > "$TMPDIR/current-interface.tsv" <<'EOF'
-wan0|1100|2200
-br0|210|420
-EOF
-cat > "$TMPDIR/current-lan.tsv" <<'EOF'
-192.168.50.10|phone|110|220|55|45|5|5
-EOF
-cat > "$TMPDIR/current-mobile.tsv" <<'EOF'
-iphone-1|iPhone|110|220
-EOF
 TRAFFIC_SUMMARY_OUT="$TMPDIR/traffic-summary.json"
 TRAFFIC_SUMMARY_NOW="${TEST_DAY}T01:00:00+0300" \
   TRAFFIC_INTERFACE_COUNTERS_FILE="$TMPDIR/interface.tsv" \

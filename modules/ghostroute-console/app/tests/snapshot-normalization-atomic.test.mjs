@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import Database from "better-sqlite3";
 import { ensureConsoleSchema, normalizeSnapshot } from "../scripts/lib/normalize.mjs";
+import { publishSnapshot } from "../scripts/lib/publish-snapshot.mjs";
 
 test("a failed snapshot restores previous facts and normalized rows atomically", () => {
   const db = new Database(":memory:");
@@ -18,4 +22,49 @@ test("a failed snapshot restores previous facts and normalized rows atomically",
     assert.ok(plan.some(row=>/SEARCH .*idx_normalized_flows_fact_id/.test(row.detail)),JSON.stringify(plan));
   } finally {db.close();}
 });
+
+for (const [type, table, payloadFor] of [
+  ["traffic_facts", "normalized_flows", i => ({ traffic_facts: [{ fact_id: "stable", destination: "example.invalid", bytes: i, unknown_bytes: i }] })],
+  ["traffic_summary", "normalized_devices", i => ({ devices: [{ id: "fixture", label: "Fixture", total_bytes: i }] })],
+  ["live", "events", i => ({ events: [{ event_id: String(i), destination: "example.invalid" }] })],
+]) {
+  test(`${type} publishes only normalized snapshot IDs and can retry a failed write`, t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "console-snapshot-"));
+    const db = new Database(":memory:");
+    t.after(() => {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    ensureConsoleSchema(db);
+    const entry = i => ({
+      type, collectedAt: new Date(Date.UTC(2026, 4, 10, i)).toISOString(), command: "fixture",
+      file: path.join(dir, `${type}-${i}.json`), payload: payloadFor(i),
+    });
+    const latest = db.prepare(`select id from snapshots where type=? order by collected_at desc limit 1`).pluck();
+    const hasRows = db.prepare(`select count(*) from ${table} where snapshot_id=?`).pluck();
+    const first = publishSnapshot(db, entry(1));
+    db.exec(`create trigger reject_new before insert on ${table} begin select raise(abort,'fixture failure'); end`);
+    assert.throws(() => publishSnapshot(db, entry(2)), /fixture failure/);
+    assert.equal(latest.get(type), first);
+    assert.equal(hasRows.get(first), 1);
+    assert.deepEqual(fs.readdirSync(dir), [path.basename(entry(1).file)]);
+    db.exec("drop trigger reject_new");
+    assert.throws(() => publishSnapshot(db, { ...entry(2), file: path.join(dir, "absent", "failed.json") }), /ENOENT/);
+    assert.equal(latest.get(type), first);
+    const second = publishSnapshot(db, entry(2));
+    assert.ok(second > first);
+    assert.equal(latest.get(type), second);
+    assert.equal(hasRows.get(second), 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(entry(2).file, "utf8")), payloadFor(2));
+
+    // Force rename to fail after commit. SQLite still serves the complete record.
+    const blocked = path.join(dir, "directory");
+    fs.mkdirSync(blocked);
+    assert.throws(() => publishSnapshot(db, { ...entry(3), file: blocked }), /committed to SQLite/);
+    assert.ok(latest.get(type) > second);
+    assert.equal(hasRows.get(latest.get(type)), 1);
+    assert.equal(fs.readdirSync(dir).filter(name => name.endsWith(".json")).length, 2);
+    assert.ok(!fs.readdirSync(dir).some(name => name.endsWith(".tmp")));
+  });
+}
 

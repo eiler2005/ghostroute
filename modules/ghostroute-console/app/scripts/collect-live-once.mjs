@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, normalizeSnapshot, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { ensureConsoleSchema, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { publishSnapshot } from "./lib/publish-snapshot.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { recordCollectorError } from "./lib/collector-errors.mjs";
 import { validateSnapshotPayload } from "./lib/snapshot-contracts.mjs";
@@ -123,11 +124,7 @@ try {
     db.pragma("journal_mode = WAL");
     db.pragma("busy_timeout = 10000");
     ensureConsoleSchema(db);
-    fs.writeFileSync(file, JSON.stringify(payload, null, 2));
-    const result = db
-      .prepare("insert into snapshots(type, collected_at, source, path, payload_json) values (?, ?, ?, ?, ?)")
-      .run("live", collectedAt, payload.source?.command || command, file, JSON.stringify(payload));
-    normalizeSnapshot(db, Number(result.lastInsertRowid), "live", collectedAt, payload);
+    publishSnapshot(db, { type: "live", collectedAt, command, file, payload });
     pruneOperationalTables(db);
     rebuildObservabilityReadModels(db);
     rebuildHourlyAggregates(db);

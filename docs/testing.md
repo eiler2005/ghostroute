@@ -1,6 +1,7 @@
 # Testing Strategy
 
-`python3 tests/test-public-service-docs.py` checks that public documentation and
+`tests/run-fast.sh` includes `python3 tests/test-public-service-docs.py`.
+This checks that public documentation and
 diagram sources keep service-egress descriptions application-neutral and do not
 reference retired raster disclosures. Runtime identifiers are a separate
 compatibility contract and are not renamed by publication maintenance.
@@ -21,9 +22,11 @@ CI**, without touching a live router or VPS.
 ## Test pyramid
 
 ```text
-            Playwright Console e2e        (browser, slow)        run-console
+            Playwright Console GUI         (browser, slow)        run-traffic --gui
                   ^
-            Console smoke + node unit      (headless, medium)    run-smoke
+            Seeded browser smoke           (browser, targeted)    run-smoke
+                  ^
+            Console Node tests and build   (local)                run-console --fast
                   ^
             Mock / fixture integration      (offline, fast)      run-fast (subset)
                   ^
@@ -47,10 +50,12 @@ CI**, without touching a live router or VPS.
   [`tests/test-ipset-snapshot-atomic.sh`](../tests/test-ipset-snapshot-atomic.sh)
   injects failed and malformed `ipset save` output and checks that the previous
   boot snapshot survives.
-- **Console smoke + unit** — Node unit tests and a headless smoke run for the
-  read-only Console.
-- **Playwright e2e** — browser coverage of Console pages against a seeded local
-  GUI database.
+- **Console fast checks** cover JSON contracts, source synchronization, rollback,
+  Node unit tests and a production build.
+- **Playwright** uses a seeded local database and the standalone build. Smoke
+  covers the core screens and Dashboard volume. The full local GUI run adds
+  Budget windows, mobile traffic and universal measurement. Both use Chromium
+  for desktop and Android emulation and WebKit for iPhone emulation.
 
 ## Runners
 
@@ -58,13 +63,16 @@ CI**, without touching a live router or VPS.
 |---|---|---|---|
 | [`tests/check-shell-syntax.sh`](../tests/check-shell-syntax.sh) | `bash -n` / `sh -n` across scripts | none | local, CI |
 | [`tests/run-fast.sh`](../tests/run-fast.sh) | static + fixture suites + Console fast tests | none | **CI (every push/PR)** |
-| [`tests/run-smoke.sh`](../tests/run-smoke.sh) | Console smoke (Playwright Chromium) | local browser | **CI** |
-| [`tests/run-all.sh`](../tests/run-all.sh) | full suite (slower, broader) | none | local pre-merge |
-| [`tests/run-console.sh`](../tests/run-console.sh) | Console unit + e2e | local browser | local |
-| [`tests/run-performance.sh`](../tests/run-performance.sh) | performance-diagnostics checks | none | local |
+| [`tests/run-smoke.sh`](../tests/run-smoke.sh) | Console smoke, two specs | local Chromium and WebKit | CI, local |
+| [`tests/run-all.sh`](../tests/run-all.sh) | Fast checks plus smoke by default, fast checks plus five GUI specs with `--full` | local Chromium and WebKit | local |
+| [`tests/run-console.sh`](../tests/run-console.sh) | Choose `--fast`, `--smoke`, `--perf` or the module's `--all` | local browser except `--fast` | CI, local |
+| [`tests/run-performance.sh`](../tests/run-performance.sh) | Desktop performance budget | local Chromium | local |
 
 Module-owned tests live next to their module under
 `modules/<module>/tests/` and are invoked by the runners above.
+The [manual Home Reality fixture](../tests/README.md#manual-home-reality-fixture)
+requires a supplied patched binary. Public browser delivery and real client
+acceptance are separate from seeded runs.
 
 ## What is intentionally NOT unit-tested here
 
@@ -74,6 +82,13 @@ CI: `./verify.sh`, `ansible-playbook playbooks/99-verify.yml`,
 `./modules/ghostroute-health-monitor/bin/live-check`, and
 `./modules/ghostroute-health-monitor/bin/egress-backend-health`. These connect to
 real targets and are run by the operator, deliberately outside CI.
+The router play in `99-verify.yml` inspects existing rules and set membership.
+It does not run routing initialization or issue DNS lookups to populate the
+managed set. Missing rules or an empty required set fail verification. Record
+the initial failure and request explicit authorization before recovery. If an
+emergency controller is installed, check its [guard version and transition
+state](../modules/routing-core/docs/emergency-egress.md#manual-return-and-incident-recovery)
+before using channel diagnostics on older installations.
 The [privacy assurance contract](privacy-assurance.md) distinguishes these
 router-side checks from real-client exit, DNS and app-transfer evidence.
 
@@ -110,27 +125,33 @@ not routing verification.
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs two jobs on every
 push and pull request:
 
-1. **Repo checks** — installs Node + `ripgrep`, then runs `./tests/run-fast.sh`.
-2. **Console smoke** — installs Playwright Chromium and runs `./tests/run-smoke.sh`,
-   uploading traces on failure.
+1. **Repo checks** installs Python and Node, the Ansible and Console dependencies,
+   `ripgrep`, `rsync` and Ruby, then runs `./tests/run-fast.sh`.
+2. **Console smoke** installs Playwright Chromium and WebKit and runs
+   `./tests/run-smoke.sh`, uploading traces on failure.
+
+Manual workflow dispatch also runs the desktop Chromium performance job.
 
 The `secret-scan` gate
 ([`modules/secrets-management/bin/secret-scan`](../modules/secrets-management/bin/secret-scan))
-also runs as part of the fast checks so no secret can merge.
+also runs as part of the fast checks. Review sensitive changes separately.
 
 ## Running locally
 
 ```bash
 ./tests/check-shell-syntax.sh          # shell syntax
 ./tests/run-fast.sh                    # the CI fast gate (offline)
-./tests/run-all.sh                     # full offline suite before a PR
+./tests/run-all.sh                     # fast checks and seeded browser smoke
+./tests/run-all.sh --full              # fast checks and full local GUI coverage
 ./modules/secrets-management/bin/secret-scan
 cd ansible && ansible-playbook --syntax-check playbooks/99-verify.yml && cd ..
 
 # Console (Node) work:
 cd modules/ghostroute-console/app
+npx playwright install chromium webkit # once after installing npm dependencies
 npm run dev:gui          # seeded local GUI for visual review
-npm run test:e2e:gui     # browser coverage
+npm run test:e2e:smoke   # seeded smoke
+npm run test:e2e:gui     # five local GUI specs
 ```
 
 ## Conventions for new tests

@@ -6,6 +6,9 @@
     - ../group_vars/routers.yml
     - ../secrets/stealth.yml
   tasks:
+    - name: Require a disarmed and idle emergency controller
+      ansible.builtin.import_tasks: ../tasks/router-config-preflight.yml
+
     - name: GhostRoute deploy gate before Channel D router mutation
       ansible.builtin.include_tasks: ../tasks/deploy-gate.yml
 

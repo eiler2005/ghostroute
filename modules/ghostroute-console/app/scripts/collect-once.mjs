@@ -5,7 +5,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, normalizeSnapshot, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { ensureConsoleSchema, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { publishSnapshot } from "./lib/publish-snapshot.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { validateSnapshotPayload, withSnapshotContractDefaults } from "./lib/snapshot-contracts.mjs";
 import { runSqliteBackupRetention } from "./lib/sqlite-backups.mjs";
@@ -177,7 +178,6 @@ try {
   db.pragma("busy_timeout = 10000");
   ensureConsoleSchema(db);
 
-  const insert = db.prepare("insert into snapshots(type, collected_at, source, path, payload_json) values (?, ?, ?, ?, ?)");
   const insertError = db.prepare(
     "insert into collector_errors(run_id, type, collected_at, command, message, output_sample) values (?, ?, ?, ?, ?, ?)"
   );
@@ -202,15 +202,7 @@ try {
       continue;
     }
 
-    fs.writeFileSync(entry.file, JSON.stringify(entry.payload, null, 2));
-    const result = insert.run(
-      entry.type,
-      entry.collectedAt,
-      entry.payload.source?.command || entry.command,
-      entry.file,
-      JSON.stringify(entry.payload)
-    );
-    normalizeSnapshot(db, Number(result.lastInsertRowid), entry.type, entry.collectedAt, entry.payload);
+    publishSnapshot(db, entry);
     ok += 1;
     console.log(`stored ${entry.type}: ${entry.file}`);
   }
