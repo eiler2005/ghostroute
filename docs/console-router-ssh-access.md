@@ -81,6 +81,22 @@ sampler, rollups and report readers. Check the restricted reader against a
 completed sample. An empty buffer after reboot is expected. Keep the disk
 history offline even when rolling back the Console image.
 
+### Retiring the old LAN disk reads
+
+Run `python3 tests/test-console-router-readonly.py` and confirm both RAM reads
+through the service account. With explicit approval, deploy the reviewed gate
+first. It rejects the two former state-directory commands even with a
+previous policy and excludes LAN flow details from direct file reads on both
+storage roots. The device counters and other approved evidence remain readable.
+
+Compare the generated commands with the installed policy and remove only the
+two retired disk reads for `lan-flow-facts.tsv` and `lan-flow-facts.status`.
+Preserve the installed report bodies, including earlier approved `live-check`
+versions, and their parameter rules. Atomically publish the reviewed policy.
+Verify both RAM reads and the device counters, then confirm that the old commands
+and direct reads on both roots return status 126. Leave the historical files
+untouched. Keep the updated gate in place if a previous policy is restored.
+
 Persistent gate, allowlist and public-key migration metadata live under
 `/jffs/addons/ghostroute-console-readonly/`. The gate uses Entware Python in
 isolated mode; unavailable USB/Python causes service access to fail closed.

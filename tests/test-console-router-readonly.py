@@ -79,6 +79,37 @@ class ConsoleRouterBoundary(unittest.TestCase):
             self.assertEqual(gate.plan(command, b'reboot', self.policy)[1], b'')
             self.reject(command+'; reboot')
 
+    def test_retired_lan_disk_reads_stay_denied_with_a_previous_policy(self):
+        prefix = 'STATE_DIR=$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); '
+        def literal(name):
+            return prefix+f'[ -f "$STATE_DIR/{name}" ] && cat "$STATE_DIR/{name}" || true'
+        retired = [literal(name) for name in ('lan-flow-facts.tsv', 'lan-flow-facts.status')]
+        previous = dict(self.policy, commands={**self.policy['commands'], **{cmd: cmd for cmd in retired}})
+        for cmd in retired:
+            with self.subTest(command=cmd):
+                self.assertNotIn(cmd, self.policy['commands'])
+                self.reject(cmd)
+            with self.subTest(previous=cmd), self.assertRaises(gate.Rejected):
+                gate.plan(cmd, b'', previous)
+            with self.subTest(mapped=cmd), self.assertRaises(gate.Rejected):
+                gate.plan('legacy-reader', b'', dict(self.policy, commands={'legacy-reader': cmd}))
+        for name in ('lan-device-counters.tsv', 'mobile-reality-counters.tsv'):
+            cmd = literal(name)
+            for policy in (self.policy, previous):
+                self.assertEqual(gate.plan(cmd, b'', policy), (['/bin/sh', '-c', cmd], b'', {}))
+
+    def test_disk_fact_reader_excludes_lan_detail_in_both_state_directories(self):
+        for root in ('/opt/var/log/router_configuration', '/jffs/addons/router_configuration/traffic'):
+            for name in ('lan-flow-facts.tsv', 'lan-flow-facts.status'):
+                with self.subTest(root=root, name=name):
+                    self.reject(f"cat '{root}/{name}' 2>/dev/null || true")
+            for name in ('dns-query-facts.tsv', 'lan-device-counters.tsv', 'mobile-reality-counters.tsv',
+                         'sing-box-route-evidence.tsv', 'isolated-channel-deltas.jsonl'):
+                path = root+'/'+name
+                with self.subTest(path=path):
+                    argv, _, _ = gate.plan(f"cat '{path}' 2>/dev/null || true", b'', self.policy)
+                    self.assertEqual(argv[-1], path)
+
     def test_only_fixed_private_ram_reads_are_authorized(self):
         helper = ROOT/'modules/traffic-observatory/lib/lan-flow-read.sh'
         commands = subprocess.check_output(

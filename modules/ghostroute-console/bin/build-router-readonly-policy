@@ -61,7 +61,7 @@ def build(root=ROOT):
         raise ValueError('Review required: unexpected legacy health-summary reads')
     commands += [value for value in literals if value != 'sh -s']
     prefix = 'STATE_DIR=$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); '
-    for name in ('lan-device-counters.tsv', 'lan-flow-facts.tsv', 'lan-flow-facts.status', 'mobile-reality-counters.tsv'):
+    for name in ('lan-device-counters.tsv', 'mobile-reality-counters.tsv'):
         commands.append(prefix+f'[ -f "$STATE_DIR/{name}" ] && cat "$STATE_DIR/{name}" || true')
     return {'schema_version': 1, 'scripts': scripts, 'commands': {value: value for value in commands}}
 

@@ -14,8 +14,14 @@ POLICY = Path('/jffs/addons/ghostroute-console-readonly/policy.json')
 MAX_SCRIPT = 256 * 1024
 SAFE_PATH = '/sbin:/bin:/usr/sbin:/usr/bin:/opt/sbin:/opt/bin'
 STATE_ROOTS = ('/opt/var/log/router_configuration', '/jffs/addons/router_configuration/traffic')
-FACT_FILES = ('lan-flow-facts.tsv', 'dns-query-facts.tsv', 'lan-device-counters.tsv',
+FACT_FILES = ('dns-query-facts.tsv', 'lan-device-counters.tsv',
               'mobile-reality-counters.tsv', 'sing-box-route-evidence.tsv', 'isolated-channel-deltas.jsonl')
+STATE_PREFIX = 'STATE_DIR=$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); '
+# A merged or restored policy can still contain the original disk commands.
+RETIRED_LAN_READS = {
+    STATE_PREFIX+f'[ -f "$STATE_DIR/{name}" ] && cat "$STATE_DIR/{name}" || true'
+    for name in ('lan-flow-facts.tsv', 'lan-flow-facts.status')
+}
 LOG_FILES = ('/opt/var/log/sing-box.log', '/opt/var/log/dnsmasq.log',
              '/opt/var/log/domain-activity.log')
 
@@ -53,9 +59,12 @@ def plan(original, payload, policy):
     if policy.get('schema_version') != 1:
         raise Rejected('invalid policy')
     if original in policy['commands']:
-        return ['/bin/sh', '-c', policy['commands'][original]], b'', {}
+        command = policy['commands'][original]
+        if original in RETIRED_LAN_READS or command in RETIRED_LAN_READS:
+            raise Rejected('retired LAN disk read')
+        return ['/bin/sh', '-c', command], b'', {}
 
-    prefix = 'STATE_DIR=$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); '
+    prefix = STATE_PREFIX
     tail = 'SNAP=$(ls "$STATE_DIR/tailscale"/{day}T*.json 2>/dev/null | sort | head -1); [ -n "$SNAP" ] && cat "$SNAP" || printf \'{{}}\\n\''
     match = re.fullmatch(re.escape(prefix)+re.escape(tail.format(day='DATE')).replace('DATE', r'([0-9]{4}-[0-9]{2}-[0-9]{2})'), original)
     if match:
