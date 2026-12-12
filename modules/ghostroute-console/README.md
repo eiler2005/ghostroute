@@ -236,8 +236,9 @@ The design favors boring boundaries over convenience magic:
 Console reads raw snapshots into `modules/ghostroute-console/data/` during local
 development and into `/opt/ghostroute-console/data` on the VPS. The collector
 stores raw JSON under `snapshots/` and an embedded SQLite database at
-`ghostroute.db`. After each collection it rebuilds additive read models for the
-GUI and APIs.
+`ghostroute.db`. Full collection prepares traffic windows for the GUI and
+APIs. Light and live jobs can advance the header timestamp independently.
+See [when Dashboard totals change](docs/operator-runbook.md#when-dashboard-totals-change).
 
 The current observability slice includes:
 

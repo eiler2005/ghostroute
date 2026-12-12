@@ -247,6 +247,12 @@ Mac, ASUS и оба VPS используют Tailscale 1.106.4. На тунне�
 его байты могут остаться без категории. Доли приложений считаются от объёма
 измеренных потоков, включая потоки без имени. [Подробнее о расчёте](modules/ghostroute-console/docs/data-pyramid.md#accounting-and-attribution-boundaries).
 
+По умолчанию полный сбор запускается через 15 минут после завершения
+предыдущего. Дождитесь окончания обработки и обновите страницу. Если
+сумма не меняется, [проверьте время расчёта](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change).
+До 01:00 МСК почасовой график показывает одну точку. Её значение может
+расти при каждом пересчёте.
+
 ## Возможности
 
 - Domain-based routing через `dnsmasq` + `ipset`.
@@ -789,8 +795,8 @@ reboot роутера и Merlin firewall rebuild.
 Traffic и observability:
 
 ```bash
-# Легкий источник для Dashboard: current-day counter summary без destination
-# analytics и проверок ошибок маршрутизации.
+# Быстрая проверка счётчиков за сегодня без разбивки по назначениям
+# и диагностики ошибок маршрутизации.
 ./modules/traffic-observatory/bin/traffic-summary --json today
 
 # Машинный контракт Console accounting: traffic-evidence -> traffic-facts v3.
@@ -811,7 +817,8 @@ Traffic и observability:
 ./modules/ghostroute-health-monitor/bin/router-health-report
 ```
 
-Легкий summary — основной источник частых traffic-карточек Console Dashboard.
+Сводка помогает быстро проверить счётчики и построить график при отсутствии
+измерений по клиентам. Итоги на Dashboard публикует полный сборщик.
 Машинный accounting Console читает `traffic-facts` v3 из raw
 `traffic-evidence`; `traffic-report` остаётся operator/debug отчётом: сколько
 ушло через VPS, сколько осталось на home WAN, какие устройства и Home Reality

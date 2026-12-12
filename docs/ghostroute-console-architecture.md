@@ -60,7 +60,7 @@ Layer 1 collectors, serialized by a shared queue and writer lock
     -> prunes short-lived operational raw rows after prepared data exists
 
   ghostroute-console collect-light
-    -> refreshes frequent current-day traffic summary cards
+    -> refreshes diagnostic counters, inventory and compact page summaries
     -> avoids the full detailed report cost
 
   collect-live-once
@@ -220,8 +220,9 @@ available.
 
 Console reads machine-readable JSON from existing operational modules:
 
-- `traffic-summary --json today` for frequent current-day Dashboard traffic
-  cards without destination analytics.
+- `traffic-summary --json today` for current-day diagnostics and a chart
+  fallback when client measurements are absent. The full collector owns
+  the prepared Dashboard totals.
 - `traffic-facts --json <period> --with-evidence` returns the v3 facts and
   their source evidence together. The collector validates both parts before
   queueing either snapshot, applies the traffic origin, and stores them
@@ -548,6 +549,8 @@ groups the desktop sidebar into Overview, Traffic, Analysis and System. The
 header shows snapshot freshness and an alarm link. Opening Snapshot details
 shows collection times, data source and build metadata. These reflect current
 collection state even when a historical traffic window is selected.
+The newest source can be newer than the prepared traffic window. See
+[Dashboard publication and reload timing](../modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change).
 
 Dashboard period links retain the selected traffic class in the query string.
 The header offers only the filters supported by each page. The shared parser

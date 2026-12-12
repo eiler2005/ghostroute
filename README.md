@@ -261,6 +261,11 @@ show the same daily destinations. Device counters measure traffic volume.
 An app can account for only a fraction of that volume when a connection
 has no verified name. See [how the totals and rankings are calculated](modules/ghostroute-console/docs/data-pyramid.md#accounting-and-attribution-boundaries).
 
+The full collector waits 15 minutes after each run by default. Allow time
+for the next run to finish, then reload the page to see the new totals.
+[Check when traffic was calculated](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
+if the number stays the same.
+
 ## Key Features
 
 - Domain-based routing with `dnsmasq` + `ipset`.
@@ -875,7 +880,7 @@ REDIRECT routing.
 Traffic and observability:
 
 ```bash
-# Lightweight Dashboard source: current-day counter summary without destination
+# Quick check of current-day counters without destination
 # analytics or routing mistake checks.
 ./modules/traffic-observatory/bin/traffic-summary --json today
 
@@ -894,8 +899,9 @@ Traffic and observability:
 ./modules/ghostroute-health-monitor/bin/router-health-report
 ```
 
-The lightweight summary is the preferred source for frequent Console Dashboard
-traffic cards. Console machine accounting reads `traffic-facts` v3 from raw
+The lightweight summary provides a quick diagnostic and a fallback for
+the chart when client measurements are absent. The full collector publishes
+Dashboard totals. Console accounting reads `traffic-facts` v3 from raw
 `traffic-evidence`; `traffic-report` remains the operator/debug report for how
 much went through the VPS, how much stayed on the home WAN, which devices and
 Home Reality ingress clients were active, and whether likely routing mistakes

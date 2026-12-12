@@ -149,6 +149,30 @@ then compare the catalog API with the rendered Catalog page. Repeat the
 published performance suite after the writer is idle. Preserve failed
 measurements and check both conditions before closing a latency issue.
 
+### When Dashboard totals change
+
+Desktop Dashboard and Mobile Home display the last published traffic window
+at page load. Reload the page to read a newer window. Reloading leaves the
+collector schedule unchanged. With the default interval, a full pass that
+finishes at 10:00 can start its next pass at 10:15. If processing takes three
+minutes, expect new totals around 10:18 or later if another job is running.
+
+1. Open **Fresh** and compare **Traffic** and **Summary**. The header uses
+   the newest source of any kind at render time. A light or live update can
+   advance it while traffic totals stay unchanged.
+2. Check `generated_at` on `/api/dashboard?period=today&trafficClass=all`
+   against the prepared `dashboard/today/all` window. Compare
+   `totals.observedBytes` with the desktop Route split and Mobile Home,
+   allowing for display rounding. On a day change, check the window start.
+   The prior window can remain visible until the first successful full pass.
+3. If publication has stopped, inspect the latest full collector completion,
+   errors and writer lock before requesting another run. A page refresh
+   or `fresh=1` on the API cannot collect missing traffic facts.
+
+The cumulative chart groups observations by Moscow hour. During the first
+hour after midnight the point at 00:00 can change value several times
+before a second point appears.
+
 ### Bounded traffic collection
 
 The router samples LAN, DNS and route evidence every five minutes. Its
@@ -236,7 +260,7 @@ evidence, freshness and the mobile first screen. They must not parse the full
 latest traffic report or rebuild the desktop Health model just to render the
 shell, freshness strip, navigation chrome or `/m` root cards.
 
-Traffic windows are prepared after each collector pass. Source timestamps stay in
+Traffic windows are prepared after each full collector pass. Source timestamps stay in
 UTC in traffic buckets, while `today`, `week` and `month` are keyed by Moscow
 local time. Source observations may retain their explicit time-zone offset.
 Freshness selects the newest source by parsed timestamp, including UTC offsets;
