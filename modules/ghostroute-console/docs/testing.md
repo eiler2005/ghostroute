@@ -92,7 +92,14 @@ DNS visibility and evidence totals at different page sizes. It always opens
 the local GUI fixture. The seed command rejects a nonempty custom directory.
 [Pagination fixtures](../app/tests/list-pagination.test.mjs) cover a late
 matching session, refreshed DNS results and a retained stream of 55,000 events
-and decisions, without relying on HTML labels.
+and decisions, without relying on HTML labels. For background and unclassified
+events without a device filter, SQLite projects just the classification fields
+for the total. The ordered query stops once it has enough matching rows.
+The test counts full rows read, including nonmatches, and checks the final page.
+For sessions already ordered and filtered in SQL, the page query counts the
+matching window before fetching full records. An out-of-range request still
+reports the same total. Live metadata may be reused across pages. Each response
+must keep its own flow values even when identifiers are unchanged.
 
 ### What a model test can isolate
 

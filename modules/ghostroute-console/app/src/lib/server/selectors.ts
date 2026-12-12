@@ -2538,17 +2538,27 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
   const compareFlowRows = (a: Record<string, any>, b: Record<string, any>) =>
     sortBytes(b) - sortBytes(a)
       || Number(b.bytes || b.total_bytes || 0) - Number(a.bytes || a.total_bytes || 0);
-  const sqlTotal = !directPage || previewOnly ? 0 : Math.min(maxRows, Number((db.prepare(`select count(*) as count from flow_sessions where ${whereSql}`).get(...params) as any)?.count || 0));
-  const rawRows = db
-    .prepare(
-      `select ${flowSessionSelect()}
-         from flow_sessions
-        where ${whereSql}
-        order by bytes desc, coalesce(nullif(last_seen, ''), collected_at) desc, id desc
-        limit ? offset ?`
-      )
-      .all(...params, fetchLimit, directPage ? offset : 0)
-      .map(args.fastList ? mapFlowSessionListRow : mapFlowSessionRow)
+  const order = "bytes desc, coalesce(nullif(last_seen, ''), collected_at) desc, id desc";
+  // Count qualifying sessions in the same scan that finds the current page.
+  // Sort just row IDs and order keys, then fetch evidence for this page only.
+  const counted = directPage && !previewOnly;
+  const query = counted
+    ? `with page as (
+         select rowid as session_rowid, count(*) over () as matched
+           from flow_sessions where ${whereSql}
+          order by ${order} limit ? offset ?
+       )
+       select ${flowSessionSelect()}, page.matched
+         from page join flow_sessions on flow_sessions.rowid = page.session_rowid
+        order by ${order}`
+    : `select ${flowSessionSelect()} from flow_sessions where ${whereSql}
+        order by ${order} limit ? offset ?`;
+  const sessions = db.prepare(query).all(...params, fetchLimit, directPage ? offset : 0) as any[];
+  // An out-of-range request has no page row to carry its total.
+  const sqlTotal = !counted ? 0 : Math.min(maxRows, Number(sessions[0]?.matched ??
+    (offset ? db.prepare(`select count(*) from flow_sessions where ${whereSql}`).pluck().get(...params) : 0)));
+  const rawRows = sessions
+    .map(args.fastList ? mapFlowSessionListRow : mapFlowSessionRow)
     .map((row) => ["client", "personal_cloud"].includes(trafficClass) ? operatorTrafficRow(row, { allowAccountingBucket: true, allowConnectionEvent: true }) : row)
      .filter((row): row is Record<string, any> => Boolean(row))
      .filter((row) => filterRows([row], filters).length > 0)
@@ -3964,14 +3974,14 @@ function buildDashboardModelUncached(filters: ConsoleFilters = {}): ConsoleModel
 }
 
 export function buildLiveModel(filters: ConsoleFilters = {}, flows: Array<Record<string, any>> = []): ConsoleModel {
-  const flowKey = flows.map((row) => row.id || row.destination || row.client).slice(0, 200).join("|");
-  return cacheGet(`build-live-model:${dbContentVersion()}:${filtersKey(filters)}:${flows.length}:${flowKey}`, () => withSnapshotVersion(() => buildLiveModelUncached(filters, flows)));
-}
-
-function buildLiveModelUncached(filters: ConsoleFilters = {}, flows: Array<Record<string, any>> = []): ConsoleModel {
-  const dnsQueries = listDnsQueryLogUncached({ page: 1, pageSize: 12, filters: { ...filters, trafficClass: "all" } }, true).rows;
-  const devices = listClientInventory({ page: 1, pageSize: 10, filters }).rows;
-  return buildLightweightShellModel(filters, { flows, devices, dnsQueries });
+  // The API preview and the desktop list share metadata, never their flow rows.
+  const key = `build-live-model:${flowListVersion(filters.period)}:${filtersKey(filters)}`;
+  const base = cacheGet(key, () => withSnapshotVersion(() => {
+    const dnsQueries = listDnsQueryLogUncached({ page: 1, pageSize: 12, filters: { ...filters, trafficClass: "all" } }, true).rows;
+    const devices = listClientInventory({ page: 1, pageSize: 10, filters }).rows;
+    return buildLightweightShellModel(filters, { devices, dnsQueries });
+  }));
+  return { ...base, flows };
 }
 
 export function buildClientsModel(filters: ConsoleFilters = {}, devices: Array<Record<string, any>> = [], flows: Array<Record<string, any>> = []): ConsoleModel {
@@ -6013,6 +6023,25 @@ export function listLiveEvents(args: PageArgs = {}) {
   return cacheGet(`list-live-events:${dbContentVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listLiveEventsUncached(args)));
 }
 
+// Counts do not depend on event order. Project exactly the inputs used by
+// liveClassificationFields, so repeated observations share one classification
+// and only a page of events needs the wide, time-ordered query.
+function liveClassCount(source: string, params: any[], trafficClass: string) {
+  const projection = `select json_array(kind, client, client_ip, channel,
+    coalesce(nullif(destination, ''), nullif(dns_qname, ''), nullif(summary, ''), destination_ip), source_log)
+    from (${source})`;
+  const matches = new Map<string, boolean>();
+  let total = 0;
+  for (const key of getDb().prepare(projection).pluck().iterate(...params, ...params) as Iterable<string>) {
+    if (!matches.has(key)) {
+      const [source_kind, client, client_ip, channel, destination, source_log] = JSON.parse(key);
+      matches.set(key, trafficClassFor({ source_kind, client, client_ip, channel, destination, source_log }) === trafficClass);
+    }
+    if (matches.get(key)) total++;
+  }
+  return total;
+}
+
 function listLiveEventsUncached(args: PageArgs = {}) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 150, 1000);
@@ -6024,19 +6053,31 @@ function listLiveEventsUncached(args: PageArgs = {}) {
   addCommonFilters(where, params, filter);
   const whereSql = where.length ? `where ${where.map((item) => `(${item})`).join(" and ")}` : "";
   const db = getDb();
-  const stream = `
+  const source = `
     select 'event' as kind, id, event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, summary, source_log
       from events ${whereSql}
     union all
     select 'route_decision' as kind, id, 'route.decision' as event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, '' as summary, source_log
-      from route_decisions ${whereSql}
-    order by occurred_at desc, id desc, kind asc`;
+      from route_decisions ${whereSql}`;
+  const stream = source + " order by occurred_at desc, id desc, kind asc";
   let total = 0;
   const rows: Array<Record<string, any>> = [];
   if (!hasPostFilter) {
     total = Number(db.prepare(`select (select count(*) from events ${whereSql}) +
       (select count(*) from route_decisions ${whereSql})`).pluck().get(...params, ...params));
     rows.push(...db.prepare(stream + " limit ? offset ?").all(...params, ...params, pageSize, offset).map(mapLiveRow));
+  } else if ((!filter.client || filter.client === "all") && ["service_background", "unclassified"].includes(filter.trafficClass)) {
+    const key = `live-count:${dbContentVersion()}:${filtersKey(filter)}`;
+    total = cacheGet(key, () => liveClassCount(source, params, filter.trafficClass));
+    if (total > offset) {
+      let seen = 0;
+      for (const raw of db.prepare(stream).iterate(...params, ...params)) {
+        if (trafficClassFor(liveClassificationFields(raw)) !== filter.trafficClass) continue;
+        if (seen++ < offset) continue;
+        rows.push(mapLiveRow(raw));
+        if (rows.length === pageSize) break;
+      }
+    }
   } else {
     // Repeated destinations share classification within this read. Avoid resolving
     // device identities for every retained event just to count background rows.

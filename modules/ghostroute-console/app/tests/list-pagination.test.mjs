@@ -39,6 +39,13 @@ test("client visibility and application totals do not depend on the cached page"
     families.rows.reduce((total, row) => total + row.bytes, 0));
 });
 
+test("Live keeps the caller's current flow values when IDs match a cached page", () => {
+  const read = bytes => selectors.buildLiveModel(filters, [{ id: "fixture", bytes }]);
+  assert.equal(read(10).flows[0].bytes, 10);
+  assert.equal(read(20).flows[0].bytes, 20);
+  assert.deepEqual(selectors.buildLiveModel(filters).flows, []);
+});
+
 test("Live pagination counts both streams and observes writes without a new snapshot", () => {
   const count = db.prepare("select (select count(*) from events) + (select count(*) from route_decisions)").pluck().get();
   const read = page => selectors.listLiveEvents({ filters, page, pageSize: 5 });
@@ -71,6 +78,15 @@ test("flow filtering includes lower-volume matches beyond the first 500 rows", (
   assert.deepEqual(page.rows.map(row => row.id), ["f-503", "f-504"]);
   assert.equal(selectors.getTrafficRowById(page.rows[0].id).id, "f-503");
   assert.equal(selectors.listLiveFlowPreview(input).length, 4);
+
+  const read = (page, maxRows) => selectors.listFlowSessions({ filters, pageSize: 10, page, maxRows, fastList: true });
+  assert.equal(read(1).total, 504);
+  assert.deepEqual(read(51).rows.map(row => row.id), ["f-501", "f-502", "f-503", "f-504"]);
+  assert.equal(read(52).total, 504);
+  assert.deepEqual(read(52).rows, []);
+  assert.equal(read(51, 502).total, 502);
+  assert.equal(read(51, 502).rows.length, 2);
+  assert.equal(read(52, 502).total, 502);
 });
 
 test("DNS counts refresh when a prepared window is published before the next snapshot", () => {
@@ -88,7 +104,7 @@ test("DNS counts refresh when a prepared window is published before the next sna
   assert.equal(selectors.listDnsQueryLog({ filters, pageSize: 1, page: 2 }).rows[0].domain, "test-1.invalid");
 });
 
-test("Live count and final page stay scoped across the retained streams", () => {
+test("Live count and final page stay scoped across the retained streams", t => {
   const now = new Date().toISOString();
   db.exec("delete from events; delete from route_decisions");
   db.prepare(`with recursive seq(n) as (values(1) union all select n+1 from seq where n < 50000)
@@ -97,6 +113,25 @@ test("Live count and final page stay scoped across the retained streams", () => 
       case when n % 2 = 0 then 'ocsp.apple.com' else 'fixture.icloud.com' end from seq`).run(now);
   db.exec(`insert into route_decisions(occurred_at,client,destination)
     select occurred_at,client,destination from events order by id limit 5000`);
+  const prepare = db.prepare.bind(db);
+  let orderedReads = 0;
+  t.mock.method(db, "prepare", sql => {
+    const statement = prepare(sql);
+    if (/from events[\s\S]*order by occurred_at desc, id desc, kind asc/i.test(sql)) {
+      const iterate = statement.iterate.bind(statement);
+      statement.iterate = function* (...params) {
+        for (const row of iterate(...params)) {
+          orderedReads++;
+          yield row;
+        }
+      };
+    }
+    return statement;
+  });
+  const first = selectors.listLiveEvents({ filters: { ...filters, trafficClass: "service_background" }, pageSize: 50 });
+  assert.equal(first.total, 27500);
+  assert.equal(first.rows.length, 50);
+  assert.ok(orderedReads >= 50 && orderedReads <= 102, "stop the wide stream after one page of matches");
   const query = { ...filters, search: "apple.com", trafficClass: "service_background" };
   const page = selectors.listLiveEvents({ filters: query, page: 550, pageSize: 50 });
   assert.equal(page.total, 27500);
