@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 for (const period of ['today', 'week', 'month']) {
-  for (const trafficClass of ['all', 'client']) {
+  for (const trafficClass of ['all', 'client', 'personal_cloud', 'service_background', 'unclassified']) {
     test(`Budget shares ${period}/${trafficClass} accounting with Dashboard and Clients`, async ({ request, page }, testInfo) => {
       test.skip(testInfo.project.name !== 'desktop', 'shared server accounting contract');
       const query = `period=${period}&trafficClass=${trafficClass}`;

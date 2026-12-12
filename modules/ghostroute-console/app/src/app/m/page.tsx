@@ -1,6 +1,7 @@
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
 import { bytes } from "@/components/Widgets";
+import { dashboardChannels } from "@/lib/dashboard-view.mjs";
 import { channelColors } from "@/lib/channel-colors";
 import { buildLightweightShellModel, getConsolePageSummary } from "@/lib/server/selectors/shell";
 import { channelTrafficForPeriod } from "@/lib/server/selectors/dashboard";
@@ -8,13 +9,8 @@ import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/serve
 import { MobileAlarmList, MobileClientList, MobileDnsList, MobileFlowList, MobileLiveList, MobileSection } from "./mobile-ui";
 
 function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }> }) {
-  const total = rows.reduce((sum, row) => sum + Number(row.bytes || 0), 0);
-  const [amount, unit] = rows.length ? bytes(total).split(" ") : ["—", ""];
-  const parts = rows.map((row, i) => ({
-    ...row,
-    color: channelColors[i % channelColors.length],
-    share: total ? 100 * row.bytes / total : 0,
-  }));
+  const { total, parts } = dashboardChannels(rows);
+  const [amount, unit] = total === null ? ["—", ""] : bytes(total).split(" ");
   return (
     <section className="mobile-card mobile-daily">
       <div className="mobile-kpis">
@@ -26,9 +22,9 @@ function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }
         <div className="mobile-ring">
           <svg viewBox="0 0 42 42" aria-hidden fill="none" strokeWidth="4">
             <circle cx="21" cy="21" r={50 / Math.PI} stroke="#30353B" />
-            {parts.map(({channel, color, share}, i) => (
-              <circle key={channel} cx="21" cy="21" r={50 / Math.PI} stroke={color} transform="rotate(-90 21 21)"
-                strokeDasharray={`${share} 100`} strokeDashoffset={-parts.slice(0, i).reduce((sum, item) => sum + item.share, 0)} />
+            {parts.map(({channel, offset, share}, i) => (
+              <circle key={channel} cx="21" cy="21" r={50 / Math.PI} stroke={channelColors[i % channelColors.length]} transform="rotate(-90 21 21)"
+                strokeDasharray={`${share} 100`} strokeDashoffset={-offset} />
             ))}
           </svg>
           <strong>{parts.length}</strong>Channels
@@ -38,9 +34,9 @@ function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }
         <h2>Traffic by channel</h2>
         <a href="/m/channels">Details <ArrowUpRight size={15} aria-hidden /></a>
       </div>
-      {parts.length ? parts.map(({channel, bytes: volume, color, share}) => (
+      {parts.length ? parts.map(({channel, bytes: volume, share}, i) => (
         <div className="detail-row" key={channel}>
-          <span><i style={{ backgroundColor: color }} />{channel}</span>
+          <span><i style={{ backgroundColor: channelColors[i % channelColors.length] }} />{channel}</span>
           <small>{!total ? "—" : share > 0 && share < 0.1 ? "<0.1%" : `${Number(share.toFixed(1))}%`}</small>
           <strong>{bytes(volume)}</strong>
         </div>

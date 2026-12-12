@@ -861,3 +861,21 @@ test("desktop filters follow the available data on each screen", async ({ page }
   expect(href.searchParams.get("search")).toBe(destination);
   expect(href.searchParams.has("flow")).toBe(false);
 });
+
+test("Apps does not replace an unknown selection with another device", async ({ page, isMobile }) => {
+  const base = isMobile ? "/m/apps" : "/apps";
+  await page.goto(base + "?client=absent-from-fixture");
+  await expect(page.getByText(/^No app-family rows/).first()).toBeVisible();
+  await expect(page.locator("a[href*='apps?'][aria-current=true]")).toHaveCount(0);
+  await page.goto(base + "?search=absent-from-fixture");
+  await expect(page.getByText(/^No app-family rows/).first()).toBeVisible();
+});
+
+test("Apps keeps the clicked inventory ID when two clients share an observed alias", async ({ page, isMobile }) => {
+  await page.goto(isMobile ? "/m/apps" : "/apps");
+  const link = page.locator("a[href*='apps?'][href*='client=192.0.2.90']").first();
+  await link.click();
+  const active = page.locator("a[href*='apps?'][aria-current=true]");
+  await expect(active).toHaveCount(1);
+  await expect(active).toHaveAttribute("href", /client=192\.0\.2\.90/);
+});

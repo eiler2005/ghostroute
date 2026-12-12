@@ -1,43 +1,12 @@
 import { MobileShell } from "@/components/MobileShell";
-import { bytes, ChannelBadge, RouteBadge } from "@/components/Widgets";
-import { listAppDeviceRows, listAppFamilyRows } from "@/lib/server/selectors/apps";
-import { listClientInventory, listClientDnsEvidence } from "@/lib/server/selectors/clients";
+import { bytes, ChannelBadge, Pagination, RouteBadge } from "@/components/Widgets";
+import { selectedClientValue } from "@/lib/server/selectors/clients";
+import { appDeviceLabel, appEvidence } from "@/lib/server/selectors/apps";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
-import { dnsInterestTrafficClass, filterDnsInterestRows } from "@/lib/traffic-window.mjs";
+import { dnsInterestTrafficClass } from "@/lib/traffic-window.mjs";
 import { ndpiDiagnosticForApp } from "@/lib/ndpi-diagnostics.mjs";
 import { clientDetail, mobilePageSize, MobileSection, scalar } from "../mobile-ui";
-
-function normalizeToken(value: unknown) {
-  return String(value || "").trim().toLowerCase();
-}
-
-function clientTokens(client?: Record<string, any>) {
-  return [
-    client?.client_key,
-    client?.client_label,
-    client?.device_key,
-    client?.device_label,
-    client?.label,
-    client?.id,
-    client?.ip,
-    client?.client_ip,
-    client?.profile,
-    client?.client,
-    ...(client?.aliases || []),
-    ...(client?.observed_aliases || []),
-    ...(client?.observed_identities || []),
-  ].filter(Boolean).map(String);
-}
-
-function selectedClientValue(client?: Record<string, any>) {
-  return client?.id || client?.device_key || client?.label || client?.client_key || client?.client_label || client?.device_label || "";
-}
-
-function matchesClientFilter(client: Record<string, any>, value?: string) {
-  const target = normalizeToken(value);
-  return Boolean(target) && clientTokens(client).some((token) => normalizeToken(token) === target);
-}
 
 function appHref(row: Record<string, any>, includeServiceDns: boolean, search?: string) {
   const next = new URLSearchParams();
@@ -47,45 +16,17 @@ function appHref(row: Record<string, any>, includeServiceDns: boolean, search?: 
   return `/m/apps?${next.toString()}`;
 }
 
-function appDeviceLabel(row: Record<string, any>) {
-  if (row.client_attributed === false || row.attribution_state === "needs_attribution") {
-    const label = String(row.label || "").trim();
-    if (label && label !== "Unknown LAN device") return label;
-    return row.client_label || row.client_key || row.device_key || row.ip || "Unknown LAN device";
-  }
-  return row.device_label || row.label || row.id;
-}
-
 export default async function MobileAppsPage({ searchParams }: { searchParams?: SearchParams }) {
   const params = searchParams ? await searchParams : {};
   const filters = await filtersFromSearchParams(Promise.resolve(params));
   const includeServiceDns = scalar(params.showServiceDns) === "1";
   const page = Math.max(1, Number.parseInt(scalar(params.page) || "1", 10) || 1);
   const pageSize = mobilePageSize(scalar(params.pageSize));
-  const inventory = listClientInventory({ page: 1, pageSize: 12, filters: { ...filters, client: "all" }, showInactive: false });
-  const appDeviceRows = listAppDeviceRows({ pageSize: 25, filters: { ...filters, client: "all" }, minBytes: 1024 * 1024 });
-  const selectedClientParam = scalar(params.client) || "";
-  const selectedLookup = selectedClientParam
-    ? listClientInventory({ page: 1, pageSize: 1, filters: { ...filters, client: selectedClientParam }, showInactive: true }).rows[0]
-    : undefined;
-  const selected =
-    selectedLookup ||
-    appDeviceRows.find((row: Record<string, any>) => selectedClientParam && matchesClientFilter(row, selectedClientParam)) ||
-    appDeviceRows[0] ||
-    inventory.rows[0];
-  const selectedClientId = selectedClientValue(selected);
-  const apps = listAppFamilyRows({
-    page,
-    pageSize,
-    filters: { ...filters, client: selectedClientId || "all" },
-    clientTarget: selected,
-  });
-  const dnsAll = selected ? listClientDnsEvidence(selected, filters.period || "today", { limit: 120 }) : [];
-  const dnsFiltered = filterDnsInterestRows(dnsAll, { includeService: includeServiceDns });
-  const dnsRows = (dnsFiltered.length > 0 || includeServiceDns ? dnsFiltered : dnsAll).slice(0, 12);
-  const model = buildLightweightShellModel(filters, { devices: inventory.rows });
-  const selectedTitle = selected?.label || selected?.client_label || selected?.id || "selected device";
-  const totalBytes = apps.rows.reduce((sum: number, row: Record<string, any>) => sum + Number(row.bytes || row.total_bytes || 0), 0);
+  const evidence = appEvidence(filters, page, pageSize, includeServiceDns);
+  const { apps, selected, selectedClientId, selectedTitle, totalBytes, exceedsMeasured } = evidence;
+  const appDeviceRows = evidence.appDeviceRows.slice(0, 25);
+  const dnsRows = evidence.dnsRows.slice(0, 12);
+  const model = buildLightweightShellModel(filters, { devices: evidence.devices });
   const dnsModeParams = new URLSearchParams();
   if (filters.search) dnsModeParams.set("search", filters.search);
   if (selected) dnsModeParams.set("client", String(selectedClientId));
@@ -111,7 +52,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
       </MobileSection>
 
       <MobileSection title="App families" detail={selectedTitle}>
-        {totalBytes > Number(selected?.total_bytes || 0) && Number(selected?.total_bytes || 0) > 0 ? (
+        {exceedsMeasured ? (
           <p role="status">Evidence exceeds measured window traffic ({bytes(selected!.total_bytes)}). Application samples may overlap or cover a different observation interval.</p>
         ) : null}
         {apps.rows.length === 0 ? (
@@ -135,6 +76,8 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
             })}
           </div>
         )}
+        <Pagination basePath="/m/apps" page={apps.page} pageSize={apps.pageSize} total={apps.total} totalPages={apps.totalPages}
+          extraParams={{ client: selectedClientId, search: filters.search, showServiceDns: includeServiceDns ? "1" : undefined }} />
       </MobileSection>
 
       <MobileSection title="Latest DNS domains" detail={selectedTitle}>

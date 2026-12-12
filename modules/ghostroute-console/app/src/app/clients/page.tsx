@@ -16,6 +16,8 @@ import {
   timeWithMillis,
 } from "@/components/Widgets";
 import {
+  clientTokens,
+  selectedClientValue,
   listClientDomainBreakdown,
   listClientActivity,
   listClientDestinationsByLane,
@@ -33,23 +35,6 @@ import { composePopularSiteRows, counterFallbackRows, counterOnlyRows, groupPopu
 
 function scalar(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
-}
-
-function clientTokens(client?: Record<string, any>) {
-  return [client?.client_key, client?.client_label, client?.device_key, client?.device_label, client?.label, client?.id, client?.ip, client?.client_ip, client?.profile, client?.client, ...(client?.aliases || []), ...(client?.observed_aliases || []), ...(client?.observed_identities || [])].filter(Boolean).map(String);
-}
-
-function normalizeToken(value: unknown) {
-  return String(value || "").trim().toLowerCase();
-}
-
-function selectedClientValue(client?: Record<string, any>) {
-  return client?.id || client?.device_key || client?.label || client?.client_key || client?.client_label || client?.device_label || "";
-}
-
-function matchesClientFilter(client: Record<string, any>, value?: string) {
-  const target = normalizeToken(value);
-  return Boolean(target) && clientTokens(client).some((token) => normalizeToken(token) === target);
 }
 
 function isIpLiteral(value: unknown) {
@@ -405,12 +390,9 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   }, {});
   const activeRows = inventoryRows.filter((row) => Number(row.total_bytes || 0) > 0);
   const knownRows = primaryRows.filter((row: Record<string, any>) => row.client_attributed !== false && !String(row.role || row.label || "").toLowerCase().includes("unknown"));
-  const selectedLookup = selectedClientParam
+  const selected: Record<string, any> | undefined = selectedClientParam
     ? listClientInventory({ page: 1, pageSize: 1, filters: { ...listFilters, client: selectedClientParam }, showInactive: true }).rows[0]
     : undefined;
-  const selected: Record<string, any> | undefined =
-    selectedLookup ||
-    inventoryRows.find((row) => selectedClientParam && matchesClientFilter(row, selectedClientParam));
   const selectedClientId = selectedClientValue(selected);
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });
   const tokens = clientTokens(selected);
@@ -493,7 +475,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
     if (selectedLane !== "all") next.set("lane", selectedLane);
     return `/clients?${next.toString()}`;
   };
-  const isSelectedRow = (row: Record<string, any>) => selectedClientId ? selectedClientValue(row) === selectedClientId || matchesClientFilter(row, selectedClientId) : false;
+  const isSelectedRow = (row: Record<string, any>) => selectedClientId ? selectedClientValue(row) === selectedClientId : false;
   return (
     <ConsoleShell active="/clients" model={model} filters={filters} keep={{ showInactive: showInactive ? "1" : undefined }}>
       <div className="grid cards clients-kpis explorer-metrics">

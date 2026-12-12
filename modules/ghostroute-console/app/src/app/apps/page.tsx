@@ -1,7 +1,7 @@
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { bytes, ChannelBadge, EmptyState, Pagination, RouteBadge, StatusBadge, timeWithMillis } from "@/components/Widgets";
-import { listAppDeviceRows, listAppFamilyRows } from "@/lib/server/selectors/apps";
-import { listClientDnsEvidence, listClientInventory } from "@/lib/server/selectors/clients";
+import { selectedClientValue } from "@/lib/server/selectors/clients";
+import { appDeviceLabel, appEvidence } from "@/lib/server/selectors/apps";
 import { buildShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { dnsInterestTrafficClass } from "@/lib/traffic-window.mjs";
@@ -15,48 +15,8 @@ function compactBytes(value: number) {
   return bytes(Number(value || 0));
 }
 
-function normalizeToken(value: unknown) {
-  return String(value || "").trim().toLowerCase();
-}
-
 function labelToken(value: unknown) {
   return String(value || "").replace(/[_-]+/g, " ").trim();
-}
-
-function clientTokens(client?: Record<string, any>) {
-  return [
-    client?.client_key,
-    client?.client_label,
-    client?.device_key,
-    client?.device_label,
-    client?.label,
-    client?.id,
-    client?.ip,
-    client?.client_ip,
-    client?.profile,
-    client?.client,
-    ...(client?.aliases || []),
-    ...(client?.observed_aliases || []),
-    ...(client?.observed_identities || []),
-  ].filter(Boolean).map(String);
-}
-
-function selectedClientValue(client?: Record<string, any>) {
-  return client?.id || client?.device_key || client?.label || client?.client_key || client?.client_label || client?.device_label || "";
-}
-
-function matchesClientFilter(client: Record<string, any>, value?: string) {
-  const target = normalizeToken(value);
-  return Boolean(target) && clientTokens(client).some((token) => normalizeToken(token) === target);
-}
-
-function appDeviceLabel(row: Record<string, any>) {
-  if (row.client_attributed === false || row.attribution_state === "needs_attribution") {
-    const label = String(row.label || "").trim();
-    if (label && label !== "Unknown LAN device") return label;
-    return row.client_label || row.client_key || row.device_key || row.ip || "Unknown LAN device";
-  }
-  return row.device_label || row.label || row.id;
 }
 
 function appHref(row: Record<string, any>, params: Record<string, string | undefined>) {
@@ -81,34 +41,13 @@ function dnsModeHref(params: Record<string, string | undefined>, selected: Recor
 export default async function AppsPage({ searchParams }: { searchParams?: SearchParams }) {
   const params = searchParams ? await searchParams : {};
   const filters = await filtersFromSearchParams(Promise.resolve(params));
-  const selectedClientParam = scalar(params.client) || "";
   const includeServiceDns = scalar(params.showServiceDns) === "1";
   const page = Math.max(1, Number.parseInt(scalar(params.page) || "1", 10) || 1);
   const pageSize = Math.min(100, Math.max(10, Number.parseInt(scalar(params.pageSize) || "25", 10) || 25));
-  const inventory = listClientInventory({ page: 1, pageSize: 25, filters: { ...filters, client: "all" }, showInactive: false });
-  const appDeviceRows = listAppDeviceRows({ pageSize: 100, filters: { ...filters, client: "all" }, minBytes: 1024 * 1024 });
-  const selectedLookup = selectedClientParam
-    ? listClientInventory({ page: 1, pageSize: 1, filters: { ...filters, client: selectedClientParam }, showInactive: true }).rows[0]
-    : undefined;
-  const selected =
-    selectedLookup ||
-    appDeviceRows.find((row: Record<string, any>) => selectedClientParam && matchesClientFilter(row, selectedClientParam)) ||
-    appDeviceRows[0] ||
-    inventory.rows[0];
-  const selectedClientId = selectedClientValue(selected);
-  const appFilters = { ...filters, client: selectedClientId || "all" };
-  const apps = listAppFamilyRows({ page, pageSize, filters: appFilters, clientTarget: selected });
-  const selectedDnsTokens = new Set(clientTokens(selected).map(normalizeToken));
-  const dnsRows = selected
-    ? listClientDnsEvidence(selected, filters.period || "today", { limit: 300 })
-      .filter((row: Record<string, any>) => clientTokens(row).some((token) => selectedDnsTokens.has(normalizeToken(token))))
-      .filter((row: Record<string, any>) => Number(row.count || row.dns_queries || 0) > 0 && row.domain)
-      .filter((row: Record<string, any>) => includeServiceDns || dnsInterestTrafficClass(row) !== "service_background")
-      .sort((a: Record<string, any>, b: Record<string, any>) => Date.parse(String(b.latest || "")) - Date.parse(String(a.latest || "")) || Number(b.count || b.dns_queries || 0) - Number(a.count || a.dns_queries || 0))
-      .slice(0, 25)
-    : [];
-  const model = buildShellModel(filters, { devices: inventory.rows });
-  const totalBytes = apps.rows.reduce((sum: number, row: Record<string, any>) => sum + Number(row.bytes || row.total_bytes || 0), 0);
+  const evidence = appEvidence(filters, page, pageSize, includeServiceDns);
+  const { apps, selected, selectedClientId, selectedTitle, totalBytes, exceedsMeasured } = evidence;
+  const { appDeviceRows, dnsRows } = evidence;
+  const model = buildShellModel(filters, { devices: evidence.devices });
   const dnsEmptyDetail = totalBytes > 0
     ? "Byte counters are shown above as aggregate residual; no domain/DNS attribution was tied to this device in the current window."
     : "No DNS rows were tied to this selected device in the current window.";
@@ -123,7 +62,6 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
     client: selectedClientId || undefined,
     showServiceDns: includeServiceDns ? "1" : undefined,
   };
-  const selectedTitle = selected?.label || selected?.client_label || selected?.id || "selected device";
 
   return (
     <ConsoleShell active="/apps" model={model} filters={filters}>
@@ -151,7 +89,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
             </thead>
             <tbody>
               {appDeviceRows.map((row: Record<string, any>) => {
-                const isSelected = selectedClientId ? selectedClientValue(row) === selectedClientId || matchesClientFilter(row, selectedClientId) : false;
+                const isSelected = selectedClientId ? selectedClientValue(row) === selectedClientId : false;
                 return (
                   <tr key={row.id || row.label} className={`clickable-row ${isSelected ? "selected" : ""}`}>
                     <td><a className="row-link" href={appHref(row, extraParams)} aria-current={isSelected ? "true" : undefined} title={appDeviceLabel(row)}>{appDeviceLabel(row)}</a></td>
@@ -176,10 +114,10 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
             <h2>App families for {selectedTitle}</h2>
             <p className="subtle">Ranked by bytes. DNS queries are shown separately as evidence.</p>
           </div>
-          <span className="subtle">{apps.total} families · {compactBytes(totalBytes)} on this page</span>
+          <span className="subtle">{apps.total} families · {compactBytes(totalBytes)} across all pages</span>
         </div>
         <div className="app-diagnostics">
-          {totalBytes > Number(selected?.total_bytes || 0) && Number(selected?.total_bytes || 0) > 0 ? (
+          {exceedsMeasured ? (
             <p className="subtle" role="status">Evidence exceeds measured window traffic ({bytes(selected!.total_bytes)}). Application samples may overlap or cover a different observation interval.</p>
           ) : null}
           <p className="subtle"><strong>nDPI diagnostic prototype</strong> · Read-only protocol estimates leave routing and byte accounting unchanged.</p>
