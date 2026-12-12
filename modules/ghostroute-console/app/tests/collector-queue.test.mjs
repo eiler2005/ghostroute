@@ -1,0 +1,79 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import { createCollectorQueue } from "../scripts/lib/collector-queue.mjs";
+import { acquireCollectorLock } from "../scripts/lib/collector-lock.mjs";
+
+test("a long or failed full pass cannot starve quick polls or trigger a catch-up burst", async () => {
+  const started = [], logs = [];
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  let running = 0;
+  const queue = createCollectorQueue(async name => {
+    assert.equal(running++, 0);
+    started.push(name);
+    try {
+      if (name === "full") {
+        await slow;
+        throw new Error("fixture full failure");
+      }
+    } finally { running--; }
+  }, line => logs.push(line));
+  const first = queue.enqueue("full", "startup");
+  await Promise.resolve();
+  for (let tick = 0; tick < 10; tick++) {
+    assert.equal(queue.enqueue("full", "periodic"), first);
+    queue.enqueue("light", "periodic");
+    queue.enqueue("live", "poll");
+  }
+  assert.deepEqual(started, ["full"]);
+  const last = queue.enqueue("live", "poll");
+  release();
+  await assert.rejects(first, /fixture full failure/);
+  await last;
+  assert.deepEqual(started, ["full", "light", "live"]);
+  assert.ok(logs.some(line => line.includes("full periodic skipped")));
+  await queue.enqueue("light", "periodic");
+  assert.equal(started.length, 4);
+});
+
+test("shutdown suppresses pending and future launches", async () => {
+  const started = [];
+  const queue = createCollectorQueue(async name => started.push(name), () => {});
+  const full = queue.enqueue("full", "startup");
+  await Promise.resolve();
+  const light = queue.enqueue("light", "startup");
+  queue.stop();
+  await Promise.all([full, light, queue.enqueue("live", "poll")]);
+  assert.deepEqual(started, ["full"]);
+});
+
+test("a writer remains exclusive until termination and releases on SIGTERM", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "collector-queue-"));
+  const file = path.join(dir, "collector-writer.lock");
+  const url = new URL("../scripts/lib/collector-lock.mjs", import.meta.url).href;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { acquireSharedCollectorLock } from ${JSON.stringify(url)};
+    acquireSharedCollectorLock(${JSON.stringify(dir)}, "collector");
+    console.log("ready");
+    setInterval(() => {}, 1000);
+  `], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await once(child.stdout, "data");
+  assert.equal(acquireCollectorLock(file, "second", 1), null);
+  const exiting = once(child, "exit");
+  child.kill("SIGTERM");
+  await exiting;
+  assert.equal(fs.existsSync(file), false);
+  const release = acquireCollectorLock(file, "next", 60000);
+  assert.equal(typeof release, "function");
+  assert.equal(acquireCollectorLock(file, "duplicate", 60000), null);
+  release();
+});

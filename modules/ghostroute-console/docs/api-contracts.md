@@ -23,7 +23,7 @@ shapes live next to each `route.ts`.
 |---|---|---|
 | `/api/dashboard` | `period`, `channel`, `client`, `route`, `trafficClass`, `confidence`, `search`, `fresh` | Primary dashboard payload: filtered traffic/client/route view for the selected window. |
 | `/api/clients` | — | Client inventory and per-client summary. |
-| `/api/catalog` | — | Managed-domain catalog view. |
+| `/api/catalog` | — | First 250 rows and up to 100 reviews from the latest catalog. The catalog view and its reported total cover at most 500 entries. |
 | `/api/dns` | — | DNS activity view. |
 | `/api/flows` | — | Flow/session view. |
 | `/api/health` | — | Router/VPS health snapshot. |
@@ -36,10 +36,31 @@ shapes live next to each `route.ts`.
 | `/api/filters/rules` | `limit`, `offset` | Paginated filter-rule definitions. |
 | `/api/filters/decisions` | `limit`, `offset` | Paginated filter decision records. |
 | `/api/settings` | — | Console settings. |
-| `/api/live` | — | Latest live cursor/state for the live view. |
+| `/api/live` | `page`, `pageSize`, `channel`, `client`, `route`, `trafficClass`, `confidence`, `search`, `fresh` | Paged live events, flow and DNS previews, clients, alerts and freshness. Set `fresh=1` to clear the derived cache. |
 | `/api/live/stream` | — | Streaming live updates (server-sent stream). |
 | `/api/reports/llm-safe` | `format` | Sanitized, LLM-safe report export. |
 | `/api/routes/[id]/export` | `format` | Export a single route's evidence. |
+
+### Catalog and Live query boundaries
+
+The desktop catalog uses the same filtered candidate set as Intelligence for
+its eight-row advisory preview. With catalog data in SQLite, a missing leak
+report does not trigger a scan of the disk archive.
+
+The catalog groups warnings using cached operator status, falling back to the
+recorded event status. Otherwise identical warnings count separately when one
+is acknowledged and the other is open. The count can lag the alarm controls
+until the local status cache and catalog view refresh. Reading the catalog
+never waits on the router. Alarm controls keep their normal read/write path.
+
+Live pagination applies to events. The response includes at most eight flow
+rows and six DNS rows. Unfiltered flow previews use the database byte, time
+and ID order. Filtering retains the full candidate window for identity and
+traffic-class checks. The prepared DNS preview stops after enough matching
+rows, while the DNS log still computes full pagination totals. The
+`Server-Timing` header reports `flows`, `model` and `events` independently.
+Run `node --test tests/catalog-live-queries.test.mjs` from the app directory
+to check the query plans and cold response against the seeded SQLite fixture.
 
 ## Action endpoints (POST)
 

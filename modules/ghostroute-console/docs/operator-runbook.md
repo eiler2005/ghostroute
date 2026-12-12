@@ -133,10 +133,13 @@ are recovered by PID. Startup runs full, light and live collection in sequence.
 The full snapshot timeout defaults to 15 minutes. A full run can spend much
 of this time rebuilding read models after its last snapshot is visible.
 
-The writer wait defaults to 120 seconds. The supervisor's default timeouts
-for light and live jobs are 45 and 30 seconds, including the wait. A scheduled
-job may time out before it can write. Compare lock ownership and worker
-durations with `collector_runs.finished_at` and the latest timestamps for
+The supervisor queues periodic jobs in arrival order. The light and live
+budgets of 45 and 30 seconds begin when each worker starts. A full pass
+can delay both polls, especially when the first schema check creates the
+DNS and catalog indexes. A delayed poll can miss events outside the source
+tail. Manual quick jobs wait up to two seconds for the writer and return
+75 when busy. Compare lock ownership and worker durations with
+`collector_runs.finished_at` and the latest timestamps for
 `traffic_summary`, `live` and `traffic_facts` separately. A fresh summary
 alone does not show that live events are current. Keep active locks intact.
 For a one-off catch-up, wait for the writer to finish, then use the normal
@@ -184,7 +187,9 @@ they keep the most recent 5,000 flow rows, 20,000 DNS rows, 10,000 live DNS
 rows, 5,000 device rows and 2,000 alarm rows while raw snapshots remain under
 the normal retention policy.
 
-Observability v2 rebuilds additive SQLite read models after each collection:
+Quick collections update their source rows and compact summaries in one
+transaction. The full collection rebuilds the detailed SQLite read models,
+including
 `flow_sessions`, `dns_query_log`, `device_inventory`, `alarm_events`,
 `client_traffic_5min`, `client_traffic_hourly`, `client_traffic_daily`,
 `dns_log_5min`, `top_clients_window`, `top_destinations_window`,

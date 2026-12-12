@@ -54,12 +54,40 @@ available from this contract.
   `traffic_window_snapshots`. They must not launch heavy on-demand full reports
   or scan raw normalized rows on the request path.
 
+## Collector scheduling and publication
+
+The Console runner starts one collector at a time in arrival order. A long full
+pass may delay light and live polls. A waiting poll starts its timeout only when
+its child starts. Repeated requests for a running or queued source are logged
+and coalesced. The next interval starts when that source finishes, so an overdue
+poll runs once. Shutdown cancels pending work and signals the active child.
+On timeout the runner sends SIGTERM. After a timeout or shutdown signal, the
+child has five seconds to exit before the runner sends SIGKILL. The queue waits
+for the child's close event. The next lock acquirer checks the recorded owner
+before reclaiming any leftover PID locks.
+
+Separate command invocations still use the shared writer lock. A light or live
+command waits at most two seconds for that lock and exits with status 75 on
+contention. Collection errors go to the process log if another writer is busy.
+
+Light updates the bounded device inventory and retains its top domains from the
+last full pass. Live updates the event cursor and the recent live entries of the
+DNS log, preserving detailed DNS rows. Both refresh compact health, mobile home
+and live summaries in the same SQLite transaction as their source rows. The
+summaries retain the source timestamps and use the latest prepared client
+window. A fresh poll does not advance the timestamp of a detailed traffic window.
+
+Quick polls expire their own raw data under the existing retention settings.
+Full collection remains responsible for global retention, backups, hourly
+compatibility data and detailed traffic windows. The first schema check after
+upgrade can take longer while SQLite indexes DNS events and catalog domains.
+
 ## Prepared Traffic Windows
 
 - Source timestamps are stored in UTC; UI windows are keyed in Moscow local time.
   `today` starts at Moscow midnight, `week` covers the current Moscow day plus
   the previous six days, and `month` starts at the first Moscow day of the month.
-- After each collection, Console rebuilds `client_traffic_5min`,
+- After each full collection, Console rebuilds `client_traffic_5min`,
   `client_traffic_hourly`, `client_traffic_daily`, `dns_log_5min`,
   `top_clients_window`, `top_destinations_window` and
   `traffic_window_snapshots` for `today`, `week` and `month`.

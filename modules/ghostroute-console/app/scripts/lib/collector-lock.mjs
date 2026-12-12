@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const activeReleases = new Set();
+const heldPaths = new Set();
 let cleanupHandlersInstalled = false;
 
 function sleepMs(ms) {
@@ -101,6 +102,7 @@ function pruneStaleLock(lockFile, maxAgeMs) {
 }
 
 export function acquireCollectorLock(lockFile, owner, maxAgeMs, options = {}) {
+  if (heldPaths.has(lockFile)) return null;
   const waitMs = Math.max(0, Number(options.waitMs || 0));
   const retryMs = Math.max(50, Number(options.retryMs || 500));
   const deadline = Date.now() + waitMs;
@@ -124,6 +126,7 @@ export function acquireCollectorLock(lockFile, owner, maxAgeMs, options = {}) {
     if (released) return;
     released = true;
     activeReleases.delete(release);
+    heldPaths.delete(lockFile);
     try {
       if (fd !== null) fs.closeSync(fd);
     } catch {
@@ -137,14 +140,15 @@ export function acquireCollectorLock(lockFile, owner, maxAgeMs, options = {}) {
   };
 
   activeReleases.add(release);
+  heldPaths.add(lockFile);
   installCleanupHandlers();
   return release;
 }
 
-export function acquireSharedCollectorLock(dataDir, owner) {
+export function acquireSharedCollectorLock(dataDir, owner, maxWaitMs = Infinity) {
   const lockFile = path.join(dataDir, "collector-writer.lock");
   const maxAgeMs = Math.max(600000, Number(process.env.GHOSTROUTE_COLLECT_TIMEOUT_SECONDS || 900) * 1000 * 2);
-  const waitMs = Math.max(0, Number(process.env.GHOSTROUTE_COLLECTOR_WRITER_LOCK_WAIT_SECONDS || 120) * 1000);
+  const waitMs = Math.min(maxWaitMs, Math.max(0, Number(process.env.GHOSTROUTE_COLLECTOR_WRITER_LOCK_WAIT_SECONDS || 120) * 1000));
   const release = acquireCollectorLock(lockFile, owner, maxAgeMs, { waitMs });
   if (!release) {
     console.log(`${owner} skipped: another collector writer is active`);

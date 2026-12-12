@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { superviseCollector } from "./lib/collector-child.mjs";
+import { createCollectorQueue } from "./lib/collector-queue.mjs";
 
 const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const dayIntervalSeconds = Math.max(60, Number(process.env.GHOSTROUTE_COLLECT_DAY_INTERVAL_SECONDS || process.env.GHOSTROUTE_COLLECT_INTERVAL_SECONDS || 900));
@@ -18,14 +20,14 @@ const liveDayIntervalSeconds = Math.max(60, Number(process.env.GHOSTROUTE_LIVE_D
 const liveNightIntervalSeconds = Math.max(60, Number(process.env.GHOSTROUTE_LIVE_NIGHT_POLL_SECONDS || 1800));
 
 let shuttingDown = false;
-let collecting = false;
-let collectingLight = false;
-let collectingLive = false;
-let timer = null;
-let lightTimer = null;
-let liveTimer = null;
-let startupFullCollect = Promise.resolve();
-let startupFastCollectors = false;
+let activeChild = null;
+const timers = new Set();
+const queue = createCollectorQueue(runCollector);
+const jobs = {
+  full: { script: "collect-once.mjs", timeout: collectTimeoutMs, interval: collectIntervalSeconds },
+  light: { script: "collect-light-once.mjs", timeout: lightTimeoutMs, interval: lightIntervalSeconds },
+  live: { script: "collect-live-once.mjs", timeout: liveTimeoutMs, interval: liveIntervalSeconds },
+};
 
 function moscowHour() {
   const hour = Number(new Intl.DateTimeFormat("en-GB", {
@@ -53,145 +55,57 @@ function liveIntervalSeconds() {
   return isMoscowNight() ? liveNightIntervalSeconds : liveDayIntervalSeconds;
 }
 
-function spawnScript(script, timeoutMs, onExit) {
-  const child = spawn("node", [path.join(appDir, script)], {
-    cwd: appDir,
-    env: process.env,
-    stdio: "inherit",
-  });
-  const timeout = setTimeout(() => {
-    console.log(`[collector] ${script} timed out after ${Math.round(timeoutMs / 1000)}s`);
-    child.kill("SIGTERM");
-  }, timeoutMs);
-  child.on("exit", (code) => {
-    clearTimeout(timeout);
-    onExit(code);
-  });
-}
-
 const server = spawn("node", ["server.js"], {
   cwd: appDir,
   env: process.env,
   stdio: "inherit",
 });
 
-async function collectOnce(reason) {
-  if (collecting || shuttingDown) return;
-  collecting = true;
-  const started = new Date().toISOString();
-  console.log(`[collector] ${reason} started at ${started}`);
-  await new Promise((resolve) => {
-    spawnScript("scripts/collect-once.mjs", collectTimeoutMs, (code) => {
-      console.log(`[collector] ${reason} finished with code ${code}`);
-      resolve();
-    });
+async function runCollector(source, reason) {
+  const { script, timeout } = jobs[source];
+  const started = Date.now();
+  console.log(`[collector] ${source} ${reason} started at ${new Date(started).toISOString()}`);
+  const child = spawn("node", [path.join(appDir, "scripts", script)], {
+    cwd: appDir, env: process.env, stdio: "inherit",
   });
-  collecting = false;
+  activeChild = superviseCollector(child, source, timeout);
+  const { code, signal } = await activeChild.closed;
+  activeChild = null;
+  const outcome = code === 75 ? "skipped: collector busy" : `finished with ${signal || "code " + code}`;
+  console.log(`[collector] ${source} ${reason} ${outcome} after ${Date.now() - started}ms`);
 }
 
-async function collectLightOnce(reason) {
-  if (collectingLight || shuttingDown) return;
-  collectingLight = true;
-  await new Promise((resolve) => {
-    spawnScript("scripts/collect-light-once.mjs", lightTimeoutMs, (code) => {
-      if (code !== 0) console.log(`[light-collector] ${reason} finished with code ${code}`);
-      resolve();
-    });
-  });
-  collectingLight = false;
+function schedule(source, delay, reason = "startup") {
+  if (shuttingDown) return;
+  console.log(`[collector] next ${source} collect in ${delay / 1000}s`);
+  const timer = setTimeout(async () => {
+    timers.delete(timer);
+    try {
+      await queue.enqueue(source, reason);
+    } catch (error) {
+      console.error(`[collector] ${source} failed: ${error.message}`);
+    }
+    // No catch-up bursts after a slow full pass or a delayed first run.
+    schedule(source, jobs[source].interval() * 1000, source === "live" ? "poll" : "periodic");
+  }, delay);
+  timers.add(timer);
 }
 
-async function collectLiveOnce(reason) {
-  if (collectingLive || shuttingDown) return;
-  collectingLive = true;
-  await new Promise((resolve) => {
-    spawnScript("scripts/collect-live-once.mjs", liveTimeoutMs, (code) => {
-      if (code !== 0) console.log(`[live-collector] ${reason} finished with code ${code}`);
-      resolve();
-    });
-  });
-  collectingLive = false;
-}
-
-function scheduleCollect() {
-  if (shuttingDown || collectorMode === "disabled") return;
-  const delay = collectIntervalSeconds();
-  timer = setTimeout(async () => {
-    await collectOnce("periodic");
-    scheduleCollect();
-  }, delay * 1000);
-  console.log(`[collector] next full collect in ${delay}s`);
-}
-
-function scheduleLightCollect() {
-  if (shuttingDown || lightCollectorMode === "disabled") return;
-  const delay = lightIntervalSeconds();
-  lightTimer = setTimeout(async () => {
-    await collectLightOnce("periodic");
-    scheduleLightCollect();
-  }, delay * 1000);
-  console.log(`[light-collector] next light collect in ${delay}s`);
-}
-
-function scheduleLiveCollect() {
-  if (shuttingDown || liveMode === "disabled" || liveCollectorMode === "disabled") return;
-  const delay = liveIntervalSeconds();
-  liveTimer = setTimeout(async () => {
-    await collectLiveOnce("poll");
-    scheduleLiveCollect();
-  }, delay * 1000);
-  console.log(`[live-collector] next live collect in ${delay}s`);
-}
-
-async function collectStartupFastOnce() {
-  if (startupFastCollectors || shuttingDown) return;
-  startupFastCollectors = true;
-  if (lightCollectorMode !== "disabled") await collectLightOnce("startup");
-  if (liveMode !== "disabled" && liveCollectorMode !== "disabled") await collectLiveOnce("startup");
-}
-
-if (collectorMode === "disabled") {
-  console.log("[collector] disabled; serving synced factual snapshots only");
-} else {
-  startupFullCollect = new Promise((resolve) => {
-    setTimeout(() => {
-      void collectOnce("startup")
-        .catch((error) => console.error(`[collector] startup failed: ${error.message}`))
-        .finally(resolve);
-    }, 1500);
-  });
-  scheduleCollect();
-}
-
-if (lightCollectorMode === "disabled") {
-  console.log("[light-collector] disabled; Dashboard uses stored summary/full snapshots");
-} else {
-  setTimeout(() => {
-    void startupFullCollect
-      .then(() => collectStartupFastOnce())
-      .catch((error) => console.log(`[light-collector] startup skipped: ${error.message}`));
-  }, 15000);
-  scheduleLightCollect();
-}
-
-if (liveMode === "disabled" || liveCollectorMode === "disabled") {
-  console.log("[live-collector] disabled; SSE uses stored snapshot/events");
-} else {
-  setTimeout(() => {
-    void startupFullCollect
-      .then(() => collectStartupFastOnce())
-      .catch((error) => console.log(`[live-collector] startup skipped: ${error.message}`));
-  }, 30000);
-  scheduleLiveCollect();
-}
+if (collectorMode !== "disabled") schedule("full", 1500);
+else console.log("[collector] disabled; serving synced factual snapshots only");
+if (lightCollectorMode !== "disabled") schedule("light", 15000);
+else console.log("[light-collector] disabled; Dashboard uses stored summary/full snapshots");
+if (liveMode !== "disabled" && liveCollectorMode !== "disabled") schedule("live", 30000);
+else console.log("[live-collector] disabled; SSE uses stored snapshot/events");
 
 function stop(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  if (timer) clearTimeout(timer);
-  if (lightTimer) clearTimeout(lightTimer);
-  if (liveTimer) clearTimeout(liveTimer);
-  server.kill(signal);
+  queue.stop();
+  for (const timer of timers) clearTimeout(timer);
+  timers.clear();
+  activeChild?.stop(signal);
+  if (server.exitCode === null && server.signalCode === null) server.kill(signal);
 }
 
 for (const signal of ["SIGTERM", "SIGINT"]) {
@@ -199,8 +113,6 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
 }
 
 server.on("exit", (code) => {
-  if (timer) clearTimeout(timer);
-  if (lightTimer) clearTimeout(lightTimer);
-  if (liveTimer) clearTimeout(liveTimer);
-  process.exit(code || 0);
+  stop("SIGTERM");
+  process.exitCode = code || 0;
 });

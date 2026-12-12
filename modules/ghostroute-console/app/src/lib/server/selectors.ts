@@ -11,7 +11,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import type { ConsoleFilters, ConsoleModel, SnapshotRecord } from "./types";
 import { dataDir, repoRoot } from "./paths";
-import { alarmStatusMatches, overlayAlarmState, readAlarmState } from "./alarm-state";
+import { alarmStatusMatches, cachedAlarmState, overlayAlarmState, readAlarmState } from "./alarm-state";
 import {
   auditLog,
   catalogReviews,
@@ -68,7 +68,7 @@ import {
 } from "../attribution-eligibility.mjs";
 import { buildDashboardAnalyticsFromRows } from "../dashboard-analytics.mjs";
 import { normalizeChannelLabel } from "../channel-labels.mjs";
-import { bucketStartUtc, mskWindowBounds, rollingMskDayStart, newestSourceTimestamp } from "../time/window.mjs";
+import { bucketStartUtc, mskWindowBounds, rollingMskDayStart, newestSourceTimestamp, toMskKey } from "../time/window.mjs";
 import { budgetHistory } from "./budget-history.mjs";
 
 const routes = new Set(["VPS", "Direct", "Mixed", "Unknown"]);
@@ -2444,7 +2444,12 @@ export function listFlowSessions(args: PageArgs = {}) {
   return cacheGet(`list-flow-sessions:${latestSnapshotVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listFlowSessionsUncached(args)));
 }
 
-function listFlowSessionsUncached(args: PageArgs = {}) {
+export function listLiveFlowPreview(filters: ConsoleFilters) {
+  return cacheGet(`live-flow-preview:${latestSnapshotVersion()}:${filtersKey(filters)}`, () =>
+    withSnapshotVersion(() => listFlowSessionsUncached({ page: 1, pageSize: 8, filters, fastList: true }, true).rows));
+}
+
+function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
   if (!readModelHasRows("flow_sessions")) return listTrafficRows(args);
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, args.maxPageSize || 100);
@@ -2484,7 +2489,11 @@ function listFlowSessionsUncached(args: PageArgs = {}) {
   const whereSql = where.map((item) => `(${item})`).join(" and ");
   const offset = (page - 1) * pageSize;
   const trafficClass = filters.trafficClass || "client";
-  const fetchLimit = Math.min(maxRows, Math.max(offset + pageSize * 8, 500));
+  // The unfiltered fast list already has the final byte order in SQL. Retain
+  // the full candidate window whenever labels or traffic classes can filter it.
+  const directPreview = previewOnly && trafficClass === "all" && !search
+    && [filters.client, filters.route, filters.channel, filters.confidence].every(value => !value || value === "all");
+  const fetchLimit = directPreview ? pageSize : Math.min(maxRows, Math.max(offset + pageSize * 8, 500));
   const db = getDb();
   const sortBytes = (row: Record<string, any>) => args.presentationWeight
     ? trafficPresentationBytes(row)
@@ -2492,7 +2501,7 @@ function listFlowSessionsUncached(args: PageArgs = {}) {
   const compareFlowRows = (a: Record<string, any>, b: Record<string, any>) =>
     sortBytes(b) - sortBytes(a)
       || Number(b.bytes || b.total_bytes || 0) - Number(a.bytes || a.total_bytes || 0);
-  const sqlTotal = Math.min(maxRows, Number((db.prepare(`select count(*) as count from flow_sessions where ${whereSql}`).get(...params) as any)?.count || 0));
+  const sqlTotal = previewOnly ? 0 : Math.min(maxRows, Number((db.prepare(`select count(*) as count from flow_sessions where ${whereSql}`).get(...params) as any)?.count || 0));
   const rawRows = db
     .prepare(
       `select ${flowSessionSelect()}
@@ -2520,7 +2529,7 @@ function listFlowSessionsUncached(args: PageArgs = {}) {
     page,
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    hiddenCount: args.diagnostics
+    hiddenCount: previewOnly || args.diagnostics
       ? 0
       : Math.max(0, Number((db.prepare(`select count(*) as count from flow_sessions where ${latest.sql}`).get(...latest.params) as any)?.count || 0) - total),
   };
@@ -2599,7 +2608,7 @@ export function listDnsQueryLog(args: DnsPageArgs = {}) {
   return cacheGet(`list-dns-query-log:${latestSnapshotVersion()}:${dnsPageArgsKey(args)}`, () => withSnapshotVersion(() => listDnsQueryLogUncached(args)));
 }
 
-function listDnsQueryLogUncached(args: DnsPageArgs = {}) {
+function listDnsQueryLogUncached(args: DnsPageArgs = {}, previewOnly = false) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 100, 1000);
   const maxRows = 1000;
@@ -2610,11 +2619,11 @@ function listDnsQueryLogUncached(args: DnsPageArgs = {}) {
   const period = filters.period || "today";
   const prepared = getPreparedWindowSnapshot("dns_counts", period, "all")?.payload;
   if (prepared?.rows) {
-    const rows = (prepared.rows as Array<Record<string, any>>)
-      .map((row: any) => {
-        const preparedClient = row.client || "";
-        const preparedClientIp = row.client_ip || (isIpv4Literal(preparedClient) ? preparedClient : "");
-        return mapDnsReadModelRow({
+    const rows: Array<Record<string, any>> = [];
+    for (const row of prepared.rows as Array<Record<string, any>>) {
+      const preparedClient = row.client || "";
+      const preparedClientIp = row.client_ip || (isIpv4Literal(preparedClient) ? preparedClient : "");
+      const displayed = operatorDnsRow(mapDnsReadModelRow({
         id: `dns:prepared:${period}:${preparedClient}:${row.domain}:${row.qtype}:${row.route}`,
         snapshot_id: 0,
         collected_at: row.event_ts || prepared.generatedAt || "",
@@ -2635,14 +2644,15 @@ function listDnsQueryLogUncached(args: DnsPageArgs = {}) {
         risk: "low",
         confidence: row.confidence || "dns-interest",
         evidence_json: JSON.stringify({ client: preparedClient, client_ip: preparedClientIp }),
-      });
-      })
-      .map(operatorDnsRow)
-      .filter((row): row is Record<string, any> => Boolean(row))
-      .filter((row) => route === "all" || row.route === route)
-      .filter((row) => catalogStatus === "all" || row.catalog_status === catalogStatus)
-      .filter((row) => status === "all" || String(row.status || "").toLowerCase() === status.toLowerCase())
-      .filter((row) => filterRows([row], { ...filters, trafficClass: "all" }).length > 0);
+      }));
+      if (!displayed || (route !== "all" && displayed.route !== route)) continue;
+      if (catalogStatus !== "all" && displayed.catalog_status !== catalogStatus) continue;
+      if (status !== "all" && String(displayed.status || "").toLowerCase() !== status.toLowerCase()) continue;
+      if (!filterRows([displayed], { ...filters, trafficClass: "all" }).length) continue;
+      rows.push(displayed);
+      // Only Live consumes the first matching rows without pagination totals.
+      if (previewOnly && rows.length === pageSize) break;
+    }
     const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
     const effectivePage = Math.min(page, totalPages);
     const offset = (effectivePage - 1) * pageSize;
@@ -3374,7 +3384,7 @@ export function listAlarmEvents(args: AlarmPageArgs = {}) {
   return cacheGet(`list-alarm-events:${latestSnapshotVersion()}:${alarmPageArgsKey(args)}`, () => listAlarmEventsUncached(args));
 }
 
-function listAlarmEventsUncached(args: AlarmPageArgs = {}) {
+function listAlarmEventsUncached(args: AlarmPageArgs = {}, state = readAlarmState()) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, 100);
   const filters = args.filters || {};
@@ -3382,7 +3392,6 @@ function listAlarmEventsUncached(args: AlarmPageArgs = {}) {
   const severity = args.severity || "all";
   const status = args.status || "all";
   const source = args.source || "all";
-  const state = readAlarmState();
   if (!readModelHasRows("alarm_events")) {
     const ids = snapshotIdsForWindow(period, ALERT_CONTEXT_TYPES);
     const rows = overlayAlarmState(normalizedRowsForIds("normalized_alerts", ids)
@@ -3546,9 +3555,12 @@ function buildChromeModel(filters: ConsoleFilters, overrides: Partial<ConsoleMod
   return { ...model, ...definedOverrides(overrides) };
 }
 
-export function buildShellModel(filters: ConsoleFilters = {}, overrides: Partial<ConsoleModel> = {}): ConsoleModel {
+export function buildShellModel(filters: ConsoleFilters = {}, overrides: Partial<ConsoleModel> = {}, options: { catalogOnly?: boolean } = {}): ConsoleModel {
   const snapshotMetas = latestByType(latestSnapshotMetaRecords());
-  const snapshots = cachedLatestByTypes(["traffic_summary", "health", "leaks", "deploy_gate"]);
+  // A missing single-type lookup would fall back to parsing the disk archive.
+  const snapshots = options.catalogOnly
+    ? cachedLatestByTypes(snapshotMetas.leaks ? ["leaks"] : [])
+    : cachedLatestByTypes(["traffic_summary", "health", "leaks", "deploy_gate"]);
   const period = filters.period || "today";
   const trafficSummarySnapshot = latestWindowSnapshot(snapshots, "traffic_summary", period);
   const dashboardTraffic = trafficSummarySnapshot?.payload?.totals ? trafficSummarySnapshot.payload : {};
@@ -3578,7 +3590,12 @@ export function buildShellModel(filters: ConsoleFilters = {}, overrides: Partial
           confidence: "exact",
         }]
       : [];
-  const alarmRows = listAlarmEvents({ page: 1, pageSize: 50, filters }).rows;
+  // Deduplication includes status. The catalog groups warnings by cached
+  // operator status (or the recorded status) without waiting for the router.
+  const alarmArgs = { page: 1, pageSize: 50, filters };
+  const alarmRows = options.catalogOnly
+    ? listAlarmEventsUncached(alarmArgs, cachedAlarmState()).rows
+    : listAlarmEvents(alarmArgs).rows;
   const statusCards = [
     { label: "Router", status: normalizeStatus(health.services?.router || health.overall), detail: formatDetail(health.router?.product) },
     { label: "Reality", status: normalizeStatus(health.services?.reality), detail: "home ingress / reality-out" },
@@ -3616,7 +3633,7 @@ export function buildShellModel(filters: ConsoleFilters = {}, overrides: Partial
       periodLabel: trafficPeriodLabel(dashboardTraffic),
       windowLabel: trafficWindowLabel(dashboardTraffic),
     },
-    destinationAttributionCoverage: destinationAttributionCoverageForPeriod(period),
+    destinationAttributionCoverage: options.catalogOnly ? undefined : destinationAttributionCoverageForPeriod(period),
     devices: [],
     flows: [],
     dnsQueries: [],
@@ -3915,7 +3932,7 @@ export function buildLiveModel(filters: ConsoleFilters = {}, flows: Array<Record
 }
 
 function buildLiveModelUncached(filters: ConsoleFilters = {}, flows: Array<Record<string, any>> = []): ConsoleModel {
-  const dnsQueries = listDnsQueryLog({ page: 1, pageSize: 12, filters: { ...filters, trafficClass: "all" } }).rows;
+  const dnsQueries = listDnsQueryLogUncached({ page: 1, pageSize: 12, filters: { ...filters, trafficClass: "all" } }, true).rows;
   const devices = listClientInventory({ page: 1, pageSize: 10, filters }).rows;
   return buildLightweightShellModel(filters, { flows, devices, dnsQueries });
 }
@@ -3940,8 +3957,7 @@ export function buildCatalogModel(filters: ConsoleFilters = {}) {
 }
 
 function buildCatalogModelUncached(filters: ConsoleFilters = {}) {
-  const domains = cachedLatestByTypes(["domains"]).domains?.payload || {};
-  const normalizedCatalog = normalizedRows("normalized_catalog").slice(0, 500).map((row: any) => ({
+  const normalizedCatalog = normalizedRows("normalized_catalog", 500).map((row: any) => ({
     domain: row.domain,
     type: row.entry_type,
     source: row.source,
@@ -3949,6 +3965,7 @@ function buildCatalogModelUncached(filters: ConsoleFilters = {}) {
     raw: row.raw,
     collected_at: row.collected_at,
   }));
+  const domains = normalizedCatalog.length ? {} : cachedLatestByTypes(["domains"]).domains?.payload || {};
   const catalog = normalizedCatalog.length
     ? normalizedCatalog
     : [
@@ -3959,7 +3976,7 @@ function buildCatalogModelUncached(filters: ConsoleFilters = {}) {
   return buildShellModel(filters, {
     catalog,
     catalogReviews: catalogReviews() as Array<Record<string, any>>,
-  });
+  }, { catalogOnly: true });
 }
 
 function intelligenceSearchMatches(row: Record<string, any>, search = "") {
@@ -3999,7 +4016,13 @@ function preparedTrafficIntelligenceRows(filters: ConsoleFilters = {}) {
   const db = getDb();
   for (const segment of windowAggregateSegmentsForSelector(period)) {
     const granularity = laneGranularity(segment.layer);
-    const params: Array<string> = [granularity, segment.start, segment.end];
+    // The existing primary key starts with granularity and the Moscow bucket
+    // key. Use both to seek into the requested segment, retaining the exact
+    // half-open UTC bounds for the partial bucket at the end of the window.
+    const params: Array<string> = [
+      granularity, toMskKey(segment.start, granularity), toMskKey(segment.end, granularity),
+      segment.start, segment.end,
+    ];
     const trafficClassSql = trafficClass === "all" ? "" : "and traffic_class = ?";
     if (trafficClass !== "all") params.push(trafficClass);
     const rows = db.prepare(`
@@ -4021,6 +4044,7 @@ function preparedTrafficIntelligenceRows(filters: ConsoleFilters = {}) {
              min(first_seen_utc) as first_seen
         from client_destination_by_lane
        where bucket_granularity = ?
+         and bucket_key between ? and ?
          and bucket_start_utc >= ?
          and bucket_start_utc < ?
          ${trafficClassSql}
@@ -4091,7 +4115,8 @@ function readTrafficIntelligence(filters: ConsoleFilters = {}) {
   const search = filters.search || "";
   try {
     const db = getDb();
-    const rows = db.prepare(`
+    let enrichments: Array<Record<string, any>> = preparedTrafficIntelligenceRows(filters);
+    if (enrichments.length === 0) enrichments = (db.prepare(`
       select destination_key, kind, value, normalized_value, category, provider, action_hint,
              traffic_class, traffic_lane, dns_category, traffic_role, traffic_purpose, decision_hint, human_explanation,
              source, confidence, reason_code, sources_json, evidence_sources_json, evidence_json,
@@ -4099,9 +4124,7 @@ function readTrafficIntelligence(filters: ConsoleFilters = {}) {
         from destination_enrichment
        order by last_seen desc
        limit 500
-    `).all() as Array<Record<string, any>>;
-    let enrichments: Array<Record<string, any>> = preparedTrafficIntelligenceRows(filters);
-    if (enrichments.length === 0) enrichments = rows
+    `).all() as Array<Record<string, any>>)
       .filter((row) => trafficClass === "all" || row.traffic_class === trafficClass)
       .filter((row) => intelligenceSearchMatches(row, search))
       .slice(0, 250)
@@ -4161,6 +4184,13 @@ function readTrafficIntelligence(filters: ConsoleFilters = {}) {
       summary: { total: 0, pendingCandidates: 0, byClass: {}, byLane: {}, byDnsCategory: {}, byRole: {}, byAction: {} },
     };
   }
+}
+
+export function listCatalogDecisionPreview(filters: ConsoleFilters = {}) {
+  return cacheGet(`catalog-decision-preview:${dbContentVersion()}:${filtersKey(filters)}`, () =>
+    readTrafficIntelligence(filters).candidates
+      .filter((row) => ["block_candidate", "ask_user", "route_vps_candidate", "direct_candidate", "investigate"].includes(String(row.proposed_action || "")))
+      .slice(0, 8));
 }
 
 export function buildIntelligenceModel(filters: ConsoleFilters = {}): ConsoleModel {

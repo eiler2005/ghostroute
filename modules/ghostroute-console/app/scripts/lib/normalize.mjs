@@ -15,6 +15,8 @@ const MIGRATION_VERSION = 16;
 // Use the same time axis for indexed range reads, preflight and fallback sessions.
 const FLOW_TIME = "case when snapshot_type='traffic_facts' then coalesce(nullif(event_ts_utc,''),nullif(event_ts,''),collected_at) else collected_at end";
 const SESSION_TIME = "case when source_kind='traffic_facts' then coalesce(nullif(event_ts_utc,''),nullif(last_seen,''),collected_at) else collected_at end";
+const CATALOG_DOMAIN = "lower(rtrim(case when substr(domain,1,2)='*.' then substr(domain,3) else domain end,'.'))";
+const RECENT_LIVE_DNS = "select id from events where event_type in ('dns.query','dns.answer') and occurred_at >= ? order by occurred_at desc, id desc limit ?";
 const TRAFFIC_READ_MODEL_TABLES = [
   "client_traffic_5min",
   "client_traffic_hourly",
@@ -1902,6 +1904,8 @@ export function ensureConsoleSchema(db) {
   }
   db.exec(`
     create unique index if not exists idx_events_event_id on events(event_id) where event_id != '';
+    create index if not exists idx_events_live_dns on events(occurred_at desc, id desc) where event_type in ('dns.query','dns.answer');
+    create index if not exists idx_catalog_domain_time on normalized_catalog(${CATALOG_DOMAIN}, collected_at);
     create unique index if not exists idx_route_decisions_event_id on route_decisions(event_id) where event_id != '';
     create index if not exists idx_flow_sessions_time on flow_sessions(last_seen desc, first_seen desc);
     create index if not exists idx_normalized_flows_fact_id on normalized_flows(json_extract(raw_json, '$.fact_id'))
@@ -3756,24 +3760,12 @@ function readModelLimit(name, fallback) {
 }
 
 function latestSnapshotPayloads(db, types) {
-  if (types.length === 0) return {};
-  const placeholders = types.map(() => "?").join(",");
-  const rows = db
-    .prepare(
-      `select s.id, s.type, s.collected_at, s.source, s.payload_json
-         from snapshots s
-         join (
-           select type, max(collected_at) as collected_at
-             from snapshots
-            where type in (${placeholders})
-            group by type
-         ) latest on latest.type = s.type and latest.collected_at = s.collected_at
-        order by s.collected_at desc, s.id desc`
-    )
-    .all(...types);
+  const latest = db.prepare(`select id, type, collected_at, source, payload_json from snapshots
+    where type = ? order by collected_at desc, id desc limit 1`);
   const result = {};
-  for (const row of rows) {
-    if (result[row.type]) continue;
+  for (const type of types) {
+    const row = latest.get(type);
+    if (!row) continue;
     result[row.type] = {
       id: row.id,
       type: row.type,
@@ -4081,22 +4073,26 @@ function buildPreparedHealthSummary(db, rebuiltAt) {
   };
 }
 
+function matchDomainSuffix(lookup) {
+  return (domain) => {
+    const key = domainKey(domain);
+    if (!key) return undefined;
+    const labels = key.split(".");
+    for (let index = 0; index < labels.length; index += 1) {
+      const match = lookup(labels.slice(index).join("."));
+      if (match) return match;
+    }
+    return undefined;
+  };
+}
+
 function buildCatalogMatcher(catalogRows) {
   const exact = new Map();
   for (const row of catalogRows) {
     const key = domainKey(row.domain);
     if (key && !exact.has(key)) exact.set(key, row);
   }
-  return (domain) => {
-    const key = domainKey(domain);
-    if (!key) return undefined;
-    const labels = key.split(".");
-    for (let index = 0; index < labels.length; index += 1) {
-      const match = exact.get(labels.slice(index).join("."));
-      if (match) return match;
-    }
-    return undefined;
-  };
+  return matchDomainSuffix(key => exact.get(key));
 }
 
 function identityKey(row) {
@@ -4241,6 +4237,185 @@ function routeFromSplit(vps, direct, unknown = 0) {
   return unknown > 0 ? "Unknown" : "Unknown";
 }
 
+function dnsLogInsert(db) {
+  return db.prepare(`
+    insert or replace into dns_query_log(id, snapshot_id, collected_at, event_ts,
+      event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip,
+      device_key, domain, qtype, answer_ip, route, catalog_status, status, count, risk,
+      confidence, evidence_json)
+    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+}
+
+function appendLiveDns(dnsInsert, catalogMatch, liveDnsRows) {
+  let dnsCount = 0;
+  for (const row of liveDnsRows) {
+    const domain = text(row.dns_qname);
+    if (!domain) continue;
+    const match = catalogMatchFor(domain, catalogMatch);
+    const timing = {
+      eventTsUtc: text(row.event_ts_utc || row.occurred_at || ""),
+      observedAtUtc: text(row.observed_at_utc || row.collected_at),
+      displayTsUtc: text(row.display_ts_utc || row.occurred_at || row.collected_at),
+      timePrecision: text(row.time_precision || (row.event_ts_utc ? "event_ms" : "collector_ms")),
+    };
+    dnsInsert.run(
+      `dns:e:${row.id}`,
+      row.snapshot_id,
+      row.collected_at,
+      row.occurred_at,
+      timing.eventTsUtc,
+      timing.observedAtUtc,
+      timing.displayTsUtc,
+      timing.timePrecision,
+      text(row.client),
+      text(row.client_ip),
+      identityKey(row),
+      domain,
+      text(parseJson(row.evidence_json, {}).query_type || ""),
+      text(row.dns_answer_ip),
+      routeForDns(match, row),
+      catalogStatus(match),
+      queryStatusForDns(match, row),
+      1,
+      riskForDns(match, row),
+      confidence(row.confidence, "dns-interest"),
+      json({ ...parseJson(row.evidence_json, {}), catalog_match: match?.domain || "" })
+    );
+    dnsCount += 1;
+  }
+  return dnsCount;
+}
+
+function fillDeviceInventory(db, flowTopDomains, cutoff = "") {
+  const deviceLimit = readModelLimit("GHOSTROUTE_READ_MODEL_DEVICE_LIMIT", 5000);
+  const deviceInsert = db.prepare(`
+    insert into device_inventory(device_key, label, ip, hostname, mac, aliases_json, profile, trust_state,
+      device_type, channel, route, confidence, last_seen, total_bytes, via_vps_bytes, direct_bytes,
+      unknown_bytes, top_domains_json, health_status, risk, evidence_json)
+    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    on conflict(device_key) do update set
+      label = excluded.label,
+      ip = coalesce(nullif(excluded.ip, ''), device_inventory.ip),
+      hostname = coalesce(nullif(excluded.hostname, ''), device_inventory.hostname),
+      mac = coalesce(nullif(excluded.mac, ''), device_inventory.mac),
+      aliases_json = excluded.aliases_json,
+      profile = coalesce(nullif(excluded.profile, ''), device_inventory.profile),
+      trust_state = excluded.trust_state,
+      device_type = excluded.device_type,
+      channel = excluded.channel,
+      route = excluded.route,
+      confidence = excluded.confidence,
+      last_seen = max(device_inventory.last_seen, excluded.last_seen),
+      total_bytes = device_inventory.total_bytes + excluded.total_bytes,
+      via_vps_bytes = device_inventory.via_vps_bytes + excluded.via_vps_bytes,
+      direct_bytes = device_inventory.direct_bytes + excluded.direct_bytes,
+      unknown_bytes = device_inventory.unknown_bytes + excluded.unknown_bytes,
+      top_domains_json = excluded.top_domains_json,
+      health_status = excluded.health_status,
+      risk = excluded.risk,
+      evidence_json = excluded.evidence_json
+  `);
+  const deviceRows = db.prepare("select rowid, * from normalized_devices order by collected_at desc, rowid desc limit ?").all(deviceLimit);
+  for (const row of deviceRows) {
+    if (row.collected_at < cutoff) break;
+    const raw = parseJson(row.raw_json, {});
+    const key = identityKey(row);
+    const vps = number(row.via_vps_bytes);
+    const direct = number(row.direct_bytes);
+    const total = number(row.total_bytes);
+    const unknown = Math.max(0, total - vps - direct);
+    const topMap = flowTopDomains.get(key) || new Map();
+    const topDomains = Array.from(topMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([domain, bytes]) => ({ domain, bytes }));
+    const risk = lower(row.label).includes("unknown") ? "medium" : "low";
+    deviceInsert.run(
+      key,
+      text(row.label || raw.device_label || row.device_id || key),
+      text(row.ip || raw.ip || raw.client_ip || ""),
+      text(raw.hostname || raw.host || ""),
+      text(raw.mac || raw.mac_address || ""),
+      json([row.label, row.device_id, raw.profile, raw.client].filter(Boolean)),
+      text(raw.profile || row.device_id || ""),
+      trustStateFrom(row),
+      deviceTypeFrom(row),
+      text(row.channel || inferChannel(raw)),
+      routeFromSplit(vps, direct, unknown),
+      confidence(row.confidence),
+      text(row.collected_at),
+      total,
+      vps,
+      direct,
+      unknown,
+      json(topDomains),
+      "unknown",
+      risk,
+      json({ ...raw, normalized_rowid: row.rowid })
+    );
+  }
+  return number(db.prepare("select count(*) as count from device_inventory").get().count);
+}
+
+function writePageSummaries(db, now, sourceVersion) {
+  const summarySourceVersion = compactSourceVersion(sourceVersion);
+  const healthSummary = buildPreparedHealthSummary(db, now);
+  const summaryInsert = db.prepare(`
+    insert or replace into console_page_summaries(page, source_version, rebuilt_at, payload_json)
+    values (?, ?, ?, ?)
+  `);
+  summaryInsert.run("health_mobile", summarySourceVersion, now, json(healthSummary));
+  summaryInsert.run("health_shell", summarySourceVersion, now, json(healthSummary));
+  summaryInsert.run("mobile_home", summarySourceVersion, now, json(buildPreparedMobileHomeSummary(db, now, healthSummary)));
+  summaryInsert.run("live_mobile", summarySourceVersion, now, json({
+    rebuiltAt: now,
+    snapshotTimes: healthSummary.snapshotTimes,
+    statusCards: healthSummary.statusCards,
+    alarmCounts: healthSummary.alarmCounts,
+    totals: healthSummary.totals,
+  }));
+  return 4;
+}
+
+function refreshLiveDns(db, cutoff) {
+  const limit = readModelLimit("GHOSTROUTE_READ_MODEL_LIVE_DNS_LIMIT", 10000);
+  // Only maintain the live portion of the bounded log. Normalized DNS rows
+  // and all accounting aggregates belong to the full pass.
+  db.prepare(`delete from dns_query_log where id glob 'dns:e:*'
+    and id not in (select 'dns:e:' || id from (${RECENT_LIVE_DNS}))`).run(cutoff, limit);
+  const missing = db.prepare(`
+    select id, snapshot_id, occurred_at as collected_at, occurred_at, client, client_ip,
+           dns_qname, dns_answer_ip, confidence, evidence_json
+      from events e where id in (${RECENT_LIVE_DNS})
+       and not exists (select 1 from dns_query_log d where d.id = 'dns:e:' || e.id)
+  `).all(cutoff, limit);
+  const lookup = db.prepare(`select domain, entry_type from normalized_catalog
+    where ${CATALOG_DOMAIN} = ? order by collected_at desc, rowid desc limit 1`);
+  appendLiveDns(dnsLogInsert(db), matchDomainSuffix(key => lookup.get(key)), missing);
+  return db.prepare("select count(*) from dns_query_log").pluck().get();
+}
+
+function refreshCompactModels(db, type, id) {
+  const started = Date.now();
+  const now = new Date(started).toISOString();
+  // Source-specific cleanup follows publication. Exclude expired rows from
+  // this transaction even on the first successful poll after a long gap.
+  const cutoff = new Date(started - trafficRetentionDays(process.env.GHOSTROUTE_RAW_RETENTION_DAYS, 7) * 86400000).toISOString();
+  const source = `${type}:${id}`;
+  if (type === "traffic_summary") {
+    // Keep detail from the last full pass. Replacing the bounded inventory
+    // prevents repeated summary counters from accumulating across refreshes.
+    const topDomains = new Map(db.prepare("select device_key, top_domains_json from device_inventory").all()
+      .map(row => [row.device_key, new Map(parseJson(row.top_domains_json, []).map(item => [item.domain, item.bytes]))]));
+    db.prepare("delete from device_inventory").run();
+    writeReadModelState(db, "device_inventory", source, fillDeviceInventory(db, topDomains, cutoff), started);
+  } else {
+    writeReadModelState(db, "dns_query_log", source, refreshLiveDns(db, cutoff), started);
+  }
+  writeReadModelState(db, "console_page_summaries", source, writePageSummaries(db, now, source), started);
+}
+
 export function rebuildObservabilityReadModels(db) {
   const startedAt = Date.now();
   const sourceVersion = readModelSourceVersion(db);
@@ -4253,7 +4428,6 @@ export function rebuildObservabilityReadModels(db) {
   const flowLimit = readModelLimit("GHOSTROUTE_READ_MODEL_FLOW_LIMIT", 5000);
   const dnsLimit = readModelLimit("GHOSTROUTE_READ_MODEL_DNS_LIMIT", 20000);
   const liveDnsLimit = readModelLimit("GHOSTROUTE_READ_MODEL_LIVE_DNS_LIMIT", 10000);
-  const deviceLimit = readModelLimit("GHOSTROUTE_READ_MODEL_DEVICE_LIMIT", 5000);
   const alarmLimit = readModelLimit("GHOSTROUTE_READ_MODEL_ALARM_LIMIT", 2000);
 
   db.transaction(() => {
@@ -4352,13 +4526,7 @@ export function rebuildObservabilityReadModels(db) {
       }
     }
 
-    const dnsInsert = db.prepare(`
-      insert or replace into dns_query_log(id, snapshot_id, collected_at, event_ts,
-        event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip,
-        device_key, domain, qtype, answer_ip, route, catalog_status, status, count, risk,
-        confidence, evidence_json)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    const dnsInsert = dnsLogInsert(db);
     const dnsRows = db.prepare("select rowid, * from normalized_dns order by collected_at desc, rowid desc limit ?").all(dnsLimit);
     for (const row of dnsRows) {
       const match = catalogMatchFor(row.domain, catalogMatch);
@@ -4397,108 +4565,9 @@ export function rebuildObservabilityReadModels(db) {
     const liveDnsRows = db
       .prepare("select id, snapshot_id, occurred_at as collected_at, occurred_at, client, client_ip, dns_qname, dns_answer_ip, confidence, evidence_json from events where event_type in ('dns.query','dns.answer') order by occurred_at desc, id desc limit ?")
       .all(liveDnsLimit);
-    for (const row of liveDnsRows) {
-      const domain = text(row.dns_qname);
-      if (!domain) continue;
-      const match = catalogMatchFor(domain, catalogMatch);
-      const timing = {
-        eventTsUtc: text(row.event_ts_utc || row.occurred_at || ""),
-        observedAtUtc: text(row.observed_at_utc || row.collected_at),
-        displayTsUtc: text(row.display_ts_utc || row.occurred_at || row.collected_at),
-        timePrecision: text(row.time_precision || (row.event_ts_utc ? "event_ms" : "collector_ms")),
-      };
-      dnsInsert.run(
-        `dns:e:${row.id}`,
-        row.snapshot_id,
-        row.collected_at,
-        row.occurred_at,
-        timing.eventTsUtc,
-        timing.observedAtUtc,
-        timing.displayTsUtc,
-        timing.timePrecision,
-        text(row.client),
-        text(row.client_ip),
-        identityKey(row),
-        domain,
-        text(parseJson(row.evidence_json, {}).query_type || ""),
-        text(row.dns_answer_ip),
-        routeForDns(match, row),
-        catalogStatus(match),
-        queryStatusForDns(match, row),
-        1,
-        riskForDns(match, row),
-        confidence(row.confidence, "dns-interest"),
-        json({ ...parseJson(row.evidence_json, {}), catalog_match: match?.domain || "" })
-      );
-      dnsCount += 1;
-    }
+    dnsCount += appendLiveDns(dnsInsert, catalogMatch, liveDnsRows);
 
-    const deviceInsert = db.prepare(`
-      insert into device_inventory(device_key, label, ip, hostname, mac, aliases_json, profile, trust_state,
-        device_type, channel, route, confidence, last_seen, total_bytes, via_vps_bytes, direct_bytes,
-        unknown_bytes, top_domains_json, health_status, risk, evidence_json)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      on conflict(device_key) do update set
-        label = excluded.label,
-        ip = coalesce(nullif(excluded.ip, ''), device_inventory.ip),
-        hostname = coalesce(nullif(excluded.hostname, ''), device_inventory.hostname),
-        mac = coalesce(nullif(excluded.mac, ''), device_inventory.mac),
-        aliases_json = excluded.aliases_json,
-        profile = coalesce(nullif(excluded.profile, ''), device_inventory.profile),
-        trust_state = excluded.trust_state,
-        device_type = excluded.device_type,
-        channel = excluded.channel,
-        route = excluded.route,
-        confidence = excluded.confidence,
-        last_seen = max(device_inventory.last_seen, excluded.last_seen),
-        total_bytes = device_inventory.total_bytes + excluded.total_bytes,
-        via_vps_bytes = device_inventory.via_vps_bytes + excluded.via_vps_bytes,
-        direct_bytes = device_inventory.direct_bytes + excluded.direct_bytes,
-        unknown_bytes = device_inventory.unknown_bytes + excluded.unknown_bytes,
-        top_domains_json = excluded.top_domains_json,
-        health_status = excluded.health_status,
-        risk = excluded.risk,
-        evidence_json = excluded.evidence_json
-    `);
-    const deviceRows = db.prepare("select rowid, * from normalized_devices order by collected_at desc, rowid desc limit ?").all(deviceLimit);
-    for (const row of deviceRows) {
-      const raw = parseJson(row.raw_json, {});
-      const key = identityKey(row);
-      const vps = number(row.via_vps_bytes);
-      const direct = number(row.direct_bytes);
-      const total = number(row.total_bytes);
-      const unknown = Math.max(0, total - vps - direct);
-      const topMap = flowTopDomains.get(key) || new Map();
-      const topDomains = Array.from(topMap.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 8)
-        .map(([domain, bytes]) => ({ domain, bytes }));
-      const risk = lower(row.label).includes("unknown") ? "medium" : "low";
-      deviceInsert.run(
-        key,
-        text(row.label || raw.device_label || row.device_id || key),
-        text(row.ip || raw.ip || raw.client_ip || ""),
-        text(raw.hostname || raw.host || ""),
-        text(raw.mac || raw.mac_address || ""),
-        json([row.label, row.device_id, raw.profile, raw.client].filter(Boolean)),
-        text(raw.profile || row.device_id || ""),
-        trustStateFrom(row),
-        deviceTypeFrom(row),
-        text(row.channel || inferChannel(raw)),
-        routeFromSplit(vps, direct, unknown),
-        confidence(row.confidence),
-        text(row.collected_at),
-        total,
-        vps,
-        direct,
-        unknown,
-        json(topDomains),
-        "unknown",
-        risk,
-        json({ ...raw, normalized_rowid: row.rowid })
-      );
-    }
-    deviceCount = number(db.prepare("select count(*) as count from device_inventory").get().count);
+    deviceCount = fillDeviceInventory(db, flowTopDomains);
 
     const alarmInsert = db.prepare(`
       insert or replace into alarm_events(id, snapshot_id, collected_at, severity, source, title, status,
@@ -4546,23 +4615,7 @@ export function rebuildObservabilityReadModels(db) {
     );
 
     rebuildPreparedWindows(db, now);
-    const summarySourceVersion = compactSourceVersion(sourceVersion);
-    const healthSummary = buildPreparedHealthSummary(db, now);
-    const summaryInsert = db.prepare(`
-      insert or replace into console_page_summaries(page, source_version, rebuilt_at, payload_json)
-      values (?, ?, ?, ?)
-    `);
-    summaryInsert.run("health_mobile", summarySourceVersion, now, json(healthSummary));
-    summaryInsert.run("health_shell", summarySourceVersion, now, json(healthSummary));
-    summaryInsert.run("mobile_home", summarySourceVersion, now, json(buildPreparedMobileHomeSummary(db, now, healthSummary)));
-    summaryInsert.run("live_mobile", summarySourceVersion, now, json({
-      rebuiltAt: now,
-      snapshotTimes: healthSummary.snapshotTimes,
-      statusCards: healthSummary.statusCards,
-      alarmCounts: healthSummary.alarmCounts,
-      totals: healthSummary.totals,
-    }));
-    summaryCount = 4;
+    summaryCount = writePageSummaries(db, now, sourceVersion);
   })();
 
   writeReadModelState(db, "flow_sessions", sourceVersion, flowCount, startedAt);
@@ -4612,6 +4665,7 @@ export function insertNormalizedSnapshot(db, { type, collectedAt, command, file,
     const schema = db.prepare("select sql from sqlite_master where type='table' and name='snapshots'").pluck().get();
     if (!/\bid\s+integer\s+primary\s+key\s+autoincrement\b/i.test(schema)) resetNormalizedForSnapshot(db, id);
     writeSnapshotRows(db, id, type, collectedAt, payload);
+    if (type === "traffic_summary" || type === "live") refreshCompactModels(db, type, id);
     return id;
   })();
 }

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { listFlowSessions } from "@/lib/server/selectors/traffic";
-import { buildLiveModel, listLiveEvents } from "@/lib/server/selectors/live";
+import { buildLiveModel, listLiveEvents, listLiveFlowPreview } from "@/lib/server/selectors/live";
 import { clearDerivedCache } from "@/lib/server/selectors/shell";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +27,7 @@ export async function GET(request: NextRequest) {
     search: search.get("search") || "",
   };
   // Live is an activity list, matching the lightweight /live and /api/flows views.
-  const flows = measure("flows", () => listFlowSessions({ page: 1, pageSize: 8, filters, fastList: true }).rows);
+  const flows = measure("flows", () => listLiveFlowPreview(filters));
   const model = measure("model", () => buildLiveModel(filters, flows));
   const events = measure("events", () => listLiveEvents({
     page: Math.max(1, Number(search.get("page") || 1)),

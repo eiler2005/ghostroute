@@ -1,8 +1,14 @@
 import path from "node:path";
 import Database from "better-sqlite3";
 import { ensureConsoleSchema } from "./normalize.mjs";
+import { acquireCollectorLock } from "./collector-lock.mjs";
 
 export function recordCollectorError({ dataDir, type, command, args = [], error, sample = "" }) {
+  const release = acquireCollectorLock(path.join(dataDir, "collector-writer.lock"), "collector error", 600000);
+  if (!release) {
+    console.error("collector error recorded in process log only: another collector writer is active");
+    return;
+  }
   let db = null;
   try {
     db = new Database(path.join(dataDir, "ghostroute.db"));
@@ -31,5 +37,6 @@ export function recordCollectorError({ dataDir, type, command, args = [], error,
     } catch {
       // Best-effort close.
     }
+    release();
   }
 }

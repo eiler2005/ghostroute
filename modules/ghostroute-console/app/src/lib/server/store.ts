@@ -1502,7 +1502,7 @@ function parseRaw(row: any) {
   }
 }
 
-export function normalizedRows(table: string) {
+export function normalizedRows(table: string, limit = -1) {
   const allowed = new Set([
     "normalized_devices",
     "normalized_flows",
@@ -1517,8 +1517,8 @@ export function normalizedRows(table: string) {
   const placeholders = ids.map(() => "?").join(",");
   try {
     return getDb()
-      .prepare(`select * from ${table} where snapshot_id in (${placeholders}) order by collected_at desc`)
-      .all(...ids)
+      .prepare(`select * from ${table} where snapshot_id in (${placeholders}) order by collected_at desc limit ?`)
+      .all(...ids, limit)
       .map((row: any) => ({ ...row, raw: parseRaw(row) }));
   } catch {
     return [];

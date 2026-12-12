@@ -112,6 +112,11 @@ function runCommand(op: string, id = "", minutes = 60) {
   throw new Error("alarm state command is disabled");
 }
 
+export function cachedAlarmState(): AlarmStateResult {
+  const cached = readCache();
+  return { ok: false, state: cached || emptyState(), source: cached ? "console-cache" : "empty" };
+}
+
 export function readAlarmState(): AlarmStateResult {
   try {
     const result = runCommand("get");

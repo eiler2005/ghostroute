@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { trafficRetentionDays, pruneTrafficHistory } from "./lib/traffic-retention.mjs";
+import { trafficRetentionDays } from "./lib/traffic-retention.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { ensureConsoleSchema } from "./lib/normalize.mjs";
 import { publishSnapshot } from "./lib/publish-snapshot.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { recordCollectorError } from "./lib/collector-errors.mjs";
@@ -118,17 +118,16 @@ try {
   validateSnapshotPayload("live", payload);
   const collectedAt = payload.generated_at || new Date().toISOString();
   const file = path.join(snapshotDir, `live-${collectedAt.replace(/[:.]/g, "-")}.json`);
-  const writerRelease = acquireSharedCollectorLock(dataDir, "live collector");
+  const writerRelease = acquireSharedCollectorLock(dataDir, "live collector", 2000);
   try {
     db = new Database(path.join(dataDir, "ghostroute.db"));
     db.pragma("journal_mode = WAL");
     db.pragma("busy_timeout = 10000");
     ensureConsoleSchema(db);
     publishSnapshot(db, { type: "live", collectedAt, command, file, payload });
-    pruneOperationalTables(db);
-    rebuildObservabilityReadModels(db);
-    rebuildHourlyAggregates(db);
-    pruneTrafficHistory(db, new Date().toISOString());
+    const rawCutoff = cutoffIsoHours(trafficRetentionDays(process.env.GHOSTROUTE_RAW_RETENTION_DAYS, 7) * 24);
+    db.prepare("delete from events where occurred_at < ?").run(rawCutoff);
+    db.prepare("delete from route_decisions where occurred_at < ?").run(rawCutoff);
     const liveRetentionHours = trafficRetentionDays(Number(process.env.GHOSTROUTE_LIVE_RAW_RETENTION_HOURS || 6) / 24, 6 / 24, 1 / 24) * 24;
     const pruned = pruneLiveSnapshots(liveRetentionHours);
     console.log(

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { trafficRetentionDays, pruneTrafficHistory } from "./lib/traffic-retention.mjs";
-import { pruneSnapshotFiles, pruneSnapshotMetadata } from "./lib/snapshot-retention.mjs";
+import { trafficRetentionDays } from "./lib/traffic-retention.mjs";
+import { pruneSnapshotFiles } from "./lib/snapshot-retention.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { ensureConsoleSchema } from "./lib/normalize.mjs";
 import { publishSnapshot } from "./lib/publish-snapshot.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { recordCollectorError } from "./lib/collector-errors.mjs";
@@ -88,7 +88,7 @@ try {
   const collectedAt = payload.generated_at || new Date().toISOString();
   const file = path.join(snapshotDir, `traffic_summary-${collectedAt.replace(/[:.]/g, "-")}.json`);
 
-  const writerRelease = acquireSharedCollectorLock(dataDir, "light collector");
+  const writerRelease = acquireSharedCollectorLock(dataDir, "light collector", 2000);
   let db = null;
   try {
     db = new Database(path.join(dataDir, "ghostroute.db"));
@@ -96,13 +96,13 @@ try {
     db.pragma("busy_timeout = 10000");
     ensureConsoleSchema(db);
     publishSnapshot(db, { type: "traffic_summary", collectedAt, command, file, payload });
-    pruneOperationalTables(db);
-    rebuildObservabilityReadModels(db);
-    rebuildHourlyAggregates(db);
-    pruneTrafficHistory(db, new Date().toISOString());
     const rawDays = days("GHOSTROUTE_RAW_RETENTION_DAYS", 7);
-    pruneSnapshotFiles(db, snapshotDir);
-    pruneSnapshotMetadata(db, cutoffIso(rawDays));
+    db.prepare("delete from normalized_devices where collected_at < ? and snapshot_type = 'traffic_summary'")
+      .run(cutoffIso(trafficRetentionDays(rawDays, 7)));
+    pruneSnapshotFiles(db, snapshotDir, new Date().toISOString(), "traffic_summary");
+    db.prepare(`delete from snapshots where type='traffic_summary' and collected_at < ?
+      and id != (select id from snapshots where type='traffic_summary' order by collected_at desc, id desc limit 1)`)
+      .run(cutoffIso(rawDays));
   } finally {
     try {
       db?.close();
@@ -123,7 +123,7 @@ try {
     sample,
   });
   console.error(`skipped traffic_summary: ${sample || error.message}`);
-  process.exit(1);
+  process.exitCode = 1;
 } finally {
   lockRelease();
 }
