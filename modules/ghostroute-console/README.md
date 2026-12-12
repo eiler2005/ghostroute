@@ -87,12 +87,13 @@ Operational details live in
 
 ## TL;DR
 
-The VPS deployment keeps up to 14 days of traffic history. Only daily
-client totals for budgeting remain for up to 31 days. Normalized detail
+The VPS deployment keeps up to 14 days of traffic detail. Daily client
+totals and their matching `all` rows remain for up to 31 days. Normalized detail
 expires within two days. Heavy JSON and SQLite payloads expire after six
 hours, with the latest traffic observation retained for at most a day.
-The full collector obtains facts and evidence in a single report call and
-runs SQLite maintenance every two weeks.
+By default Compose enables `GHOSTROUTE_COMBINED_TRAFFIC=1`. The full collector
+obtains facts and evidence in a single report call, publishes two snapshots
+and runs SQLite maintenance every two weeks.
 See the [maintenance guide](../../docs/maintenance-and-retention.md)
 for cleanup scope, database compaction and protected rollback/operator state.
 
@@ -458,7 +459,7 @@ with `repair:aggregates` + `verify:aggregates`.
 
 The collector stores timestamps in UTC and derives UI windows in Moscow local
 time. `today`, `week` and `month` are rebuilt into prepared aggregate tables and
-`traffic_window_snapshots` after each collection. Dashboard, Clients and safe
+`traffic_window_snapshots` after each full collection. Dashboard, Clients and safe
 report payloads must exist for `all`, `client`, `personal_cloud`,
 `service_background` and `unclassified`; `all` must never be narrower than
 `client`. Week/month request paths must read those prepared entities and must
@@ -471,11 +472,12 @@ health/alarm evidence on the request path. Mobile Traffic uses the same
 prepared first-page rows for unfiltered opens and falls back to the full Flow
 Explorer selector when filters, search or deeper pagination are requested.
 
-Operational pruning keeps raw normalized traffic/DNS/live rows bounded by
-retention defaults while the aggregate/read-model tables carry the UI history.
-Heavy `traffic`, `dns` and `live` snapshot payloads older than the short
-troubleshooting window may be stripped once a newer payload of the same type is
-available.
+The [VPS retention profile](docs/data-pyramid.md#compact-vps-profile) expires
+superseded heavy traffic payloads after six hours. The full collector also
+strips a latest traffic payload after 24 hours during a source outage. The
+live collector expires its own snapshots after six hours. Light and live
+polls refresh compact summaries while the full collector owns the detailed
+history and storage maintenance.
 
 Local full SQLite copies are disabled by default on the VPS
 (`GHOSTROUTE_DB_BACKUP_MODE=none`) so the Console cannot duplicate a large
@@ -580,9 +582,10 @@ seeded `test:e2e:gui` also covers Budget, mobile traffic and measurement evidenc
 Install Playwright Chromium and WebKit for both suites. Public delivery and
 performance have separate checks.
 
-Budget history uses Moscow days and the selected period and traffic class.
-The VPS forecast uses the same class over the billing cycle, independent of the
-history filter. It projects the mean for completed days to the actual cycle
+Budget history groups the retained hourly rows by Moscow day, selected period
+and traffic class. The chart can cover at most 14 days under the VPS defaults.
+The VPS forecast uses up to 31 days of daily totals for the same class over
+the billing cycle, independent of the history filter. It projects the mean for completed days to the actual cycle
 length. A missing day or a new cycle produces no estimate. Reset days beyond
 month end fall on the last day of that month.
 

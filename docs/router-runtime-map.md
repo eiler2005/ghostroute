@@ -81,8 +81,9 @@ firewall, TLS, authentication and unchanged issued imports; see
 The **main operating mode** uses a healthy writable ext4 USB volume for Entware.
 Internal JFFS stores boot hooks and router-owned configuration; RAM holds running
 processes and the live network state. The **temporary read-only recovery mode**
-keeps reading Entware binaries from USB while selected writable paths are bound
-to RAM and restored from a small private JFFS archive after reboot.
+keeps reading Entware binaries from USB. A private JFFS archive restores
+`/opt/etc` and the dnscrypt-proxy cache to RAM. The temporary log, PID and
+scratch directories start empty after reboot.
 
 | Storage / path | Main mode | Temporary read-only recovery mode | Survives reboot |
 |---|---|---|---|
@@ -103,13 +104,23 @@ to RAM and restored from a small private JFFS archive after reboot.
 still live on USB; the path prefix alone does not identify the storage medium.
 In temporary mode the same `/opt/etc` path instead resolves to a RAM bind mount.
 
-`TrafficEvidence` samples LAN connection deltas every five minutes. Its
-[RAM window](../modules/traffic-observatory/README.md#lan-detail-in-ram)
-is bounded by 50,000 complete rows and 12 MiB. The first observation after boot
-establishes a baseline. New deltas feed `traffic-evidence --json` and the
-six-hour router rollup. Retired disk detail is never a recovery source.
+Every five minutes `TrafficEvidence` runs three readers in sequence. The
+[LAN window](../modules/traffic-observatory/README.md#lan-detail-in-ram)
+holds up to 50,000 complete rows or 12 MiB. The first observation after boot
+establishes a connection baseline. The [DNS and route windows](../modules/traffic-observatory/docs/traffic-observability.md#cron-traffic-evidence)
+each hold up to 20,000 rows or 4 MiB. Each log reader starts at the end of
+its source. The original service logs remain under their existing owners.
+`traffic-evidence --json` reads all three windows. The separate router rollup
+uses only the LAN window. Retired disk detail is never a recovery source.
 Uncollected detail can expire or disappear on reboot. Completed Console
 imports remain subject to their own retention policy.
+
+If `/opt/bin/opkg` is unavailable, the counter snapshot, daily close and
+rollup jobs select `/jffs/addons/router_configuration/traffic`. The hourly
+DNS archive selects `/jffs/addons/router_configuration/dns-forensics`.
+This selection happens before writing. A failed USB write does not redirect
+these jobs to JFFS. The three RAM windows and the isolated-channel spool
+have no JFFS fallback.
 
 Normal startup mounts writable USB, establishes the Entware link and starts
 `rc.unslung`; the runtime supervisor reconciles DNS, listeners, routing and cron.
@@ -145,7 +156,8 @@ sites mode is a separate routing policy and can operate in either storage mode.
 | Channel M reverse lane | `/jffs/keys/channel-m-reverse-key`, `/jffs/scripts/channel-m-reverse-tunnel.sh`, supervisor-owned cron, supervisor `channel-m-recover`/`channel-m-status` | `23-channel-m-reverse.yml`, runtime supervisor | local router ingress, `ChannelMReverse` cron, on-demand Channel M control and VPS reverse listener validation |
 | Recovery supervisor/watchdogs | `/jffs/scripts/ghostroute-runtime-supervisor.sh`, `/jffs/scripts/singbox-watchdog.sh`, `/jffs/scripts/dnscrypt-watchdog.sh`, Channel M reverse watchdog cron | `stealth_routing`, `singbox_client`, `dnscrypt_proxy`, `23-channel-m-reverse.yml` | `services-start` single-owner bootstrap, delayed LAN REDIRECT / UDP/443 DROP stabilization, minute-level listener probes, Channel M on-demand recovery and targeted restarts or stale tunnel replacement |
 | Health monitor | `/jffs/scripts/health-monitor/run-probes`, `aggregate`, `daily-digest`, `lib.sh` | `health_monitor` | hourly probes, aggregate state and daily digest cron jobs |
-| LAN traffic evidence | `/jffs/scripts/cron-traffic-evidence`, `lan-flow-facts-snapshot`, `traffic-rollup-snapshot` | `stealth_routing` or `deploy.sh` | Fresh `lan-flow-facts.status` in the RAM directory, measured deltas after the baseline and a successful Console import |
+| Traffic evidence | `/jffs/scripts/cron-traffic-evidence`, `lan-flow-facts-snapshot`, `dns-query-snapshot`, `sing-box-route-evidence-snapshot`, `traffic-evidence-lib` | `stealth_routing` or `deploy.sh` | Fresh status files in both RAM directories, new observations after the baselines and a successful Console import |
+| Counter snapshots and LAN rollups | `/jffs/scripts/cron-traffic-snapshot`, `traffic-rollup-snapshot`, `traffic-rollup-lib`, `traffic-rollup-export` | `stealth_routing` or `deploy.sh` | Counter timestamps and published layers from the latest completed LAN window |
 | Operator SSH | Firmware Dropbear, Entware Tailscale, `/jffs/scripts/router-management-ssh` and its private JFFS config | Merlin, operator enrollment, `26-router-management-access.yml` and `firewall-start` | Fresh private SSH from the registered Mac, another tailnet peer denied, physical LAN and independent bastion checked separately |
 | Console router SSH boundary | `/jffs/addons/ghostroute-console-readonly/` gate/policy, live authorized keys and persistent `sshd_authkeys` | staged `29-console-router-access.yml` | dedicated service key accepts reports and rejects shell/uploads/forwarding; operator key is separate |
 | Security log forwarding | Native Merlin syslog sender over Tailscale, private rsyslog archive on VPS | Merlin logging settings on the router, companion VPS project on the receiver | After rotation an earlier marker is in the rotated file and a new one reaches the active file |
@@ -337,6 +349,7 @@ Docker-bridge scoped on the VPS side.
 | `ChannelMReverse` | every minute | Starts a missing reverse tunnel and requires three failed proxy checks before replacing a stale session. |
 | `TrafficEvidence` | every 5 minutes from minute 1 | Reads LAN flow, DNS and route-log evidence. |
 | `TrafficSnapshot` | every 6 hours | Refreshes accounting rules, saves counter snapshots and schedules a rollup of the current LAN window. |
+| `TrafficDailyClose` | 23:55 when installed | Runs the counter snapshot job again and saves private lease and conntrack data. |
 | `MobileRealityCounters` | every 5 minutes from minute 3 | Maintains Home Reality accounting rules. |
 | `IsolatedChannelCounters` | every 5 minutes from minute 4 | Reads isolated-channel evidence when the sampler is enabled. |
 | `RotateSingBoxLog` | hourly | Rotates the sing-box log without changing routing state. |

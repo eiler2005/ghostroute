@@ -496,17 +496,16 @@ routing state.
 The current traffic accounting architecture is:
 
 ```text
-router read-only evidence
-  lan-flow-facts-snapshot / dns-query-snapshot / traffic-rollup-snapshot
+router, every 5 minutes
+  LAN flow deltas (RAM, up to 12 MiB)
+  DNS and route-log observations (RAM, up to 4 MiB each)
+              + LAN, Home Reality and isolated-channel counter deltas
         ↓
 traffic-evidence --json
-  raw machine evidence: flow_samples, home_reality_samples, dns_queries,
-  route_evidence, warnings
         ↓
-traffic-facts --json
-  stable contract v3; one fact per LAN/Wi-Fi flow_sample or Home Reality
-  profile-counter delta;
-  bytes == via_vps + direct + unknown invariant
+traffic-facts --json --with-evidence
+  one pull, two snapshots, factual contract v3
+  bytes == via_vps_bytes + direct_bytes + unknown_bytes
         ↓
 Console SQLite factual read models
   traffic_facts, traffic_dns_links, normalized_flows, flow_sessions,
@@ -516,6 +515,10 @@ Traffic Intelligence read model
   destination_enrichment + dry-run decision_candidates
         ↓
 UI / reports / review surfaces
+
+Separate bounded fallback for windows without facts
+  last LAN flow sample → six-hour traffic-rollup-snapshot
+                       → traffic-rollup-export --json → router_rollups
 ```
 
 `traffic-report` is a debug/operator wrapper and is not a Console machine

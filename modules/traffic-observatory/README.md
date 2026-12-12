@@ -31,18 +31,15 @@ Control-machine reports pull those counters through the shared router SSH helper
 combine them with local metadata and render safe Markdown/text output for humans
 and LLM handoff.
 
-For Console accounting, the router also writes a bounded bottom layer of LAN
-flow, DNS and edge-rollup evidence. `lan-flow-facts-snapshot` samples conntrack
-byte deltas as `client_ip -> destination_ip -> route -> bytes` with append-only
-v2 route-evidence columns, `dns-query-snapshot` records best-effort dnsmasq
-query/answer evidence, `lan-device-counters.tsv` supplies per-client
-VPN/WAN/other counter deltas, and `traffic-rollup-snapshot` builds portable
-`5min/hourly/daily/weekly/monthly` chunks under the traffic state directory.
-`sing-box-route-evidence-snapshot` is an optional read-only tail of sing-box
-outbound lines for route proof/mismatch diagnostics. All jobs are asynchronous,
-guarded by lock/load/row limits, and do not change Channels A/B/C, managed
-domains, iptables routing rules or sing-box policy. Console retains imported
-history. Router rollups cover the sampled LAN window and can be incomplete.
+The router collects three bounded RAM windows in sequence.
+`lan-flow-facts-snapshot` samples conntrack byte deltas by client, destination
+and route. `dns-query-snapshot` records dnsmasq queries and answers.
+`sing-box-route-evidence-snapshot` reads outbound events from available
+service logs. These observers leave routing rules and service policy alone.
+For volume accounting, `lan-device-counters.tsv` supplies per-client
+VPN/WAN/other counter deltas. Console imports router rollups separately from
+`traffic-evidence`. The `5min/hourly/daily/weekly/monthly` layers cover
+only the retained LAN window and can be incomplete.
 
 ## Architecture
 
@@ -68,18 +65,20 @@ Readers observe existing counters/logs and write only their evidence state.
 separately from the six-hour maintenance job. It never refreshes firewall rules.
 The supervisor starts `TrafficEvidence` at minutes 1, 6, 11 and so on,
 `MobileRealityCounters` at minutes 3, 8, 13 and so on, and enabled
-`IsolatedChannelCounters` at minutes 4, 9, 14 and so on. The staggered starts
-spread router work while retaining five-minute sampling for each job.
+`IsolatedChannelCounters` at minutes 4, 9, 14 and so on.
+`MobileRealityCounters` maintains accounting rules. The counter snapshot
+job saves Home Reality readings, and reports can take current readings.
 Kernel byte visibility (`nf_conntrack_acct`) is provisioned by the explicit
 `lan-traffic-accounting-refresh` owner, which saves the prior value. The sampler
 reports `accounting_disabled` without changing it. The legacy rollback helper
 changes the kernel accounting switch. Keep it out of storage recovery.
 
-DNS and route collection track each log by inode, offset and a short checksum.
+DNS and route collection track each log by inode, offset and a SHA-256 digest
+of up to 64 bytes preceding the cursor.
 Repeated polls skip previously read records. Rotation or truncation resets the
-cursor. Incomplete lines wait for completion
-and bounded backlog is reported. Parsed log timestamps are retained across midnight;
-unknown log formats remain explicitly approximate. Conntrack polling is still partial:
+cursor. Incomplete lines wait for completion and bounded backlog is reported.
+The DNS reader keeps source timestamps across midnight and marks fallback
+timestamps as approximate. Conntrack polling is still partial:
 connections completed between polls and hardware-offloaded bytes may be absent.
 An unobserved destination cannot be reconstructed from client totals or DNS popularity.
 
@@ -92,7 +91,8 @@ The [LAN detail window](#lan-detail-in-ram) uses separate limits on every batch.
 
 Console pulls the windows through fixed read-only commands. In combined mode
 `traffic-facts --json --with-evidence` derives both snapshots from one read of
-the source set. A reboot or sustained collection outage can lose unimported
+the source set. The default Console schedule waits 15 minutes after each full
+pass, day and night. A reboot or sustained collection outage can lose unimported
 detail. Volume accounting still uses the independent counters.
 The polling interval is independent of byte-counter ownership and the Console
 ingestion interval. Before shortening it, measure successful (not locked or
@@ -160,6 +160,9 @@ but the canonical live A/B/C health owner is
   live under `/opt/var/log/router_configuration` on writable USB. In
   [temporary read-only recovery](../../docs/router-runtime-map.md#storage-ownership-and-operating-modes),
   `/opt/var/log` is a RAM bind mount. Its contents disappear on reboot.
+- If `/opt/bin/opkg` is unavailable, counter snapshots and LAN rollups select
+  `/jffs/addons/router_configuration/traffic`. The isolated-channel spool
+  and RAM windows never move to JFFS.
 - Completed Console imports follow Console retention independently of router
   storage. Check the last successful import before planned maintenance.
 - Local report output on stdout.

@@ -21,6 +21,18 @@ Vault and local private directories hold real secrets. The scanner checks tracke
 and untracked candidate files for real IPs, UUIDs, keys, VLESS URIs and known
 production literals before commit/push.
 
+The optional local list `secrets/private-scan-literals.txt` contains one
+exact value per line. Keep it outside Git with owner-only permissions
+(`0600`). The scanner rejects symbolic links and reports only the location
+of a match. Without the list, including on fresh CI checkouts, the generic
+rules and documentation checks still run. Never encode a deployment value
+in the scanner or its fixtures, even in fragments. Use synthetic values
+when testing the private rules.
+
+This check covers files in the checkout. For a history review, scan all
+reachable revisions separately with redacted output. Removing a value in a
+new commit leaves earlier revisions intact.
+
 ## Architecture
 
 - `bin/init-stealth-vault.sh` bootstraps Vault templates.
@@ -68,6 +80,7 @@ Secrets must never be moved into tracked docs or module READMEs.
 ## Tests
 
 - `./modules/secrets-management/bin/secret-scan`
+- `python3 modules/secrets-management/tests/test-secret-scan.py`
 - `./tests/run-all.sh`
 
 ## Related Docs

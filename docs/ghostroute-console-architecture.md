@@ -14,9 +14,10 @@ plain text model because the read-model and cache layer will continue to evolve.
 Layer 0 source modules
   Traffic Observatory
     -> traffic-summary --json today
-    -> traffic-evidence --json <period>
-    -> traffic-facts --json <period>
-    -> router_rollups snapshots
+    -> traffic-facts --json <period> --with-evidence
+        -> one read of LAN, DNS and route RAM windows plus counter sources
+        -> separate traffic_evidence and traffic_facts snapshots
+    -> traffic-rollup-export --json <period> -> router_rollups
     -> traffic-report for human/debug only
 
   Health Monitor
@@ -36,7 +37,7 @@ Layer 0 source modules
     -> live-events-report --json --since <cursor> --limit N
     -> sing-box / dnsmasq / domain-activity event rows
 
-Layer 1 collector
+Layer 1 collectors, serialized by a shared queue and writer lock
   ghostroute-console collect-once
     -> runs read-only module commands
     -> stores raw JSON snapshots under data/snapshots/
@@ -204,12 +205,13 @@ Console reads machine-readable JSON from existing operational modules:
 
 - `traffic-summary --json today` for frequent current-day Dashboard traffic
   cards without destination analytics.
-- `traffic-evidence --json <period>` for raw machine evidence: flow samples,
-  Home Reality profile-counter deltas, DNS queries/answers, route evidence and
-  warnings.
-- `traffic-facts --json <period>` for the authoritative v3 accounting contract:
-  traffic facts, DNS links, attribution gaps, route status and byte split.
-- router rollup snapshots for prepared aggregate windows.
+- `traffic-facts --json <period> --with-evidence` returns the v3 facts and
+  their source evidence together. The collector validates both parts before
+  queueing either snapshot, applies the traffic origin, and stores them
+  separately. With combined collection disabled it requests
+  `traffic-evidence --json <period>` and `traffic-facts --json <period>`
+  separately.
+- `traffic-rollup-export --json <period>` for the separate bounded fallback.
 - `router-health-report --json` and `leak-check --json` for health, leak and
   egress identity evidence.
 - `domain-report --json` and `dns-forensics-report --json` for catalog, DNS
@@ -387,7 +389,7 @@ the steady-state large-database contract is prepared-window reads only.
 The detailed anti-warehouse-rebuild contract is documented in
 [data-pyramid.md](../modules/ghostroute-console/docs/data-pyramid.md).
 
-Schema v15 is the current guard for the trustworthy v3 pipeline and the local
+Schema v15 introduced the fields for the v3 pipeline and the local
 Traffic Intelligence read model. It ensures factual tables carry the v3
 route/DNS/accounting fields (`intended_route`, `route_status`, `dns_status`,
 `dns_ts_source`, detailed DNS link columns) and keeps interpretation outside
@@ -395,12 +397,13 @@ route/DNS/accounting fields (`intended_route`, `route_status`, `dns_status`,
 `traffic_lane` and `dns_category` for GUI review grouping. Fresh and migrated
 databases must converge to the same columns and indexes.
 
-Schema v16 adds the client lane data layer. `client_traffic_by_lane` is a
+The current schema, v16, adds the client lane data layer. `client_traffic_by_lane` is a
 materialized client/lane summary, and `client_destination_by_lane` is the
-matching destination detail for drilldown. Both are rebuildable caches derived
-from `client_destination_traffic_*`, `destination_enrichment` and the optional
-`ip_enrichment_cache`; they are not a second source of truth. The synthetic
-`traffic_lane = 'all'` rows are aggregate convenience rows for GUI filters.
+matching destination detail for drilldown. The `all` lane follows
+`client_traffic_*` totals, including bytes without an observed destination.
+Classified lanes use `client_destination_traffic_*`, `destination_enrichment`
+and optional `ip_enrichment_cache` metadata. Both projections must agree with
+their respective source totals over the retained window.
 When a destination has no classification, it lands in
 `unknown_review / unknown_ip_only|unknown_domain / ask_user`.
 `client_route_evidence_defects` is the sibling diagnostics table for route
@@ -476,12 +479,11 @@ new copy if free disk or used-percent guards would be violated.
 
 Operational pruning keeps `normalized_flows`, `normalized_dns`, `events`,
 `route_decisions` and `collector_errors` inside their retention windows.
-Service/background traffic may be pruned sooner than client traffic. Fine
-5-minute traffic buckets are short-lived; hourly/daily traffic aggregates and DNS
-aggregates are retained around the monthly UI window. Heavy `traffic`, `dns` and
-`live` snapshot payloads can be stripped after the short troubleshooting window
-once a newer payload of the same type exists; the UI history then lives in
-aggregate/read-model tables.
+The [VPS retention profile](maintenance-and-retention.md) keeps up to
+14 days of history, with only daily client totals for monthly budgeting
+retained for up to 31 days. Normalized details expire within two days.
+The full writer records successful fortnightly SQLite maintenance in
+`traffic_maintenance`.
 
 Runtime switches:
 
@@ -490,15 +492,12 @@ Runtime switches:
   `live-events-report`.
 - `GHOSTROUTE_LIVE_COLLECTOR_MODE=disabled` keeps the UI read-only over stored
   events and avoids noisy SSH failures.
-- `GHOSTROUTE_LIVE_POLL_SECONDS=15` is the default production poll interval.
+- `GHOSTROUTE_COMBINED_TRAFFIC=1` selects a single traffic report call.
 
-Light traffic summary collection is intended for frequent Dashboard refreshes
-and defaults to every 5 minutes during the day and every 30 minutes during
-23:00-06:00 Moscow time. Full snapshot collection is scheduled to avoid router
-load: every 30 minutes from 06:00 to 22:59 Moscow time, and every 3 hours from
-23:00 to 05:59. Live polling defaults to 10 minutes during the day and 30 minutes
-overnight. The UI uses matching freshness thresholds: stale after 75 minutes
-during the day and 210 minutes overnight.
+The default full collector waits 15 minutes after each run. Light summaries
+wait five minutes during the day and 30 minutes overnight. Live waits ten
+minutes during the day and 30 minutes overnight. Night runs from 23:00 to
+06:00 Moscow time. The shared queue can extend these intervals.
 
 ## Deployment And Access
 
@@ -508,9 +507,9 @@ listener with Basic Auth and a small local buffering proxy in front of the app.
 The proxy preserves the external `Host`, `X-Forwarded-Host`, `X-Forwarded-Proto`
 and `X-Forwarded-Port` headers so server-side mobile redirects never leak the
 internal `localhost:<console-local-port>` upstream address.
-This keeps Console off the shared Reality/layer4 `:443` listener while avoiding
-a second owner for the Reality surface. Caddy still owns certificate storage and
-the separate Reality/layer4 listener. Legacy dedicated Caddy Console blocks may
+The optional no-port alias uses the existing Caddy listener and forwards only
+the configured Console host to the HTTPS frontend. Caddy retains certificate
+storage and layer4 ownership. Legacy dedicated Caddy Console blocks may
 remain only as rollback configuration and must be disabled while nginx owns the
 Console port. The nginx listener uses response compression plus an explicit
 small TLS buffer so larger HTML/JSON pages stay reliable over the operator

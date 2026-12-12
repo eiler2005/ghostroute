@@ -5,6 +5,17 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+# All inputs are local. Never load an operator profile or contact a router.
+export TZ=Europe/Moscow
+export ROUTER_HEALTH_INIT_DONE=1 ROUTER=fixture.invalid ROUTER_USER=fixture SSH_OPTS=fixture
+export PATH="$TMP_DIR:$PATH"
+cat > "$TMP_DIR/ssh" <<'EOF'
+#!/bin/sh
+touch "$(dirname "$0")/unexpected-ssh"
+exit 1
+EOF
+chmod +x "$TMP_DIR/ssh"
+
 INTERFACE_COUNTERS="$TMP_DIR/interface-counters.tsv"
 LAN_COUNTERS="$TMP_DIR/lan-device-counters.tsv"
 EMPTY_CURRENT="$TMP_DIR/empty-current.tsv"
@@ -130,4 +141,5 @@ ruby -rjson -e '
   abort "daily expected diagnostic unprofiled Home Reality bytes" unless totals["unprofiled_home_reality_bytes"].to_i == 12_000
 ' "$TMP_DIR/daily-remote.json"
 
+test ! -e "$TMP_DIR/unexpected-ssh" || { echo "unexpected SSH in offline fixture" >&2; exit 1; }
 echo "traffic-summary midnight counter tests passed"

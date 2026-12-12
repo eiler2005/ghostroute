@@ -84,9 +84,9 @@ upgrade can take longer while SQLite indexes DNS events and catalog domains.
 
 ## Prepared Traffic Windows
 
-- Source timestamps are stored in UTC; UI windows are keyed in Moscow local time.
-  `today` starts at Moscow midnight, `week` covers the current Moscow day plus
-  the previous six days, and `month` starts at the first Moscow day of the month.
+- UTC bucket timestamps use Moscow calendar boundaries. `today` starts at
+  Moscow midnight, `week` on Monday and `month` on the first day of the
+  month. The separate rolling `last7` period includes today and six prior days.
 - After each full collection, Console rebuilds `client_traffic_5min`,
   `client_traffic_hourly`, `client_traffic_daily`, `dns_log_5min`,
   `top_clients_window`, `top_destinations_window` and
@@ -109,9 +109,11 @@ upgrade can take longer while SQLite indexes DNS events and catalog domains.
   count and recency. Original source estimates keep their confidence; missing
   app/site attribution stays an explicit residual. Measured byte rows are not
   scaled to force agreement with a counter from another measurement scope.
-- Retention keeps fine 5-minute traffic buckets short-lived and hourly/daily/DNS
-  aggregates around the monthly window. Raw operational rows remain bounded
-  troubleshooting data.
+- The [VPS retention profile](data-pyramid.md#compact-vps-profile) keeps
+  five-minute traffic for three days and five-minute DNS for one. Hourly
+  history, destination evidence and coarse DNS cover at most 14 days. Daily
+  traffic totals and their matching `all` rows cover up to 31 days, so a
+  monthly volume graph can span more days than its destination breakdown.
 - The rollback switch for diagnosis is
   `GHOSTROUTE_CONSOLE_USE_PREPARED_WINDOWS=0`. It is a temporary compatibility
   path, not the steady-state architecture for large databases.

@@ -572,9 +572,11 @@ reader omits the first retained batch at or after the cutoff across all
 clients. Eviction or reboot can make that first surviving batch newer.
 
 This boundary leaves router files and counters intact. It does not purge
-Console storage, reset rollups, or filter independent DNS, live or legacy
-reports. Prebuilt evidence supplied directly to `traffic-facts` bypasses
-the reader. Coordinate those sources separately before restarting imports.
+Console storage or alter independent reports. The [Console reset](../../ghostroute-console/docs/operator-runbook.md#explicit-traffic-history-reset)
+uses a separate `traffic-origin/cutoff.txt` under the Console data directory
+to filter imported DNS windows, live events and router rollups. Keep both
+cutoffs aligned. Prebuilt evidence supplied directly to `traffic-facts`
+bypasses the evidence reader.
 
 ## Device Labels
 
@@ -688,25 +690,19 @@ It does not retry failed USB writes on JFFS.
 
 ### `cron-traffic-daily-close`
 
-When invoked, this script runs the counter snapshot job and saves a separate
-private daily snapshot of leases and conntrack. The LAN sampler and evidence
-exporter never use this file to rebuild their window.
+When the executable is installed, the supervisor schedules `TrafficDailyClose`
+at 23:55 router time. It invokes the counter snapshot job once more, including
+its LAN rollup, and saves a separate private snapshot of leases and conntrack
+under `daily/` in the same state directory. The five-minute readers do not
+run again. The LAN sampler and evidence exporter never use the daily file to
+rebuild their window.
 
 ### DNS forensics
 
-`domain-auto-add.sh` stores hourly DNS-interest snapshots before log rotation.
-
-Primary:
-
-```text
-/opt/var/log/router_configuration/dns-forensics/
-```
-
-Fallback:
-
-```text
-/jffs/addons/router_configuration/dns-forensics/
-```
+`domain-auto-add.sh` stores hourly DNS-interest snapshots independently of
+the five-minute DNS window. It selects `/opt/var/log/router_configuration/dns-forensics/`
+when `/opt/bin/opkg` is executable and `/jffs/addons/router_configuration/dns-forensics/`
+otherwise. In temporary recovery the first path is on the volatile log mount.
 
 DNS forensics show interest, not bytes.
 

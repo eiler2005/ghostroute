@@ -358,16 +358,19 @@ profile before removing the Entware volume. [Router access guide](docs/router-ma
 
 The **main mode** keeps Entware programs and `/opt/etc` on writable USB/ext4,
 router-owned hooks/configuration in JFFS, and volatile runtime in RAM. Optional
-**temporary read-only recovery** restores selected writable paths into RAM from
-a private JFFS seed while binaries remain on readable USB. Sensitive sites mode
+**temporary read-only recovery** restores `/opt/etc` and the dnscrypt-proxy
+cache into RAM from a private JFFS seed. Log, PID and temporary directories
+start empty while binaries remain on readable USB. Sensitive sites mode
 works with either storage layout. See the
 [storage ownership table](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 and [temporary-mode runbook](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
-In both modes the router samples [LAN flows, DNS and route decisions](modules/traffic-observatory/README.md)
-into bounded RAM windows every five minutes. Console imports them together on
-its full collection cycle. Rebooting discards unimported detail. Independent
-device counters provide volume totals. If EXT4 reports errors, follow the
+In both modes the router runs [LAN, DNS and route samplers](modules/traffic-observatory/README.md)
+every five minutes. The samples live in bounded RAM windows. Service logs
+retain their own storage and rotation policies. Console imports the windows
+on its full collection cycle, with a default 15-minute wait between passes.
+Rebooting discards unimported detail. Independent device counters provide
+volume totals. If EXT4 reports errors, follow the
 [offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
 before relying on the volume again.
 
@@ -1122,7 +1125,7 @@ directories. See [SECURITY.md](SECURITY.md) and
 - [docs/future-improvements-backlog.md](docs/future-improvements-backlog.md) - long-running improvement backlog (RU primary; EN summary at the top)
 - [docs/repo-review-2026-06-16.md](docs/repo-review-2026-06-16.md) - latest public-repo polish snapshot
 - [docs/repo-review-2026-05-10.md](docs/repo-review-2026-05-10.md) - previous repository quality audit and prioritized fixlist
-- [docs/traffic-facts-v3-and-pyramid-plan.md](docs/traffic-facts-v3-and-pyramid-plan.md) - active refactor plan: traffic-evidence + traffic-facts v3 + Console pyramid + filter scaffold
+- [Traffic facts v3 and Console pyramid](docs/traffic-facts-v3-and-pyramid-plan.md) — original design plan. See [snapshot collection](modules/traffic-observatory/docs/traffic-observability.md#snapshot-collection) for current router paths and schedules.
 
 ---
 

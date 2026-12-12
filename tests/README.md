@@ -106,6 +106,13 @@ source synchronization, rollback, channel inventory, mobile styles and
 traffic-history reset fixtures. New offline tests belong in the nearest
 runner. Document manual prerequisites for tests that need external artifacts.
 
+`python3 tests/test-runner-coverage.py` checks the paths of `test-*.py`,
+`test-*.sh`, `test-*.rb` and `test_*.py` files directly under `tests/` and
+`modules/*/tests/`. It follows named shell invocations, the Console fixture
+loop and module unittest discovery. For a manual test, add its repository-root
+command and rationale under a `### Manual …` heading here. This checks how a
+test is invoked. The runner must still be exercised to prove it passes.
+
 Console checks are connected through the root bridge:
 
 ```bash
@@ -182,6 +189,30 @@ python3 tests/test-home-reality-ingress-hybrid.py /path/to/patched/sing-box
 
 The test builds a temporary cover server and exercises hybrid and classical
 handshakes on loopback. Neither CI nor the standard runners supply this binary.
+
+The midnight traffic fixture supplies every counter and an empty metadata
+file. It uses Moscow time to match the explicit offsets of its samples,
+disables operator profile discovery and fails if a child tries SSH.
+Run `bash tests/test-traffic-summary-midnight.sh` without operator credentials.
+
+### Manual isolated channel accounting fixtures
+
+Run the relevant group when changing a channel adapter or its accounting
+format. These component tests exercise optional activation and per-channel
+counter implementations in isolation. Activation tests use temporary trees
+and mocked service commands. The shared collection runner covers the evidence
+contract and the Channel D cursor, rotation and truncation checks on every run.
+
+```bash
+python3 modules/traffic-observatory/tests/test_activate_anyt_stats.py
+python3 modules/traffic-observatory/tests/test_activate_snell_stats.py
+python3 modules/traffic-observatory/tests/test_amn_counters.py
+python3 modules/traffic-observatory/tests/test_channel_d_log.py
+python3 modules/traffic-observatory/tests/test_channel_d_profiles.py
+python3 modules/traffic-observatory/tests/test_isolated_channel_collector.py
+python3 modules/traffic-observatory/tests/test_isolated_channel_snapshot.py
+python3 modules/traffic-observatory/tests/test_isolated_channel_store.py
+```
 
 ### Fixture tests
 

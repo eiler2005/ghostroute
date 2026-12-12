@@ -8,6 +8,13 @@ polling have their own timers and share the queue. A fresh summary alone
 does not prove fresh destination detail. Source retention must cover
 ingestion gaps. Polling can still miss short connections.
 
+With the Compose default `GHOSTROUTE_COMBINED_TRAFFIC=1`, the full collector
+calls `traffic-facts --json <period> --with-evidence` once. It separates the
+embedded `traffic_evidence`, validates both reports and applies the same
+traffic-origin cutoff before queuing either snapshot. A malformed pair fails
+both reports without another evidence poll. Standalone collection with the
+flag unset or disabled uses separate report calls.
+
 The full, summary and live collectors publish one snapshot at a time. Each
 stages a temporary file outside the JSON fallback selection, then commits the
 snapshot ID and its normalized rows in one SQLite transaction. If staging or
@@ -161,7 +168,7 @@ ordinary UI navigation. Large raw tables are troubleshooting input, not the
 steady-state read path. The steady-state path is a prepared aggregate pyramid
 with small watermarked chunks.
 
-Recent fact snapshots are retained through the bounded raw-retention window.
+Normalized facts can outlive their archived source JSON.
 A new snapshot may be partial or empty and therefore does not revoke earlier
 observations. Rebuilds deduplicate their union by stable fact identity, with
 the latest observation replacing the same identity. Expired raw evidence still
@@ -179,14 +186,16 @@ lookup, so replaying a full snapshot does not append another copy of every flow.
 - Prefer client traffic. Service/background evidence is retained for diagnostics
   and attribution gaps, not ranked as client traffic.
 
-## Schema v14 Boundary
+## Schema and accounting boundaries
 
 Schema v12 is the aggregate reset boundary. Schema v13 introduced
 `traffic-facts` v3 fields, raw `traffic_evidence` snapshots and dry-run filter
 scaffold tables. Schema v14 is an idempotent guard that keeps fresh and migrated
 DBs aligned for route/accounting metadata, detailed DNS links and fact lookup
-indexes. Old Console SQLite and old snapshot-derived aggregates are quarantined
-for audit only and must not seed new calculations. The current source model is:
+indexes. Schema v15 adds local interpretation and v16 records the client lane
+layer. The [database reference](database-schema.md) covers both initializers
+and the separate compact maintenance table. Quarantined older aggregates
+remain for audit only. Current sources include
 
 - router edge rollups for independently scoped LAN/Wi-Fi diagnostics;
 - `traffic_evidence` for raw flow/DNS/route evidence;
@@ -201,10 +210,30 @@ normal destination rankings.
 
 ## Layers
 
+The diagram shows the default VPS collection path. Each snapshot commits
+independently. The fallback applies only when the rebuild range has no facts.
+
+```mermaid
+flowchart TD
+  Report["traffic-facts v3 with embedded evidence"] --> Check["Validate both reports and apply cutoff"]
+  Check --> Raw["traffic_evidence snapshot"]
+  Check --> Facts["traffic_facts snapshot"]
+  Facts --> Rows["Normalized observations"]
+  Rows --> Total["Client volume"]
+  Rows --> Detail["Destination evidence"]
+  Router["Router five-minute totals"] -.->|Empty fact range| Total
+  Total --> All["Matching all-lane totals"]
+  Total --> Daily["Daily totals up to 31 days"]
+  Daily --> Budget["Budget forecast"]
+  Detail --> Classified["Classified lanes and destinations up to 14 days"]
+  Total --> Windows["Prepared dashboard and client windows"]
+  Detail --> Windows
+```
+
 ```text
 router edge rollups / traffic_evidence / traffic_facts snapshots
   -> traffic facts feed the volume and destination pyramids separately
-  -> router rollups remain independently scoped diagnostics
+  -> router five-minute totals provide a fallback for an empty fact range
 
 client_traffic_5min / client_destination_traffic_5min / dns_log_5min
   -> fine current-day chunks
@@ -271,14 +300,15 @@ rows are review states, not automatic delete decisions.
 
 Prepared windows are composed from the coarsest accurate chunks:
 
-- `today`: current partial hour from 5-minute chunks, completed current-day
-  hours from hourly chunks.
-- `week`: the `today` plan plus previous MSK days from daily chunks.
-- `month`: the `today` plan, previous days in the current MSK week from daily
-  chunks, and completed MSK weeks from weekly chunks.
+- `today` uses five-minute chunks from the hour containing the start of the
+  recent interval (`GHOSTROUTE_PREPARED_FINE_HOURS`, default two hours),
+  clamped to Moscow midnight. Earlier hours today use hourly chunks.
+- `week` adds daily chunks from Monday through yesterday.
+- `month` adds daily chunks from the first of the month through yesterday.
 
-The physical monthly layer is for reports and long windows. The UI `month` path
-must not rescan the month.
+Weekly and monthly rollups remain available for reports while retained.
+The UI reads the prepared month without substituting whole Monday-start weeks
+at a calendar boundary.
 
 `Flow Explorer`, `DNS Query Log` and `Live` are detail workbenches, not
 historical aggregate surfaces. They always force `today` on the server,
@@ -362,15 +392,16 @@ destinations.
 Client lane drilldowns are built from destination-bearing chunks plus
 `destination_enrichment` and optional IP enrichment cache rows. If a destination
 cannot be classified, the lane layer preserves it as `unknown_review` instead
-of filtering it out. The synthetic `all` lane is stored only as a GUI
-convenience total; facts and route accounting remain authoritative in
-`traffic_facts` and the core aggregate pyramid.
+of filtering it out. The synthetic `all` lane projects the total pyramid
+for GUI filters and exact per-bucket volume verification. Its daily rows
+follow the same billing retention as `client_traffic_daily`.
 
 ## Router Edge Rollups
 
-The router edge layer is a bounded cache/spool, not the primary warehouse.
-`cron-traffic-snapshot` launches `lan-flow-facts-snapshot` and then
-`traffic-rollup-snapshot` asynchronously with low priority. The rollup layer:
+The router edge layer is a bounded spool. Every five minutes,
+`cron-traffic-evidence` samples LAN flows, DNS and route logs into RAM.
+The separate `cron-traffic-snapshot` job launches `traffic-rollup-snapshot`
+asynchronously over the last completed LAN sample. The rollup layer
 
 - reads only existing accounting files such as `lan-flow-facts.tsv`;
 - writes line-oriented `router_traffic_*` and `router_destination_traffic_*`
@@ -395,15 +426,19 @@ replace that total merely because it is newer. Missing aliases do not erase byte
 Normal collection has separate jobs:
 
 - Router edge rollup: bounded async chunk building on the router.
-- VPS incremental rollup: import router chunks as preferred totals, use
-  `traffic_facts` v3 for detail/fallback, update 5-minute chunks, roll them
-  into hourly/daily/weekly/monthly chunks, and rewrite prepared windows.
+- The VPS full collector uses normalized `traffic_facts` v3 for volume
+  and destination evidence. Router five-minute totals supply volume only
+  when the entire rebuild range has no facts. The collector updates
+  fine buckets, rolls them up and rewrites prepared windows.
 - Backfill/repair: rebuild missing or suspect historical chunks separately.
   Deploy/startup should not wait for full historical repair.
 
-The steady-state dirty overlap is bounded to the current Moscow day and a small
-recent window (`GHOSTROUTE_ROLLUP_REBUILD_HOURS`, default 6h). This is a
-correction window, not the main source for historical `week`/`month` data.
+The usual correction range starts at the later of Moscow midnight and
+`GHOSTROUTE_ROLLUP_REBUILD_HOURS` hours ago (default six). A superseding
+counter interval can extend that range. In compact mode an extension beyond
+raw retention falls back to today. After a gap that expires every fine bucket
+but leaves daily totals, the full collector rebuilds today and keeps earlier
+billing days.
 
 `aggregate_state(model, window_key, source_snapshot_id, built_until_utc, status)`
 tracks 5-minute, hourly, daily, weekly, monthly, DNS and prepared-window layers.
@@ -449,7 +484,10 @@ together and rolls back on an exception.
 
 ### Compact VPS profile
 
-The VPS deployment sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. Each full
+The VPS deployment sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. The collector
+selects compact mode for integer values from 1 through 89. Compose also
+supplies legacy per-table settings. The following limits take precedence
+over longer legacy values in the deployed profile. Each full
 collector applies rolling cutoffs in UTC and prunes coarse buckets by their
 start time. A row exactly at its cutoff stays. Shorter configured raw or
 five-minute limits still apply.
@@ -502,16 +540,17 @@ retention settings and the 90-day traffic ceiling. The main defaults are
 - service/background raw rows: shorter diagnostic retention;
 - DNS link evidence: about 7 days;
 - dry-run filter decisions: about 30 days;
-- router raw/delta files: short bounded history;
-- router 5-minute chunks: about 8 days;
-- router hourly/daily/weekly/monthly chunks: about 35 days;
-- VPS 5-minute chunks: about 8 days;
-- VPS hourly traffic and DNS chunks: about 35 days;
+- VPS five-minute traffic totals: about 8 days, five-minute DNS: one day;
+- VPS hourly traffic totals and DNS chunks: about 35 days;
+- VPS destination and lane tables: up to 90 days;
 - VPS daily, weekly and monthly chunks: up to 90 days;
 - heavy raw `traffic`, `dns` and `live` snapshot payloads: short
   troubleshooting window once newer payloads exist.
 
-Retention must prune oldest layers after prepared aggregates exist, not before.
+Router RAM and spool limits follow the separate
+[Traffic Observatory policy](../../traffic-observatory/README.md#runtime-storage--artifacts).
+The full collector prunes expired inputs and aggregates before rebuilding
+prepared views, then reapplies aggregate limits to newly produced buckets.
 
 ## Rollback
 

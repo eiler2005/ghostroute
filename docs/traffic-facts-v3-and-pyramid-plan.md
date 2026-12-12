@@ -1,6 +1,9 @@
 # GhostRoute Traffic Accounting Refactor — Combined Plan (traffic-facts v3 + pyramid)
 
-> **Status**: deliverable for the implementing LLM. Combines the `traffic-facts` v3 machine-contract refactor with the Console pyramid aggregates, retention, and TZ unification. Successor to the data-architecture plan that was previously kept under `peaceful-napping-fox.md`.
+> **Historical implementation plan.** The current [architecture](architecture.md#observability-console-and-traffic-intelligence),
+> [storage and retention policy](maintenance-and-retention.md) and
+> [collector runbook](../modules/ghostroute-console/docs/operator-runbook.md#bounded-traffic-collection)
+> supersede the proposed schedule, storage paths and aggregation rules below.
 >
 > **Cross-references**:
 > - [`docs/repo-review-2026-05-10.md`](repo-review-2026-05-10.md) — the audit that motivated this plan.

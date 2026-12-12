@@ -6,32 +6,40 @@ not require changes to router routing, DNS, channels or issued client profiles.
 
 ## Console traffic policy
 
-Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. Each successful
-collector prunes expired records. If collection stops, cleanup resumes with
-the next successful run. Every 14 days the full writer also attempts an
-incremental vacuum where supported and a WAL checkpoint. This uses the
-existing writer lock. A busy reader defers completion until a later run.
-The last successful pass is recorded in `traffic_maintenance.completed_at`.
+Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. The full collector
+prunes expired records on every pass. Light and live polls clean only their
+own sources. If collection stops, global cleanup resumes with the next
+full run. On the first full pass and every 14 days after a successful pass,
+the writer also attempts incremental vacuum where supported and a truncating
+WAL checkpoint under the existing lock. A busy checkpoint defers completion
+until the next full run. The [maintenance table](../modules/ghostroute-console/docs/database-schema.md#versioning)
+records the last success in `traffic_maintenance.completed_at`.
 
 | Data | Maximum age in the deployed profile |
 |---|---|
-| Duplicate JSON files and heavy SQLite payloads | 6 hours, with the latest traffic sample kept for up to 24 hours |
+| Live snapshots, superseded JSON files and heavy SQLite payloads | 6 hours. The full collector keeps the latest traffic sample for up to 24 hours. |
 | Small counter summaries, service and unclassified detail | 24 hours |
 | Normalized traffic, DNS, event detail and traffic snapshot metadata | 2 days |
 | Fine traffic and DNS buckets | 3 days for traffic and 1 day for DNS |
-| Hourly and coarse traffic, destinations, DNS, lane detail and derived windows | 14 days by bucket start or last observation |
+| Hourly and coarse traffic, destinations, DNS and lane detail | 14 days by bucket start or last observation |
 | Daily client totals and matching all-lane projection for monthly budgeting | 31 days, with destination detail removed after 14 days |
 
 The collector applies the [traffic limits](../modules/ghostroute-console/app/scripts/lib/traffic-retention.mjs)
 and [operational cleanup](../modules/ghostroute-console/app/scripts/lib/normalize.mjs)
 even when older per-table settings request longer history. Standalone
-collectors without the Compose profile retain their previous limits with a
-90-day ceiling. A change to a longer period cannot recover deleted data.
+collectors with the variable unset retain their previous limits with a
+90-day ceiling. Daily client totals can cover a longer period than the
+hourly Budget chart and destination rankings. See the [window rules](../modules/ghostroute-console/docs/data-pyramid.md#window-planning).
+A change to a longer period cannot recover deleted data.
 Credentials, operator settings, client imports, attribution rules, audit
 records, catalog reviews and manual deployment backups are separate.
 
-A new database uses incremental vacuum. Existing databases reuse freed pages.
-The writer requests a 64 MiB retained journal limit. Active readers can keep
+When a compact collector creates an empty database, it enables incremental
+vacuum before initializing WAL. Each scheduled pass can reclaim up to 4,096
+free pages. Check `PRAGMA auto_vacuum` on an existing file or one initialized
+first by the web server. Mode `0` reuses freed pages inside the file. Mode
+`2` supports incremental vacuum. Collector connections request a 64 MiB
+retained journal limit. Active readers can keep
 the WAL larger. Track database, WAL and snapshot sizes independently with
 `npm run report:db-size` and filesystem usage checks. The time windows
 bound history, while event volume determines actual disk use.

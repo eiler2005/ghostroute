@@ -166,9 +166,9 @@ The router samples LAN, DNS and route evidence every five minutes. Its
 [RAM windows](../../traffic-observatory/README.md) are volatile. Deploy the
 [two fixed reads](../../../docs/console-router-ssh-access.md#dns-and-route-evidence-in-ram)
 and samplers before the VPS report helpers. Deploy `traffic-facts` before
-enabling `GHOSTROUTE_COMBINED_TRAFFIC=1`. The full collector requests
+enabling `GHOSTROUTE_COMBINED_TRAFFIC=1` (the Compose default). The full collector requests
 `--with-evidence`, validates both parts, applies the same reset cutoff, then
-stores the usual two snapshots. A malformed response fails both reports
+stores the usual two snapshots in separate SQLite transactions. A malformed response fails both reports
 without a second router poll. To roll back, set the flag to `0` and recreate
 only Console before restoring the old facts command. Leave RAM access and
 both traffic-origin markers intact.
@@ -184,7 +184,9 @@ channels outside the LAN/Home Reality summary. Run
 `tests/e2e/dashboard-volume.spec.ts` checks when changing this source selection.
 Normalized detail lasts at most two days, fine traffic buckets three days
 and fine DNS buckets one day. Hourly and coarser detail expires within 14 days.
-Daily client totals for the budget last up to 31 days. Check the full
+Daily client totals and their matching `all` rows last up to 31 days.
+The Budget chart uses retained hourly history, while its forecast uses
+completed daily totals. Check the full
 collector's maintenance result and `traffic_maintenance.completed_at` after
 deployment. A busy checkpoint retries on the next full run. Full local
 SQLite safety backups are disabled unless explicitly enabled with
@@ -307,10 +309,11 @@ missing, render a bounded empty/fallback state until collection rebuilds it. The
 diagnostic rollback switch is `GHOSTROUTE_CONSOLE_USE_PREPARED_WINDOWS=0`; it is
 not the production data path for large databases.
 
-The rollup path is incremental: after the first backfill, each collector rebuilds
-only the current Moscow day plus a small dirty overlap
-(`GHOSTROUTE_ROLLUP_REBUILD_HOURS`, default 6h), updates 5-minute buckets, rolls
-those into hourly/daily aggregates, and then rewrites the small prepared
+After the first backfill, the full collector normally rebuilds the most recent
+six hours within the current Moscow day. An extended counter interval or
+an expired fine layer can change the [rebuild range](data-pyramid.md#collector-contract).
+The collector updates five-minute buckets, rolls them into hourly and daily
+aggregates, and then rewrites the small prepared
 `today`/`week`/`month` payloads. Historical week/month views therefore come from
 the aggregate pyramid, not from a fresh raw scan on every deploy or restart. If
 an older day needs correction, run an explicit backfill/repair job rather than
@@ -549,8 +552,8 @@ still bounded per time segment. The page shows runtime evidence, measured bytes 
 clients with last observed times, and daily channel history. Its period selector
 applies to totals, client and app rows. Rolling seven- and thirty-day windows
 include the current Moscow day; calendar week and month are also available.
-History covers the latest 30 days. The page also includes a bounded, partial
-app-family view based on destination evidence; it
+History can cover the latest 30 days from daily totals. Under the VPS defaults,
+destination evidence for the partial app-family view covers at most 14 days. The page
 does not distribute encrypted profile totals among applications. A runtime OK is not proof of an
 authenticated application probe. Channel counters may lack route attribution,
 and unknown VPS/direct splits must not be displayed as measured zeroes. Channel

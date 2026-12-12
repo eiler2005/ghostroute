@@ -132,10 +132,8 @@ vps_ssh_user: "${vps_user}"
 ghostroute_router_remote_host: "<router_wan_ip_or_dns_name>"
 ghostroute_router_remote_port: 22022
 ghostroute_router_remote_user: "admin"
-ghostroute_router_remote_private_key: |
-  -----BEGIN OPENSSH PRIVATE KEY-----
-  <legacy_operator_private_key_if_still_needed>
-  -----END OPENSSH PRIVATE KEY-----
+# Optional legacy operator key. Leave empty unless the operator workflow needs it.
+ghostroute_router_remote_private_key: ""
 
 # See docs/console-router-ssh-access.md before enabling Console router access.
 vault_console_router_private_key: ""
