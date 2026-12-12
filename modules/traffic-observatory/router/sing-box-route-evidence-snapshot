@@ -5,52 +5,19 @@
 # dnsmasq, ipset membership, or Channel A/B/C ownership.
 . "$(dirname "$0")/traffic-evidence-lib"
 
-STATE_DIR="${GHOSTROUTE_TRAFFIC_STATE_DIR:-}"
-if [ -z "$STATE_DIR" ]; then
-  STATE_DIR="/jffs/addons/router_configuration/traffic"
-  [ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
-fi
 LOG_PATH="${SINGBOX_LOG_PATH:-/opt/var/log/sing-box.log}"
-EVIDENCE_FILE="$STATE_DIR/sing-box-route-evidence.tsv"
-STATUS_FILE="$STATE_DIR/sing-box-route-evidence.status"
-LOCK_DIR="$STATE_DIR/sing-box-route-evidence.lock"
 MAX_LINES="${GHOSTROUTE_SINGBOX_ROUTE_EVIDENCE_MAX_LINES:-5000}"
-MAX_HISTORY="${GHOSTROUTE_SINGBOX_ROUTE_EVIDENCE_MAX_HISTORY:-50000}"
-
 case "$MAX_LINES" in ''|*[!0-9]*) MAX_LINES=5000 ;; esac
-case "$MAX_HISTORY" in ''|*[!0-9]*) MAX_HISTORY=50000 ;; esac
+[ "$MAX_LINES" -ge 1 ] && [ "$MAX_LINES" -le 5000 ] || MAX_LINES=5000
+evidence_init sing-box-route-evidence sing-box-log "${GHOSTROUTE_SINGBOX_ROUTE_EVIDENCE_MAX_HISTORY:-20000}"
 
-mkdir -p "$STATE_DIR"
-timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-start_epoch="$(date '+%s')"
-
-status() {
-  state="$1"
-  reason="$2"
-  rows="${3:-0}"
-  end_epoch="$(date '+%s')"
-  duration_ms=$(( (end_epoch - start_epoch) * 1000 ))
-  printf '%s|%s|reason=%s|rows=%s|duration_ms=%s|source=sing-box-log\n' \
-    "$timestamp" "$state" "$reason" "$rows" "$duration_ms" > "$STATUS_FILE"
-}
-
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  status "partial" "lock_busy" 0
-  exit 0
-fi
-
-TMP_TAIL="/tmp/sing-box-route-evidence.tail.$$"
-TMP_ROWS="/tmp/sing-box-route-evidence.rows.$$"
-TMP_NEW="/tmp/sing-box-route-evidence.new.$$"
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true; rm -f "$TMP_TAIL" "$TMP_ROWS" "$TMP_NEW"' EXIT
-
-: > "$TMP_ROWS"
 read_log() {
-  log_path="$1"
-  source_role="$2"
-  [ -r "$log_path" ] || return 0
-  tail -n "$MAX_LINES" "$log_path" > "$TMP_TAIL" 2>/dev/null || : > "$TMP_TAIL"
-  awk -v source_role="$source_role" '
+  evidence_read "$1" "$2" || evidence_failed read_failed
+  [ -s "$WORK/log" ] || return 0
+  # The bounded overlap supplies ingress identity for a connection split
+  # across reads. Only fresh outbound events are eligible for publication.
+  awk -v source_role="$2" '
+  length($0) > 4096 { next }
   function safe(value) {
     gsub(/[|\r\n]/, "_", value)
     return value
@@ -149,6 +116,7 @@ read_log() {
     channel[conn_id($0)] = channel_for(inbound_tag($0), $0)
     next
   }
+  FILENAME == ARGV[1] { next }
   /outbound\/vless\[reality-out\]: outbound (packet )?connection to / {
     emit("VPS", "reality-out", $0)
     next
@@ -161,7 +129,7 @@ read_log() {
     emit("Direct", "direct-out", $0)
     next
   }
-' "$TMP_TAIL" >> "$TMP_ROWS"
+' "$WORK/context" "$WORK/log" >> "$WORK/batch" || evidence_failed parse_failed
 }
 
 # Separate invocations keep connection IDs scoped to the owning process.
@@ -171,17 +139,4 @@ read_log "${GHOSTROUTE_ANYT_LOG_PATH:-/tmp/ghostroute-anytls/policy.log}" "anyT"
 read_log "${GHOSTROUTE_SNELL_LOG_PATH:-/tmp/ghostroute-snell/policy.log}" "Snell"
 read_log "${GHOSTROUTE_AMN_LOG_PATH:-/tmp/ghostroute-amn/policy.log}" "Amn"
 
-rows="$(wc -l < "$TMP_ROWS" 2>/dev/null | tr -d ' ')"
-case "$rows" in ''|*[!0-9]*) rows=0 ;; esac
-
-if [ "$rows" -gt 0 ]; then
-  # Re-reading a quiet log must not fill retention with duplicate observations.
-  [ -f "$EVIDENCE_FILE" ] || : > "$EVIDENCE_FILE"
-  awk 'FILENAME == ARGV[1] { seen[$0] = 1; next } !seen[$0]++' \
-    "$EVIDENCE_FILE" "$TMP_ROWS" > "$TMP_NEW"
-  [ ! -s "$TMP_NEW" ] || cat "$TMP_NEW" >> "$EVIDENCE_FILE"
-  traffic_evidence_retain "$EVIDENCE_FILE" "$MAX_HISTORY"
-  status "ok" "sampled" "$rows"
-else
-  status "partial" "no_route_evidence" 0
-fi
+evidence_finish no_route_evidence

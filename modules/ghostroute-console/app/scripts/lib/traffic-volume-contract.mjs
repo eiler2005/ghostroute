@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { MAX_TRAFFIC_RETENTION_DAYS, trafficRetentionDays } from './traffic-retention.mjs';
+import { MAX_TRAFFIC_RETENTION_DAYS, trafficRetentionDays, trafficRetentionPolicy } from './traffic-retention.mjs';
 
 export function assertTrafficVolumeContract(db, now = new Date().toISOString()) {
   // Both projections must be read from the same committed SQLite snapshot.
@@ -10,6 +10,7 @@ function verifyVolume(db, nowMs) {
   assert.ok(Number.isFinite(nowMs), 'invalid volume verification time');
   const sum = (table, where = '') => db.prepare(`select coalesce(sum(bytes),0) bytes from ${table} ${where}`).safeIntegers().get().bytes;
   const detailBytes = sum('client_destination_by_lane');
+  const { compact } = trafficRetentionPolicy();
   assert.equal(sum('client_traffic_by_lane', "where traffic_lane != 'all'"), detailBytes, 'classified lanes differ from destination evidence');
   const layers = [
     ['5min', 'client_traffic_5min', 'bucket_start_utc', trafficRetentionDays(process.env.GHOSTROUTE_FINE_AGGREGATE_RETENTION_DAYS, 8)],
@@ -32,7 +33,7 @@ function verifyVolume(db, nowMs) {
     for (const { bucket, bytes } of lanes.iterate(layer)) {
       // Only a strictly older prefix can have expired on the shorter side.
       // Compare all retained totals, including any older than the cutoff.
-      if (days < MAX_TRAFFIC_RETENTION_DAYS && totals.length && bucket < totals[0].bucket && Date.parse(bucket) < cutoff) {
+      if (!compact && days < MAX_TRAFFIC_RETENTION_DAYS && totals.length && bucket < totals[0].bucket && Date.parse(bucket) < cutoff) {
         excludedLaneBuckets[layer] = (excludedLaneBuckets[layer] || 0) + 1;
         excludedBytes += bytes;
         continue;

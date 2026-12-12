@@ -75,22 +75,25 @@ Kernel byte visibility (`nf_conntrack_acct`) is provisioned by the explicit
 reports `accounting_disabled` without changing it. The legacy rollback helper
 changes the kernel accounting switch. Keep it out of storage recovery.
 
-DNS collection uses an inode/offset/prefix cursor: repeated polls do not duplicate
-queries, rotation/truncation resets the cursor, incomplete lines wait for completion
+DNS and route collection track each log by inode, offset and a short checksum.
+Repeated polls skip previously read records. Rotation or truncation resets the
+cursor. Incomplete lines wait for completion
 and bounded backlog is reported. Parsed log timestamps are retained across midnight;
 unknown log formats remain explicitly approximate. Conntrack polling is still partial:
 connections completed between polls and hardware-offloaded bytes may be absent.
 An unobserved destination cannot be reconstructed from client totals or DNS popularity.
 
-The five-minute interval balances bounded detail collection with router CPU and
-storage activity. Readers append only new evidence; quiet route-log polls do not
-rewrite the retained TSV. The shared `traffic-evidence-lib` compacts DNS and
-route evidence histories hourly to 50,000 rows, or earlier at a 60,000-row
-safety ceiling (20% headroom).
+Every five minutes the router updates three independent windows in RAM.
+DNS and route history each hold up to 20,000 rows or 4 MiB, whichever comes
+first. The first observation starts at the end of each log. The six-hour
+maintenance job uses the last completed LAN sample without sampling again.
+Neither the readers nor the samplers fall back to disk for these histories.
 The [LAN detail window](#lan-detail-in-ram) uses separate limits on every batch.
-Compaction removes only old records; retained timestamps and byte values are unchanged.
-Storage occupied and bytes written are separate measures: an append/compaction
-budget does not imply that the drive fills by that amount every day.
+
+Console pulls the windows through fixed read-only commands. In combined mode
+`traffic-facts --json --with-evidence` derives both snapshots from one read of
+the source set. A reboot or sustained collection outage can lose unimported
+detail. Volume accounting still uses the independent counters.
 The polling interval is independent of byte-counter ownership and the Console
 ingestion interval. Before shortening it, measure successful (not locked or
 load-skipped) sampler runs: elapsed time, child CPU time, available memory and
@@ -150,7 +153,9 @@ but the canonical live A/B/C health owner is
 
 ## Runtime Storage & Artifacts
 
-- The [LAN detail window](#lan-detail-in-ram) always lives in RAM.
+- The [LAN detail window](#lan-detail-in-ram) and the two sampled histories
+  in `/tmp/ghostroute-traffic-evidence` always live in RAM. The original
+  resolver and transport logs remain under their service owners.
 - Counter histories, published rollups and the isolated-channel spool normally
   live under `/opt/var/log/router_configuration` on writable USB. In
   [temporary read-only recovery](../../docs/router-runtime-map.md#storage-ownership-and-operating-modes),

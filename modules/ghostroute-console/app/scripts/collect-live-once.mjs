@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { trafficRetentionDays } from "./lib/traffic-retention.mjs";
+import { configureTrafficStorage, trafficRetentionDays, trafficRetentionPolicy } from "./lib/traffic-retention.mjs";
 import { filterTrafficOrigin, readTrafficOrigin } from "./lib/traffic-origin.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -124,15 +124,15 @@ try {
   const writerRelease = acquireSharedCollectorLock(dataDir, "live collector", 2000);
   try {
     db = new Database(path.join(dataDir, "ghostroute.db"));
-    db.pragma("journal_mode = WAL");
-    db.pragma("busy_timeout = 10000");
+    configureTrafficStorage(db);
     ensureConsoleSchema(db);
     publishSnapshot(db, { type: "live", collectedAt, command, file, payload });
-    const rawCutoff = cutoffIsoHours(trafficRetentionDays(process.env.GHOSTROUTE_RAW_RETENTION_DAYS, 7) * 24);
+    const { compact, rawDays } = trafficRetentionPolicy();
+    const rawCutoff = cutoffIsoHours(rawDays * 24);
     db.prepare("delete from events where occurred_at < ?").run(rawCutoff);
     db.prepare("delete from route_decisions where occurred_at < ?").run(rawCutoff);
     const liveRetentionHours = trafficRetentionDays(Number(process.env.GHOSTROUTE_LIVE_RAW_RETENTION_HOURS || 6) / 24, 6 / 24, 1 / 24) * 24;
-    const pruned = pruneLiveSnapshots(liveRetentionHours);
+    const pruned = pruneLiveSnapshots(compact ? Math.min(6, liveRetentionHours) : liveRetentionHours);
     console.log(
       `stored live: ${payload.events?.length || 0} events, cursor=${payload.cursor?.next || ""}, pruned=${pruned.files}/${pruned.rows}`
     );

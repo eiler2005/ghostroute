@@ -27,6 +27,11 @@ by date under **Unreleased** as they land on `master`.
 - README "Engineering Highlights" section and a Mermaid architecture diagram.
 
 ### Changed
+- Sample DNS and route evidence into private RAM windows every five minutes.
+  Import traffic facts and evidence from one router poll per full collection.
+  Limit Console history to 14 days with shorter raw retention and preserve
+  only daily client totals for up to 31 days for monthly budgeting. Run
+  SQLite maintenance on the full writer every two weeks.
 - Keep the five-minute LAN flow window in bounded RAM. Both deployment paths
   install the readers and rollup dependencies. Console accepts the two fixed
   RAM reads and rejects the retired disk reads.

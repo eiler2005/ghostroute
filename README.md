@@ -107,8 +107,9 @@ What this project demonstrates, with proof in-repo:
 ## Maintenance and retention
 
 See [maintenance and retention](docs/maintenance-and-retention.md) for safe VPS
-cleanup, protected rollback/client assets and Console's automatic rolling
-90-day traffic-history ceiling. Raw diagnostics use shorter retention windows.
+cleanup and protected rollback and client assets. Console keeps up to 14 days
+of traffic history. Only daily client totals for monthly budgeting remain for
+up to 31 days. Raw diagnostics expire sooner.
 
 ## Channel Status
 
@@ -363,8 +364,9 @@ works with either storage layout. See the
 [storage ownership table](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 and [temporary-mode runbook](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
-In both modes the five-minute LAN sampler keeps a [bounded flow history](modules/traffic-observatory/README.md)
-in RAM. Rebooting discards detail that Console has yet to import. Independent
+In both modes the router samples [LAN flows, DNS and route decisions](modules/traffic-observatory/README.md)
+into bounded RAM windows every five minutes. Console imports them together on
+its full collection cycle. Rebooting discards unimported detail. Independent
 device counters provide volume totals. If EXT4 reports errors, follow the
 [offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
 before relying on the volume again.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { trafficRetentionDays } from "./lib/traffic-retention.mjs";
+import { configureTrafficStorage, trafficRetentionDays, trafficRetentionPolicy } from "./lib/traffic-retention.mjs";
 import { pruneSnapshotFiles } from "./lib/snapshot-retention.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -94,17 +94,17 @@ try {
   let db = null;
   try {
     db = new Database(path.join(dataDir, "ghostroute.db"));
-    db.pragma("journal_mode = WAL");
-    db.pragma("busy_timeout = 10000");
+    configureTrafficStorage(db);
     ensureConsoleSchema(db);
     publishSnapshot(db, { type: "traffic_summary", collectedAt, command, file, payload });
-    const rawDays = days("GHOSTROUTE_RAW_RETENTION_DAYS", 7);
+    const policy = trafficRetentionPolicy();
+    const rawDays = policy.compact ? policy.rawDays : days("GHOSTROUTE_RAW_RETENTION_DAYS", 7);
     db.prepare("delete from normalized_devices where collected_at < ? and snapshot_type = 'traffic_summary'")
       .run(cutoffIso(trafficRetentionDays(rawDays, 7)));
     pruneSnapshotFiles(db, snapshotDir, new Date().toISOString(), "traffic_summary");
     db.prepare(`delete from snapshots where type='traffic_summary' and collected_at < ?
       and id != (select id from snapshots where type='traffic_summary' order by collected_at desc, id desc limit 1)`)
-      .run(cutoffIso(rawDays));
+      .run(cutoffIso(policy.compact ? 1 : rawDays));
   } finally {
     try {
       db?.close();

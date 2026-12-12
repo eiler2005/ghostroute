@@ -93,7 +93,8 @@ to RAM and restored from a small private JFFS archive after reboot.
 | `/opt/etc` | Configurations, service init scripts, TLS material and rule-sets stored on writable USB | RAM bind mount restored from the private JFFS seed | USB files persist; temporary changes require a refreshed seed |
 | `/opt/var/run`, `/opt/var/log`, `/opt/var/cache/dnscrypt-proxy`, `/opt/tmp` | Entware service directories on writable USB in the normal layout | RAM bind mounts; resolver cache is seeded, PID/log/tmp directories start empty | RAM content does not persist |
 | LAN detail under `/tmp/ghostroute-lan-flow` | Private RAM window, connection baseline, status and locks | Same private RAM window | No |
-| Traffic history under `/opt/var/log/router_configuration` | Saved counter snapshots, DNS and route evidence, published rollups and isolated-channel spool on USB | Volatile files under the RAM log mount | Only in normal writable USB mode, subject to retention |
+| DNS and route detail under `/tmp/ghostroute-traffic-evidence` | Two private RAM windows with byte cursors and status | Same private RAM windows | No |
+| Traffic history under `/opt/var/log/router_configuration` | Saved counter snapshots, published rollups and isolated-channel spool on USB | Volatile files under the RAM log mount | Only in normal writable USB mode, subject to retention |
 | `/tmp`, running processes, live iptables/ipset/conntrack state | Volatile runtime, reconstructed by firmware and GhostRoute startup | Volatile runtime, reconstructed after RAM directory preparation | No |
 | Control-machine private backup under ignored `reports/router-backups/` | Recovery copy outside the router | Recovery copy for replacing the USB and restoring current config | Yes on the control machine; not an offsite copy |
 

@@ -1,11 +1,10 @@
 #!/bin/sh
-# Frequent evidence collection is separate from firewall/accounting maintenance.
+# TrafficEvidence is the sole five-minute sampler. Keep the RAM jobs serial.
+umask 077
 SCRIPT_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
+set --
+if nice -n 10 true >/dev/null 2>&1; then set -- nice -n 10; fi
 for sampler in lan-flow-facts-snapshot dns-query-snapshot sing-box-route-evidence-snapshot; do
   [ -x "$SCRIPT_DIR/$sampler" ] || continue
-  if command -v nice >/dev/null 2>&1; then
-    nice -n 10 "$SCRIPT_DIR/$sampler" >/dev/null 2>&1
-  else
-    "$SCRIPT_DIR/$sampler" >/dev/null 2>&1
-  fi
+  "$@" "$SCRIPT_DIR/$sampler" >/dev/null 2>&1
 done

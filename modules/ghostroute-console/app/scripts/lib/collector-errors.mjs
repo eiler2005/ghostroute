@@ -1,6 +1,7 @@
 import path from "node:path";
 import Database from "better-sqlite3";
 import { ensureConsoleSchema } from "./normalize.mjs";
+import { configureTrafficStorage } from "./traffic-retention.mjs";
 import { acquireCollectorLock } from "./collector-lock.mjs";
 
 export function recordCollectorError({ dataDir, type, command, args = [], error, sample = "" }) {
@@ -12,8 +13,7 @@ export function recordCollectorError({ dataDir, type, command, args = [], error,
   let db = null;
   try {
     db = new Database(path.join(dataDir, "ghostroute.db"));
-    db.pragma("journal_mode = WAL");
-    db.pragma("busy_timeout = 10000");
+    configureTrafficStorage(db);
     ensureConsoleSchema(db);
     const now = new Date().toISOString();
     const run = db

@@ -113,20 +113,22 @@ class ConsoleRouterBoundary(unittest.TestCase):
     def test_only_fixed_private_ram_reads_are_authorized(self):
         helper = ROOT/'modules/traffic-observatory/lib/lan-flow-read.sh'
         commands = subprocess.check_output(
-            ['sh', '-c', '. "$1"; echo "$LAN_FLOW_READ"; echo "$LAN_FLOW_STATUS_READ"', 'sh', str(helper)],
+            ['sh', '-c', '. "$1"; echo "$LAN_FLOW_READ"; echo "$LAN_FLOW_STATUS_READ"; '
+                         'echo "$DNS_QUERY_READ"; echo "$ROUTE_EVIDENCE_READ"', 'sh', str(helper)],
             text=True).splitlines()
-        ram = '/tmp/ghostroute-lan-flow'
-        self.assertEqual(len(commands), 2)
-        self.assertEqual(set(commands), {cmd for cmd in self.policy['commands'] if ram in cmd})
-        for command, ext in zip(commands, ('tsv', 'status')):
-            self.assertIn('lan-flow-facts.'+ext, command)
-            self.reject(command.replace('lan-flow-facts.'+ext, 'lan-flow-facts.prev'))
+        roots = ['/tmp/ghostroute-lan-flow'] * 2 + ['/tmp/ghostroute-traffic-evidence'] * 2
+        names = ['lan-flow-facts.tsv', 'lan-flow-facts.status', 'dns-query-facts.tsv', 'sing-box-route-evidence.tsv']
+        self.assertEqual(len(commands), 4)
+        self.assertEqual(set(commands), {cmd for cmd in self.policy['commands'] if any(r in cmd for r in roots)})
+        for command, ram, name in zip(commands, roots, names):
+            self.assertIn(name, command)
+            self.reject(command.replace(name, 'other.tsv'))
             self.reject(command.replace(ram, '/tmp'))
             self.assertEqual(gate.plan(command, b'', self.policy)[0], ['/bin/sh', '-c', command])
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)/'private'
                 folder.mkdir(mode=0o700)
-                path = folder/('lan-flow-facts.'+ext)
+                path = folder/name
                 path.write_text('fixture')
                 # Simulate the router owner without requiring privileged tests.
                 local = command.replace(ram, str(folder)).replace('= 0 ]', f'= {folder.stat().st_uid} ]')

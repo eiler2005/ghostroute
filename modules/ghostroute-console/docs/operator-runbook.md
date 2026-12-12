@@ -160,18 +160,34 @@ then compare the catalog API with the rendered Catalog page. Repeat the
 published performance suite after the writer is idle. Preserve failed
 measurements and check both conditions before closing a latency issue.
 
-Retention separates duplicated raw archives from useful normalized history.
-Raw JSON files and heavy SQLite snapshot payloads expire after 6 hours, while the
-latest payload/file of each source stays available even during a source outage.
-Small `traffic_summary` payloads retain seven days for independent counter diagnostics
+### Bounded traffic collection
+
+The router samples LAN, DNS and route evidence every five minutes. Its
+[RAM windows](../../traffic-observatory/README.md) are volatile. Deploy the
+[two fixed reads](../../../docs/console-router-ssh-access.md#dns-and-route-evidence-in-ram)
+and samplers before the VPS report helpers. Deploy `traffic-facts` before
+enabling `GHOSTROUTE_COMBINED_TRAFFIC=1`. The full collector requests
+`--with-evidence`, validates both parts, applies the same reset cutoff, then
+stores the usual two snapshots. A malformed response fails both reports
+without a second router poll. To roll back, set the flag to `0` and recreate
+only Console before restoring the old facts command. Leave RAM access and
+both traffic-origin markers intact.
+
+Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. Raw JSON files and heavy
+SQLite snapshot payloads expire after six hours. During a source outage
+the latest traffic observation lasts at most one day.
+Small `traffic_summary` payloads retain one day for independent counter diagnostics
 and summary-only chart fallback. The normal Dashboard chart follows the same
 prepared client-volume sources as its KPI and complete client list, including
 channels outside the LAN/Home Reality summary. Run
 `node --test tests/dashboard-volume-contract.test.mjs` and the seeded
 `tests/e2e/dashboard-volume.spec.ts` checks when changing this source selection.
-Normalized factual detail is kept for 7 days, fine traffic buckets for 8 days,
-hourly traffic and DNS aggregates for about 35 days, daily history for up to 90 days,
-and full local SQLite safety backups are disabled unless explicitly enabled with
+Normalized detail lasts at most two days, fine traffic buckets three days
+and fine DNS buckets one day. Hourly and coarser detail expires within 14 days.
+Daily client totals for the budget last up to 31 days. Check the full
+collector's maintenance result and `traffic_maintenance.completed_at` after
+deployment. A busy checkpoint retries on the next full run. Full local
+SQLite safety backups are disabled unless explicitly enabled with
 `GHOSTROUTE_DB_BACKUP_MODE=local_daily`. In disabled mode, retention removes
 existing local full DB copies instead of preserving one large same-disk file.
 When local backups are enabled, the collector keeps them under `data/backups/`,
@@ -315,7 +331,7 @@ The detailed data-pyramid contract is documented in
 
 ## Post-Deploy Collector Guard
 
-For routine aging, use the [maintenance and 90-day retention policy](../../../docs/maintenance-and-retention.md).
+For routine aging, use the [maintenance and retention policy](../../../docs/maintenance-and-retention.md).
 The history reset below is an explicit maintenance action, not the routine
 retention mechanism.
 

@@ -81,6 +81,25 @@ sampler, rollups and report readers. Check the restricted reader against a
 completed sample. An empty buffer after reboot is expected. Keep the disk
 history offline even when rolling back the Console image.
 
+### DNS and route evidence in RAM
+
+The same helper defines two more literal reads in the root-owned, mode
+`0700` directory `/tmp/ghostroute-traffic-evidence`. Only
+`dns-query-facts.tsv` and `sing-box-route-evidence.tsv` are exported. The
+reader rejects links, unexpected owners and other directory modes. Cursors,
+raw logs and sampler scratch files are outside these two commands.
+
+Run `python3 tests/test-console-router-readonly.py` and
+`bash tests/run-traffic.sh --collection` before publication. With explicit
+approval, back up the installed policy and compare it with the trusted
+checkout. Merge only the two literal reads. Preserve all report versions,
+parameter checks and key restrictions. Verify rejection of a changed path.
+Enable the RAM samplers and then the VPS readers. Check both readings through
+the service account after the first two scheduled runs. The first run records
+offsets and can return empty data. Neither reader retries from disk. For
+rollback keep the RAM readers and disable combined collection first. Restore
+a previous policy only when no deployed reader needs the new commands.
+
 ### Retiring the old LAN disk reads
 
 Run `python3 tests/test-console-router-readonly.py` and confirm both RAM reads

@@ -9,7 +9,7 @@ import { mskWindowBounds } from "../src/lib/time/window.mjs";
 import { ensureConsoleSchema, insertNormalizedSnapshot } from "../scripts/lib/normalize.mjs";
 import { acquireSharedCollectorLock } from "../scripts/lib/collector-lock.mjs";
 
-function fixture(t) {
+function fixture(t, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-collector-"));
   const db = new Database(path.join(dir, "ghostroute.db"));
   t.after(() => {
@@ -29,6 +29,7 @@ function fixture(t) {
         ...process.env, GHOSTROUTE_CONSOLE_DATA_DIR: dir, GHOSTROUTE_CONSOLE_REPO_ROOT: dir,
         GHOSTROUTE_LIGHT_COLLECTOR_MODE: "local", GHOSTROUTE_LIVE_COLLECTOR_MODE: "local",
         GHOSTROUTE_READ_MODEL_LIVE_DNS_LIMIT: "2", GHOSTROUTE_COLLECTOR_WRITER_LOCK_WAIT_SECONDS: "0",
+        ...env,
       },
       encoding: "utf8", timeout: 10000,
     });
@@ -90,6 +91,22 @@ test("short collectors publish summaries and live DNS without rebuilding or prun
     assert.equal(summary(page).totals.observedBytes, 120);
   }
   assert.deepEqual(rows("select count(*) from normalized_devices where device_id='old'"), [0]);
+});
+
+test("compact collectors enforce source-specific limits even between full passes", t => {
+  const { db, run } = fixture(t, {
+    GHOSTROUTE_TRAFFIC_RETENTION_DAYS: "14", GHOSTROUTE_LIVE_RAW_RETENTION_HOURS: "72",
+    GHOSTROUTE_RAW_RETENTION_DAYS: "7",
+  });
+  const ago = hours => new Date(Date.now() - hours * 3600000).toISOString();
+  const snapshot = db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values(?,?,'fixture','','{}')");
+  for (const [type, hours] of [["live", 7], ["traffic_summary", 25], ["traffic_facts", 25]]) snapshot.run(type, ago(hours));
+  db.prepare("insert into events(snapshot_id,event_type,occurred_at,evidence_json) values(1,'old',?,'{}')").run(ago(49));
+  run("light", { totals: {}, devices: [] });
+  run("live", { events: [], cursor: { next: "new" } });
+  assert.deepEqual(db.prepare("select type from snapshots where source='fixture'").pluck().all(), ["traffic_facts"]);
+  assert.equal(db.prepare("select count(*) from events").pluck().get(), 0);
+  assert.equal(db.prepare("select count(*) from sqlite_master where name='traffic_maintenance'").pluck().get(), 0);
 });
 
 test("quick polls skip a busy writer and never publish their cursor or errors through a second connection", t => {

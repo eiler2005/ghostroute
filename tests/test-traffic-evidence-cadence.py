@@ -64,6 +64,11 @@ class CadenceTests(unittest.TestCase):
             rows=(folder/'sing-box-route-evidence.tsv').read_text().splitlines()
             self.assertEqual(len(rows),1)
             self.assertTrue(rows[0].startswith('2026-11-17T09:00:00+0300|123|'))
+    def test_maintenance_does_not_repeat_the_five_minute_sample(self):
+        job = (R/'cron-traffic-snapshot').read_text()
+        self.assertIn('traffic-rollup-snapshot', job)
+        for name in ('lan-flow-facts-snapshot', 'dns-query-snapshot', 'sing-box-route-evidence-snapshot'):
+            self.assertNotIn(name, job)
     def test_frequent_job_only_runs_evidence_readers(self):
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d);job=folder/'cron-traffic-evidence';job.write_text((R/job.name).read_text())

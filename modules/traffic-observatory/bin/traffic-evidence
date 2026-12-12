@@ -59,11 +59,15 @@ if [ -z "$STATE_DIR" ] && [ "${GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE:-1}" =
     if ! router_ssh "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/lan-flow-facts.tsv"; then
       rm -f "${TMP_STATE_DIR}/lan-flow-facts.tsv"
     fi
-    router_ssh "cat '${REMOTE_STATE_DIR}/dns-query-facts.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/dns-query-facts.tsv" || true
+    if ! router_ssh "$DNS_QUERY_READ" > "${TMP_STATE_DIR}/dns-query-facts.tsv"; then
+      rm -f "${TMP_STATE_DIR}/dns-query-facts.tsv"
+    fi
     router_ssh "cat '${REMOTE_STATE_DIR}/lan-device-counters.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/lan-device-counters.tsv" || true
     router_ssh "cat '${REMOTE_STATE_DIR}/mobile-reality-counters.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/mobile-reality-counters.tsv" || true
     router_ssh "cat '${REMOTE_STATE_DIR}/isolated-channel-deltas.jsonl' 2>/dev/null || true" > "${TMP_STATE_DIR}/isolated-channel-deltas.jsonl" || true
-    router_ssh "cat '${REMOTE_STATE_DIR}/sing-box-route-evidence.tsv' 2>/dev/null || true" > "${TMP_STATE_DIR}/sing-box-route-evidence.tsv" || true
+    if ! router_ssh "$ROUTE_EVIDENCE_READ" > "${TMP_STATE_DIR}/sing-box-route-evidence.tsv"; then
+      rm -f "${TMP_STATE_DIR}/sing-box-route-evidence.tsv"
+    fi
     STATE_DIR="$TMP_STATE_DIR"
   fi
 fi
@@ -73,9 +77,14 @@ prepare_current_state() {
   if [ -z "$TMP_STATE_DIR" ]; then
     TMP_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ghostroute-traffic-evidence.XXXXXX")"
     for state_file in lan-flow-facts.tsv dns-query-facts.tsv lan-device-counters.tsv mobile-reality-counters.tsv sing-box-route-evidence.tsv isolated-channel-deltas.jsonl; do
-      if [ "$state_file" = lan-flow-facts.tsv ] && [ "$LOCAL_ROUTER" = 1 ]; then
-        sh -c "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/${state_file}"
-      elif [ -f "${STATE_DIR}/${state_file}" ]; then
+      if [ "$LOCAL_ROUTER" = 1 ]; then
+        case "$state_file" in
+          lan-flow-facts.tsv) sh -c "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
+          dns-query-facts.tsv) sh -c "$DNS_QUERY_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
+          sing-box-route-evidence.tsv) sh -c "$ROUTE_EVIDENCE_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
+        esac
+      fi
+      if [ -f "${STATE_DIR}/${state_file}" ]; then
         cp "${STATE_DIR}/${state_file}" "${TMP_STATE_DIR}/${state_file}"
       else
         : > "${TMP_STATE_DIR}/${state_file}"

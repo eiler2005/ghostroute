@@ -53,11 +53,11 @@ connection events and destination status. `not_observed` means missing coverage,
 not zero traffic, inactivity or a routing failure. Its period is the enclosing
 facts window; it is not a replacement for channel health.
 
-The route sampler reads the main and isolated policy logs independently, with
-bounded tails and the existing bounded history. Connection IDs are scoped to
-their log owner; a process-start marker clears prior ingress identity. Repeated
-reads do not duplicate observations. Existing eleven-column TSV remains readable;
-new records append the observed source address, explicit channel and TCP/UDP
+The route sampler reads each main and isolated policy log from its own byte
+cursor. Connection IDs are scoped to their log owner. A process-start marker
+clears prior ingress identity. A bounded overlap supplies ingress context
+without emitting older outbound events. Existing eleven-column TSV remains readable.
+New records append the observed source address, explicit channel and TCP/UDP
 protocol. Both connection and packet-connection messages are supported.
 Each facts response retains at most the latest 2,000 scoped connection events;
 `coverage.connection_events_truncated` identifies a clipped event window. This
@@ -644,14 +644,34 @@ This is intentional drift detection. If the report complains about `VPN_DOMAINS`
 ### `cron-traffic-evidence`
 
 Every five minutes this job runs the LAN sampler and the DNS and route-log
-readers. The LAN sampler keeps its [window in RAM](../README.md#lan-detail-in-ram)
-in both storage modes. Neither of the snapshot directories below is a fallback
-for this window.
+readers in sequence. Both storage modes use a dedicated
+[LAN window in RAM](../README.md#lan-detail-in-ram). The two log readers use
+`/tmp/ghostroute-traffic-evidence`, a root-owned directory with mode `0700`.
+Each private window, `dns-query-facts.tsv` and `sing-box-route-evidence.tsv`,
+holds at most 20,000 complete rows or 4 MiB, whichever comes first. The readers
+keep their cursors, status files, locks and scratch data in the same directory.
+They leave the service logs and retired on-disk evidence files untouched.
+
+On installation or after reboot, the first poll of each available log sets
+its cursor at the end. The corresponding TSV appears after the first new
+event. A normal poll reads up to 512 KiB of new data per source, with a limit
+of 4,000 DNS lines and 5,000 lines per route log. Route correlation may use
+up to 16 KiB of preceding context. A partial final line waits for completion.
+Rotation or truncation can lose events beyond the bounded read. A skipped
+poll leaves the prior window and cursor available for the next run.
+
+Check `dns-query-facts.status` and `sing-box-route-evidence.status` for
+`initial_baseline`, `backlog_pending`, `history_clipped`, `memory_low` or
+`load_high`. Each log reader checks for at least 64 MiB of available memory
+and a one-minute load average of at most 6 before reading its sources.
+Quiet polls leave the TSV unchanged. Only successfully imported observations
+survive on the Console host after eviction or router reboot. The separate
+DNS forensics archive has its own lifecycle.
 
 ### `cron-traffic-snapshot`
 
-The six-hour job refreshes accounting rules and starts the LAN sampler followed
-by the router rollup in the background. It also saves these snapshots.
+The six-hour job refreshes accounting rules and starts the router rollup in
+the background using the last completed LAN sample. It also saves these snapshots.
 
 - interface counters: `wan0`, `br0`, radios, and other active non-Channel-A interfaces
 - LAN per-device mangle counters:
@@ -773,11 +793,8 @@ Important interpretation:
   `nf_conntrack_acct` and saves its previous value. The observer reports a disabled
   counter instead of enabling it. The legacy `lan-flow-facts-rollback` command
   changes that kernel switch and cannot recover a lost evidence window.
-- `TrafficEvidence` polls flow/DNS/route evidence every five minutes; the existing
-  six-hour `TrafficSnapshot` remains maintenance, not the detail polling cadence.
-  DNS cursors prevent repeated-log inflation and retain parsed source timestamps.
-  DNS and route logs use hourly compaction with 20% row-count headroom.
-  Quiet route-log polls leave the retained history untouched.
+- [`TrafficEvidence`](#cron-traffic-evidence) polls flow, DNS and route evidence
+  every five minutes. DNS rows retain parsed source timestamps when available.
 - Each active poll publishes one batch to the [bounded RAM window](../README.md#lan-detail-in-ram)
   at `/tmp/ghostroute-lan-flow/lan-flow-facts.tsv`. The limit is 50,000 rows
   or 12 MiB, whichever comes first. The evidence exporter and the current-day

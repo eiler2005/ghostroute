@@ -4,40 +4,37 @@ This guide covers storage owned by GhostRoute and Console. Use the module owner
 and a concrete path before deleting data. Maintenance of Console storage does
 not require changes to router routing, DNS, channels or issued client profiles.
 
-## Console traffic policy: a rolling maximum of 90 days
+## Console traffic policy
 
-The SQLite file can remain in place for years; its **traffic records**, rather
-than the file's creation date, expire. Console keeps at most 90 days of traffic
-history. Each successful full/light/live collector cycle applies the limit before
-and after aggregate rebuilding. Cleanup resumes at the next successful collection
-if collectors were stopped. It is not an independent router cron job.
+Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. Each successful
+collector prunes expired records. If collection stops, cleanup resumes with
+the next successful run. Every 14 days the full writer also attempts an
+incremental vacuum where supported and a WAL checkpoint. This uses the
+existing writer lock. A busy reader defers completion until a later run.
+The last successful pass is recorded in `traffic_maintenance.completed_at`.
 
-| Data | Normal retention | Boundary |
-|---|---|---|
-| Raw JSON files and SQLite snapshot payloads, including evidence/facts/rollups | 6 hours plus latest source observation | Short troubleshooting archive; latest source is preserved during outages. |
-| Normalized traffic/DNS, device counters, small `traffic_summary` payloads and snapshot metadata | 7 days | Counter charts keep their small source summaries; aggregate history remains available. |
-| Service/background and unclassified raw facts | 24 hours | Separate short-lived diagnostic evidence. |
-| Fine traffic / fine DNS aggregates | 8 days / 1 day | Higher aggregate layers preserve useful history. |
-| Hourly traffic and DNS | 35 days; legacy `hourly_traffic` 30 days | Longer overrides are capped at 90 days. |
-| Daily, weekly and monthly traffic/DNS and channel-lane aggregates | At most 90 days | Old coarse buckets are removed by bucket start time; a boundary bucket may be dropped as a whole. |
-| Pending generated recommendations | 7 days | Reviewed/generated evidence also receives the 90-day ceiling. |
-| Derived destination/device observations and prepared windows | At most 90 days since observation/window | Operator client registry and configuration remain separate. |
+| Data | Maximum age in the deployed profile |
+|---|---|
+| Duplicate JSON files and heavy SQLite payloads | 6 hours, with the latest traffic sample kept for up to 24 hours |
+| Small counter summaries, service and unclassified detail | 24 hours |
+| Normalized traffic, DNS, event detail and traffic snapshot metadata | 2 days |
+| Fine traffic and DNS buckets | 3 days for traffic and 1 day for DNS |
+| Hourly and coarse traffic, destinations, DNS, lane detail and derived windows | 14 days by bucket start or last observation |
+| Daily client totals and matching all-lane projection for monthly budgeting | 31 days, with destination detail removed after 14 days |
 
-The implementation is
-[`traffic-retention.mjs`](../modules/ghostroute-console/app/scripts/lib/traffic-retention.mjs)
-and the collector's
-[`pruneOperationalTables`](../modules/ghostroute-console/app/scripts/lib/normalize.mjs).
-Legacy daily settings of 400/100 days no longer extend traffic retention beyond
-90 days. The Compose/deploy defaults explicitly set daily traffic and DNS to 90.
-Raw settings can shorten retention; the ceiling still applies.
-The latest traffic-source observation is also subject to the absolute 90-day
-ceiling. Preserving a stale latest source does not authorize indefinite traffic
-archival.
+The collector applies the [traffic limits](../modules/ghostroute-console/app/scripts/lib/traffic-retention.mjs)
+and [operational cleanup](../modules/ghostroute-console/app/scripts/lib/normalize.mjs)
+even when older per-table settings request longer history. Standalone
+collectors without the Compose profile retain their previous limits with a
+90-day ceiling. A change to a longer period cannot recover deleted data.
+Credentials, operator settings, client imports, attribution rules, audit
+records, catalog reviews and manual deployment backups are separate.
 
-This policy does not expire credentials, client imports, operator attribution,
-settings, audit records, catalog reviews or static IP classification catalogs.
-Other operational logs have their own module retention. It is not a blanket
-90-day deletion rule for every table or file.
+A new database uses incremental vacuum. Existing databases reuse freed pages.
+The writer requests a 64 MiB retained journal limit. Active readers can keep
+the WAL larger. Track database, WAL and snapshot sizes independently with
+`npm run report:db-size` and filesystem usage checks. The time windows
+bound history, while event volume determines actual disk use.
 
 Deleting rows makes SQLite pages reusable; it does not necessarily reduce the
 database file immediately. Do not delete a live `-wal` or `-shm` file to reclaim
@@ -76,7 +73,7 @@ production assets. Router traffic evidence remains read-only relative to routing
 
 ## Traffic reset and backup lifecycle
 
-Routine 90-day aging is automatic and does **not** require resetting the database.
+Routine aging is automatic and preserves the traffic baseline.
 For an explicitly requested full history reset, use the
 [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#explicit-traffic-history-reset)
 and [`reset-traffic-history`](../modules/ghostroute-console/bin/reset-traffic-history).

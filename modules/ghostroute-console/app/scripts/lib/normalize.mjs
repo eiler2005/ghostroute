@@ -1,5 +1,5 @@
 import { explicitAccessChannel } from "../../src/lib/channels.mjs";
-import { trafficRetentionDays, pruneTrafficHistory } from "./traffic-retention.mjs";
+import { trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./traffic-retention.mjs";
 import { pruneSnapshotPayloads } from "./snapshot-retention.mjs";
 import crypto from "node:crypto";
 import { classifyDestination } from "../../../../traffic-intelligence/lib/classification.mjs";
@@ -2074,8 +2074,13 @@ function isoMinusHours(iso, hours) {
 function aggregateDirtyStart(db, now) {
   const monthStart = mskWindowBounds("month", now).startUtc;
   const hasAggregates = db.prepare("select 1 from client_traffic_5min limit 1").get();
-  if (!hasAggregates) return monthStart;
   const todayStart = mskWindowBounds("today", now).startUtc;
+  // After a gap longer than fine retention the daily billing history may be
+  // the only remaining source. Never rebuild it from an empty fine layer.
+  const { compact, rawDays } = trafficRetentionPolicy();
+  if (!hasAggregates) {
+    return compact && db.prepare("select 1 from client_traffic_daily limit 1").get() ? todayStart : monthStart;
+  }
   const hours = Math.max(1, number(process.env.GHOSTROUTE_ROLLUP_REBUILD_HOURS || 6));
   const rollingStart = isoMinusHours(now, hours);
   const ordinaryStart = Date.parse(rollingStart) > Date.parse(todayStart) ? rollingStart : todayStart;
@@ -2085,7 +2090,8 @@ function aggregateDirtyStart(db, now) {
     and json_valid(raw_json) and json_extract(raw_json, '$.destination_kind') = 'unattributed_counter'`).get();
   // Extending an interval can supersede a partial observation older than the
   // rolling rebuild horizon. Rebuild its original range as well.
-  return interval?.start && interval.start < ordinaryStart ? (interval.start < monthStart ? monthStart : interval.start) : ordinaryStart;
+  const start = interval?.start && interval.start < ordinaryStart ? (interval.start < monthStart ? monthStart : interval.start) : ordinaryStart;
+  return compact && start < isoMinusHours(now, rawDays * 24) ? todayStart : start;
 }
 
 function flowFactsFromNormalized(db, startUtc, endUtc) {
@@ -3628,14 +3634,13 @@ export function rebuildAllTrafficReadModels(db, options = {}) {
 }
 
 export function pruneOperationalTables(db, now = new Date().toISOString()) {
-  const rawDays = trafficRetentionDays(process.env.GHOSTROUTE_RAW_RETENTION_DAYS, 7);
-  const fineAggregateDays = trafficRetentionDays(process.env.GHOSTROUTE_FINE_AGGREGATE_RETENTION_DAYS, 8);
+  const { compact, rawDays, fineDays: fineAggregateDays } = trafficRetentionPolicy();
   const aggregateDays = trafficRetentionDays(process.env.GHOSTROUTE_AGGREGATE_RETENTION_DAYS, 35, 31);
   const dailyAggregateDays = trafficRetentionDays(process.env.GHOSTROUTE_DAILY_AGGREGATE_RETENTION_DAYS, 90, 35);
   const dnsFineDays = trafficRetentionDays(process.env.GHOSTROUTE_DNS_FINE_RETENTION_DAYS, 1);
   const dnsDailyDays = trafficRetentionDays(process.env.GHOSTROUTE_DNS_DAILY_RETENTION_DAYS, 90, 35);
-  const serviceHours = Math.min(90 * 24, Math.max(1, number(process.env.GHOSTROUTE_SERVICE_RAW_RETENTION_HOURS || 24)));
-  const unclassifiedHours = Math.min(90 * 24, Math.max(1, number(process.env.GHOSTROUTE_UNCLASSIFIED_RAW_RETENTION_HOURS || 24)));
+  const serviceHours = Math.min(compact ? 24 : 90 * 24, Math.max(1, number(process.env.GHOSTROUTE_SERVICE_RAW_RETENTION_HOURS || 24)));
+  const unclassifiedHours = Math.min(compact ? 24 : 90 * 24, Math.max(1, number(process.env.GHOSTROUTE_UNCLASSIFIED_RAW_RETENTION_HOURS || 24)));
   const filterDays = trafficRetentionDays(process.env.GHOSTROUTE_FILTER_DECISION_RETENTION_DAYS, 30);
   const errorDays = Math.max(1, number(process.env.GHOSTROUTE_COLLECTOR_ERROR_RETENTION_DAYS || 14));
   const cutoff = (days) => new Date(Date.parse(now) - days * 86400000).toISOString();
@@ -3704,7 +3709,8 @@ export function pruneOperationalTables(db, now = new Date().toISOString()) {
   }
   result.router_traffic_rollups = db.prepare("delete from router_traffic_rollups where collected_at < ?").run(rawCutoff).changes;
   result.decision_candidates = db.prepare("delete from decision_candidates where applied = 0 and status = 'pending' and updated_at_utc < ?").run(rawCutoff).changes;
-      result.normalized_flows += db.prepare("delete from normalized_flows where traffic_class not in ('client', 'personal_cloud') and collected_at < ?").run(serviceCutoff).changes;
+  const flowTime = compact ? "coalesce(nullif(event_ts_utc, ''), collected_at)" : "collected_at";
+  result.normalized_flows += db.prepare(`delete from normalized_flows where traffic_class not in ('client', 'personal_cloud') and ${flowTime} < ?`).run(serviceCutoff).changes;
   result.normalized_dns += db.prepare("delete from normalized_dns where collected_at < ?").run(rawCutoff).changes;
   result.events += db.prepare("delete from events where occurred_at < ?").run(rawCutoff).changes;
   result.route_decisions += db.prepare("delete from route_decisions where occurred_at < ?").run(rawCutoff).changes;
@@ -3714,14 +3720,22 @@ export function pruneOperationalTables(db, now = new Date().toISOString()) {
   result.traffic_facts += db.prepare("delete from traffic_facts where traffic_class not in ('client', 'personal_cloud', 'service_background') and coalesce(nullif(event_ts_utc, ''), collected_at) < ?").run(cutoffHours(unclassifiedHours)).changes;
   result.traffic_dns_links += db.prepare("delete from traffic_dns_links where collected_at < ?").run(rawCutoff).changes;
   result.traffic_attribution_gaps += db.prepare("delete from traffic_attribution_gaps where collected_at < ?").run(rawCutoff).changes;
-  result.client_traffic_5min += db.prepare("delete from client_traffic_5min where bucket_start_utc < ?").run(cutoff(fineAggregateDays)).changes;
-  result.dns_log_5min += db.prepare("delete from dns_log_5min where bucket_start_utc < ?").run(cutoff(dnsFineDays)).changes;
-  result.client_traffic_hourly += db.prepare("delete from client_traffic_hourly where hour_start_utc < ?").run(cutoff(aggregateDays)).changes;
-  result.client_traffic_daily += db.prepare("delete from client_traffic_daily where day_start_utc < ?").run(cutoff(dailyAggregateDays)).changes;
-  result.dns_log_hourly += db.prepare("delete from dns_log_hourly where hour_start_utc < ?").run(cutoff(aggregateDays)).changes;
-  result.dns_log_daily += db.prepare("delete from dns_log_daily where day_start_utc < ?").run(cutoff(dnsDailyDays)).changes;
+  if (!compact) {
+    result.client_traffic_5min += db.prepare("delete from client_traffic_5min where bucket_start_utc < ?").run(cutoff(fineAggregateDays)).changes;
+    result.dns_log_5min += db.prepare("delete from dns_log_5min where bucket_start_utc < ?").run(cutoff(dnsFineDays)).changes;
+    result.client_traffic_hourly += db.prepare("delete from client_traffic_hourly where hour_start_utc < ?").run(cutoff(aggregateDays)).changes;
+    result.client_traffic_daily += db.prepare("delete from client_traffic_daily where day_start_utc < ?").run(cutoff(dailyAggregateDays)).changes;
+    result.dns_log_hourly += db.prepare("delete from dns_log_hourly where hour_start_utc < ?").run(cutoff(aggregateDays)).changes;
+    result.dns_log_daily += db.prepare("delete from dns_log_daily where day_start_utc < ?").run(cutoff(dnsDailyDays)).changes;
+  }
   result.filter_decisions += db.prepare("delete from filter_decisions where observed_at_utc < ?").run(cutoff(filterDays)).changes;
-  result.traffic_history_90d = pruneTrafficHistory(db, now);
+  const history = pruneTrafficHistory(db, now);
+  if (compact) {
+    result.traffic_history = history;
+    for (const [table, count] of Object.entries(history.deleted)) {
+      if (table in result) result[table] += count;
+    }
+  } else result.traffic_history_90d = history;
   result.payloads_stripped += pruneSnapshotPayloads(db, now);
   return result;
 }
@@ -4401,7 +4415,7 @@ function refreshCompactModels(db, type, id) {
   const now = new Date(started).toISOString();
   // Source-specific cleanup follows publication. Exclude expired rows from
   // this transaction even on the first successful poll after a long gap.
-  const cutoff = new Date(started - trafficRetentionDays(process.env.GHOSTROUTE_RAW_RETENTION_DAYS, 7) * 86400000).toISOString();
+  const cutoff = new Date(started - trafficRetentionPolicy().rawDays * 86400000).toISOString();
   const source = `${type}:${id}`;
   if (type === "traffic_summary") {
     // Keep detail from the last full pass. Replacing the bounded inventory

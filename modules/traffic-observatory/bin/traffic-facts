@@ -11,6 +11,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 JSON_MODE=0
 DEEP_MODE=0
+WITH_EVIDENCE=0
 PERIOD_ARG="today"
 
 while [ $# -gt 0 ]; do
@@ -23,12 +24,16 @@ while [ $# -gt 0 ]; do
       DEEP_MODE=1
       shift
       ;;
+    --with-evidence)
+      WITH_EVIDENCE=1
+      shift
+      ;;
     today|current|current-day|yesterday|week|month|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
       PERIOD_ARG="$1"
       shift
       ;;
     *)
-      echo "Usage: ./modules/traffic-observatory/bin/traffic-facts --json [today|yesterday|week|month|YYYY-MM-DD] [--deep]" >&2
+      echo "Usage: ./modules/traffic-observatory/bin/traffic-facts --json [today|yesterday|week|month|YYYY-MM-DD] [--deep] [--with-evidence]" >&2
       exit 1
       ;;
   esac
@@ -40,6 +45,10 @@ if [ "$JSON_MODE" -ne 1 ]; then
 fi
 
 SOURCE_MODE="${GHOSTROUTE_TRAFFIC_FACTS_SOURCE:-evidence}"
+if [ "$WITH_EVIDENCE" = 1 ] && [ "$SOURCE_MODE" != evidence ]; then
+  echo "--with-evidence requires the traffic-evidence source." >&2
+  exit 1
+fi
 START_MS="$(ruby -e 'puts (Time.now.to_f * 1000).to_i')"
 TMP_JSON="$(mktemp)"
 trap 'rm -f "$TMP_JSON"' EXIT
@@ -58,6 +67,7 @@ END_MS="$(ruby -e 'puts (Time.now.to_f * 1000).to_i')"
 
 TRAFFIC_FACTS_PERIOD="$PERIOD_ARG" \
 TRAFFIC_FACTS_DEEP="$DEEP_MODE" \
+TRAFFIC_FACTS_WITH_EVIDENCE="$WITH_EVIDENCE" \
 TRAFFIC_FACTS_DURATION_MS="$((END_MS - START_MS))" \
 TRAFFIC_FACTS_SOURCE_MODE="$SOURCE_MODE" \
 ruby -rjson -rdigest -rtime -r"${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic_measurements" - "$TMP_JSON" <<'RUBY'
@@ -328,6 +338,10 @@ def report_rows(report)
 end
 
 input = JSON.parse(File.read(ARGV.fetch(0)))
+with_evidence = ENV.fetch('TRAFFIC_FACTS_WITH_EVIDENCE') == '1'
+if with_evidence && !(input.is_a?(Hash) && input['schema_version'] == 1 && input['flow_samples'].is_a?(Array))
+  abort '--with-evidence requires traffic-evidence v1'
+end
 period = ENV.fetch('TRAFFIC_FACTS_PERIOD', 'today')
 duration_ms = number(ENV['TRAFFIC_FACTS_DURATION_MS'])
 deep = ENV.fetch('TRAFFIC_FACTS_DEEP', '0') == '1'
@@ -656,5 +670,10 @@ output = {
   'coverage' => coverage
 }
 
-puts JSON.pretty_generate(output)
+if with_evidence
+  output['traffic_evidence'] = input
+  puts JSON.generate(output)
+else
+  puts JSON.pretty_generate(output)
+end
 RUBY

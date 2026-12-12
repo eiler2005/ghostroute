@@ -9,6 +9,7 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-lan-flow-connection-deltas.py"
     python3 "$ROOT/tests/test-traffic-facts-index.py"
     python3 "$ROOT/tests/test-traffic-evidence-retention.py"
+    python3 "$ROOT/tests/test-traffic-evidence-ram.py"
     bash "$ROOT/tests/test-dns-query-snapshot.sh"
     bash "$ROOT/tests/test-traffic-evidence-v3.sh"
     python3 "$ROOT/tests/test-universal-traffic-evidence.py"

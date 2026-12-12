@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { trafficRetentionDays, pruneTrafficHistory } from "./lib/traffic-retention.mjs";
+import { configureTrafficStorage, maintainTrafficStorage, trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./lib/traffic-retention.mjs";
 import { filterTrafficOrigin, readTrafficOrigin } from "./lib/traffic-origin.mjs";
 import { pruneSnapshotFiles, pruneSnapshotMetadata } from "./lib/snapshot-retention.mjs";
 import { execFileSync } from "node:child_process";
@@ -19,7 +19,6 @@ const dataDir = process.env.GHOSTROUTE_CONSOLE_DATA_DIR || path.resolve(moduleDi
 const trafficOrigin = readTrafficOrigin(dataDir);
 const snapshotDir = path.join(dataDir, "snapshots");
 const backupsDir = path.join(dataDir, "backups");
-const collectMaxBuffer = Math.max(1024 * 1024, Number(process.env.GHOSTROUTE_COLLECT_MAX_BUFFER_BYTES || 128 * 1024 * 1024));
 fs.mkdirSync(snapshotDir, { recursive: true });
 fs.mkdirSync(dataDir, { recursive: true });
 fs.mkdirSync(backupsDir, { recursive: true });
@@ -37,12 +36,15 @@ if (!lockRelease) {
 
 let db = null;
 
+const combinedTraffic = process.env.GHOSTROUTE_COMBINED_TRAFFIC === "1";
+const period = process.env.GHOSTROUTE_CONSOLE_PERIOD || "today";
+const evidenceCommand = ["traffic_evidence", "modules/traffic-observatory/bin/traffic-evidence", ["--json", period], { allowFailure: true, retries: 1 }];
 const commands = [
   ["channel_health", "modules/ghostroute-health-monitor/bin/channel-health-report", ["--json"], { retries: 1 }],
   ["traffic_summary", "modules/traffic-observatory/bin/traffic-summary", ["--json", "today"]],
-  ["router_rollups", "modules/traffic-observatory/bin/traffic-rollup-export", ["--json", process.env.GHOSTROUTE_CONSOLE_PERIOD || "today"], { allowFailure: true, retries: 1 }],
-  ["traffic_evidence", "modules/traffic-observatory/bin/traffic-evidence", ["--json", process.env.GHOSTROUTE_CONSOLE_PERIOD || "today"], { allowFailure: true, retries: 1 }],
-  ["traffic_facts", "modules/traffic-observatory/bin/traffic-facts", ["--json", process.env.GHOSTROUTE_CONSOLE_PERIOD || "today"]],
+  ["router_rollups", "modules/traffic-observatory/bin/traffic-rollup-export", ["--json", period], { allowFailure: true, retries: 1 }],
+  evidenceCommand,
+  ["traffic_facts", "modules/traffic-observatory/bin/traffic-facts", ["--json", period, ...(combinedTraffic ? ["--with-evidence"] : [])]],
   ["health", "modules/ghostroute-health-monitor/bin/router-health-report", ["--json"], { allowFailure: true, retries: 1 }],
   ["deploy_gate", "modules/ghostroute-health-monitor/bin/live-check", ["--json", "--active-probe", "--deploy-gate", "--no-log"], { allowFailure: true, retries: 1 }],
   ["leaks", "modules/ghostroute-health-monitor/bin/leak-check", ["--json"], { timeoutMs: 300000 }],
@@ -60,7 +62,10 @@ function runReadOnlyCommandOnce(command, args, options = {}) {
   if (!allowedCommands.has(command)) {
     throw new Error(`collector command is not whitelisted: ${command}`);
   }
-  const commandTimeoutMs = Math.max(30000, Number(options.timeoutMs || process.env.GHOSTROUTE_COLLECT_COMMAND_TIMEOUT_MS || 120000));
+  // The combined response replaces two separately bounded reports.
+  const combined = args.includes("--with-evidence");
+  const collectMaxBuffer = Math.max(1024 * 1024, Number(process.env.GHOSTROUTE_COLLECT_MAX_BUFFER_BYTES || (combined ? 256 : 128) * 1024 * 1024));
+  const commandTimeoutMs = Math.max(30000, Number(options.timeoutMs || process.env.GHOSTROUTE_COLLECT_COMMAND_TIMEOUT_MS || (combined ? 240000 : 120000)));
 
   if ((process.env.GHOSTROUTE_COLLECTOR_MODE || "local") === "ssh") {
     const host = process.env.GHOSTROUTE_READONLY_SSH_HOST;
@@ -157,28 +162,58 @@ function applyRetention() {
   ).run(new Date().toISOString(), rawDeleted, snapshotRows, backupRetention.backupsDeleted, backupRetention.backupPath);
 }
 
+function prepareSnapshot([type, command, args], value) {
+  const report = normalizePayloadContract(type, command, args, value);
+  validateSnapshotPayload(type, report);
+  const payload = filterTrafficOrigin(type, report, trafficOrigin);
+  const collectedAt = payload.generated_at || new Date().toISOString();
+  const file = path.join(snapshotDir, `${type}-${collectedAt.replace(/[:.]/g, "-")}.json`);
+  return { type, command, args, payload, collectedAt, file };
+}
+
 const collected = [];
-for (const [type, command, args, options = {}] of commands) {
+for (const job of commands) {
+  if (combinedTraffic && job === evidenceCommand) continue;
+  const [type, command, args, options = {}] = job;
+  const combined = combinedTraffic && type === "traffic_facts";
+  let received = false;
   try {
     const stdout = runReadOnlyCommand(command, args, options);
-    const report = normalizePayloadContract(type, command, args, JSON.parse(stdout));
-    validateSnapshotPayload(type, report);
-    const payload = filterTrafficOrigin(type, report, trafficOrigin);
-    const collectedAt = payload.generated_at || new Date().toISOString();
-    const file = path.join(snapshotDir, `${type}-${collectedAt.replace(/[:.]/g, "-")}.json`);
-    collected.push({ type, command, args, payload, collectedAt, file });
+    received = true;
+    const report = JSON.parse(stdout);
+    if (combined) {
+      const { traffic_evidence: evidence, ...facts } = report;
+      if (facts.schema_version !== 3 || facts.source?.source_report !== "traffic-evidence") {
+        throw new Error("Combined traffic requires evidence-backed traffic-facts v3");
+      }
+      // Validate both snapshots before queuing either. Never retry by re-polling evidence.
+      collected.push(prepareSnapshot(evidenceCommand, evidence), prepareSnapshot(job, facts));
+    } else {
+      collected.push(prepareSnapshot(job, report));
+    }
   } catch (error) {
-    const sample = String(error.stdout || error.stderr || error.message || "").slice(0, 1000);
-    collected.push({ type, command, args, error, sample });
-    console.error(`skipped ${type}: ${error.message}`);
+    if (combined) {
+      process.exitCode = 1;
+      if (!received) {
+        // execFileSync includes the SSH command and remote stderr in error.message.
+        const reason = ["ETIMEDOUT", "ENOBUFS"].includes(error.code) ? ` (${error.code})` : "";
+        error = new Error(`Combined traffic command failed${reason}`);
+      } else if (error instanceof SyntaxError) {
+        error = new Error("Invalid combined traffic JSON");
+      }
+    }
+    const sample = combined ? "" : String(error.stdout || error.stderr || error.message || "").slice(0, 1000);
+    for (const [type, command, args] of combined ? [evidenceCommand, job] : [job]) {
+      collected.push({ type, command, args, error, sample });
+      console.error(`skipped ${type}: ${error.message}`);
+    }
   }
 }
 
 const writerRelease = acquireSharedCollectorLock(dataDir, "collector");
 try {
   db = new Database(path.join(dataDir, "ghostroute.db"));
-  db.pragma("journal_mode = WAL");
-  db.pragma("busy_timeout = 10000");
+  configureTrafficStorage(db);
   ensureConsoleSchema(db);
 
   const insertError = db.prepare(
@@ -213,8 +248,10 @@ try {
   pruneOperationalTables(db);
   rebuildObservabilityReadModels(db);
   rebuildHourlyAggregates(db);
-  pruneTrafficHistory(db, new Date().toISOString());
+  pruneTrafficHistory(db, new Date().toISOString(), { aggregatesOnly: trafficRetentionPolicy().compact });
   applyRetention();
+  const storage = maintainTrafficStorage(db);
+  if (storage) console.log(`traffic storage maintenance: ${JSON.stringify(storage)}`);
 
   db.prepare("update collector_runs set finished_at = ?, ok_count = ?, error_count = ? where id = ?").run(
     new Date().toISOString(),

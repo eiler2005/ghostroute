@@ -58,8 +58,13 @@ both its presence and its exact sum at each granularity. A missing bucket on
 either side fails even at zero bytes. Opposite errors in different buckets
 cannot cancel each other.
 
-The total tables default to eight days for five-minute buckets, 35 days for
-hourly buckets and 90 days for daily buckets. Lane rows can remain for 90 days.
+The [compact VPS profile](#compact-vps-profile) expires each total and its
+`all` lane in one transaction. Both checks require an exact match for every
+retained bucket. There is no older lane-only prefix in this profile.
+
+With the legacy policy, the total tables default to eight days for five-minute
+buckets, 35 days for hourly buckets and 90 days for daily buckets. Lane rows
+can remain for 90 days.
 For a shorter total retention setting, the checks exclude only lane buckets
 strictly older than both the configured cutoff and the earliest retained total
 at that granularity. A bucket exactly at the cutoff still counts. Every
@@ -442,8 +447,56 @@ together and rolls back on an exception.
 
 ## Retention
 
-Default retention should preserve the one-month UI window without keeping
-unbounded raw data:
+### Compact VPS profile
+
+The VPS deployment sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. Each full
+collector applies rolling cutoffs in UTC and prunes coarse buckets by their
+start time. A row exactly at its cutoff stays. Shorter configured raw or
+five-minute limits still apply.
+
+| Data | Maximum age with the VPS defaults |
+| --- | --- |
+| Live snapshots and superseded archive files | 6 hours |
+| Latest traffic payloads and dashboard counter summaries | 24 hours |
+| Raw service and unclassified facts, five-minute DNS | 24 hours |
+| Raw client observations, event history and DNS links | 2 days |
+| Five-minute traffic totals, destinations, lanes and route evidence | 3 days |
+| Hourly, weekly and monthly buckets, DNS and remaining traffic detail | 14 days |
+| Daily client totals and the matching `day/all` projection | 31 days |
+
+The last exception covers the longest billing cycle. Daily totals have no
+destination column. After day 14 the matching `all` lane drops its destination
+list and count. Classified lanes, destination rows and DNS have no billing
+exception. Monthly usage can therefore cover more days than the destination
+breakdown or hourly chart. A missing completed day still suppresses the
+forecast. A collector resuming after fine history has expired keeps previous
+daily totals. It cannot reconstruct missing days from a new snapshot.
+
+The short collectors apply only source-specific cleanup. The full collector
+also clears old traffic payloads from SQLite, including a latest traffic source
+older than a day. Cold non-traffic sources keep their latest payloads. Settings,
+audit entries, applied decisions and reviewed candidates are outside the
+traffic cleanup.
+
+On the first full pass and every 14 days after a successful pass, the writer
+runs a WAL truncating checkpoint and reclaims up to 4,096 free pages on
+incremental-vacuum databases. A busy reader defers completion until the next
+full pass. The single success timestamp is stored in `traffic_maintenance`.
+Collectors enable incremental vacuum when they create an empty file. Existing
+databases in SQLite's `NONE` mode reuse free pages internally. Changing that
+mode requires a separately planned offline rewrite. The normal collector
+never runs a full `VACUUM`.
+
+The collector connections set SQLite's journal size limit to 64 MiB. This
+limits the WAL retained after a reset. Active transactions and long readers
+can temporarily keep a larger WAL. Neither the database nor backups have a
+hard byte cap under this policy. Monitor free disk space and backup retention
+separately. Increasing a limit later cannot recover expired rows.
+
+### Legacy profile
+
+Leaving `GHOSTROUTE_TRAFFIC_RETENTION_DAYS` unset preserves the independent
+retention settings and the 90-day traffic ceiling. The main defaults are
 
 - raw normalized client rows and client `traffic_facts`: about 7 days;
 - service/background raw rows: shorter diagnostic retention;
@@ -453,8 +506,8 @@ unbounded raw data:
 - router 5-minute chunks: about 8 days;
 - router hourly/daily/weekly/monthly chunks: about 35 days;
 - VPS 5-minute chunks: about 8 days;
-- VPS hourly/daily/weekly/monthly traffic chunks and DNS aggregates: about 35
-  days;
+- VPS hourly traffic and DNS chunks: about 35 days;
+- VPS daily, weekly and monthly chunks: up to 90 days;
 - heavy raw `traffic`, `dns` and `live` snapshot payloads: short
   troubleshooting window once newer payloads exist.
 

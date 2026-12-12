@@ -1,6 +1,6 @@
 #!/bin/sh
-# Append-only evidence histories compact hourly, or sooner at the safety ceiling.
-# Callers own their sampler lock; this helper never changes routing or counters.
+# Shared BusyBox ash helpers for the DNS and route-log observers.
+# Retain the old interface while the two callers are upgraded in place.
 traffic_evidence_retain() {
   evidence_file="$1"
   retained_rows="$2"
@@ -26,4 +26,234 @@ traffic_evidence_retain() {
     printf '%s\n' "$retention_now" > "$retention_marker"
   fi
   return 0
+}
+
+evidence_status() {
+  elapsed=$(( ($(date '+%s') - start_epoch) * 1000 ))
+  printf '%s|%s|reason=%s|rows=%s|duration_ms=%s|source=%s\n' \
+    "$timestamp" "$1" "$2" "${3:-0}" "$elapsed" "$SOURCE" > "$WORK/status" &&
+    mv -f "$WORK/status" "$STATUS_FILE" || exit 1
+}
+
+evidence_failed() {
+  evidence_status partial "$1"
+  exit 1
+}
+
+evidence_cleanup() {
+  [ ! -L "$1" ] && [ -d "$1" ] || return 1
+  rm -f "$1/status" "$1/blocks" "$1/context" "$1/chunk" "$1/log" "$1/batch" "$1/anchor" \
+    "$1/stage/window" "$1/stage/cursor"
+  rmdir "$1/stage" 2>/dev/null || true
+  rmdir "$1" && rmdir "$LOCK_DIR"
+}
+
+# If interrupted after publishing the window, install its matching cursor
+# before reading another byte. Otherwise the next run could replay a batch.
+evidence_publish() {
+  [ -d "$PENDING" ] || return 0
+  if [ -f "$PENDING/window" ]; then
+    mv -f "$PENDING/window" "$EVIDENCE_FILE" || return 1
+  fi
+  if [ -f "$PENDING/cursor" ]; then
+    mv -f "$PENDING/cursor" "$CURSOR_FILE" || return 1
+  fi
+  rmdir "$PENDING"
+}
+
+evidence_init() {
+  umask 077
+  export LC_ALL=C
+  STATE_DIR="${GHOSTROUTE_TRAFFIC_STATE_DIR:-/tmp/ghostroute-traffic-evidence}"
+  case "$STATE_DIR" in /opt|/opt/*|/jffs|/jffs/*) exit 1 ;; esac
+  mkdir -m 700 "$STATE_DIR" 2>/dev/null || { [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]; } || exit 1
+  if [ "$STATE_DIR" = /tmp/ghostroute-traffic-evidence ]; then
+    ls -ldn "$STATE_DIR" | awk -v owner=0 '
+      NR == 1 && substr($1, 1, 10) == "drwx------" && $3 == owner { ok=1 }
+      END { exit !ok }
+    ' || exit 1
+  fi
+  SOURCE="$2"
+  EVIDENCE_FILE="$STATE_DIR/$1.tsv"
+  STATUS_FILE="$STATE_DIR/$1.status"
+  CURSOR_FILE="$STATE_DIR/$1.cursor"
+  LOCK_DIR="$STATE_DIR/$1.lock"
+  PENDING="$STATE_DIR/$1.pending"
+  MAX_HISTORY="${3:-20000}"
+  MAX_BYTES=4194304
+  case "$MAX_HISTORY" in ''|*[!0-9]*) MAX_HISTORY=20000 ;; esac
+  [ "$MAX_HISTORY" -ge 1 ] && [ "$MAX_HISTORY" -le 20000 ] || MAX_HISTORY=20000
+  for target in "$EVIDENCE_FILE" "$STATUS_FILE" "$CURSOR_FILE"; do
+    [ ! -L "$target" ] && { [ ! -e "$target" ] || [ -f "$target" ]; } || exit 1
+  done
+  [ ! -L "$LOCK_DIR" ] && [ ! -L "$PENDING" ] || exit 1
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    for owner in "$LOCK_DIR"/*; do
+      pid=${owner##*/}
+      case "$pid" in ''|*[!0-9]*) exit 0 ;; esac
+      kill -0 "$pid" 2>/dev/null && exit 0
+      evidence_cleanup "$owner" || exit 0
+    done
+    mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+  fi
+  WORK="$LOCK_DIR/$$"
+  mkdir "$WORK" || { rmdir "$LOCK_DIR"; exit 1; }
+  trap 'evidence_cleanup "$WORK"' EXIT
+  trap 'exit 1' HUP INT TERM
+  timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  start_epoch="$(date '+%s')"
+  if [ "$STATE_DIR" = /tmp/ghostroute-traffic-evidence ]; then
+    if ! awk '/^MemFree:/ { free=$2 } /^MemAvailable:/ { available=$2 }
+      END { exit ((available == "" ? free : available) + 0 < 65536) }' /proc/meminfo; then
+      evidence_status partial memory_low
+      exit 0
+    fi
+    if ! awk 'NR == 1 { ok=($1 + 0 <= 6) } END { exit !ok }' /proc/loadavg; then
+      evidence_status partial load_high
+      exit 0
+    fi
+  fi
+  evidence_publish || evidence_failed publish_failed
+  mkdir "$WORK/stage" || evidence_failed scratch_failed
+  : > "$WORK/stage/cursor" && : > "$WORK/batch" || evidence_failed scratch_failed
+  PARTIAL=""
+}
+
+# BusyBox tail -c +N may read and discard the entire prefix. Seek directly
+# to the containing block, then trim the bounded scratch file in RAM.
+evidence_range() {
+  length=$(($2 - $1))
+  if [ "$length" -eq 0 ]; then : > "$3"; return; fi
+  block=$(($1 / 4096))
+  trim=$(($1 % 4096))
+  dd if="$log_path" of="$WORK/blocks" bs=4096 skip="$block" count="$(((length + trim + 4095) / 4096))" \
+    2>/dev/null || return 1
+  tail -c "+$((trim + 1))" "$WORK/blocks" | head -c "$length" > "$3" || return 1
+  [ "$(wc -c < "$3")" -eq "$length" ]
+}
+
+# Only a digest is persisted. The fallback covers macOS fixture runs.
+evidence_digest() {
+  tail -c 64 "$1" > "$WORK/anchor" || return 1
+  digest="$(sha256sum < "$WORK/anchor" 2>/dev/null || shasum -a 256 < "$WORK/anchor")" || return 1
+  checksum=${digest%% *}
+  [ "${#checksum}" -eq 64 ]
+}
+
+# Each owner has an independent byte cursor, an anchor over its last 64
+# bytes and a flag for a line already in progress at the cold baseline.
+evidence_read() {
+  log_path="$1"
+  role="$2"
+  : > "$WORK/log" && : > "$WORK/context" || return 1
+  previous=""
+  if [ -f "$CURSOR_FILE" ]; then
+    previous="$(awk -v role="$role" '$1 == role && NF == 5 {print; exit}' "$CURSOR_FILE")" || return 1
+  fi
+  if [ ! -f "$log_path" ] || [ ! -r "$log_path" ]; then
+    [ -z "$previous" ] || printf '%s\n' "$previous" >> "$WORK/stage/cursor"
+    return
+  fi
+  set -- $(ls -ilnL "$log_path" | awk 'NR == 1 {print $1, $6}')
+  [ "$#" -eq 2 ] || return 1
+  inode="$1"; size="$2"
+  case "$inode$size" in *[!0-9]*) return 1 ;; esac
+  offset=0; discard=0; anchor=0
+  if [ -n "$previous" ]; then
+    set -- $previous
+    case "$2$3$5" in *[!0-9]*) return 1 ;; esac
+    case "$4" in *[!0-9a-f]*) return 1 ;; esac
+    if [ "$inode" = "$2" ] && [ "$size" -ge "$3" ]; then
+      offset="$3"; anchor="$4"; discard="$5"
+    fi
+  elif [ "$STATE_DIR" = /tmp/ghostroute-traffic-evidence ]; then
+    # First install and reboot both start at EOF, without consulting disk
+    # history or publishing potentially old records with a fresh timestamp.
+    offset="$size"
+    PARTIAL=initial_baseline
+  fi
+  if [ "$offset" -gt 0 ]; then
+    overlap=64
+    if [ "$size" -gt "$offset" ] && [ "$role" != dnsmasq ]; then overlap=16384; fi
+    begin=$((offset - overlap)); [ "$begin" -ge 0 ] || begin=0
+    evidence_range "$begin" "$offset" "$WORK/context" || return 1
+    evidence_digest "$WORK/context" || return 1
+    if [ -z "$previous" ]; then
+      [ "$(tail -c 1 "$WORK/context" | wc -l)" -eq 1 ] || discard=1
+    elif [ "$checksum" != "$anchor" ]; then
+      # Truncate + regrow can leave both the old size and inode intact.
+      offset=0; discard=0
+      : > "$WORK/context" || return 1
+    fi
+    if [ "$offset" -eq "$size" ]; then
+      printf '%s %s %s %s %s\n' "$role" "$inode" "$offset" "$checksum" "$discard" >> "$WORK/stage/cursor"
+      return
+    fi
+  fi
+  if [ "$size" -gt "$offset" ]; then
+    end="$size"
+    if [ "$((size - offset))" -gt 524288 ]; then
+      if [ "$offset" -eq 0 ]; then
+        offset=$((size - 524288)); discard=1; PARTIAL=history_clipped
+      else
+        end=$((offset + 524288))
+      fi
+    fi
+    evidence_range "$offset" "$end" "$WORK/chunk" || return 1
+    head -n "$MAX_LINES" "$WORK/chunk" > "$WORK/log" || return 1
+    if [ "$(tail -c 1 "$WORK/log" | wc -l)" -eq 0 ]; then
+      sed '$d' "$WORK/log" > "$WORK/chunk" && mv "$WORK/chunk" "$WORK/log" || return 1
+    fi
+    consumed="$(wc -c < "$WORK/log")" || return 1
+    if [ "$consumed" -eq 0 ] && [ "$end" -lt "$size" ]; then
+      # An oversized unterminated record must not stall this owner forever.
+      offset="$end"; discard=1
+    else
+      offset=$((offset + consumed))
+      if [ "$discard" = 1 ] && [ "$consumed" -gt 0 ]; then
+        sed '1d' "$WORK/log" > "$WORK/chunk" && mv "$WORK/chunk" "$WORK/log" || return 1
+        discard=0
+      fi
+    fi
+    [ "$offset" -ge "$size" ] || PARTIAL=backlog_pending
+    # Do not publish a cursor against a different inode after rotation.
+    [ "$(ls -iL "$log_path" | awk 'NR == 1 {print $1}')" = "$inode" ] || return 1
+  fi
+  checksum=0
+  if [ "$offset" -gt 0 ]; then
+    begin=$((offset - 64)); [ "$begin" -ge 0 ] || begin=0
+    evidence_range "$begin" "$offset" "$WORK/chunk" || return 1
+    evidence_digest "$WORK/chunk" || return 1
+  fi
+  printf '%s %s %s %s %s\n' "$role" "$inode" "$offset" "$checksum" "$discard" >> "$WORK/stage/cursor"
+}
+
+evidence_finish() {
+  rows=0
+  if [ -s "$WORK/batch" ]; then
+    set -- $(wc -lc < "$WORK/batch")
+    [ "$#" -eq 2 ] || evidence_failed batch_failed
+    rows="$1"; bytes="$2"
+    prior=/dev/null
+    [ ! -f "$EVIDENCE_FILE" ] || prior="$EVIDENCE_FILE"
+    set -- $(wc -lc < "$prior")
+    [ "$#" -eq 2 ] || evidence_failed history_failed
+    awk -v skip_rows="$(($1 + rows - MAX_HISTORY))" -v skip_bytes="$(($2 + bytes - MAX_BYTES))" '
+      { if (NR > skip_rows && bytes >= skip_bytes) print; bytes += length($0) + 1 }
+    ' "$prior" "$WORK/batch" > "$WORK/stage/window" || evidence_failed history_failed
+    set -- $(wc -lc < "$WORK/stage/window")
+    [ "$#" -eq 2 ] && [ "$1" -gt 0 ] && [ "$1" -le "$MAX_HISTORY" ] &&
+      [ "$2" -le "$MAX_BYTES" ] || evidence_failed history_limit
+  fi
+  if [ "$rows" -gt 0 ] || ! cmp -s "$CURSOR_FILE" "$WORK/stage/cursor" 2>/dev/null; then
+    mv "$WORK/stage" "$PENDING" || evidence_failed stage_failed
+    evidence_publish || evidence_failed publish_failed
+  fi
+  if [ -n "$PARTIAL" ]; then
+    evidence_status partial "$PARTIAL" "$rows"
+  elif [ "$rows" -gt 0 ]; then
+    evidence_status ok sampled "$rows"
+  else
+    evidence_status partial "$1"
+  fi
 }

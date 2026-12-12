@@ -87,10 +87,12 @@ Operational details live in
 
 ## TL;DR
 
-Traffic history expires automatically after at most 90 days; raw detail has
-shorter retention. Duplicated JSON files and heavy SQLite snapshot payloads keep six
-hours plus the latest observation of each source; normalized detail keeps seven
-days, including small cumulative counter summaries needed by charts.
+The VPS deployment keeps up to 14 days of traffic history. Only daily
+client totals for budgeting remain for up to 31 days. Normalized detail
+expires within two days. Heavy JSON and SQLite payloads expire after six
+hours, with the latest traffic observation retained for at most a day.
+The full collector obtains facts and evidence in a single report call and
+runs SQLite maintenance every two weeks.
 See the [maintenance guide](../../docs/maintenance-and-retention.md)
 for cleanup scope, database compaction and protected rollback/operator state.
 
