@@ -119,6 +119,10 @@ Console checks are connected through the root bridge:
 ./tests/run-console.sh --fast
 ```
 
+The channel inventory and reset fixtures import extensionless Python tools
+with `exec_module`. Run them with the Python version selected in CI when
+changing the loader or the exporter.
+
 The bridge keeps the root test layer as the orchestrator while
 `modules/ghostroute-console/app` remains the owner of npm scripts, Playwright
 configuration, seeded GUI data and Console fixtures.

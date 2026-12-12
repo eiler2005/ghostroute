@@ -1,13 +1,17 @@
 """Offline privacy and preservation contract for the slot exporter."""
 import importlib.machinery
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-exporter = importlib.machinery.SourceFileLoader(
+loader = importlib.machinery.SourceFileLoader(
     'channel_inventory', str(Path(__file__).resolve().parents[1] / 'bin/export-channel-inventory')
-).load_module()
+)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+exporter = importlib.util.module_from_spec(spec)
+loader.exec_module(exporter)
 
 
 class InventoryTest(unittest.TestCase):
