@@ -127,12 +127,27 @@ Health Center can show the exact deploy blocker. Deploy-gate JSON must carry a
 `source.command`; the Console collector also applies a narrow compatibility
 default for older live-check payloads that omitted `source`.
 
-Collectors keep per-job locks to avoid duplicate runs and a short shared SQLite
-writer lock only while storing snapshots and rebuilding read models. Stale locks
-are recovered by PID; writer contention waits for up to 120 seconds before a
-collector skips; startup light/live collection is serialized after the full
-startup pass. The full snapshot timeout defaults to 15 minutes because it may
-run several read-only reports in one pass.
+Collectors keep per-job locks to avoid duplicate runs and share a SQLite
+writer lock while storing snapshots and rebuilding read models. Stale locks
+are recovered by PID. Startup runs full, light and live collection in sequence.
+The full snapshot timeout defaults to 15 minutes. A full run can spend much
+of this time rebuilding read models after its last snapshot is visible.
+
+The writer wait defaults to 120 seconds. The supervisor's default timeouts
+for light and live jobs are 45 and 30 seconds, including the wait. A scheduled
+job may time out before it can write. Compare lock ownership and worker
+durations with `collector_runs.finished_at` and the latest timestamps for
+`traffic_summary`, `live` and `traffic_facts` separately. A fresh summary
+alone does not show that live events are current. Keep active locks intact.
+For a one-off catch-up, wait for the writer to finish, then use the normal
+`collector:live` or `collector:light` command with the configured service identity.
+Confirm that the next scheduled snapshot also advances.
+
+When diagnosing a slow Console, record whether aggregation is in progress.
+Compare the same cold live API request with its `Server-Timing` phases,
+then compare the catalog API with the rendered Catalog page. Repeat the
+published performance suite after the writer is idle. Preserve failed
+measurements and check both conditions before closing a latency issue.
 
 Retention separates duplicated raw archives from useful normalized history.
 Raw JSON files and heavy SQLite snapshot payloads expire after 6 hours, while the
@@ -331,6 +346,23 @@ partial export with the deleting sync. Use `--skip-tags console_cleanup` to
 retain older rollback tags and leave the shared build cache untouched.
 Use `ghostroute_console_preserve_release=true` to save a consistent SQLite
 backup before updating collection or normalization.
+
+#### Space for rollback copies
+
+Reserve room for another full SQLite copy plus the deployment margin and
+build workspace. Recheck free space after the release. A completed offline
+copy in the private rollback directory may be stored as `ghostroute.db.zst`.
+Never compress the active database in place. Stream the archived copy through
+decompression and compare its SHA-256 with the original before replacing the
+uncompressed backup. Keep permissions private and preserve the matching
+source archive, environment and image tag.
+
+`rollback-console.sh` restores the application and configuration, leaving
+the current database in place. For a separately approved data recovery,
+test the compressed archive with `zstd -t`, allow space for the full database,
+and decompress into a new private staging directory. Check SQLite integrity
+and snapshot coverage there before planning a switch. Never extract over
+a running database or mix it with another database's WAL files.
 
 Keep the temporary **parent** private. Extract a complete tracked source tree
 into a separate child directory with normal source permissions. The export root
