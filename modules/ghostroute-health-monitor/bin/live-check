@@ -292,6 +292,8 @@ channel_d_public="$(env_value GHOSTROUTE_CHANNEL_D_NAIVEPROXY_PUBLIC_PORT)"
 channel_d_port="$(env_value GHOSTROUTE_CHANNEL_D_NAIVEPROXY_PORT)"
 channel_d_socks_port="$(env_value GHOSTROUTE_CHANNEL_D_NAIVEPROXY_SOCKS_PORT)"
 channel_d_tls_source="$(env_value GHOSTROUTE_CHANNEL_D_TLS_SOURCE)"
+channel_d_tls_name="$(env_value GHOSTROUTE_CHANNEL_D_TLS_NAME)"
+channel_d_tls_strict="$(env_value GHOSTROUTE_CHANNEL_D_TLS_STRICT)"
 runtime_supervisor="$(env_value GHOSTROUTE_RUNTIME_SUPERVISOR)"
 services_start_hook="$(env_value GHOSTROUTE_SERVICES_START)"
 channel_m_reverse_enabled="$(env_value GHOSTROUTE_CHANNEL_M_MAXTG_REVERSE_ENABLED)"
@@ -448,6 +450,22 @@ split_ok_d() {
   split_ok "$1"
 }
 
+channel_d_listener_name() {
+  # Older runtime files reference the shared name. Never evaluate shell text.
+  name="$1"
+  case "$name" in
+    \"*\") name=${name#\"}; name=${name%\"} ;;
+    \'*\') name=${name#\'}; name=${name%\'} ;;
+  esac
+  case "$name" in
+    ''|'$GHOSTROUTE_CHANNEL_C_ACME_DOMAIN'|'${GHOSTROUTE_CHANNEL_C_ACME_DOMAIN}') name="$2" ;;
+  esac
+  case "$name" in
+    *[!A-Za-z0-9._-]*) return 0 ;;
+    *) printf '%s\n' "$name" ;;
+  esac
+}
+
 tls_listener_state() {
   port="$1"
   server_name="${2:-}"
@@ -455,7 +473,27 @@ tls_listener_state() {
     printf 'invalid\n'
     return
   }
-  if [ -n "$server_name" ]; then
+  tls_bin=openssl
+  if [ -n "${3:-}" ]; then
+    # Match the Channel D sync check. A partial certificate on a failed
+    # handshake cannot establish identity or strict transport support.
+    [ -n "$server_name" ] || { printf 'invalid\n'; return; }
+    tls_bin="${GHOSTROUTE_TLS_OPENSSL:-/opt/bin/openssl}"
+    [ -x "$tls_bin" ] || tls_bin=openssl
+    case "$3" in
+      0) set -- ;;
+      1) set -- -tls1_3 -groups X25519MLKEM768 ;;
+      *) printf 'invalid\n'; return ;;
+    esac
+    rc=0
+    certificate="$(timeout 8 "$tls_bin" s_client "$@" -connect "127.0.0.1:$port" \
+      -servername "$server_name" -verify_hostname "$server_name" -verify_return_error </dev/null 2>/dev/null)" || rc=$?
+    case "$rc" in
+      0) ;;
+      124|137|143) printf 'timeout\n'; return ;;
+      *) printf 'handshake-failed\n'; return ;;
+    esac
+  elif [ -n "$server_name" ]; then
     certificate="$(timeout 8 openssl s_client -connect "127.0.0.1:$port" -servername "$server_name" </dev/null 2>/dev/null || true)"
   else
     certificate="$(timeout 8 openssl s_client -connect "127.0.0.1:$port" </dev/null 2>/dev/null || true)"
@@ -464,11 +502,11 @@ tls_listener_state() {
     printf 'invalid\n'
     return
   }
-  printf '%s\n' "$certificate" | openssl x509 -noout -checkend 0 >/dev/null 2>&1 || {
+  printf '%s\n' "$certificate" | "$tls_bin" x509 -noout -checkend 0 >/dev/null 2>&1 || {
     printf 'invalid\n'
     return
   }
-  printf '%s\n' "$certificate" | openssl x509 -noout -checkend 2592000 >/dev/null 2>&1 || {
+  printf '%s\n' "$certificate" | "$tls_bin" x509 -noout -checkend 2592000 >/dev/null 2>&1 || {
     printf 'expires-soon\n'
     return
   }
@@ -552,11 +590,14 @@ fi
 
 if [ "$filter" = all ] || [ "$filter" = channel-d ]; then
   if [ "$channel_d_enabled" = 1 ]; then
-    d_tls_state="$(tls_listener_state "$channel_d_port" "$channel_tls_server_name")"
+    d_server_name="$(channel_d_listener_name "$channel_d_tls_name" "$channel_tls_server_name")"
+    d_tls_state="$(tls_listener_state "$channel_d_port" "$d_server_name" "${channel_d_tls_strict:-0}")"
     case "$d_tls_state" in
       current) emit channel_d_tls OK "Channel D TLS" "Channel D listener certificate is current" "source=$channel_d_tls_source" "No action." ;;
       expires-soon) emit channel_d_tls WARN "Channel D TLS" "Channel D listener certificate expires within 30 days" "source=$channel_d_tls_source" "Run the ACME renewal check and inspect its log." ;;
-      *) emit channel_d_tls CRIT "Channel D TLS" "Channel D listener certificate is missing or invalid" "source=$channel_d_tls_source" "Restore a valid certificate before troubleshooting the Karing profile." ;;
+      timeout) emit channel_d_tls CRIT "Channel D TLS" "Channel D TLS handshake timed out" "source=$channel_d_tls_source" "Check listener availability and resource pressure." ;;
+      handshake-failed) emit channel_d_tls CRIT "Channel D TLS" "Channel D TLS handshake or identity verification failed" "source=$channel_d_tls_source" "Check configured name, trust chain and TLS group support." ;;
+      *) emit channel_d_tls CRIT "Channel D TLS" "Channel D TLS settings or certificate are missing or invalid" "source=$channel_d_tls_source" "Check runtime settings and certificate validity." ;;
     esac
     listener_ok "$channel_d_socks_port" && split_ok_d channel-d-naiveproxy-socks-in && emit channel_d_chain OK "Channel D/NaiveProxy" "Channel D SOCKS inbound and managed split are present" "socks_port=$channel_d_socks_port public_port=$channel_d_public recent_log_lines=$(line_count 'inbound/socks[channel-d-naiveproxy-socks-in]')" "No action." || emit channel_d_chain WARN "Channel D/NaiveProxy" "Channel D runtime chain is incomplete" "socks_port=$channel_d_socks_port public_port=$channel_d_public" "Channel D is an experimental lab lane; check the Caddy naive ingress, SOCKS inbound and managed split."
   else
