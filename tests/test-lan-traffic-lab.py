@@ -104,6 +104,26 @@ class LabTest(unittest.TestCase):
         self.assertEqual(probe([answer()], owner="020000000002")["long_ttl_candidate_bytes"], 0)
         self.assertEqual(probe([answer()], bound="expired")["unbound_bytes_checked"], 0)
 
+    def test_freshness_immediately_after_publication(self):
+        import os
+        from contextlib import redirect_stdout
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            journal = state / "lan-dns-lifetimes.tsv"
+            journal.touch()
+            (state / "lan-flow-facts.tsv").touch()
+            os.utime(journal, (4000.5, 4000.5))
+            def source(name):
+                return open(Path(tmp) / name)
+            with patch.object(lab, "module"), patch.object(lab, "open", source, create=True):
+                with patch.object(lab.time, "time", return_value=4000.75), redirect_stdout(io.StringIO()):
+                    lab.lifetimes()
+                for stamp in (3999.5, 4330.75):
+                    with patch.object(lab.time, "time", return_value=stamp), self.assertRaises(ValueError):
+                        lab.lifetimes()
+
     def test_ring_and_private_state(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "REPORT", tmp + "/out"):
             for n in range(lab.KEEP + 1):

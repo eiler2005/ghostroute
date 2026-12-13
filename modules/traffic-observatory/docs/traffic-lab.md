@@ -110,6 +110,8 @@ Use the actual elapsed time recorded with each counter pair.
 - `lifetimes` checks whether longer-lived DNS answers could account for
   missing names. The pilot alone retains a separate private, bounded journal
   of observed IPv4 answers and lease identities in RAM for up to one hour.
+  Read the journal within 330 seconds of publication. The freshness check
+  uses subsecond timestamps, including immediately after an atomic rename.
   The effective lifetime is the shortest TTL along the CNAME and address
   chain, capped at one hour. Discard history after a gap or lease change.
   Only previously unbound, individually keyed flow deltas with starts in

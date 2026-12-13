@@ -180,9 +180,9 @@ def lifetime_check(answers, flows, leases, now):
 
 def lifetimes():
     dns = module("lan-dns-answers")
-    now = int(time.time())
-    leases = dns.read_leases(now, 0)
+    leases = dns.read_leases(int(time.time()), 0)
     with open("state/lan-dns-lifetimes.tsv") as answers, open("state/lan-flow-facts.tsv") as flows:
+        now = time.time()
         if not 0 <= now - os.fstat(answers.fileno()).st_mtime <= 330:
             raise ValueError("stale comparison")
         print(json.dumps(lifetime_check(answers, flows, leases, now)))
