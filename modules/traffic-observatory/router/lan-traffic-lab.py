@@ -13,6 +13,17 @@ ROOT = "/tmp/ghostroute-lab"
 REPORT = ROOT + "/report.json"
 DURATION = 22
 KEEP = 24
+STEP = 300
+DAY_SLOTS = 86400 // STEP
+NDPI_STATES = ("ok", "idle", "incomplete", "unavailable")
+# Keep only additive counters in the 24-hour ring. No device or flow records.
+FC_FIELDS = ("unknown_bytes", "unknown_device_candidate_bytes", "paired_flows", "paired_conntrack_bytes",
+             "paired_fc_bytes", "paired_min_bytes", "paired_max_bytes")
+DAY_FIELDS = (
+    "at", "milliseconds", "client_samples", "clients_above_device", "device_up_bytes", "device_down_bytes",
+    "stable_up_bytes", "stable_down_bytes", "protocol_bytes", "udp_bytes", "ndpi_service_bytes", "seen_udp",
+    *NDPI_STATES, "fc_samples", "linked_bytes", *FC_FIELDS,
+)
 
 
 def module(name):
@@ -128,15 +139,52 @@ def measure():
     return result, counters
 
 
+def compact_sample(row):
+    check = row["counters"]
+    link = check["fcache_linkage"]
+    pair = link or {}
+    return [
+        row["at"], round(row["seconds"] * 1000), check["clients"], check["clients_above_device"],
+        *(check[source].get(direction, 0) for source in ("device", "stable")
+          for direction in ("up_bytes", "down_bytes")),
+        row["protocol_bytes"], row["transport"].get("udp", 0), row["ndpi"].get("service", 0),
+        row["seen_udp"], *(int(row["ndpi_status"] == state) for state in NDPI_STATES),
+        int(link is not None), pair.get("up_bytes", 0) + pair.get("down_bytes", 0),
+        *(pair[field] if link is not None else 0 for field in FC_FIELDS),
+    ]
+
+
+def recent_samples(samples, now):
+    # lan-lab-run starts at an arbitrary second. A little completion jitter can
+    # put adjacent probes in one UTC bucket. Align to the newest valid result.
+    valid = [row for row in samples if isinstance(row, list) and len(row) == len(DAY_FIELDS)
+             and all(type(n) is int and n >= 0 for n in row)
+             and 0 < row[1] <= STEP * 1000 and 0 <= now - row[0] < 86400]
+    latest = max((row[0] for row in valid), default=now)
+    by_slot = {}
+    for row in valid:
+        slot = (latest - row[0] + STEP // 2) // STEP
+        if slot < DAY_SLOTS and (slot not in by_slot or row[0] >= by_slot[slot][0]):
+            by_slot[slot] = row
+    return [by_slot[slot] for slot in sorted(by_slot, reverse=True)]
+
+
 def publish(row, counters):
     history = []
+    samples = []
     try:
         with open(REPORT) as f:
-            history = json.load(f)["history"]
+            previous = json.load(f)
+            history = previous["history"]
+            samples = previous.get("short_samples", [])
+            del previous
     except FileNotFoundError:
         pass
+    if "protocol_bytes" in row:
+        samples.append(compact_sample(row))
     with open(REPORT + ".tmp", "w") as out:
-        json.dump({"history": history[1-KEEP:] + [row], "latest": counters}, out)
+        json.dump({"history": history[1-KEEP:] + [row], "latest": counters,
+                   "short_samples": recent_samples(samples, row["at"])}, out, separators=(",", ":"))
     os.replace(REPORT + ".tmp", REPORT)
 
 
@@ -239,7 +287,28 @@ def ratio(numerator, denominator, target):
             "meets_target": 100 * numerator >= target * denominator if denominator else None}
 
 
-def metrics(history, coverage, now):
+def short_day(samples, now):
+    rows = recent_samples(samples, now)
+    totals = Counter()
+    for row in rows:
+        totals.update(dict(zip(DAY_FIELDS, row)))
+    linked = totals["linked_bytes"]
+    low, high = totals["paired_min_bytes"], totals["paired_max_bytes"]
+    stable = totals["stable_up_bytes"] + totals["stable_down_bytes"]
+    return {
+        "diagnostic_only": True, "expected_slots": DAY_SLOTS, "observed_slots": len(rows),
+        "missing_slots": DAY_SLOTS - len(rows), "partial": len(rows) < DAY_SLOTS,
+        "age_seconds": now - rows[-1][0] if rows else None, "sample_seconds": totals["milliseconds"] / 1000,
+        "ndpi_status": {state: totals[state] for state in NDPI_STATES},
+        "paired_byte_agreement": ratio(low, high, 95),
+        "fc_client_link": ratio(linked, linked + totals["unknown_bytes"], 98),
+        "fc_device_candidate_link": ratio(linked, linked + totals["unknown_device_candidate_bytes"], 98),
+        "flow_protocol": ratio(totals["protocol_bytes"], stable, 90),
+        **{field: totals[field] for field in DAY_FIELDS if field not in ("at", "milliseconds", *NDPI_STATES)},
+    }
+
+
+def metrics(history, coverage, now, short_samples=()):
     """Five independent byte-weighted diagnostics. Never an automatic release."""
     low = high = linked = unicast = protocol = stable = pairs = 0
     device_linked = candidates = 0
@@ -275,15 +344,17 @@ def metrics(history, coverage, now):
         "domain": ratio(coverage["namedBytes"], coverage["bytes"], 80),
         "app_all": ratio(coverage["appBytes"], coverage["bytes"], 80),
         "apps_of_named_pct": coverage["appsOfNamedPct"],
+        "short_24h": short_day(short_samples, now),
     }
 
 
 def report_command(mode):
     with open(REPORT) as stream:
         report = json.load(stream)
+    samples = report.pop("short_samples", [])
     if mode == "metrics":
         coverage = json.loads(sys.stdin.buffer.read(4096))
-        print(json.dumps(metrics(report["history"], coverage, int(time.time()))))
+        print(json.dumps(metrics(report["history"], coverage, int(time.time()), samples)))
     elif mode == "observations":
         print(json.dumps({"at": report["history"][-1]["at"], "clients": report["latest"]["clients"]}))
     else:

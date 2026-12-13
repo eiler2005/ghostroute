@@ -90,6 +90,13 @@ and (A + C)/F. They have separate byte populations. Passing an individual
 comparison never overrides this release check or proves independent total
 volume. Private on-host process hints remain outside the five measurements.
 
+The [client day report](../modules/traffic-observatory/docs/traffic-lab.md#client-intervals-in-ram)
+checks a second population. Only validated connection generations and matching
+leases contribute to its totals. Read the actual seconds and event intervals
+alongside its DNS, host and app percentages. Missing intervals cannot be
+extrapolated. The compact day of short acceleration probes has a separate
+slot count. Neither report changes production release decisions.
+
 ## Validating accuracy
 
 Coverage is the portion of bytes given a label. Precision requires a known

@@ -230,6 +230,11 @@ The rollup lock protects staging and cleanup. Each published layer is replaced
 atomically. If publication stops between layers, check their timestamps and
 wait for one complete pass before comparing layers.
 
+The [client interval report](docs/traffic-lab.md#client-intervals-in-ram)
+keeps a separate rolling day of per-lease connection deltas in RAM. The first
+successful dump establishes identity and counter baselines. Its operator
+command is `bin/traffic-lab clients`. It never adds firewall and flow bytes.
+
 A reboot clears the window in both storage modes. Look for
 `baseline_initialized` in `lan-flow-facts.status` and a new `lan-flow-facts.prev`
 after the first successful observation. A subsequent measured increase produces

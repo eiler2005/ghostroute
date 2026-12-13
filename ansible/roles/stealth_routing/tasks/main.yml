@@ -56,6 +56,7 @@
     - traffic-rollup-snapshot
     - traffic-rollup-export
     - lan-flow-events.py
+    - lan-client-intervals.py
     - lan-quic-initial.py
     - lan-flow-hosts.py
     - lan-dns-answers.py

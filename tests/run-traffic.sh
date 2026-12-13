@@ -7,6 +7,7 @@ case "${1:-}" in
     echo '[traffic/accounting] Connection deltas, source counters and byte conservation'
     python3 "$ROOT/tests/test-lan-flow-connection-deltas.py"
     python3 "$ROOT/tests/test-lan-flow-events.py"
+    python3 "$ROOT/tests/test-lan-client-intervals.py"
     python3 "$ROOT/tests/test-lan-accounting.py"
     python3 "$ROOT/tests/test-traffic-byte-accounting.py"
     python3 "$ROOT/tests/test-traffic-measurement-core.py"
@@ -23,7 +24,7 @@ case "${1:-}" in
     ;;
   --coverage)
     echo '[traffic/coverage] Offline catalog and release threshold fixtures'
-    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs"
+    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs" "$ROOT/tests/test-client-day.mjs"
     ;;
   --lab)
     echo '[traffic/lab] Volatile observers, acceleration and classifier comparisons'

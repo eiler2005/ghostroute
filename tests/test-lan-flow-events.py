@@ -25,14 +25,14 @@ def attr(kind, value):
     return struct.pack("=HH", size, kind) + value + bytes(-size % 4)
 
 
-def message(create=True, ident=17, sent=200, received=300, zone=0, flags=None, udp=False, seq=0):
+def message(create=True, ident=17, sent=200, received=300, zone=0, flags=None, udp=False, seq=0, extra=b""):
     addresses = attr(1, socket.inet_aton(CLIENT)) + attr(2, socket.inet_aton(PEER))
     protocol = attr(1, bytes([17 if udp else 6])) + attr(2, struct.pack("!H", KEY[-1])) + attr(3, struct.pack("!H", KEY[2]))
     body = bytes([socket.AF_INET, 0, 0, 0])
     body += attr(0x8001, attr(0x8001, addresses) + attr(0x8002, protocol))
     if ident is not None:
         body += attr(12, struct.pack("!I", ident))
-    body += attr(18, struct.pack("!H", zone))
+    body += attr(18, struct.pack("!H", zone)) + extra
     if not create:
         body += attr(9, attr(2, struct.pack("!Q", sent)))
         if received is not None:
@@ -82,6 +82,15 @@ class Listener(unittest.TestCase):
         for data in (message(False, ident=99), message(False, received=None), closed + closed, closed + message()):
             self.assertIsNone(self.decode(data, known=known)[KEY])
 
+    def test_completed_empty_poll_accepts_new_pairs_only(self):
+        marker = b"#empty-v1\n"
+        known = events["baseline_ids"]([marker])
+        self.assertEqual(self.decode(message(False), known=known), {})
+        self.assertEqual(self.decode(message() + message(False), known=known)[KEY][0], "close")
+        for invalid in ([marker[:-1]], [marker, marker], [b"row\n", marker], [marker, b"row\n"]):
+            with self.assertRaises(ValueError):
+                events["baseline_ids"](invalid)
+
     def test_listener_finishes_before_the_next_cron_slot(self):
         self.assertEqual(events["listen_seconds"](662, 664), 291)
         self.assertEqual(events["listen_seconds"](680, 685), 270)
@@ -107,8 +116,9 @@ def packet(data, flags=0, sender=(0, 0)):
 class Identities(unittest.TestCase):
     row = message(ident=0xABC012, seq=1, flags=2)
     done = struct.pack("=IHHIIi", 20, 3, 2, 1, 0, 0)
+    context = ("", "", "", "1700000000", "")
 
-    def dump(self, replies, error=False, sent=20):
+    def dump(self, replies, error=False, sent=20, context=()):
         with patch.object(socket, "AF_NETLINK", 16, create=True), patch.object(socket, "socket") as create, \
                 patch.object(events["ipaddress"].IPv4Address, "is_global", True), patch("sys.stdout", new_callable=io.StringIO) as out:
             sock = create.return_value.__enter__.return_value
@@ -116,10 +126,10 @@ class Identities(unittest.TestCase):
             sock.sendto.return_value = sent
             if error:
                 with self.assertRaises((ValueError, OSError, struct.error)):
-                    events["identities"]({CLIENT})
+                    events["identities"]({CLIENT}, context)
                 self.assertEqual(out.getvalue(), "")
             else:
-                events["identities"]({CLIENT})
+                events["identities"]({CLIENT}, context)
             sock.bind.assert_called_once_with((0, 0))
             request = struct.pack("=IHHII", 20, 0x101, 0x301, 1, 0) + bytes([socket.AF_INET, 0, 0, 0])
             sock.sendto.assert_called_once_with(request, (0, 0))
@@ -135,6 +145,46 @@ class Identities(unittest.TestCase):
             f"{CLIENT}|{PEER}|443|udp|10002|ffaa2233",
         ])
         self.assertEqual(self.dump([packet(self.done)]), "")
+
+    def test_snapshot_matches_64_bit_directions_to_each_record_only_in_context(self):
+        def counters(up, down):
+            # Deliver reply before original, with packet counts before byte counts.
+            packets = attr(1, struct.pack("!Q", 17))
+            return (attr(0x800A, packets + attr(2, struct.pack("!Q", down))) +
+                    attr(0x8009, packets + attr(2, struct.pack("!Q", up))))
+
+        tcp = message(seq=1, flags=2, ident=0xABC012, extra=counters(2**37 + 1, 21))
+        udp = message(seq=1, flags=2, ident=0xFFAA2233, udp=True, extra=counters(0, 2**40 + 7))
+        replies = [packet(tcp), packet(udp + self.done)]
+        ids = [f"{CLIENT}|{PEER}|443|tcp|10002|00abc012", f"{CLIENT}|{PEER}|443|udp|10002|ffaa2233"]
+        self.assertEqual(self.dump(replies).splitlines(), ids)
+        self.assertEqual(self.dump(replies, context=self.context).splitlines(), [
+            *ids, "snapshot|2|2",
+            f"counter|{ids[0]}|{2**37 + 1}|21", f"counter|{ids[1]}|0|{2**40 + 7}"])
+        # A partial or interrupted dump cannot publish a completion marker.
+        self.dump([packet(tcp), socket.timeout()], error=True, context=self.context)
+        self.dump([packet(tcp + tcp + self.done)], error=True, context=self.context)
+
+    def test_missing_or_short_counter_never_borrows_a_sibling_direction(self):
+        original = attr(9, attr(2, struct.pack("!Q", 111)))
+        reply = attr(10, attr(2, struct.pack("!Q", 222)))
+        udp = message(seq=1, flags=2, ident=0x22, udp=True, extra=original + reply)
+        udp_id = f"{CLIENT}|{PEER}|443|udp|10002|00000022"
+        for extra in (b"", original, reply, attr(9, attr(1, bytes(8))) + reply,
+                      original + attr(10, attr(2, bytes(4)))):
+            with self.subTest(extra=extra):
+                tcp = message(seq=1, flags=2, ident=0x11, extra=extra)
+                result = self.dump([packet(udp + tcp + self.done)], context=self.context)
+                self.assertEqual(result.splitlines(), [
+                    udp_id, f"{CLIENT}|{PEER}|443|tcp|10002|00000011", "snapshot|2|1",
+                    f"counter|{udp_id}|111|222"])
+        self.assertEqual(self.dump([packet(self.row + self.done)], context=self.context).splitlines(),
+                         [f"{CLIENT}|{PEER}|443|tcp|10002|00abc012", "snapshot|1|0"])
+
+    def test_complete_quiet_snapshot_distinguishes_no_lan_records_from_dump_failure(self):
+        for body in (b"", message(seq=1, flags=2, zone=1)):
+            self.assertEqual(self.dump([packet(body + self.done)], context=self.context), "snapshot|0|0\n")
+        self.dump([packet(self.done, flags=socket.MSG_TRUNC)], error=True, context=self.context)
 
     def test_cli_dump_only_reads_leases_and_does_not_open_the_listener(self):
         source = str(ROUTER / "lan-flow-events.py")
@@ -199,6 +249,51 @@ class Handoff(unittest.TestCase):
             f"reader = runpy.run_path({str(ROUTER / 'lan-flow-events.py')!r})\n"
             "if os.getenv('IDENTITIES'): print(os.environ['IDENTITIES'])\n"
             "for row in reader['bindings'](*sys.argv[2:]): print(*row, sep='|')\n")
+
+    def test_quiet_baseline_keeps_short_events_and_initial_bytes_once(self):
+        self.use_bindings()
+        f = self.fixture
+        f.baseline.unlink()
+        # A complete nonempty kernel dump, with no eligible LAN flow.
+        f.stub("conntrack", """sed 's/192.0.2.10/192.0.2.11/g' "$FIXTURE" """)
+        f.sample(100)
+        self.assertIn("baseline_initialized", f.status.read_text())
+        self.assertEqual(f.baseline.read_bytes(), b"#empty-v1\n")
+        self.assertEqual(events["baseline_ids"](f.baseline.read_bytes().splitlines(True)), {})
+        self.assertFalse(f.facts.exists())
+        born = int(time.time()) - 2
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=10)
+        f.sample(100)
+        self.assertEqual(f.baseline.read_bytes(), b"#empty-v1\n")
+        self.assertFalse(self.batch.exists())
+        self.stage({})
+        f.sample(100)
+        self.assertIn("no_new_deltas", f.status.read_text())
+
+        # An open stream first seen after the quiet period contributes its
+        # initial counters and then only deltas, with the same witnessed ID.
+        key = (*KEY[:-1], 10001)
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000bb"
+        f.stub("conntrack", 'cat "$FIXTURE"')
+        self.stage({key: ("open", "000000bb", born)}, duration=10)
+        f.sample(200)
+        self.stage({})
+        f.sample(205)
+        rows = [line.split("|") for line in f.facts.read_text().splitlines()]
+        self.assertEqual([int(row[8]) for row in rows], [1000, 1100, 5])
+        self.assertEqual([row[20] for row in rows], [str(born)] * 3)
+        self.assertNotEqual(rows[0][24], rows[1][24])
+        self.assertEqual(rows[1][24], rows[2][24])
+
+    def test_truncated_baseline_never_accepts_an_event(self):
+        f = self.fixture
+        f.baseline.write_bytes(b"")
+        self.stage({KEY: ("close", "000000aa", int(time.time()) - 2, 10, 990)}, duration=10)
+        f.sample(1200)
+        self.assertIn("baseline_initialized", f.status.read_text())
+        self.assertFalse(f.facts.exists())
+        f.sample(1201)
+        self.assertEqual(f.totals(), [1])
 
     def test_terminal_increment_once_without_dns_or_lifetime_replay(self):
         f = self.fixture

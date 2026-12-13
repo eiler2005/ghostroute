@@ -175,6 +175,115 @@ class LabTest(unittest.TestCase):
         self.assertIsNone(lab.metrics([older], data, 5005)["paired_byte_agreement"]["pct"])
         self.assertIsNone(lab.metrics([row(0, 0)], data, 9000)["flow_protocol"]["pct"])
 
+    def short_sample(self, at, status="ok"):
+        row = self.count({UDP: "STUN.Zoom"} if status == "ok" else {})
+        check = lab.counter_check(lab.accel.compare(self.before, self.after))
+        check["fcache_linkage"] = dict(up_bytes=80, down_bytes=110, unknown_bytes=10,
+                                       unknown_device_candidate_bytes=5, paired_flows=2,
+                                       paired_conntrack_bytes=200, paired_fc_bytes=190,
+                                       paired_min_bytes=187, paired_max_bytes=203)
+        row.update(at=at, ndpi_status=status, seen_udp=int(status == "ok"),
+                   seconds=22.123, counters=check)
+        return row
+
+    def test_day_sums_pairs_before_division_and_keeps_populations_separate(self):
+        first = self.short_sample(300)
+        first["protocol_bytes"] = 200
+        second = self.short_sample(600, "incomplete")
+        second["protocol_bytes"] = 0
+        second["counters"]["stable"] = {"up_bytes": 1, "down_bytes": 1}
+        second["sampled_bytes"] = 2
+        second["transport"] = {"udp": 2}
+        second["counters"]["fcache_linkage"].update(up_bytes=2, down_bytes=8,
+            paired_flows=1, paired_conntrack_bytes=2, paired_fc_bytes=10, paired_min_bytes=2, paired_max_bytes=10)
+        rows = [lab.compact_sample(row) for row in (first, second)]
+        day = lab.short_day(rows, 601)
+        self.assertEqual((day["observed_slots"], day["missing_slots"]), (2, 286))
+        self.assertTrue(day["partial"])
+        self.assertEqual(day["age_seconds"], 1)
+        self.assertEqual(day["sample_seconds"], 44.246)
+        self.assertEqual(day["paired_flows"], 3)
+        self.assertEqual((day["paired_conntrack_bytes"], day["paired_fc_bytes"]), (202, 200))
+        self.assertEqual(day["paired_byte_agreement"], lab.ratio(189, 213, 95))
+        self.assertEqual(day["fc_client_link"], lab.ratio(200, 220, 98))
+        self.assertEqual(day["fc_device_candidate_link"], lab.ratio(200, 210, 98))
+        self.assertEqual(day["flow_protocol"], lab.ratio(200, 202, 90))
+        self.assertEqual(day["client_samples"], 2)
+        self.assertEqual((day["device_up_bytes"], day["device_down_bytes"]), (240, 360))
+        self.assertEqual(day["udp_bytes"], 102)
+        self.assertEqual(day["ndpi_service_bytes"], 100)
+        self.assertEqual(day["seen_udp"], 1)
+        self.assertEqual(day["ndpi_status"], {"ok": 1, "idle": 0, "incomplete": 1, "unavailable": 0})
+
+    def test_day_has_one_sample_per_slot_and_expires_without_a_new_publication(self):
+        row = lab.compact_sample(self.short_sample(36))
+        rows = [[slot * 300 + 36, *row[1:]] for slot in range(289)]
+        now = rows[-1][0]
+        complete = lab.short_day(rows, now)
+        self.assertEqual(complete["observed_slots"], 288)
+        self.assertFalse(complete["partial"])
+        # A previous partial slot is still within the TTL. It cannot replace a missing slot.
+        rows[0][0] += 1
+        del rows[50]
+        rows.append(rows[20])
+        rows.append([now + 1, *row[1:]])
+        self.assertEqual(lab.short_day(rows, now)["missing_slots"], 1)
+        empty = lab.short_day(rows, now + 86401)
+        self.assertEqual(empty["missing_slots"], 288)
+        self.assertIsNone(empty["age_seconds"])
+        self.assertIsNone(empty["flow_protocol"]["pct"])
+        self.assertIsNone(empty["paired_byte_agreement"]["pct"])
+
+    def test_completion_jitter_around_utc_boundary_keeps_neighboring_probes(self):
+        row = lab.compact_sample(self.short_sample(301))
+        samples = [[at, *row[1:]] for at in (301, 599, 605, 1198)]
+        latest = lab.recent_samples(samples, 1199)
+        self.assertEqual([s[0] for s in latest], [301, 605, 1198])
+        self.assertEqual(lab.short_day(latest, 1199)["missing_slots"], 285)
+
+    def test_day_ring_bounds_replay_and_output_privacy(self):
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "REPORT", tmp + "/out"):
+            # Simulate upgrading a lab with only a short history.
+            report = Path(lab.REPORT)
+            report.write_text(json.dumps({"history": [self.short_sample(35)]}))
+            for n in range(1, 290):
+                row = self.short_sample(300 * n + 35)
+                row["counters"]["private"] = CLIENT
+                lab.publish(row, {"clients": [{"observations": [REMOTE]}]})
+            retry = self.short_sample(300 * 289 + 37, "unavailable")
+            retry["counters"]["fcache_linkage"] = None
+            lab.publish(retry, {"clients": [{"observations": [REMOTE]}]})
+            saved = json.loads(report.read_text())
+            self.assertEqual(len(saved["history"]), lab.KEEP)
+            self.assertEqual(len(saved["short_samples"]), 288)
+            self.assertLess(len(json.dumps(saved["short_samples"])), 64 * 1024)
+            self.assertNotIn(CLIENT, json.dumps(saved["short_samples"]))
+            self.assertNotIn(REMOTE, json.dumps(saved["short_samples"]))
+            self.assertTrue(all(type(n) is int for row in saved["short_samples"] for n in row))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                lab.report_command("status")
+            self.assertNotIn("short_samples", json.loads(out.getvalue()))
+            coverage = dict(status="insufficient", polls=0, reasons=[], dnsPct=None, bytes=0,
+                            namedBytes=0, appBytes=0, appsOfNamedPct=None)
+            out = io.StringIO()
+            with patch.object(lab.sys, "stdin") as stdin, patch.object(lab.time, "time",
+                    return_value=retry["at"] + 1), redirect_stdout(out):
+                stdin.buffer.read.return_value = json.dumps(coverage)
+                lab.report_command("metrics")
+            result = json.loads(out.getvalue())
+            self.assertNotIn(CLIENT, out.getvalue())
+            self.assertNotIn(REMOTE, out.getvalue())
+            day = result.pop("short_24h")
+            self.assertEqual(day["observed_slots"], 288)
+            self.assertEqual(day["fc_samples"], 287)
+            self.assertEqual(day["ndpi_status"]["unavailable"], 1)
+            old = lab.metrics(saved["history"], coverage, retry["at"] + 1)
+            self.assertTrue(old.pop("short_24h")["partial"])
+            self.assertEqual(result, old)
+
     def test_ring_and_private_state(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "REPORT", tmp + "/out"):
             for n in range(lab.KEEP + 1):

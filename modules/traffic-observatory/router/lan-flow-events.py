@@ -79,7 +79,14 @@ def lan_flow(fields, lan):
 def baseline_ids(lines):
     """Only track a final counter when an earlier snapshot saw that kernel ID."""
     known = {}
-    for line in lines:
+    lines = iter(lines)
+    for index, line in enumerate(lines):
+        if line.startswith(b"#"):
+            # A completed quiet poll is a valid anchor for NEW events but
+            # has no prior counters to match against a standalone DESTROY.
+            if index or line != b"#empty-v1\n" or next(lines, None) is not None:
+                raise ValueError("invalid empty baseline")
+            return {}
         row = line.decode("ascii").rstrip("\n").split("|")
         if len(row) >= 12 and row[6] == "1" and row[9].startswith("id-"):
             key = row[0], row[1], int(row[2]), row[3], int(row[8])
@@ -253,6 +260,7 @@ def identities(lan, context=()):
     # A private, unsubscribed socket carries just one read-only IPv4 dump.
     # Publish nothing before a complete, uninterrupted NLMSG_DONE.
     result = {}
+    counters = {}
     count = 0
     done = False
     deadline = time.monotonic() + 2
@@ -285,11 +293,20 @@ def identities(lan, context=()):
                     if key in result:
                         raise ValueError("duplicate conntrack tuple")
                     result[key] = fields[ID].hex()
+                    if context and COUNTERS_ORIG in fields and COUNTERS_REPLY in fields:
+                        values = [attrs(fields[i]).get(2, b"") for i in (COUNTERS_ORIG, COUNTERS_REPLY)]
+                        if all(len(value) == 8 for value in values):
+                            counters[key] = tuple(int.from_bytes(value, "big") for value in values)
     if time.monotonic() > deadline:
         raise ValueError("late conntrack dump")
     for key, ident in result.items():
         print(*key, ident, sep="|")
     if context:
+        # Keep the byte counters and CTA_ID from the very same netlink record.
+        # The completion marker also distinguishes an empty dump from failure.
+        print("snapshot", len(result), len(counters), sep="|")
+        for key, amounts in counters.items():
+            print("counter", *key, result[key], *amounts, sep="|")
         for row in bindings(*context):
             print(*row, sep="|")
 

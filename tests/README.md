@@ -39,6 +39,18 @@ runs on the target architecture with synthetic input during the explicit
 [RAM pilot](../modules/traffic-observatory/docs/traffic-lab.md) installation.
 The offline tests require neither native wheels nor access to the router.
 
+- Accounting runs the real shell sampler against synthetic connection dumps.
+  `test-lan-client-intervals.py` checks large counters, tuple reuse, missing
+  IDs, lease formats and changes, new and closed flows, replay, name conflicts
+  and expiry of the rolling day. A valid idle baseline can still receive
+  short flows. A truncated file cannot.
+- Coverage runs `test-client-day.mjs` against private-report fixtures.
+  It checks client totals, unnamed bytes, background exclusions, malformed
+  reports and the distinction between no data and zero measured bytes.
+- Lab checks the separate rolling set of short samples, including jitter,
+  missed slots and the 288-slot cap. A full ring of short probes cannot
+  establish a day of continuous traffic capture.
+
 The separate **live release check** is `./tests/run-traffic.sh --quality`.
 It reads current router evidence and requires exact byte accounting and at least
 80% for both destination identification and catalog matches among named bytes. It never runs in offline CI. See the [release criteria](../docs/traffic-quality.md)

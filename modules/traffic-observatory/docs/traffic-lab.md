@@ -52,6 +52,70 @@ specific service from the other reader. Treat that service as a hint only.
 An IP-only media connection may have no corresponding DNS request. Inferring a
 domain from a port, a nearby lookup or another device obscures this gap.
 
+## Client intervals in RAM
+
+![How a conntrack observation becomes a client total](../../../docs/assets/diagrams/ghostroute-client-day-en.png)
+
+Use `traffic-lab clients` from the trusted checkout. It prints a **private**
+rolling-day report with traffic by lease, domain and application. The client
+measurement uses conntrack as its sole byte source. The main Console continues
+to use the published v3 contract. No reader should add this report to v3,
+the firewall counters, Flow Cache or tunnel totals.
+
+1. The existing read-only kernel dump supplies the connection ID and both
+   64-bit counters from each IPv4 TCP or UDP record. The command that lists
+   IDs alone retains its old format. Only an uninterrupted dump can contribute
+   a client baseline. Incomplete counters have their own count.
+2. Keep the previous tuple and ID, observation time, baseline inode and
+   unique DHCP ownership in the private ledger. Support both relative lease
+   durations and absolute expiry. A reused IP with another owner starts a new
+   series. Duplicate leases, a reset in either direction and a reused tuple
+   cannot transfer bytes to the new owner.
+3. For a stable connection subtract both previous counters. A witnessed NEW
+   permits the first increment. An ID-matched DESTROY supplies the last
+   increment or a complete short transfer between polls. An event batch
+   must belong to this baseline and satisfy the time limits. An interrupted
+   batch still permits stable pairs. It cannot prove a short connection.
+   A successfully read idle baseline carries an explicit marker so the
+   listener can catch the first short connection after idle.
+4. Stage `lan-client-intervals.json` with the matching baseline. The next
+   poll completes interrupted publication before calculating more deltas.
+   On a gap over 330 seconds, a missing baseline or an inode mismatch, start
+   a new baseline. Never spread a missing interval over later samples.
+5. The on-router summary retains measured upload and download even when the
+   domain is unknown. Attach one DNS or connection-host label only on the
+   matching stream. Conflicts, shared names and expiry veto a single name.
+   The operator-side `client-day.mjs` applies the shared application catalog
+   and excludes background services. The router runs no JavaScript.
+   Domain and app percentages divide by **all measured client bytes**.
+   They cannot replace the separate v3 release check. In particular this
+   report gives no app credit for shared addresses and uses the JavaScript
+   background classification.
+
+Check `age_seconds`, `intervals`, `observed_seconds`, `event_intervals`,
+`missing_counters` and `rejected` before using a result. The first snapshot
+is a baseline. No measured interval yields null bytes and null percentages.
+A gap in event coverage can miss new and completed connections. Treat all
+values as observed lower bounds. A current flag refers to the last snapshot.
+Two owners of one IP have separate rows. No raw device address, domain,
+process token or report belongs in a public log.
+
+The ledger keeps up to 288 intervals entirely within the last 24 hours.
+There is an 8 KiB name budget per interval. Low-volume labels beyond the
+budget remain unassigned and increment `rejected.name_limit`. The 6 MiB
+ledger cap includes current connection state. A failed stage leaves the
+last ledger available with its original timestamp. Readers must check its
+age. This adds no persistent writes. Restarting with an empty state starts
+a new observation window.
+
+The separate `metrics.short_24h` retains up to 288 compact, anonymous short
+probes in the same RAM report. Inspect observed and missing slots, actual
+sample seconds, agreement by direction, classifier status and clients above
+their device counters. The short probes cover only a fraction of each slot.
+A full set of probes does not establish a continuous day of byte accounting.
+The original nine-poll coverage check and 45-minute comparison still use
+their own windows.
+
 ## Five checks for the pilot
 
 Use `traffic-lab metrics` to see the ratios, integer numerators, denominators,
@@ -160,6 +224,7 @@ lab=modules/traffic-observatory/bin/traffic-lab
 "$lab" hourly
 # After the first five-minute delta
 "$lab" coverage
+"$lab" clients
 "$lab" metrics
 # After a complete pilot DNS observation
 "$lab" lifetimes

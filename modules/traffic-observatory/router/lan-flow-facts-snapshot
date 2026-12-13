@@ -14,6 +14,7 @@ fi
 case "$FACTS_FILE" in /opt/*|/jffs/*) exit 1 ;; esac
 PREV_FILE="$STATE_DIR/lan-flow-facts.prev"
 CAPPED_FILE="$STATE_DIR/lan-flow-facts.capped"
+CLIENT_FILE="$STATE_DIR/lan-client-intervals.json"
 STATUS_FILE="$STATE_DIR/lan-flow-facts.status"
 LOCK_DIR="$STATE_DIR/lan-flow-facts.lock"
 PENDING="$STATE_DIR/lan-flow-facts.pending"
@@ -80,11 +81,14 @@ publish_pending() {
   if [ -f "$PENDING/current" ]; then
     mv -f "$PENDING/current" "$PREV_FILE" || return 1
   fi
+  if [ -f "$PENDING/clients" ]; then
+    mv -f "$PENDING/clients" "$CLIENT_FILE" || return 1
+  fi
   rmdir "$PENDING"
 }
 
 cleanup_sample() {
-  rm -f "$1/remotes" "$1/routes" "$1/selected"
+  rm -f "$1/remotes" "$1/routes" "$1/selected" "$1/stage/clients"
   rm -f "$1/ids" "$1/anchored" "$1/events" "$1/conntrack" "$1/read_failed" "$1/lan" "$1/delta" "$1/ranked" "$1/batch" "$1/stage/current" "$1/stage/window"
   rmdir "$1/stage" 2>/dev/null || true
   rmdir "$1" 2>/dev/null || return 0
@@ -466,8 +470,27 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
 if [ -s "$WORK/anchored" ]; then
   mv -f "$WORK/anchored" "$TMP_CURRENT" || failed baseline_failed
 fi
+# A complete poll with no eligible LAN flows still anchors the next listener.
+# A single non-data line survives -s and the one-inode handoff. A truncated
+# zero-byte baseline, failed read or capped input remains ineligible.
+if [ ! -s "$TMP_CURRENT" ]; then
+  [ -f "$TMP_CURRENT" ] && printf '%s\n' '#empty-v1' > "$TMP_CURRENT" || failed baseline_failed
+fi
+# A separate device ledger consumes only counters from the CTA_ID dump.
+# Publish it with this baseline even if there is no destination detail.
+client_reader="$(dirname "$0")/lan-client-intervals.py"
+if [ -n "$identities" ] && [ -f "$client_reader" ] && [ ! -L "$CLIENT_FILE" ] &&
+   { [ ! -e "$CLIENT_FILE" ] || [ -f "$CLIENT_FILE" ]; }; then
+  /opt/bin/python3 -I -S -B "$client_reader" "$CLIENT_FILE" "$previous_input" "$TMP_CURRENT" \
+    "$identities" /var/lib/misc/dnsmasq.leases "$event_file" "$start_epoch" 2>/dev/null ||
+    rm -f "$WORK/stage/clients"
+fi
+publish_baseline() {
+  mv "$WORK/stage" "$PENDING" || failed stage_failed
+  publish_pending || failed publish_failed
+}
 if [ "$previous_input" = /dev/null ]; then
-  mv -f "$TMP_CURRENT" "$PREV_FILE" || failed baseline_failed
+  publish_baseline
   if [ -f "$CAPPED_FILE" ]; then
     # Resume only after the new baseline is in place. Never carry a batch
     # or a counter increment from before the gap into a later interval.
@@ -596,10 +619,9 @@ if [ "$facts_written" -gt 0 ]; then
   counts="$(wc -lc < "$TMP_WINDOW")" || failed history_write_failed
   set -- $counts
   [ "$1" -ge "$facts_written" ] && [ "$1" -le "$MAX_HISTORY" ] && [ "$2" -le "$MAX_BYTES" ] || failed history_limit
-  mv "$WORK/stage" "$PENDING" || failed stage_failed
-  publish_pending || failed publish_failed
+  publish_baseline
   status "ok" "sampled" "$rows_seen" "$facts_written" "$acct_state"
 else
-  mv -f "$TMP_CURRENT" "$PREV_FILE" || failed baseline_failed
+  publish_baseline
   status "partial" "no_new_deltas" "$rows_seen" 0 "$acct_state"
 fi

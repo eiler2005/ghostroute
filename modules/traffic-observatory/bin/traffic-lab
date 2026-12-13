@@ -63,6 +63,10 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
   observations|process-snapshot)
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-traffic-lab.py '"$1"
     ;;
+  clients)
+    router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-client-intervals.py report' |
+      node "$root/modules/traffic-intelligence/bin/client-day.mjs"
+    ;;
   fc-check)
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-fc-check.py'
     ;;
@@ -104,5 +108,5 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac
