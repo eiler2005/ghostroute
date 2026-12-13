@@ -9,6 +9,7 @@ import { buildPagedEvidenceContext, listFlowSessions } from "@/lib/server/select
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { boundedPageSize, isMobileRequest } from "@/lib/server/mobile";
 import { destinationEvidence, noisyDomainRule, trafficDisplayDestination, trafficPresentationBytes } from "@/lib/traffic-window.mjs";
+import { trafficMeasurement } from "@/lib/traffic-measurement.mjs";
 import { trafficClassLabel, trafficIntelligenceFor } from "@/lib/traffic-classification.mjs";
 
 function scalar(value: string | string[] | undefined) {
@@ -331,40 +332,56 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
                   {rows.map((row) => {
                     const href = flowHref(row.id);
                     const destination = presentationDestination(row, destinationEvidence(row));
-                    const noisy = noisyDomainRule(row);
+                    const noisy = trafficMeasurement(row).bytesMeasured && noisyDomainRule(row);
                     const intel = trafficIntelligenceFor(row);
+                    const clientContext = row.device_type || row.trafficClassLabel;
+                    const protocol = row.protocol && row.protocol !== "unknown" ? String(row.protocol).toUpperCase() : "";
+                    const policy = row.policy || row.rule_set || row.matched_rule || "DEFAULT";
+                    const rule = row.matched_rule && row.matched_rule !== policy ? row.matched_rule : "";
+                    const detail = rule || (row.outbound && row.outbound !== policy ? `Egress · ${row.outbound}` : "");
                     return (
                       <tr key={row.id} className={`clickable-row ${row.id === selectedId ? "selected" : ""}`}>
-                        <td className="col-client" title={row.client}><Link className="row-link" aria-current={row.id === selectedId ? "true" : undefined} href={href}>{row.client}</Link></td>
+                        <td className="col-client" title={row.client}>
+                          <Link className="row-link row-pair" aria-current={row.id === selectedId ? "true" : undefined} href={href}>
+                            <span>{row.client}</span>
+                            {clientContext && clientContext !== row.client && <small>{clientContext}</small>}
+                          </Link>
+                        </td>
                         <td className="col-destination" title={`${destination.label} · ${destination.kind}`}>
-                          <Link className="row-link row-link-with-badges destination-cell" href={href}>
+                          <Link className="row-link row-pair destination-cell" href={href}>
                             <span>{destination.label}</span>
-                            <span className={`badge evidence-kind evidence-${String(destination.kind).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}>{destination.kind}</span>
-                            {noisy ? <span className="badge evidence-kind">noisy ÷{noisy.factor}</span> : null}
+                            <small>
+                              <span className="evidence-kind">{destination.kind}</span>
+                              {protocol && ` · ${protocol}`}
+                              {noisy && ` · display ÷${noisy.factor} (${bytes(rowPresentationBytes(row))})`}
+                            </small>
                           </Link>
                         </td>
                         <td className="col-route"><Link className="row-link row-link-with-badges" href={href}><RouteBadge value={row.route} /></Link></td>
-                        <td className="col-traffic"><Link className="row-link" href={href} title={`${row.connections || 0} connection observations`}>
+                        <td className="col-traffic"><Link className="row-link row-pair" href={href} title={`${row.connections || 0} connection observations`}>
                           <strong>{measuredTrafficBytes(row)}</strong>
-                          <small>{row.connections || 0} observations{noisy ? ` · display ${bytes(rowPresentationBytes(row))}` : ""}</small>
+                          <small>{compactNumber(row.connections || 0)} {row.connections === 1 ? "observation" : "observations"}</small>
                         </Link></td>
                         <td className="col-channel"><Link className="row-link row-link-with-badges" href={href}><ChannelBadge value={row.channel} /></Link></td>
                         <td className="col-time"><Link className="row-link" href={href}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</Link></td>
-                        <td><Link className="row-link row-link-with-badges" href={href}>
-                          <span className="badge">{String(intel.traffic_role || "unknown").replace(/_/g, " ")}</span>
-                          <span className="badge">{String(intel.dns_category || intel.category || "unknown").replace(/_/g, " ")}</span>
+                        <td><Link className="row-link row-pair" href={href}>
+                          <span>{String(intel.traffic_role || "unknown").replace(/_/g, " ")}</span>
+                          <small>{String(intel.dns_category || intel.category || "unknown").replace(/_/g, " ")}</small>
                         </Link></td>
                         <td><Link className="row-link row-link-with-badges" href={href}>
                           <span className={`badge action-${String(intel.decision_hint || "monitor").replace(/_/g, "-")}`}>{String(intel.decision_hint || "monitor").replace(/_/g, " ")}</span>
                         </Link></td>
                         <td className="col-evidence">
-                          <Link className="row-link row-link-with-badges" href={href}>
+                          <Link className="row-link row-pair" href={href}>
                             <EvidenceBadge label={row.intended_route || row.route || "Unknown"} value={routeStatus(row)} />
                             <EvidenceBadge label="DNS" value={dnsStatus(row)} />
                           </Link>
                         </td>
-                        <td className="col-policy" title={`${row.policy || row.rule_set || row.matched_rule || "DEFAULT"} ${row.matched_rule || row.outbound || ""}`}>
-                          <Link className="row-link" href={href}>{row.policy || row.rule_set || row.matched_rule || "DEFAULT"}</Link>
+                        <td className="col-policy" title={[policy, detail].filter(Boolean).join(" · ")}>
+                          <Link className="row-link row-pair" href={href}>
+                            <span>{policy}</span>
+                            {detail && <small>{detail}</small>}
+                          </Link>
                         </td>
                         <td className="col-duration"><Link className="row-link" href={href}>{durationLabel(row.duration_seconds)}</Link></td>
                         <td className="col-domain" title={flowDomain(row)}><Link className="row-link" href={href}>{flowDomain(row)}</Link></td>

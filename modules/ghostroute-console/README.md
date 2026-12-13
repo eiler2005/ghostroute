@@ -207,7 +207,13 @@ The header shows snapshot freshness and links to alerts. The dashboard keeps
 current status separate from traffic for the selected period. Chart details are
 available on keyboard focus as well as hover.
 
-On mobile, Home, Flows, Clients, Channels and Health stay in the bottom bar.
+At default zoom, Flow Explorer, DNS, Clients and the Apps device list use
+52 px rows with 15 px primary text and 13 px column headings and details.
+Related details sit below the main value, such as a DNS query count below
+its domain. Explanations in the app family table can wrap onto more lines.
+
+Mobile lists use 16 px primary text and touch targets at least 44 px tall.
+Home, Flows, Clients, Channels and Health stay in the bottom bar.
 More opens Live, DNS, Apps, Catalog and Settings. These are native links.
 On Home, Top destinations shows up to five entries from the daily Dashboard
 ranking. Tap a destination to search today's flows. The mobile first paint

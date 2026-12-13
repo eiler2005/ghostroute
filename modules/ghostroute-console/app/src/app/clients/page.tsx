@@ -11,6 +11,7 @@ import {
   RawEvidence,
   RouteBadge,
   routeFromBytes,
+  shortDateTime,
   SplitBars,
   StatusBadge,
   timeWithMillis,
@@ -44,6 +45,13 @@ function isIpLiteral(value: unknown) {
 function inventoryDeviceLabel(row: Record<string, any>) {
   if (row.client_attributed === false || row.attribution_state === "needs_attribution") return row.label || "Unknown LAN device";
   return row.device_label || row.label || row.id;
+}
+
+function LastSeen({ row }: { row: Record<string, any> }) {
+  const value = row.display_ts_utc || row.last_seen || row.event_ts_utc || row.collected_at;
+  const stamp = shortDateTime(value);
+  const parts = /^(\d{2}\.\d{2}) (.+)$/.exec(stamp);
+  return parts ? <><span>{parts[2]}</span><small>{parts[1]} MSK</small></> : <span>{stamp}</span>;
 }
 
 function hourLabel(value?: string) {
@@ -529,7 +537,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                         <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>
                         <td><a className="row-link" href={clientHref(row)}>{row.owner || row.client_label || "Inventory"}</a></td>
                         <td><a className="row-link" href={clientHref(row)}>{row.device_type || row.role || "Unknown device"}</a></td>
-                        <td><a className="row-link" href={clientHref(row)}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.collected_at, true)}</a></td>
+                        <td><a className="row-link row-pair" href={clientHref(row)}><LastSeen row={row} /></a></td>
                         <td><a className="row-link row-link-with-badges" href={clientHref(row)}><StatusBadge value={row.status || "Inactive"} /></a></td>
                         <td><a className="row-link row-link-with-badges" href={clientHref(row)}><RouteBadge value={routeFromBytes(row)} /></a></td>
                       </tr>
@@ -580,7 +588,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                             </td>
                             <td><a className="row-link" href={clientHref(row)}>{reviewActionLabel(row.suggested_action)}</a></td>
                             <td><a className="row-link" href={clientHref(row)}><small className="subtle block-detail">{row.review_reason || row.role || "manual review"}</small></a></td>
-                            <td><a className="row-link" href={clientHref(row)}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.collected_at, true)}</a></td>
+                            <td><a className="row-link row-pair" href={clientHref(row)}><LastSeen row={row} /></a></td>
                             <td><a className="row-link row-link-with-badges" href={clientHref(row)}><StatusBadge value={row.status || "Inactive"} /></a></td>
                             <td><a className="row-link row-link-with-badges" href={clientHref(row)}><RouteBadge value={routeFromBytes(row)} /></a></td>
                           </tr>

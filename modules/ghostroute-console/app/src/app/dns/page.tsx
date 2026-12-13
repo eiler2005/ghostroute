@@ -14,7 +14,7 @@ function scalar(value: string | string[] | undefined) {
 }
 
 function sumCounts(rows: Array<Record<string, any>>) {
-  return rows.reduce((sum, row) => sum + Number(row.count || 1), 0);
+  return rows.reduce((sum, row) => sum + Number(row.count ?? 1), 0);
 }
 
 function grouped(rows: Array<Record<string, any>>, key: string, limit = 6) {
@@ -22,10 +22,10 @@ function grouped(rows: Array<Record<string, any>>, key: string, limit = 6) {
   for (const row of rows) {
     const label = String(row[key] || "unknown");
     const current = map.get(label) || { label, count: 0, rows: 0, trafficClass: "unclassified", classCounts: {} };
-    current.count += Number(row.count || 1);
+    current.count += Number(row.count ?? 1);
     current.rows += 1;
     const trafficClass = String(row.trafficClass || row.traffic_class || "unclassified");
-    current.classCounts[trafficClass] = (current.classCounts[trafficClass] || 0) + Number(row.count || 1);
+    current.classCounts[trafficClass] = (current.classCounts[trafficClass] || 0) + Number(row.count ?? 1);
     current.trafficClass = Object.entries(current.classCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || current.trafficClass;
     map.set(label, current);
   }
@@ -43,7 +43,7 @@ function dnsRoute(row: Record<string, any>) {
 function dnsTime(row: Record<string, any>) {
   const value = row.display_ts_utc || row.event_ts_utc || row.event_ts || row.collected_at;
   const base = timeWithMillis(value, true).replace(/\.000$/, "");
-  return row.time_precision === "prepared_bucket" ? `${base} MSK bucket` : `${base} MSK`;
+  return <>{base}<small>{row.time_precision === "prepared_bucket" ? "MSK bucket" : "MSK"}</small></>;
 }
 
 function dnsChannel(row: Record<string, any>) {
@@ -140,17 +140,21 @@ export default async function DnsPage({ searchParams }: { searchParams?: SearchP
                     const clientDetail = [row.client_ip, row.raw_client && row.raw_client !== row.client ? row.raw_client : ""].filter(Boolean).join(" · ");
                     const clientHref = row.client_attributed ? `/clients?client=${encodeURIComponent(row.client_key || row.client || "")}` : "";
                     const domain = row.domain || row.dns_qname || "n/a";
+                    const queryCount = Number(row.count ?? 1);
                     const answer = row.answer_ip || row.dns_answer_ip || "n/a";
                     const intel = trafficIntelligenceFor({ ...row, destination: domain, destination_ip: answer });
                     return (
                       <tr key={row.id}>
                         <td className="live-col-time">{dnsTime(row)}</td>
                         <td className="live-col-client dns-col-client" title={clientDetail || clientLabel}>
-                          {clientHref ? <Link href={clientHref}>{clientLabel}</Link> : clientLabel}
+                          {clientHref ? <Link href={clientHref}>{clientLabel}</Link> : <span>{clientLabel}</span>}
+                          {row.device_type && row.device_type !== clientLabel && <small>{row.device_type}</small>}
                         </td>
-                        <td className="live-col-destination dns-col-domain" title={`${domain} · count ${row.count || 1}`}>
+                        <td className="live-col-destination dns-col-domain" title={`${domain} · count ${queryCount}`}>
                           <Link href={`/traffic?search=${encodeURIComponent(domain)}`}>{domain}</Link>
-                          {Number(row.count || 1) > 1 ? <small>×{row.count}</small> : null}
+                          <small>
+                            {row.qtype && `${row.qtype} · `}{queryCount.toLocaleString("en-US")} {queryCount === 1 ? "query" : "queries"}
+                          </small>
                         </td>
                         <td className="dns-col-type" title={dnsChannel(row)}>{dnsChannel(row)}</td>
                         <td className="dns-col-answer" title={answer === "n/a" ? "DNS answer not observed" : `DNS answer ${answer}`}>{dnsTrafficType(row, intel)}</td>

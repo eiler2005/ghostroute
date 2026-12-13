@@ -225,7 +225,7 @@ target one project. Review failures and unexpected skips by project.
 
 | Spec in [tests/e2e](../app/tests/e2e) | What to inspect |
 |---|---|
-| `smoke.spec.ts` | Routing, filters, selected details, pagination, search, alarms, chart keyboard focus and mobile navigation |
+| `smoke.spec.ts` | Routing, filters, selected details, pagination, search, alarms, chart keyboard focus, desktop table typography and row height, mobile navigation and tap targets at 320 px |
 | `dashboard-volume.spec.ts` | Today's all-traffic total versus every page of the Clients API, channel totals and the chart. The SVG area ends at the last observation |
 | `budget-window.spec.ts` | Dashboard, Budget, Clients and safe report API comparisons for today/week/month and all five classes. Check the billing reset shown in HTML |
 | `mobile-traffic.spec.ts` | Mobile client rows, the first five desktop destinations and route amounts for today, flow search links, application evidence and device selection |

@@ -417,6 +417,39 @@ test("live filters keep event pagination scoped", async ({ page, isMobile }) => 
   await expect(page.locator(".live-primary-footer .pagination")).toContainText("Showing 0-0 of 0");
 });
 
+test("console text stays readable without losing table density or mobile tap targets", async ({ page, isMobile }) => {
+  if (isMobile) {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto("/m");
+    await expect(page.locator(".mobile-row strong").first()).toHaveCSS("font-size", "16px");
+    const links = page.locator(".mobile-dock a");
+    await expect(links).toHaveCount(5);
+    for (const link of await links.all()) {
+      await expect(link).toBeVisible();
+      expect(await link.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    return;
+  }
+
+  for (const path of ["/traffic", "/dns", "/clients", "/apps"]) {
+    await page.goto(path);
+    const table = page.locator(".explorer-scroll table").first();
+    const row = table.locator("tbody tr").first();
+    await expect(row).toBeVisible();
+    await expect(table.locator("th").first()).toHaveCSS("font-size", "13px");
+    await expect(row.locator("td").first()).toHaveCSS("font-size", "15px");
+    if (path === "/traffic" || path === "/dns") {
+      const detail = row.locator(".col-destination small, .dns-col-domain small");
+      await expect(detail).toBeVisible();
+      await expect(detail).toHaveCSS("font-size", "13px");
+    }
+    const height = await row.evaluate(el => el.getBoundingClientRect().height);
+    expect(height, path).toBeGreaterThanOrEqual(48);
+    expect(height, path).toBeLessThanOrEqual(52);
+  }
+});
+
 test("dense console tables keep pagination controls visible", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop-only dense table smoke");
   await page.setViewportSize({ width: 2048, height: 760 });
