@@ -129,6 +129,26 @@ class LedgerEvents(unittest.TestCase):
     key = f"{CLIENT}|198.51.100.20|443|tcp|10001"
     other = f"{CLIENT}|198.51.100.20|443|tcp|10002"
 
+    def test_crossed_duplicate_leases_are_rejected_in_any_order(self):
+        rows = [f"0 {MAC} {CLIENT}", f"0 {OTHER_MAC} {CLIENT}", f"0 {OTHER_MAC} 192.0.2.11"]
+        for order in (rows, rows[::-1], [rows[0], rows[2], rows[1]]):
+            self.assertEqual(ledger["owners"](order, START), {})
+
+    def test_terminal_delta_retains_only_an_uncontested_matching_pin(self):
+        owners = {CLIENT: "owner"}
+        old = dict(at=START, owners=owners, flows={self.key: [IDENTITY, 100, 800]})
+        batch = {self.key: ("end", IDENTITY, 120, 840, None)}
+        pin = (f"{CLIENT}|198.51.100.20|443|tcp|100|800|1|direct|10001|id-{IDENTITY}|"
+               f"{START - 10}|stream|media.example|dns_answer|{START - 15}|hash")
+        for veto in ("", "conflict", "expired"):
+            proof = [f"bind|{self.key}|{IDENTITY}|{START - 10}||{veto}||hash"] if veto else []
+            labels = ledger["names"]([], proof, [pin], batch)
+            row = ledger["interval"](old, START + 300, {}, owners, batch, 0, labels)["clients"][0]
+            self.assertEqual(row["up"] + row["down"], 60)
+            self.assertEqual(row.get("names", []), [] if veto else [["dns_answer", "media.example", 60]])
+        self.assertFalse(ledger["names"]([], [], [pin], {}))
+        self.assertFalse(ledger["names"]([], [], [pin.replace(IDENTITY, "11112222")], batch))
+
     def interval(self, rows, current=None):
         owners = {CLIENT: "owner"}
         prev = {"at": START, "owners": owners, "flows": {self.key: [IDENTITY, 100, 800]}}

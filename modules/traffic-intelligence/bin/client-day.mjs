@@ -40,7 +40,8 @@ function enrich(report) {
       if (!Array.isArray(item) || item.length !== 3) throw new Error();
       const [source, name, amount] = item;
       if (!["dns_answer", "flow_host"].includes(source) || typeof name !== "string" ||
-          name.length > 254 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(name) ||
+          name.length > 253 || !/[a-z]/i.test(name) ||
+          !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(name) ||
           seen.has(source + ":" + name)) throw new Error();
       seen.add(source + ":" + name);
       if (!bytes(amount)) continue;

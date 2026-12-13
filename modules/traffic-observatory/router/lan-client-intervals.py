@@ -14,13 +14,15 @@ STEP = 300
 
 
 def owners(lines, now):
-    by_ip, by_mac = {}, set()
+    by_ip, by_mac = {}, collections.Counter()
     for line in lines:
         fields = line.split()
         if len(fields) < 3:
             continue
         expiry, mac, ip = fields[:3]
         mac = mac.lower()
+        # A second address can conflict even if its own IP is also duplicated.
+        by_mac[mac] += 1
         if ip in by_ip:
             by_ip[ip] = None
             continue
@@ -30,14 +32,9 @@ def owners(lines, now):
                 or mac == "00:00:00:00:00:00" or int(mac[:2], 16) & 1):
             by_ip[ip] = None
             continue
-        if mac in by_mac:
-            for address in by_ip:
-                if by_ip[address] == mac:
-                    by_ip[address] = None
-            continue
-        by_mac.add(mac)
         by_ip[ip] = mac
-    return {ip: hashlib.sha256(mac.encode()).hexdigest()[:24] for ip, mac in by_ip.items() if mac}
+    return {ip: hashlib.sha256(mac.encode()).hexdigest()[:24]
+            for ip, mac in by_ip.items() if mac and by_mac[mac] == 1}
 
 
 def counters(lines):
@@ -88,15 +85,20 @@ def events(lines, inode, start, end):
     return result
 
 
-def names(baseline, evidence):
-    # Reuse the flow collector's pinned name or a late correction. A veto or
-    # ambiguous shared address may never supply a single domain.
-    labels = {}
+def pins(baseline):
     for line in baseline:
         row = line.rstrip("\n").split("|")
         if len(row) == 16 and row[6] == "1" and row[9].startswith("id-") and row[10].isdigit():
             key = "|".join([*row[:4], row[8]]), row[9][3:]
-            labels[key] = row[13], row[12], row[10]
+            yield key, (row[13], row[12], row[10])
+
+
+def names(baseline, evidence, previous=(), batch=None):
+    # Unchanged pins are absent from bind records. Only a matching terminal
+    # event may reuse an old pin. Later evidence (including a veto) wins.
+    ended = {(key, event[1]) for key, event in (batch or {}).items() if event and event[0] == "end"}
+    labels = {key: pin for key, pin in pins(previous) if key in ended} if ended else {}
+    labels.update(pins(baseline))
     for line in evidence:
         row = line.rstrip("\n").split("|")
         if len(row) != 12 or row[0] != "bind" or not row[7].isdigit():
@@ -185,8 +187,8 @@ def stage(path, old, new, ids, leases, handoff, now):
         if handoff:
             with open(handoff) as src:
                 batch = events(src, prev["inode"], prev["at"], now)
-        with open(new) as baseline, open(ids) as evidence:
-            labels = names(baseline, evidence)
+        with open(new) as baseline, open(ids) as evidence, open(old) as previous:
+            labels = names(baseline, evidence, previous, batch)
         history.append(interval(prev, now, current, clients, batch, missing, labels))
     data = dict(at=now, inode=os.stat(new).st_ino, flows=current, owners=clients, history=history[-288:])
     payload = json.dumps(data, separators=(",", ":"))

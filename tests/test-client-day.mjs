@@ -49,6 +49,13 @@ test("background, provider and substring hints do not become app bytes", () => {
   assert.deepEqual(data.apps, {});
 });
 
+test("accept the same short and alphanumeric labels as the router", () => {
+  const names = [["flow_host", "lab.x", 10], ["dns_answer", "example.3com", 10]];
+  const data = read({ ...report, clients: [{ ...client, names }] });
+  assert.equal(data.coverage.domain_bytes, 20);
+  assert.equal(data.coverage.app_bytes, 0);
+});
+
 test("distinguish no intervals, zero bytes and positive bytes without names", () => {
   for (const measured_bytes of [null, 0]) {
     const data = read({ ...report, measured_bytes, clients: [] });

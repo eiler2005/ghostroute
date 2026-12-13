@@ -69,8 +69,9 @@ the firewall counters, Flow Cache or tunnel totals.
 2. Keep the previous tuple and ID, observation time, baseline inode and
    unique DHCP ownership in the private ledger. Support both relative lease
    durations and absolute expiry. A reused IP with another owner starts a new
-   series. Duplicate leases, a reset in either direction and a reused tuple
-   cannot transfer bytes to the new owner.
+   series. Reject all conflicting address and MAC pairs, including chains
+   of duplicates in either order. A reset in either direction or a reused
+   tuple cannot transfer bytes to the new owner.
 3. For a stable connection subtract both previous counters. A witnessed NEW
    permits the first increment. An ID-matched DESTROY supplies the last
    increment or a complete short transfer between polls. An event batch
@@ -84,7 +85,10 @@ the firewall counters, Flow Cache or tunnel totals.
    a new baseline. Never spread a missing interval over later samples.
 5. The on-router summary retains measured upload and download even when the
    domain is unknown. Attach one DNS or connection-host label only on the
-   matching stream. Conflicts, shared names and expiry veto a single name.
+   matching stream. A terminal counter can reuse the previous name only
+   for that exact connection ID and tuple. Conflicts, shared names and
+   expiry veto a single name, including on the last increment. The report
+   accepts the same normalized labels as the router, including short suffixes.
    The operator-side `client-day.mjs` applies the shared application catalog
    and excludes background services. The router runs no JavaScript.
    Domain and app percentages divide by **all measured client bytes**.
@@ -158,6 +162,16 @@ an isolated transfer, the same time and direction bounds, a separate endpoint
 byte reference and explicit overhead treatment. Inspect both directions and
 reused connection tuples. Never substitute WAN or tunnel volume for missing
 client bytes.
+
+For a download control, establish a fresh IPv4 TCP socket on a known LAN
+client. Read its counter and lease before starting TLS. Fetch a fixed,
+hash-verified file over that same socket with compression disabled. Count
+encrypted bytes at the client including the handshake and HTTP response.
+Keep the connection open for the second snapshot. Reject any changed
+identity or lease. Compare the download delta with the received TLS bytes,
+allowing for network headers and retransmissions. An upload delta also
+includes acknowledgements. Verify that the client sum reconciles with the
+two directions once. This control only tests the observed transfer.
 
 ### Flow Cache and connection identities
 
