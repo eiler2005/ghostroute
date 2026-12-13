@@ -22,6 +22,7 @@ class TrafficLabControl(unittest.TestCase):
         for file in ("traffic-lab", "traffic-lab-bundle", "traffic-evidence", "traffic-facts"):
             shutil.copy(ROOT / OBS / "bin" / file, self.command.parent)
         (self.root / OBS / "lib").symlink_to(ROOT / OBS / "lib", target_is_directory=True)
+        (self.root / OBS / "router").symlink_to(ROOT / OBS / "router", target_is_directory=True)
         (self.root / "modules/traffic-intelligence").symlink_to(
             ROOT / "modules/traffic-intelligence", target_is_directory=True)
         shared = self.root / "modules/shared/lib"
@@ -30,6 +31,7 @@ class TrafficLabControl(unittest.TestCase):
 router_ssh() {
   printf '%s\\n' "$1" >> "$TMPDIR/commands"
   case "$1" in
+    *"slots.jsonl"*) sh -c "$(printf '%s' "$1" | sed 's@/tmp/ghostroute-lab/state@.@g;s@/bin/busybox tail@tail@g')" ;;
     *"cat state/lan-flow-facts.tsv"*) cat "$TMPDIR/input" ;;
     *"dns-query-facts.tsv"*) : ;;
   esac
@@ -37,10 +39,17 @@ router_ssh() {
 """)
 
     def invoke(self, *args):
-        return subprocess.run(["bash", self.command, *args], env={
+        return subprocess.run(["bash", self.command, *args], cwd=self.root, env={
             "PATH": os.environ["PATH"], "TMPDIR": str(self.root),
             "GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE": "/nonexistent",
         }, capture_output=True, text=True, timeout=20)
+
+    def test_continuity_warmup_and_refused_symlink(self):
+        result = self.invoke("continuity")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "insufficient")
+        (self.root / "slots.jsonl").symlink_to(self.root / "absent")
+        self.assertNotEqual(self.invoke("continuity").returncode, 0)
 
     def test_preflight_guards_and_rejected_install(self):
         calls = self.root / "commands"

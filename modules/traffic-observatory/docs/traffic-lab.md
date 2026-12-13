@@ -134,6 +134,7 @@ ledger publication, sampler and measurement outcomes. The daily target
 requires **more than 99%** fresh ledger publications on the five-minute grid.
 Missing slots count against the target. An incomplete first day or a latest
 entry older than 330 seconds cannot pass. A publication may be a new baseline.
+Before the first completion the command returns `insufficient` with zero slots.
 Use actual observed seconds in the client report to assess interval coverage.
 
 The byte snapshot runs first. Missing optional readers leave it intact.

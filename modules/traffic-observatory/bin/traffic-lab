@@ -72,7 +72,9 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
     # This read must also work during pressure without starting Entware.
     router_ssh 'set -eu
 cd /tmp/ghostroute-lab/state
-test ! -L slots.jsonl && test -f slots.jsonl || exit 1
+test ! -L slots.jsonl || exit 1
+test -e slots.jsonl || exit 0
+test -f slots.jsonl || exit 1
 /bin/busybox tail -n 288 slots.jsonl' |
       python3 -I -S -B "$root/modules/traffic-observatory/router/lan-client-intervals.py" continuity
     ;;
