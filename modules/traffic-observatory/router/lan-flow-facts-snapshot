@@ -13,6 +13,7 @@ if [ -n "${GHOSTROUTE_LAN_FLOW_FACTS_FILE:-}" ] && [ -z "${GHOSTROUTE_TRAFFIC_ST
 fi
 case "$FACTS_FILE" in /opt/*|/jffs/*) exit 1 ;; esac
 PREV_FILE="$STATE_DIR/lan-flow-facts.prev"
+CAPPED_FILE="$STATE_DIR/lan-flow-facts.capped"
 STATUS_FILE="$STATE_DIR/lan-flow-facts.status"
 LOCK_DIR="$STATE_DIR/lan-flow-facts.lock"
 PENDING="$STATE_DIR/lan-flow-facts.pending"
@@ -37,10 +38,10 @@ if ! mkdir -m 700 "$STATE_DIR" 2>/dev/null; then
     ' || exit 1
   fi
 fi
-for target in "$FACTS_FILE" "$PREV_FILE" "$STATUS_FILE" "$PENDING" "$LOCK_DIR"; do
+for target in "$FACTS_FILE" "$PREV_FILE" "$CAPPED_FILE" "$STATUS_FILE" "$PENDING" "$LOCK_DIR"; do
   [ ! -L "$target" ] || exit 1
 done
-for target in "$FACTS_FILE" "$PREV_FILE" "$STATUS_FILE"; do
+for target in "$FACTS_FILE" "$PREV_FILE" "$CAPPED_FILE" "$STATUS_FILE"; do
   [ ! -e "$target" ] || [ -f "$target" ] || exit 1
 done
 
@@ -199,8 +200,12 @@ if [ "$rows_seen" -eq 0 ]; then
 fi
 
 if [ "$rows_seen" -gt "$MAX_ROWS" ]; then
+  # A prefix cannot establish a full poll. Keep the last complete baseline
+  # intact and remember the gap even if another skip overwrites the status.
   input_capped=1
-  rows_seen="$MAX_ROWS"
+  : > "$CAPPED_FILE" || failed baseline_failed
+  status partial input_capped "$MAX_ROWS" 0 "$acct_state"
+  exit 0
 fi
 
 awk -v max_rows="$MAX_ROWS" '
@@ -273,7 +278,7 @@ awk -v max_rows="$MAX_ROWS" '
 ' "$TMP_LAN" "$TMP_CONNTRACK" > "$TMP_CURRENT" || failed parse_failed
 
 previous_input="$PREV_FILE"
-[ -s "$PREV_FILE" ] || previous_input=/dev/null
+[ -s "$PREV_FILE" ] && [ ! -f "$CAPPED_FILE" ] || previous_input=/dev/null
 
 # Claim the optional observer handoff once, under the same lock as the
 # baseline. An interrupted or late handoff may lose detail, never replay it.
@@ -462,6 +467,11 @@ if [ -s "$WORK/anchored" ]; then
 fi
 if [ "$previous_input" = /dev/null ]; then
   mv -f "$TMP_CURRENT" "$PREV_FILE" || failed baseline_failed
+  if [ -f "$CAPPED_FILE" ]; then
+    # Resume only after the new baseline is in place. Never carry a batch
+    # or a counter increment from before the gap into a later interval.
+    rm -f "$events" "$CAPPED_FILE" || failed baseline_failed
+  fi
   status "partial" "baseline_initialized" "$rows_seen" 0 "$acct_state"
   exit 0
 fi

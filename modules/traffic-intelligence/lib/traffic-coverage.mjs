@@ -41,6 +41,16 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
   const unnamed = { shared: 0, rejected: 0, noStart: 0, noNameAtStart: 0, unavailable: 0 };
   const transport = { tcp: 0, udp: 0, other: 0 };
   const addresses = new Set(answers?.map(row => row.answer_ip).filter(Boolean));
+  // An answer anywhere in the report is diagnostic only. It can be too late,
+  // stale or shared. Never use this index to grant a name to a connection.
+  const clientAnswers = new Set();
+  for (const answer of answers ?? []) {
+    if (answer.client_ip && answer.answer_ip && answer.event_type === "answer" && answer.status === "ok") {
+      clientAnswers.add(JSON.stringify([answer.client_ip, answer.answer_ip]));
+    }
+  }
+  const udpByClient = new Map();
+  let largestUdp = 0, udpWithoutStart = 0, udpWithoutAnswer = 0;
   const rows = report.traffic_facts.filter(row =>
     row.evidence_level === "flow_sample" && row.bytes > 0 && Date.parse(row.event_ts_utc) >= since
   ).sort((a, b) => Date.parse(a.event_ts_utc) - Date.parse(b.event_ts_utc)
@@ -79,6 +89,16 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
           : sample.name_source ? "rejected" : "noNameAtStart";
         unnamed[reason] += row.bytes;
         transport[["tcp", "udp"].includes(row.protocol) ? row.protocol : "other"] += row.bytes;
+        if (row.protocol === "udp") {
+          if (!knownStart) udpWithoutStart += row.bytes;
+          if (!clientAnswers.has(JSON.stringify([row.client_ip, row.destination_ip]))) udpWithoutAnswer += row.bytes;
+          if (row.client_ip) {
+            const device = JSON.stringify([row.channel, row.client_key || row.client_ip]);
+            const volume = (udpByClient.get(device) || 0) + row.bytes;
+            udpByClient.set(device, volume);
+            largestUdp = Math.max(largestUdp, volume);
+          }
+        }
         if (!service && row.dns_status === "shared" && classifyAppFamily(row).app_source === "dns_consensus") {
           consensus += row.bytes;
         }
@@ -128,7 +148,14 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
       withoutStartBytes: total - withStart, identifiedWithoutStartBytes: identified - namedAtStart,
       withoutStartPct: percent(identified - namedAtStart, total - withStart),
     } : null,
-    unidentified: { bytes: total - identified, byReason: unnamed, byTransport: transport },
+    unidentified: {
+      bytes: total - identified, byReason: unnamed, byTransport: transport,
+      udp: {
+        largestClientBytes: largestUdp, largestClientPct: percent(largestUdp, transport.udp),
+        withoutStartBytes: completeSamples ? udpWithoutStart : null,
+        noClientAnswerBytes: answers ? udpWithoutAnswer : null,
+      },
+    },
     applications: {
       catalogBytes: apps, ofNamedPct: percent(apps, named), ofAllPct: percent(apps, total),
       connectionHostBytes: hostApps, consensusBytes: consensus,

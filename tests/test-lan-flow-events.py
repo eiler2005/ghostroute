@@ -423,12 +423,34 @@ class Handoff(unittest.TestCase):
         f.sample(1011)
         self.assertEqual(f.totals(), [2**33 + 7, 1])
 
-    def test_input_cap_distinguishes_unread_rows_from_measured_loss(self):
+    def test_input_cap_preserves_last_full_sample_and_requires_a_new_baseline(self):
         f = self.fixture
+        f.env["GHOSTROUTE_LAN_FLOW_MAX_ROWS"] = "1"
+        f.sample(1010)
+        self.assertEqual(f.totals(), [10])
+        before = f.baseline.read_bytes()
+        self.stage({KEY: (7, 700)})
         f.stub("conntrack", 'cat "$FIXTURE" "$FIXTURE"')
-        f.sample(1020, GHOSTROUTE_LAN_FLOW_MAX_ROWS="1")
-        self.assertEqual(f.totals(), [20])
-        self.assertIn("input_capped=1|dropped_groups=0|dropped_bytes=0|", f.status.read_text())
+        for size in (1020, 1030):
+            f.sample(size)
+            self.assertEqual(f.totals(), [10])
+            self.assertEqual(f.baseline.read_bytes(), before)
+            self.assertIn("partial|reason=input_capped|rows=1|facts=0|", f.status.read_text())
+            self.assertIn("input_capped=1|dropped_groups=0|dropped_bytes=0|", f.status.read_text())
+
+        # A newer status must not erase the gap. A completed flow from the
+        # skipped interval cannot be replayed against the next baseline.
+        f.memory.write_text("MemAvailable: 1024 kB\n")
+        f.sample(1040)
+        self.assertIn("memory_low", f.status.read_text())
+        f.memory.write_text("MemAvailable: 262144 kB\n")
+        f.stub("conntrack", 'cat "$FIXTURE"')
+        f.sample(1050)
+        self.assertIn("baseline_initialized", f.status.read_text())
+        self.assertFalse(self.batch.exists())
+        self.assertEqual(f.totals(), [10])
+        f.sample(1051)
+        self.assertEqual(f.totals(), [10, 1])
 
     def test_parallel_completed_flows_are_grouped_without_lifetime_replay(self):
         f = self.fixture

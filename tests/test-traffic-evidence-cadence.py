@@ -83,7 +83,8 @@ class CadenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)
             script = (R / 'cron-traffic-evidence').read_text()
-            guard = script[script.index('observer_capacity()'):script.index('# The listener')]
+            start = script.index('observer_capacity()')
+            guard = script[start:script.index('\n}', start) + 2]
             self.assertIn('[ ! -e "$state/events.disabled" ] && observer_capacity &&', script)
             guard = guard.replace('/proc/', d + '/') + '\nobserver_capacity\n'
             for memory, load, ok in [
@@ -94,6 +95,48 @@ class CadenceTests(unittest.TestCase):
                 (folder / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
                 (folder / 'loadavg').write_text(load + '\n')
                 self.assertEqual(subprocess.run(['sh', '-c', guard]).returncode == 0, ok)
+
+    def test_dns_backlog_advances_only_under_budget_without_replay(self):
+        for load, expected in [('0.50 0.40', 8), ('0.50 6.10', 2)]:
+            with self.subTest(load=load), tempfile.TemporaryDirectory() as d:
+                folder = Path(d)
+                (folder / 'meminfo').write_text('MemAvailable: 200000 kB\n')
+                (folder / 'loadavg').write_text(load + '\n')
+                job = folder / 'cron-traffic-evidence'
+                job.write_text((R/job.name).read_text().replace('/proc/', d + '/'))
+                for name in ('dns-query-snapshot', 'traffic-evidence-lib'):
+                    (folder/name).write_text((R/name).read_text())
+                    (folder/name).chmod(0o700)
+                log = folder / 'log'
+                log.write_text(''.join(f'Jan 10 09:14:00 dnsmasq[5]: query[A] a{i}.example.invalid from 192.0.2.1\n'
+                                       for i in range(9)))
+                env = dict(os.environ, GHOSTROUTE_TRAFFIC_STATE_DIR=d, GHOSTROUTE_DNSMASQ_LOG=str(log),
+                           GHOSTROUTE_DNS_QUERY_MAX_LINES='2')
+                names = lambda: [line.split('|')[2] for line in (folder/'dns-query-facts.tsv').read_text().splitlines()]
+                subprocess.run(['sh', job], env=env, check=True)
+                self.assertEqual(names(), [f'a{i}.example.invalid' for i in range(expected)])
+                if expected == 8:
+                    subprocess.run(['sh', job], env=env, check=True)
+                    self.assertEqual(names(), [f'a{i}.example.invalid' for i in range(9)])
+                    self.assertIn('reason=sampled', (folder/'dns-query-facts.status').read_text())
+
+    def test_dns_catchup_stops_on_error_no_progress_or_expired_budget(self):
+        for result, rows, elapsed in [(1, 1, 0), (0, 0, 0), (0, 1, 8)]:
+            with self.subTest(result=result, rows=rows, elapsed=elapsed), tempfile.TemporaryDirectory() as d:
+                folder = Path(d)
+                (folder / 'meminfo').write_text('MemAvailable: 200000 kB\n')
+                (folder / 'loadavg').write_text('0.50 0.40\n')
+                job = folder / 'cron-traffic-evidence'
+                job.write_text((R/job.name).read_text().replace('/proc/', d + '/')
+                               .replace('slot + 8', f'slot + 8 - {elapsed}'))
+                (folder/'dns-query-facts.status').write_text(f'|reason=backlog_pending|rows={rows}|\n')
+                for name in ('dns-query-snapshot', 'lan-flow-facts-snapshot'):
+                    reader = folder / name
+                    reader.write_text(f'#!/bin/sh\necho {name} >> "{folder}/calls"\nexit {result}\n')
+                    reader.chmod(0o700)
+                subprocess.run(['sh', job], env=dict(os.environ, GHOSTROUTE_TRAFFIC_STATE_DIR=d), check=True)
+                self.assertEqual((folder/'calls').read_text().splitlines(),
+                                 ['dns-query-snapshot', 'lan-flow-facts-snapshot'])
 
     def test_only_a_load_skip_may_retry_once(self):
         for reason, expected in [('load_high_900', 2), ('sampled', 1), ('lock_busy', 1), ('memory_low', 1)]:

@@ -9,8 +9,26 @@ state=/tmp/ghostroute-lan-flow
 slot="$(date +%s)"
 GHOSTROUTE_EVIDENCE_DEADLINE=$((slot - (slot - 60) % 300 + 295))
 export GHOSTROUTE_EVIDENCE_DEADLINE
+# Reserve 64 MiB above the snapshot minimum for the three optional readers.
+# Avoid a new burst of workers while the router recovers from sustained load.
+observer_capacity() {
+  LC_ALL=C awk '
+    NR == FNR { if ($1 == "MemAvailable:" && $2 ~ /^[0-9]+$/) available = $2; next }
+    NF >= 2 && $1 ~ /^[0-9]+[.][0-9]+$/ && $2 ~ /^[0-9]+[.][0-9]+$/ {
+      ready = ($1 <= 6 && $2 <= 6)
+    }
+    END { exit !(available >= 131072 && ready) }
+  ' /proc/meminfo /proc/loadavg 2>/dev/null
+}
+
 if [ -x "$SCRIPT_DIR/dns-query-snapshot" ]; then
-  "$@" "$SCRIPT_DIR/dns-query-snapshot" >/dev/null 2>&1
+  # Catch up after a skip without delaying the LAN sample indefinitely.
+  dns_status="${GHOSTROUTE_TRAFFIC_STATE_DIR:-/tmp/ghostroute-traffic-evidence}/dns-query-facts.status"
+  for batch in 1 2 3 4; do
+    "$@" "$SCRIPT_DIR/dns-query-snapshot" >/dev/null 2>&1 || break
+    grep -Eq '\|reason=backlog_pending\|rows=[1-9][0-9]*\|' "$dns_status" 2>/dev/null || break
+    [ "$(date +%s)" -lt "$((slot + 8))" ] && observer_capacity || break
+  done
 fi
 sampled=0
 sampler="$SCRIPT_DIR/lan-flow-facts-snapshot"
@@ -23,18 +41,6 @@ if [ -x "$sampler" ] && "$@" "$sampler" >/dev/null 2>&1; then
     "$@" "$sampler" >/dev/null 2>&1 || sampled=0
   fi
 fi
-
-# Reserve 64 MiB above the snapshot minimum for the three optional readers.
-# Avoid a new burst of workers while the router recovers from sustained load.
-observer_capacity() {
-  LC_ALL=C awk '
-    NR == FNR { if ($1 == "MemAvailable:" && $2 ~ /^[0-9]+$/) available = $2; next }
-    NF >= 2 && $1 ~ /^[0-9]+[.][0-9]+$/ && $2 ~ /^[0-9]+[.][0-9]+$/ {
-      ready = ($1 <= 6 && $2 <= 6)
-    }
-    END { exit !(available >= 131072 && ready) }
-  ' /proc/meminfo /proc/loadavg 2>/dev/null
-}
 
 # The listener owns no history. It hands one bounded batch to the next poll.
 if [ "$sampled" = 1 ] && [ -x /opt/bin/python3 ] && [ -f "$SCRIPT_DIR/lan-flow-events.py" ] &&

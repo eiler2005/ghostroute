@@ -105,6 +105,16 @@ verify creation, `noNameAtStart` means it witnessed creation without a
 usable name and `unavailable` means the original sample was not supplied.
 None of these diagnoses establishes whether a client used encrypted DNS.
 
+Within unnamed UDP bytes, `unidentified.udp.largestClientBytes` and
+`largestClientPct` show the largest contribution by channel and client
+without exposing an identifier. `withoutStartBytes` counts missing starts.
+`noClientAnswerBytes` counts bytes for which no successful answer for the
+same client address and destination IP appears anywhere in the supplied
+report. An answer to another client does not count. A stale or later
+answer can reduce this diagnostic but cannot qualify a name. The last two
+fields are null when their respective raw inputs are unavailable. These
+overlapping figures explain the gap and never alter the release decision.
+
 The diagnostic counts each positive `flow_sample` fact ID once. Client
 counter volume, DNS popularity, provider guesses and residual allocations
 cannot increase either numerator. A shared address never supplies a unique domain. If every eligible

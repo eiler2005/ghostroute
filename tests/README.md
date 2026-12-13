@@ -24,7 +24,7 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 | Accounting | `./tests/run-traffic.sh --accounting` | Tuple reuse, closing parallel connections, directional counter resets, replay, partial coverage and route sums |
 | DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
 | Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries and synthetic v3 tests of percentage thresholds and evidence quality |
-| Collection | `./tests/run-traffic.sh --collection` | Router cadence/read-only boundary, DNS cursor replay/rotation/incomplete lines, source timestamps and source JSON/counter contracts |
+| Collection | `./tests/run-traffic.sh --collection` | Router cadence/read-only boundary, DNS cursor replay/rotation/incomplete lines, bounded catch-up after skipped polls, source timestamps and source JSON/counter contracts |
 | Data | `./tests/run-traffic.sh --data` | SQLite normalization, volume/detail ownership, midnight windows, channel/client reconciliation and prepared destination/application rankings |
 | GUI/API | `./tests/run-traffic.sh --gui` | Seeded desktop/mobile/iPhone rendering, API-to-card parity, filters and selected-client DNS/application separation |
 
@@ -46,7 +46,10 @@ boundary, a one-byte shortfall, weighting, shared names, missing links,
 cross-client evidence, duplicate identities and stale or partial windows.
 Busy-poll fixtures retain all 1,500 groups, flag a 2,401st group, check
 both saturation boundaries and preserve bytes when route lookups reach
-their own cap. Cadence tests check RAM and both load averages independently.
+their own cap. A truncated conntrack fixture verifies the gap, baseline
+reset and first subsequent delta. Cadence tests check RAM, both load
+averages and the time budget for extra DNS batches. UDP diagnostics check
+same-client answers, concentration and the unchanged flow denominator.
 The stream tests cover name retention, conflicting timestamps, shared domains,
 equal-size concurrent streams and cross-client attribution on four simultaneous
 transfers to one address. Check the original client, upload, download, name

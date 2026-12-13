@@ -664,6 +664,15 @@ up to 16 KiB of preceding context. A partial final line waits for completion.
 Rotation or truncation can lose events beyond the bounded read. A skipped
 poll leaves the prior window and cursor available for the next run.
 
+If the DNS reader reports `backlog_pending` and wrote rows, the scheduler
+may read up to three more batches from the committed cursor before sampling
+LAN counters. Each extra start requires at least 128 MiB available, both
+one- and five-minute load averages at most 6 and less than eight seconds
+elapsed in the job. A batch that has started can finish. No extra reads
+start on failure, zero rows or insufficient headroom. The five-minute
+schedule, RAM limits, disk writes and number of successful counter samples
+stay the same. Persistent backlog can still cost names when logs rotate.
+
 The DNS reader records queries separately from address answers. An A or
 AAAA request can yield several addresses. Only `reply` and `cached` lines
 qualify. Negative responses, `cached-stale` and alias markers alone supply
@@ -781,6 +790,14 @@ rate the row budget covers 20 full polls, possibly fewer by byte size.
 Monitor export size, elapsed time, memory and full import cadence.
 Inspect `input_capped`, `dropped_groups` and
 `dropped_bytes`. The latter cannot measure an unread input row.
+
+If conntrack contains more than the input limit (6,000 rows by default),
+the sampler sets `input_capped=1`, records `partial` with reason
+`input_capped` and publishes no flow rows. A private RAM marker survives
+intermediate skips. The next complete read replaces the baseline, discards
+the obsolete event batch and clears the marker. Only the following read
+can publish deltas. Both missing intervals are gaps in flow detail. Device
+counters collected independently keep their own totals.
 
 #### Name evidence in private RAM
 

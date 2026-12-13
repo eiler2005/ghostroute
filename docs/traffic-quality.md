@@ -105,6 +105,9 @@ rows may be incomplete. The check conservatively rejects an exact hit on
 either limit because a RAM window can span two sampler versions. Smaller
 test overrides are for fixtures only. Also check each sampler status for
 clipping and overload. A missing row cannot prove that a transfer was idle.
+An input overflow publishes no partial poll. Check for `input_capped` and
+the subsequent baseline reset even if the previous nine polls are still
+fresh. Once new flow rows arrive the gap invalidates the rolling window.
 A quiet window or the first polls after midnight may have insufficient
 evidence. The gate never falls back to a previous, busier window.
 
@@ -169,6 +172,12 @@ counters separately. The report does not include every router status file.
    of newly observed connections may have a much higher match rate.
    Check the source before increasing the time window. A source change
    cannot recover an unrecorded transaction from historical counters.
+   A DNS cursor reporting `backlog_pending` may be behind. Compare event
+   timestamps after the [bounded catch-up](../modules/traffic-observatory/docs/traffic-observability.md#cron-traffic-evidence).
+   For high UDP volume inspect [the anonymous UDP breakdown](../modules/traffic-intelligence/README.md#traffic-coverage).
+   Verify the client against the current lease and private inventory before
+   attributing a spike to a device. A routing policy alone cannot identify
+   the source. Never remove a busy client from the release denominator.
 2. **Applications.** Review the heaviest unmatched names privately. Add
    verified service suffixes before broad provider rules. Test both a real
    suffix boundary and a misleading lookalike. Compare the old and new

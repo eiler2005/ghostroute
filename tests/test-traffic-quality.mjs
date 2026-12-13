@@ -93,6 +93,32 @@ test("host evidence is exclusive to a matching stream and never boosts DNS", () 
   }
 });
 
+test("unknown UDP stays in flow totals and only same-client answers count in the diagnostic", () => {
+  const data = structuredClone(boundary);
+  const evidence = data.traffic_evidence;
+  let index = 0;
+  for (const row of data.traffic_facts.filter(r => r.evidence_level === "flow_sample" && !r.dns_qname)) {
+    const sample = evidence.flow_samples.find(s => s.sample_id === row.sample_id);
+    const device = index++ === 0 ? "192.0.2.222" : client;
+    Object.assign(sample, { client_ip: device, client_key: device, proto: "udp", remote_port: "55000" });
+    Object.assign(row, { client_ip: device, client_key: device, protocol: "udp", destination_port: 55000 });
+    evidence.dns_queries.push({ ...evidence.dns_queries[0], id: `udp-${index}`, client_ip: client, answer_ip: row.destination_ip });
+    if (index === 2) sample.connection_start_utc = sample.ts;
+  }
+  data.collector_metrics.source_row_counts.dns_queries = evidence.dns_queries.length;
+  const result = checkTrafficQuality(data, now);
+  const missing = result.coverage.unidentified;
+  assert.equal(result.coverage.flowBytes, 112_500_000);
+  assert.equal(missing.byTransport.udp, 22_500_000);
+  assert.deepEqual(missing.udp, {
+    largestClientBytes: 20_000_000, largestClientPct: 88.9,
+    withoutStartBytes: 20_000_000, noClientAnswerBytes: 2_500_000,
+  });
+  assert.equal(result.status, "pass");
+  assert.equal(result.coverage.destinations.identifiedPct, 80);
+  assert.doesNotMatch(JSON.stringify(result), /192\.0\.2\.|198\.51\.100\.|googlevideo/);
+});
+
 test("v3 accepts exactly 80% named flow bytes and 80% catalog bytes among named flows", () => {
   const result = checkTrafficQuality(boundary, now);
   assert.equal(result.status, "pass");
