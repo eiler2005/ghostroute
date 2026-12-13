@@ -449,6 +449,14 @@ class Handoff(unittest.TestCase):
         f.sample(1105)
         self.assertEqual(f.totals(), [2000, 5])
 
+    def test_duplicate_event_does_not_skip_the_next_tuple(self):
+        f = self.fixture
+        self.stage({KEY: (30, 50), (*KEY[:-1], 10003): (80, 120)})
+        header, duplicate, valid = self.batch.read_text().splitlines()
+        self.batch.write_text("\n".join([header, duplicate, duplicate, valid, ""]))
+        f.sample(1000)
+        self.assertEqual(f.totals(), [200])
+
     def test_reuse_stale_wrong_day_and_wrong_baseline(self):
         f = self.fixture
         for result in (None, ("open",), (1000, 1000)):

@@ -328,7 +328,7 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
       finish = $3
       while ((getline < events) > 0) {
         key = $1 "|" $2 "|" $3 "|" $4 "|" $5
-        if (key in seen) { reused[key] = 1; next }
+        if (key in seen) { reused[key] = 1; continue }
         seen[key] = 1
         if ((NF == 8 || NF == 10) && $8 ~ /^[0-9]+$/ && $8 >= start && $8 <= finish) {
           hint[key] = binding[key "|" $7 "|" $8]

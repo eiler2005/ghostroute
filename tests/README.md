@@ -104,7 +104,9 @@ mangle table, including an existing installation, repeated refresh, errors,
 fallback and rollback without resetting accumulated bytes.
 `test-lan-flow-events.py` decodes synthetic kernel messages
 and exercises one-shot handoff, tuple reuse, counter width, crash recovery
-and polling fallback with the actual shell sampler. The identity-dump tests
+and polling fallback with the actual shell sampler. A repeated event
+invalidates its own tuple and must leave the following tuple readable
+on both GNU and firmware awk. The identity-dump tests
 reject partial data and verify the start survives only a continuous tuple.
 `test-dns-query-snapshot.sh` covers cache hits, interleaved requesters and
 CNAME chains across a cursor boundary. `test-traffic-evidence-v3.sh` compares
