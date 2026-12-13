@@ -783,9 +783,13 @@ visit URLs, request bodies, TLS keys or persistent per-connection logs.
 There is no listener on a network port. No command changes forwarding,
 resolver selection or proxy configuration.
 
-- `lan-dns-answers.py` matches a local IPv4 UDP resolver reply to the
-  original DHCP client, LAN MAC, client port, transaction ID, IN A question
-  and time within ten seconds. Follow compressed CNAME records to the
+- `lan-dns-answers.py` observes IPv4 UDP questions sent to the router or
+  directly to a public unicast resolver and replies returning on the LAN.
+  Match the outgoing reply to the original DHCP client, LAN query MAC,
+  client port, resolver address, transaction ID and IN A question within
+  ten seconds. Concurrent queries to different resolvers remain separate.
+  Private non-router resolvers, unsolicited replies and DNS inside an
+  encrypted tunnel produce no records here. Follow compressed CNAME records to the
   terminal A response. Use the shortest TTL in the chain, capped at 600
   seconds. A zero or expired TTL vetoes a duplicate log row within one
   second. Support both absolute lease expiry and firmware that records
@@ -799,8 +803,11 @@ resolver selection or proxy configuration.
   A host can describe a shared front end.
 - The optional `lan-quic-initial.py` helper reads public handshake metadata
   in a client QUIC v1 or v2 Initial using the router's existing OpenSSL 3
-  library. Check the version and type, minimum datagram size, public header
-  protection and authentication tag before reading a ClientHello. Match
+  library. On any nonzero UDP port require a 1,200–4,096 byte payload,
+  the version-specific Initial type, header protection and a valid tag.
+  Keep the original ports throughout. Allow a variable QUIC bit and skip
+  bounded ACK, ACK_ECN, PING and PADDING frames. Reject invalid ranges
+  or unsupported frames before reading the ClientHello. Match
   CRYPTO fragments by endpoint tuple, version and both connection IDs.
   Buffer up to eight fragments in 4 KiB per handshake for at most 64
   incomplete handshakes. Expire after three seconds. Only a complete

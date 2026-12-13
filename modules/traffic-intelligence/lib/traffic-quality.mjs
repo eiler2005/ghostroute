@@ -15,7 +15,14 @@ function timestamp(value) {
 }
 
 function consistent(row, sample) {
+  const active = [row.via_vps_bytes, row.direct_bytes, row.unknown_bytes].filter(n => n > 0).length;
+  const route = active > 1 ? "Mixed" : row.via_vps_bytes ? "VPS" : row.direct_bytes ? "Direct" : "Unknown";
   return sample?.status === "ok" && row.accounting_status === "ok" &&
+    ["conntrack_event_delta", "conntrack_connection_delta"].includes(sample.source) &&
+    row.sources?.[0] === "traffic-evidence" && row.sources[1] === sample.source &&
+    sample.allocation_basis === "observed_delta" && row.allocation_basis === "observed_delta" &&
+    row.byte_confidence === "observed" && row.connections === sample.connections &&
+    row.route === route && row.client_key === (sample.client_key || sample.client_ip) &&
     row.event_ts_utc === sample.ts && row.client_ip === sample.client_ip &&
     row.destination_ip === sample.remote_ip && row.protocol === sample.proto &&
     String(row.destination_port) === String(sample.remote_port) &&
@@ -38,12 +45,14 @@ function streamProof(sample, source, name) {
 }
 
 function qualifiedName(row, sample, link, answers) {
-  if (!row.dns_qname || row.destination_kind !== "domain" || isIP(row.dns_qname) ||
+  if (sample.name_source === "invalid" || !row.dns_qname || row.destination_kind !== "domain" || isIP(row.dns_qname) ||
+      (sample.connection_name && sample.connection_name !== row.dns_qname) ||
       !link || !row.client_ip || link.client_ip !== row.client_ip || link.domain !== row.dns_qname ||
       link.dns_answer_ip !== row.destination_ip || link.destination_ip !== row.destination_ip ||
       link.flow_event_ts_utc !== row.event_ts_utc || link.confidence !== row.dns_link_confidence) return false;
   const proof = JSON.parse(link.evidence_json);
   let answer = answers.get(proof.dns_query?.id);
+  if (answer && answer.qtype !== "A") return false;
   if (!answer && proof.dns_query?.source === "connection_registry" && link.link_type === "connection_start" &&
       streamProof(sample, "dns_answer", row.dns_qname) && proof.dns_query.ts === sample.name_observed_utc) {
     // The pinned descriptor remains with this single delta after DNS retention.
@@ -55,6 +64,8 @@ function qualifiedName(row, sample, link, answers) {
       answer.answer_ip !== row.destination_ip || answer.ts !== link.dns_event_ts_utc) return false;
   const flow = timestamp(sample.ts);
   const dns = timestamp(answer.ts);
+  if (sample.connection_start_utc && !(dns <= timestamp(sample.connection_start_utc) &&
+      timestamp(sample.connection_start_utc) <= flow)) return false;
   if (link.link_type === "exact_client_ip") {
     return row.dns_status === "exact" && link.confidence === "high" && dns <= flow && flow - dns <= 600_000;
   }

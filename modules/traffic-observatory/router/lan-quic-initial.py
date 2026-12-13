@@ -5,14 +5,17 @@ keys, later encryption levels, retries, or application data are processed.
 """
 import ctypes as c
 import hmac
+import re
 import struct
 import time
 
-# Long header type, public version salt and HKDF label prefix.
+# Long header type excluding the greasable QUIC bit (RFC 9287, section 3.1),
+# public version salt and HKDF label prefix.
 VERSIONS = {
-    1: (0xc0, "38762cf7f55934b34d179ae6a4c80cadccbb7f0a", b"quic "),
-    0x6b3343cf: (0xd0, "0dede3def700a6db819381be6e269dcbf9bd2ed9", b"quicv2 "),
+    1: (0x80, "38762cf7f55934b34d179ae6a4c80cadccbb7f0a", b"quic "),
+    0x6b3343cf: (0x90, "0dede3def700a6db819381be6e269dcbf9bd2ed9", b"quicv2 "),
 }
+PADDING = re.compile(b"\x00+")
 
 
 def expand(key, label, size):
@@ -81,7 +84,7 @@ class InitialReader:
         if not 1200 <= len(data) <= 4096:
             return
         version = int.from_bytes(data[1:5], "big")
-        if version not in VERSIONS or data[0] & 0xf0 != VERSIONS[version][0]:
+        if version not in VERSIONS or data[0] & 0xb0 != VERSIONS[version][0]:
             return
         n = data[5]
         if not 8 <= n <= 20 or data[6+n] > 20:
@@ -144,12 +147,42 @@ def varint(data, pos):
     return int.from_bytes(data[pos:pos+width], "big") & ((1 << (8 * width - 2)) - 1), pos + width
 
 
+def skip_ack(payload, pos, ecn):
+    # RFC 9000 section 19.3. Walk the encoded ranges without expanding
+    # packet numbers or trusting the peer's variable-length count.
+    largest, pos = varint(payload, pos)
+    _, pos = varint(payload, pos)  # ACK delay
+    count, pos = varint(payload, pos)
+    first, pos = varint(payload, pos)
+    smallest = largest - first
+    if smallest < 0 or count > (len(payload) - pos) // 2:
+        raise ValueError("invalid ACK")
+    for _ in range(count):
+        gap, pos = varint(payload, pos)
+        length, pos = varint(payload, pos)
+        smallest -= gap + 2 + length
+        if smallest < 0:
+            raise ValueError("invalid ACK range")
+    if ecn:
+        for _ in range(3):
+            _, pos = varint(payload, pos)
+    return pos
+
+
 def fragments(payload):
     parts = {}
     pos = 0
     while pos < len(payload):
-        kind, pos = varint(payload, pos)
-        if kind in (0, 1):  # PADDING, PING
+        # All supported frame types require a one-byte encoding.
+        kind = payload[pos]
+        if kind == 0:
+            pos = PADDING.match(payload, pos).end()
+            continue
+        pos += 1
+        if kind == 1:  # PING
+            continue
+        if kind in (2, 3):  # ACK, ACK_ECN
+            pos = skip_ack(payload, pos, kind == 3)
             continue
         if kind != 6:
             return

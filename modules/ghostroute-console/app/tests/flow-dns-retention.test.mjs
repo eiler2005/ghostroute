@@ -55,6 +55,8 @@ function fixture(t) {
 test("replayed LAN samples keep a verified name after DNS expiry without replaying bytes or routes", t => {
   const { db, ingest } = fixture(t);
   ingest(exact());
+  // An older Console could already have duplicated this proof.
+  db.exec("insert into traffic_dns_links select * from traffic_dns_links");
   for (let i = 0; i < 2; i++) {
     const row = ingest({ ...missing, route: "Unknown", direct_bytes: 0, unknown_bytes: 1000 });
     assert.equal(row.destination, exact().destination);
@@ -69,6 +71,32 @@ test("replayed LAN samples keep a verified name after DNS expiry without replayi
   rebuildPreparedWindows(db, "2026-03-01T10:31:00.000Z");
   assert.deepEqual(db.prepare("select destination_key, bytes from client_destination_by_lane where bucket_granularity='5min'").all(),
     [{ destination_key: exact().destination, bytes: 1000 }]);
+});
+
+test("replaying a verified sample replaces only its own DNS proof, even after log rotation", t => {
+  const { db, ingest } = fixture(t);
+  const first = exact();
+  const sibling = { ...first, fact_id: "sibling", sample_id: "other", dns_link_id: "other-link" };
+  ingest(sibling);
+  ingest(first);
+  ingest(first);
+  const ids = () => db.prepare("select id from traffic_dns_links order by id").pluck().all();
+  assert.deepEqual(ids(), [first.dns_link_id, sibling.dns_link_id]);
+  const latest = ingest({ ...first, dns_link_id: "new-link" });
+  assert.deepEqual(ids(), ["new-link", sibling.dns_link_id]);
+  assert.equal(db.prepare("select snapshot_id from traffic_dns_links where id = ?").pluck().get("new-link"), latest.snapshot_id);
+  ingest(exact("other.example.invalid"));
+  assert.deepEqual(ids(), [sibling.dns_link_id]);
+  assert.equal(db.prepare("select sum(bytes) from traffic_facts").pluck().get(), 2 * first.bytes);
+});
+
+test("explicitly rejected stream evidence removes its earlier exact DNS link", t => {
+  const { db, ingest } = fixture(t);
+  const proof = name_source => JSON.stringify({ sample: { stream_key: "one", name_source } });
+  ingest({ ...exact(), evidence_json: proof("flow_host") });
+  const rejected = ingest({ ...missing, evidence_json: proof("invalid") });
+  assert.equal(rejected.dns_status, "no_match");
+  assert.equal(db.prepare("select count(*) from traffic_dns_links").pluck().get(), 0);
 });
 
 test("a missing lookup cannot borrow DNS from a different measurement or weaker evidence", t => {

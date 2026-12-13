@@ -51,6 +51,12 @@ a unique domain.
 panel is read-only and uses the existing `client_destination_by_lane` table.
 The UI performs no additional network or router calls.
 
+On replay the importer replaces a flow sample’s previous DNS link using its
+fact ID, client, destination address and stored link ID. A refreshed answer
+can replace an older link. Explicit rejection or a conflicting name clears
+that proof. If the journal simply rotates, one verified link may survive
+with the original timestamp. Other samples keep their own evidence.
+
 1. `listClientInventory` resolves the selected inventory row. Its
    `client_key` owns the observations, even if a different device has the
    same display label. A selection with only an ID uses that ID as the key.

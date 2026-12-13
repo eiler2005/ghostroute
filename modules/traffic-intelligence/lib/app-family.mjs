@@ -47,11 +47,6 @@ function isIpLiteral(value) {
   return normalized.includes(":") && /^[0-9a-f:.]+$/i.test(normalized);
 }
 
-function exactOrSuffix(host, pattern) {
-  const normalized = lower(pattern);
-  return host === normalized || host.endsWith(`.${normalized}`);
-}
-
 function rule(family, category, role, confidence, patterns, options = {}) {
   return { family, category, role, confidence, patterns, source: options.source || "app_family_catalog" };
 }
@@ -130,7 +125,6 @@ const RULES = [
     "yandex.st",
     "yastatic.net",
     "ya.ru",
-    "kinopoisk.ru",
     "kinopoiskapiunofficial.tech",
     "yandexvideo.net",
     "yandexadexchange.net",
@@ -203,9 +197,7 @@ const RULES = [
     "mediation.goog",
     "connectivitycheck.gstatic.com",
     "clients3.google.com",
-    "otel.",
   ]),
-  // Product-specific endpoints precede their parent suites.
   rule("Zoom", "collaboration", "client", "high", ["zoom.us", "zoom.com"]),
   rule("Microsoft Teams", "collaboration", "client", "high", [
     "teams.microsoft.com",
@@ -334,9 +326,6 @@ const RULES = [
     "coursera.org",
     "udemy.com",
     "stepik.org",
-  ]),
-  rule("Corporate mail / OWA", "productivity_mail", "client", "medium", [
-    "owa.",
   ]),
   rule("Discord", "messenger", "client", "high", [
     "discord.com",
@@ -493,14 +482,10 @@ const RULES = [
   ]),
 ];
 
-function matchRule(host, candidate) {
-  if (!host || !candidate) return false;
-  if (candidate.endsWith(".")) return host.startsWith(candidate);
-  if (candidate.includes("*")) {
-    const re = new RegExp(`^${candidate.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-    return re.test(host);
-  }
-  return exactOrSuffix(host, candidate);
+// Resolve from the full host up through its parents, independent of rule order.
+const suffixes = new Map();
+for (const entry of RULES) {
+  for (const suffix of entry.patterns) suffixes.set(suffix, entry);
 }
 
 function unknownFamily(host) {
@@ -515,6 +500,18 @@ function unknownFamily(host) {
 }
 
 function hintedFamily(input, host) {
+  // A generic first label is not evidence of the endpoint's owner.
+  if (host.startsWith("owa.") || host.startsWith("otel.")) {
+    const mail = host.startsWith("owa.");
+    return {
+      app_family: mail ? "Corporate mail / OWA" : "Service / system",
+      app_category: mail ? "productivity_mail" : "service_system",
+      traffic_role: mail ? "unknown" : "service_system",
+      app_confidence: "low",
+      app_source: "category_hint",
+      matched_pattern: mail ? "owa." : "otel.",
+    };
+  }
   const hints = hintText(input);
   if (!hints) return null;
   const make = (family, category, confidence, matched) => ({
@@ -551,19 +548,18 @@ function hintedFamily(input, host) {
 }
 
 function catalogFamily(host) {
-  if (host && !isIpLiteral(host)) {
-    for (const entry of RULES) {
-      const matched = entry.patterns.find((pattern) => matchRule(host, pattern));
-      if (!matched) continue;
-      return {
-        app_family: entry.family,
-        app_category: entry.category,
-        traffic_role: entry.role,
-        app_confidence: entry.confidence,
-        app_source: entry.source,
-        matched_pattern: matched,
-      };
-    }
+  if (!validName(host)) return null;
+  for (let suffix = host; suffix.includes("."); suffix = suffix.slice(suffix.indexOf(".") + 1)) {
+    const entry = suffixes.get(suffix);
+    if (!entry) continue;
+    return {
+      app_family: entry.family,
+      app_category: entry.category,
+      traffic_role: entry.role,
+      app_confidence: entry.confidence,
+      app_source: entry.source,
+      matched_pattern: suffix,
+    };
   }
   return null;
 }

@@ -35,7 +35,9 @@ replays alone cannot approve a release.
 
 A device or tunnel counter may already include a flow. Never add those totals
 to F. DNS popularity, provider guesses and residual allocations supply no
-measured bytes. An ambiguous address can contribute to C only when every
+measured bytes. Background services keep their flow bytes and any verified
+name. They contribute no client app bytes, even if a broad catalog suffix
+matches a known vendor. An ambiguous address can contribute to C only when every
 eligible same-client candidate maps to the same family. C cannot lift either
 release ratio. Unknown traffic stays in F.
 
@@ -62,6 +64,14 @@ compare the sampler with independent expected directional counters. Require
 exact equality and zero false assignments in those fixtures. Include a shared
 display name, two equal concurrent transfers, a rotated DNS answer, a conflict
 and a connection closing between polls.
+
+The common-address fixture covers four simultaneous clients across nine
+polls. It checks each client, transfer direction, destination and app against
+a fixed reference. One client has only a lookup after the connection starts.
+The other clients cannot lend it a name. All 36 transfers must remain in
+the result and the coverage gate must still fail when too many bytes are
+unknown. Start hints older than an hour without a retained descriptor
+remain unnamed even if an old journal line is still available.
 
 For a field trial, keep the same scope, collection dates and client set. Compare
 the candidate and the baseline on the same captured counter increments.
@@ -110,8 +120,9 @@ Use a contemporaneous candidate observation when changing the collector.
 Repeat the check after a release and compare the same measurement scope.
 
 The gate checks that every selected positive flow sample has one fact,
-that upload plus download and all route components independently equal
-its total, and that both directional values match the raw observation.
+that each fact and sample agree on their conntrack source, connection count
+and observed allocation, that upload plus download and all route components
+independently equal its total, and that both directional values match the raw observation.
 A correct sum cannot detect an omitted connection. Review sampler
 status, lost event batches, log rotation, hardware offload and client
 counters separately. The report does not include every router status file.
@@ -148,6 +159,10 @@ counters separately. The report does not include every router status file.
 1. **DNS.** Compare `exactClientBytes`, `connectionStartBytes`, `sharedBytes`
    and `noAnswerInReportBytes`. A missing answer can result from clipping,
    cache reuse, a different resolver or an address used without DNS.
+   Compare `startEvidence.withStartPct` and `withoutStartPct` alongside their
+   respective byte totals. A cold start or missing event handoff can leave
+   a large share of volume without a connection start. A small population
+   of newly observed connections may have a much higher match rate.
    Check the source before increasing the time window. A source change
    cannot recover an unrecorded transaction from historical counters.
 2. **Applications.** Review the heaviest unmatched names privately. Add
@@ -163,6 +178,11 @@ counters separately. The report does not include every router status file.
 - [dnsmasq logging](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)
   supports request identifiers and requester addresses. A tagged reply
   can establish a CNAME chain without guessing by adjacency.
+- [DNS reply matching](https://www.rfc-editor.org/rfc/rfc5452.html#section-9.1)
+  requires matching both peers and ports as well as the question and ID.
+  The observer can associate a direct public DNS exchange with its client
+  without changing which resolver the client uses. A matching exchange
+  alone does not authenticate the content of a DNS answer.
 - [Zeek DNS records](https://docs.zeek.org/en/current/reference/logs/dns.html)
   retain answers and TTLs. [Zeek connection records](https://docs.zeek.org/en/current/reference/logs/conn.html)
   distinguish application payload from IP bytes. GhostRoute caps a verified
@@ -175,6 +195,10 @@ counters separately. The report does not include every router status file.
   of both RFCs. Split Initials must retain the same tuple, version and
   connection IDs. A visible server name is evidence for one connection.
   Neither an entire session nor the user's intent can be inferred from it.
+- [HTTP/3 discovery](https://www.rfc-editor.org/rfc/rfc9114.html#section-3.1)
+  allows alternative UDP ports. [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287.html#section-3.1)
+  allows the QUIC bit to vary. [ACK ranges](https://www.rfc-editor.org/rfc/rfc9000.html#section-19.3)
+  can occur alongside handshake frames. Validate ranges before skipping them.
 - [Suricata EVE](https://docs.suricata.io/en/latest/output/eve/eve-json-format.html)
   ties events to a flow identifier. The DNS transaction and the subsequent
   data connection are separate flows. GhostRoute checks the client, address

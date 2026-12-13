@@ -45,14 +45,21 @@ generates real v3 reports from synthetic raw evidence. It checks the exact
 boundary, a one-byte shortfall, weighting, shared names, missing links,
 cross-client evidence, duplicate identities and stale or partial windows.
 The stream tests cover name retention, conflicting timestamps, shared domains,
-equal-size concurrent streams and cross-client attribution. The host fixtures
+equal-size concurrent streams and cross-client attribution on four simultaneous
+transfers to one address. Check the original client, upload, download, name
+and family for every poll. Catalog tests check every suffix, nested service
+rules, weak prefixes and service-only rows. The host fixtures
 exercise the TLS filter, malformed records and proxy process boundaries.
-QUIC tests check v1 and v2 datagram selection, public derivation, invalid
-lengths, out-of-order fragments, tuple isolation, overlap and expiry. Install Python `cryptography` and OpenSSL for the
+QUIC tests check v1 and v2 datagram selection across ports, public derivation,
+the variable QUIC bit, ACK ranges, ECN counters, invalid lengths, out-of-order
+fragments, tuple isolation, overlap and expiry. Install Python `cryptography`
+and OpenSSL for the
 independent authenticated packet writer and corruption checks. A skipped
 writer test leaves the optional reader unqualified for release. DNS tests
 cover relative and absolute lease clocks, ownership changes, CNAME chains,
-zero TTLs and duplicate records. The [history tests](../modules/ghostroute-console/docs/traffic-coverage-history.md)
+zero TTLs, duplicate records and simultaneous transactions through different
+resolvers. The SQLite replay tests check that a refreshed or rejected name
+cannot leave duplicate or obsolete proof for the same flow. The [history tests](../modules/ghostroute-console/docs/traffic-coverage-history.md)
 check byte weighting and retention gaps in a read-only database.
 SQLite tests follow partial app bytes through five levels. The client tests
 check two devices sharing a display name and independent app/domain filters.

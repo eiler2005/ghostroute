@@ -28,13 +28,13 @@ def rr(owner=PTR, value=ANSWER, ttl=20, kind=1):
     return owner + struct.pack("!HHIH", kind, 1, ttl, len(value)) + value
 
 
-def packet(answers=(), question=QUESTION, client=CLIENT, port=15200, ident=17, flags=None, extra=b""):
+def packet(answers=(), question=QUESTION, client=CLIENT, port=15200, ident=17, flags=None, extra=b"", resolver=LOCAL):
     reply = bool(answers)
     if flags is None:
         flags = 0x8180 if reply else 0x0100
     data = struct.pack("!6H", ident, flags, 1, len(answers), 0, bool(extra))
     data += question + b"".join(answers) + extra
-    src, dst = socket.inet_aton(client), LOCAL
+    src, dst = socket.inet_aton(client), resolver
     sport, dport = port, 53
     if reply:
         src, dst, sport, dport = dst, src, dport, sport
@@ -82,6 +82,28 @@ class Exchange(unittest.TestCase):
         self.assertFalse(self.feed(packet([rr()]), True))
         self.feed(packet(), mac=bytes(6))
         self.assertFalse(self.feed(packet([rr()]), True))
+
+    def test_public_dns_requires_same_resolver_transaction_and_lease(self):
+        resolver = struct.pack("!I", 0x01010101)
+        other = QUESTION.replace(b"CDN", b"api")
+        self.feed(packet(resolver=resolver))
+        self.assertFalse(self.feed(packet([rr()]), True))
+        self.assertFalse(self.feed(packet([rr()], resolver=ANSWER), True))
+        self.feed(packet(question=other))
+        self.assertEqual(self.feed(packet([rr()], resolver=resolver), True, 1002),
+                         [(1002, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 20)])
+        self.assertEqual(self.feed(packet([rr()], question=other), True, 1002)[0][3], "api.example.invalid")
+        self.feed(packet(resolver=resolver), mac=bytes(6))
+        self.assertFalse(self.feed(packet([rr()], resolver=resolver), True))
+        self.feed(packet(resolver=resolver))
+        self.assertFalse(self.feed(packet([rr()], resolver=resolver), True, 1011))
+
+    def test_non_router_local_special_and_multicast_resolvers_are_ignored(self):
+        for addr in ("192.0.2.2", "127.0.0.1", "169.254.1.1", "224.0.0.1", "255.255.255.255"):
+            resolver = socket.inet_aton(addr)
+            self.feed(packet(resolver=resolver))
+            self.assertFalse(self.pending)
+            self.assertFalse(self.feed(packet([rr()], resolver=resolver), True))
 
     def test_bad_chain_or_truncation_cannot_publish_partial_answers(self):
         for records in [[rr(ttl=2**31)], [rr(value=PTR, kind=5), rr()],
@@ -207,15 +229,17 @@ class Filter(unittest.TestCase):
                 self.fail("unexpected instruction")
         self.fail("filter did not terminate")
 
-    def test_only_local_questions_and_outgoing_local_replies_pass(self):
-        dns.dns_filter(self, LOCAL)
-        for data, direction in [(packet(), dns.HOST), (packet([rr()]), dns.OUTGOING)]:
+    def test_only_lan_questions_and_outgoing_replies_pass(self):
+        dns.dns_filter(self)
+        for data, direction in [(packet(), dns.HOST), (packet([rr()]), dns.OUTGOING),
+                                (packet(resolver=ANSWER), dns.HOST),
+                                (packet([rr()], resolver=ANSWER), dns.OUTGOING)]:
             self.assertEqual(self.apply(data, direction), dns.MAX_PACKET)
             self.assertFalse(self.apply(data, direction, 0x86dd))
             for other in (0, 1, 2, 3, 4):
                 if direction != other:
                     self.assertFalse(self.apply(data, other))
-            for offset in (0, 6, 9, 30, 12 if direction else 16, 20 if direction else 22):
+            for offset in (0, 6, 9, 30, 20 if direction else 22):
                 altered = bytearray(data)
                 altered[offset] ^= 0x80 if offset == 30 else 1
                 self.assertFalse(self.apply(altered, direction))

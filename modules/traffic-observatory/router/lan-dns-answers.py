@@ -1,5 +1,5 @@
 #!/opt/bin/python3
-"""Match the LAN resolver's IPv4 answers in RAM. Never export queries or packets."""
+"""Match IPv4 DNS exchanges on the LAN in RAM. Never export queries or packets."""
 import ctypes
 import fcntl
 import ipaddress
@@ -116,16 +116,21 @@ def consume(packet, direction, mac, local, leases, pending, now):
     reply = direction == OUTGOING
     if reply:
         src, dst, sport, dport = dst, src, dport, sport
-    if dst != local or dport != 53 or sport in (0, 53) or size != len(packet) - 20:
+    if dport != 53 or sport in (0, 53) or size != len(packet) - 20:
         return ()
     client = socket.inet_ntoa(src)
     if client not in leases or (not reply and mac != leases[client]):
         return ()
     try:
+        if dst != local:
+            resolver = ipaddress.IPv4Address(bytes(dst))
+            if not resolver.is_global or resolver.is_multicast:
+                return ()
         ident, question, answers = parse_dns(packet[28:], reply)
     except (ValueError, KeyError, IndexError, struct.error):
         return ()
-    key = client, sport, ident
+    # The same client socket can query several resolvers in parallel.
+    key = client, bytes(dst), sport, ident
     if not reply:
         stamp, old = pending.get(key, (now, question))
         pending[key] = now, None if now - stamp <= 10 and old != question else question
@@ -138,7 +143,7 @@ def consume(packet, direction, mac, local, leases, pending, now):
     return [(int(now), client, addr, question, ttl) for addr, ttl in answers]
 
 
-def dns_filter(sock, local):
+def dns_filter(sock):
     class Instruction(ctypes.Structure):
         _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
                     ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
@@ -146,20 +151,17 @@ def dns_filter(sock, local):
     class Filter(ctypes.Structure):
         _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
 
-    # SOCK_DGRAM datagrams, IPv4 only. SKF_AD_PROTOCOL and SKF_AD_PKTTYPE
-    # distinguish the two local directions from forwarded traffic on br0.
-    address = int.from_bytes(local, "big")
+    # Match only incoming UDP questions and outgoing replies on the LAN.
+    # Resolve the address policy in consume() before parsing a DNS message.
     program = [
-        (0x20, 0, 0, 0xfffff000), (0x15, 0, 22, 0x0800),
-        (0x30, 0, 0, 0), (0x15, 0, 20, 0x45),
-        (0x30, 0, 0, 9), (0x15, 0, 18, 17),
-        (0x28, 0, 0, 6), (0x45, 16, 0, 0x3fff),
-        (0x20, 0, 0, 0xfffff004), (0x15, 0, 6, HOST),
-        (0x20, 0, 0, 16), (0x15, 0, 12, address),
-        (0x28, 0, 0, 22), (0x15, 0, 10, 53),
-        (0x30, 0, 0, 30), (0x45, 8, 7, 0x80),  # query
-        (0x15, 0, 7, OUTGOING),
-        (0x20, 0, 0, 12), (0x15, 0, 5, address),
+        (0x20, 0, 0, 0xfffff000), (0x15, 0, 18, 0x0800),
+        (0x30, 0, 0, 0), (0x15, 0, 16, 0x45),
+        (0x30, 0, 0, 9), (0x15, 0, 14, 17),
+        (0x28, 0, 0, 6), (0x45, 12, 0, 0x3fff),
+        (0x20, 0, 0, 0xfffff004), (0x15, 0, 4, HOST),
+        (0x28, 0, 0, 22), (0x15, 0, 8, 53),
+        (0x30, 0, 0, 30), (0x45, 6, 5, 0x80),  # query
+        (0x15, 0, 5, OUTGOING),
         (0x28, 0, 0, 20), (0x15, 0, 3, 53),
         (0x30, 0, 0, 30), (0x45, 0, 1, 0x80),   # answer
         (0x06, 0, 0, MAX_PACKET), (0x06, 0, 0, 0),
@@ -175,7 +177,7 @@ def observe(leases, deadline):
     # after bind is necessary to receive the router's own outgoing replies.
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
         local = fcntl.ioctl(sock.fileno(), 0x8915, b"br0" + bytes(253))[20:24]  # SIOCGIFADDR
-        dns_filter(sock, local)
+        dns_filter(sock)
         sock.bind(("br0", 3))
         sock.settimeout(1)
         while time.monotonic() < deadline:

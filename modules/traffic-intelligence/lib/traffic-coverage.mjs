@@ -49,12 +49,21 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
   const anchors = new Map();
   let total = 0, named = 0, exact = 0, continued = 0, shared = 0, noAnswer = 0, apps = 0, estimated = 0;
   let hosts = 0, hostApps = 0, consensus = 0;
+  let withStart = 0, namedAtStart = 0, completeSamples = Boolean(byId);
   // Process named observations before estimates at the same poll timestamp.
   for (const row of rows) {
     if (!row.fact_id || !Number.isSafeInteger(row.bytes)) throw new Error("Invalid flow fact");
     if (seen.has(row.fact_id)) continue;
     seen.add(row.fact_id);
     total += row.bytes;
+    // Background transfers keep their full byte volume and any proved name.
+    // They cannot identify client app use, including via a shared DNS set.
+    const service = row.traffic_class === "service_background" || row.traffic_class === "service_system";
+    const sample = byId?.get(row.sample_id);
+    if (!sample) completeSamples = false;
+    const knownStart = sample?.connections === 1 && sample.connection_start_utc &&
+      Date.parse(sample.connection_start_utc) <= Date.parse(row.event_ts_utc);
+    if (knownStart) withStart += row.bytes;
     const key = ranges && JSON.stringify([row.channel, row.client_key, row.client_ip]);
     if (row.destination_kind !== "domain" || !row.dns_qname || isIP(row.dns_qname) ||
         !["exact", "approximate_ts"].includes(row.dns_status)) {
@@ -62,28 +71,30 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
       else if (answers && !addresses.has(row.destination_ip)) noAnswer += row.bytes;
       if (hasConnectionHost(row)) {
         hosts += row.bytes;
-        if (isClientFacingAppFamily(classifyAppFamily(row))) hostApps += row.bytes;
+        if (knownStart) namedAtStart += row.bytes;
+        if (!service && isClientFacingAppFamily(classifyAppFamily(row))) hostApps += row.bytes;
       } else {
-        const sample = byId?.get(row.sample_id);
         const reason = row.dns_status === "shared" ? "shared" : !sample ? "unavailable"
           : sample.name_source === "invalid" ? "rejected" : !sample.connection_start_utc ? "noStart"
           : sample.name_source ? "rejected" : "noNameAtStart";
         unnamed[reason] += row.bytes;
         transport[["tcp", "udp"].includes(row.protocol) ? row.protocol : "other"] += row.bytes;
-        if (row.dns_status === "shared" && classifyAppFamily(row).app_source === "dns_consensus") {
+        if (!service && row.dns_status === "shared" && classifyAppFamily(row).app_source === "dns_consensus") {
           consensus += row.bytes;
         }
       }
-      if (possibleMeeting(row, ranges, anchors.get(key))) estimated += row.bytes;
+      if (!service && possibleMeeting(row, ranges, anchors.get(key))) estimated += row.bytes;
       continue;
     }
     named += row.bytes;
+    if (knownStart) namedAtStart += row.bytes;
     const strong = row.dns_status === "exact" && row.dns_link_confidence === "high";
     if (strong) exact += row.bytes;
     if (row.dns_status === "approximate_ts" && row.dns_link_confidence === "medium" && row.evidence_json) {
       const evidence = typeof row.evidence_json === "string" ? JSON.parse(row.evidence_json) : row.evidence_json;
       if (evidence.dns_link_type === "connection_start") continued += row.bytes;
     }
+    if (service) continue;
     const app = classifyAppFamily({dns_qname: row.dns_qname, sni: row.sni, connection_host: row.connection_host});
     if (app.app_source !== "app_family_catalog" || !isClientFacingAppFamily(app)) continue;
     apps += row.bytes;
@@ -109,6 +120,14 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
     destinations: {
       identifiedBytes: identified, identifiedPct: percent(identified, total), connectionHostBytes: hosts,
     },
+    // A cold start can leave active connections without a birth timestamp.
+    // These disjoint populations are diagnostic and never change either gate.
+    startEvidence: completeSamples ? {
+      withStartBytes: withStart, identifiedWithStartBytes: namedAtStart,
+      withStartPct: percent(namedAtStart, withStart),
+      withoutStartBytes: total - withStart, identifiedWithoutStartBytes: identified - namedAtStart,
+      withoutStartPct: percent(identified - namedAtStart, total - withStart),
+    } : null,
     unidentified: { bytes: total - identified, byReason: unnamed, byTransport: transport },
     applications: {
       catalogBytes: apps, ofNamedPct: percent(apps, named), ofAllPct: percent(apps, total),

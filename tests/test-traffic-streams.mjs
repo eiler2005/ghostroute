@@ -17,16 +17,16 @@ const remote = "198.51.100.10";
 const first = "cdn.googlevideo.com";
 const risk = "unknown.invalid";
 const size = 6_000_000;
-const birth = (end - 3 * 3600000) / 1000;
 
-function read(streams, answers = []) {
+function read(streams, answers = [], ageMinutes = 180) {
+  const birth = end / 1000 - 60 * ageMinutes;
   const state = mkdtempSync(join(tmpdir(), "stream-test-"));
   try {
     const rows = [];
     for (let poll = 0; poll < 9; poll++) {
       const time = iso(end - 60000 - (8 - poll) * 300000);
-      for (const [i, [source, name, offset, who = client]] of streams.entries()) {
-        rows.push([time, who, remote, 443, "tcp", "Unknown", 42, size - 42, size, 1,
+      for (const [i, [source, name, offset, who = client, up = 42, down = size - 42]] of streams.entries()) {
+        rows.push([time, who, remote, 443, "tcp", "Unknown", up, down, up + down, 1,
           "conntrack_connection_delta", "observed_delta", "ip", "ok", "", "", "", "", "",
           "", birth, name, source, offset == null ? "" : birth + offset, (i+1).toString(16).padStart(16, "0")].join("|"));
       }
@@ -62,6 +62,47 @@ test("equal parallel streams stay distinct past an hour after DNS eviction", () 
   const sample = corrupted.traffic_evidence.flow_samples.find(s => s.name_source === "dns_answer");
   sample.connection_name = risk;
   assert.ok(checkTrafficQuality(corrupted, end).coverage.destinations.identifiedBytes < 18 * size);
+});
+
+test("known transfers to a common address preserve each client's name, app and both directions", () => {
+  const b = "192.0.2.11", c = "192.0.2.12", d = "192.0.2.13";
+  const data = read([
+    ["", "", null, client, 60, 6_000_000],
+    ["", "", null, b, 5_000_000, 30],
+    ["flow_host", "meet.google.com", 0, c, 30, 2_000_000],
+    ["", "", null, d, 40, 4_000_000],
+  ], [[b, "media.zoom.us", -10], [client, first, -2], [d, "youtube.com", 1]], 50);
+  // The destination IP, poll timestamp and remote port are identical.
+  // The fourth device has no name at birth, even though peers do.
+  const truth = new Map([
+    [client, [first, "YouTube", 60, 6_000_000]],
+    [b, ["media.zoom.us", "Zoom", 5_000_000, 30]],
+    [c, ["meet.google.com", "Google Meet", 30, 2_000_000]],
+    [d, [remote, "Other / uncategorized", 40, 4_000_000]],
+  ]);
+  const pairs = new Set();
+  for (const row of data.traffic_facts) {
+    assert.equal(row.client_ip, row.client_key);
+    assert.deepEqual([row.destination, classifyAppFamily(row).app_family, row.bytes_up, row.bytes_down],
+      truth.get(row.client_ip));
+    pairs.add(row.client_ip + "/" + row.event_ts_utc);
+  }
+  assert.equal(pairs.size, 36);
+  const check = checkTrafficQuality(data, end);
+  assert.equal(check.coverage.flowBytes, 9 * 17_000_160);
+  assert.equal(check.coverage.destinations.identifiedBytes, 9 * 13_000_120);
+  assert.equal(check.coverage.applications.attributedBytes, 9 * 13_000_120);
+  assert.equal(check.status, "below_minimum");
+});
+
+test("an old start without a retained label cannot qualify by a journal lookup alone", () => {
+  const data = read([["", "", null]], [[client, first, -2]]);
+  assert.ok(data.traffic_facts.every(row => !row.dns_qname && row.destination === remote));
+  const result = checkTrafficQuality(data, end);
+  assert.equal(result.coverage.flowBytes, 9 * size);
+  assert.equal(result.coverage.destinations.identifiedBytes, 0);
+  assert.equal(result.coverage.applications.attributedBytes, 0);
+  assert.equal(result.status, "below_minimum");
 });
 
 test("shared domains can agree on one app without adding a single domain byte", () => {

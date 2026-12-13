@@ -1,7 +1,7 @@
 import { trafficCoverage, meetingRanges } from '../../../traffic-intelligence/lib/traffic-coverage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyAppFamily, isClientFacingAppFamily } from '../src/lib/app-family.mjs';
+import { appFamilyRules, classifyAppFamily, isClientFacingAppFamily } from '../src/lib/app-family.mjs';
 import { preparedEvidenceRankings } from '../src/lib/dashboard-analytics.mjs';
 
 test('meeting services match their own DNS boundaries before broad suites', () => {
@@ -21,6 +21,51 @@ test('meeting services match their own DNS boundaries before broad suites', () =
   assert.equal(classifyAppFamily({dns_qname: '192.0.2.1', sni: 'meet.google.com'}).app_family, 'Google Meet');
   assert.equal(classifyAppFamily({destination: '[2001:db8::1]:443'}).app_source, 'ip_only');
   assert.equal(classifyAppFamily({dns_qname: 'zoom.us', sni: 'meet.google.com'}).app_confidence, 'unknown');
+});
+
+test('every catalog suffix has a unique owner and wins over broader products', () => {
+  const seen = new Set();
+  for (const { family, patterns } of appFamilyRules()) {
+    for (const suffix of patterns) {
+      assert.equal(seen.has(suffix), false, suffix);
+      seen.add(suffix);
+      for (const host of [suffix, 'fixture.' + suffix.toUpperCase() + '.']) {
+        const app = classifyAppFamily(host);
+        assert.equal(app.app_family, family, host);
+        assert.equal(app.matched_pattern, suffix, host);
+      }
+    }
+  }
+  for (const [domain, family] of [
+    ['maps.apple.com', 'Travel / maps'], ['maps.googleapis.com', 'Travel / maps'],
+    ['music.apple.com', 'Media / streaming'], ['kinopoisk.ru', 'Media / streaming'],
+    ['copilot.microsoft.com', 'Other AI tools'], ['market.yandex.ru', 'Shopping / marketplaces'],
+    ['eda.yandex.ru', 'Shopping / marketplaces'], ['lavka.yandex.ru', 'Shopping / marketplaces'],
+    ['notmaps.apple.com', 'Apple / iCloud'], ['maps.apple.com.example.invalid', 'Other / uncategorized'],
+  ]) assert.equal(classifyAppFamily(domain).app_family, family, domain);
+  const shared = { dns_status:'shared', client_ip:'192.0.2.1', destination_kind:'ip',
+    destination_ip:'198.51.100.10', dns_candidate_domains:['maps.apple.com', 'music.apple.com'] };
+  assert.equal(isClientFacingAppFamily(classifyAppFamily(shared)), false);
+});
+
+test('a generic hostname prefix is only a hint, including on shared addresses and connection names', () => {
+  const host = 'owa.unrelated.invalid';
+  const hint = classifyAppFamily(host);
+  assert.equal(hint.app_family, 'Corporate mail / OWA');
+  assert.equal(hint.app_confidence, 'low');
+  assert.equal(hint.app_source, 'category_hint');
+  assert.equal(isClientFacingAppFamily(hint), false);
+  assert.equal(isClientFacingAppFamily('otel.example.invalid'), false);
+  assert.equal(classifyAppFamily('owa.zoom.us').app_family, 'Zoom');
+  const connection = { destination_kind:'domain', destination:host, destination_confidence:'connection_host',
+    connection_host:host, dns_status:'no_match' };
+  const shared = { dns_status:'shared', client_ip:'192.0.2.1', destination_kind:'ip',
+    destination_ip:'198.51.100.10', dns_candidate_domains:[host, 'owa.example.invalid'] };
+  for (const row of [connection, shared]) assert.equal(isClientFacingAppFamily(classifyAppFamily(row)), false);
+  const result = trafficCoverage(report({ ...named, dns_qname:host }, { ...media, ...connection },
+    { ...media, ...shared, fact_id:'c' }));
+  assert.equal(result.destinations.identifiedBytes, 800);
+  assert.equal(result.applications.attributedBytes, 0);
 });
 
 test('app coverage excludes generic infrastructure, system hints and residual bytes', () => {

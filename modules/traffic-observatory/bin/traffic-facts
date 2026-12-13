@@ -226,7 +226,10 @@ def connection_start_for(sample, sample_ts, window_start)
   return unless sample['connection_start_utc'] && window_start && sample['connections'] == 1 &&
     %w[conntrack_connection_delta conntrack_event_delta].include?(sample['source'])
   started = Time.iso8601(sample['connection_start_utc'])
-  continuous = sample['stream_key'].to_s.match?(/\A[0-9a-f]{16}\z/)
+  # A stream key alone proves continuity, not the name at birth. Only a
+  # retained name or candidate set can outlive the one-hour start hint.
+  continuous = sample['stream_key'].to_s.match?(/\A[0-9a-f]{16}\z/) &&
+    %w[dns_answer flow_host shared].include?(sample['name_source'])
   started if started.subsec.zero? && started <= sample_ts &&
     (continuous || (started > window_start && sample_ts - started <= 3600))
 rescue ArgumentError, TypeError

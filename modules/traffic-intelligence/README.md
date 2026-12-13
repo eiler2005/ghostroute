@@ -45,7 +45,9 @@ added, must be disabled by default, rate-limited and cached, and must send only
 IP/prefix values rather than client labels or traffic evidence.
 
 App-family attribution follows the same evidence priority. Exact DNS, SNI or
-domain matches win first. If the byte row is IP/provider-only, local
+domain matches win first. The most specific complete DNS suffix in the
+catalog wins over a broader vendor entry. A generic first label alone can
+supply only a category hint. If the byte row is IP/provider-only, local
 `destination_enrichment` or `ip_enrichment_cache` provider/category hints may
 assign a coarse family such as Apple/iCloud, Meta, Google, CDN/provider or
 service/system. These hints belong in the detail view. A selected client's
@@ -84,6 +86,15 @@ durations with similar traffic. A percentage with zero denominator is null.
 | `destinations.identifiedPct` | DNS plus verified connection host bytes without overlap | All measured flow bytes |
 | `applications.ofIdentifiedPct` | App matches on identified names | Bytes with an identified name |
 | `applications.attributedPct` | App matches including same-family consensus | All measured flow bytes |
+
+`startEvidence` separates samples with an observed connection start from
+those without one. `withStartPct` and `withoutStartPct` each measure identified
+bytes within that population. Missing starts can reflect existing connections
+or a gap in observation. A missing raw sample makes this breakdown unavailable.
+The release minimum always uses the combined population.
+
+Service and background facts retain their measured bytes and any qualified
+domain. They contribute no client app bytes or meeting estimates.
 
 `unidentified.bytes` is the difference between sampled and identified bytes.
 Its `byTransport` and `byReason` breakdowns each add up to this difference.

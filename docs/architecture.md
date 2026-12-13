@@ -517,7 +517,8 @@ The current traffic accounting architecture is:
 ```text
 router, between polls where supported
   kernel NEW / DESTROY events → one private RAM batch per LAN baseline
-  DHCP-scoped DNS replies and visible TLS / QUIC names → time-limited RAM evidence
+  DHCP-scoped DNS exchanges (router or direct public resolver) → TTL-limited RAM evidence
+  visible TLS / QUIC names → original connection tuple and start in RAM
 router, every 5 minutes
   LAN snapshot + validated event batch → flow deltas (RAM, up to 12 MiB)
   bounded connection IDs and start times → optional DNS continuity hint

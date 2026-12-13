@@ -4808,6 +4808,16 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
       and (dns_status in ('exact', 'shared', 'approximate_ts') or destination_confidence='connection_host')
   `).pluck();
   const replaceFlow = db.prepare("delete from normalized_flows where snapshot_type = 'traffic_facts' and json_valid(raw_json) and json_extract(raw_json, '$.fact_id') = ?");
+  // A v3 DNS link belongs to one sample. Its id can change when the DNS log
+  // rotates, so remove duplicates by the previous fact before replacing it.
+  const replaceSampleLink = db.prepare(`
+    delete from traffic_dns_links where rowid in (
+      select l.rowid from traffic_facts f join traffic_dns_links l
+        on l.client_ip = f.client_ip and l.destination_ip = f.destination_ip and l.id = f.dns_link_id
+      where f.fact_id = ? and f.evidence_level = 'flow_sample' and f.dns_link_id <> ''
+      order by l.collected_at desc, l.rowid desc limit -1 offset ?
+    )
+  `);
   const registry = loadDeviceAttributions();
   const networkHints = buildInventoryNetworkHints(db, registry);
   const deviceInsert = db.prepare(`
@@ -4890,6 +4900,11 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
     const rowConfidence = confidence(row.confidence || row.byte_confidence, "estimated");
     const trafficClass = text(row.traffic_class || flowTrafficClass(row), "client");
     const factId = text(row.fact_id || `${snapshotId}:${key}:${destination}:${eventTs}`, `${snapshotId}:${key}`);
+    if (source.fact_id && source.evidence_level === "flow_sample") {
+      // Reconciled DNS survives expiry with the original proof and timestamp.
+      // A fresh answer replaces it below. Shared or rejected evidence clears it.
+      replaceSampleLink.run(factId, row !== source && dnsQname ? 1 : 0);
+    }
     factInsert.run(
       factId,
       snapshotId,

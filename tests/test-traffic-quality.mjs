@@ -18,7 +18,7 @@ const atTarget = [8_000_000, 2_000_000, 2_500_000];
 
 // Each poll has three independent destinations. A fresh address per poll keeps
 // the DNS correlation window from linking answers across test cases.
-function report({ bytes = () => atTarget, omit = [], lag = 0, shared = false, continued = false } = {}) {
+function report({ bytes = () => atTarget, omit = [], lag = 0, shared = false, continued = false, domain = "fixture.googlevideo.com" } = {}) {
   const flow_samples = [], dns_queries = [];
   for (let poll = 0; poll < 9; poll++) {
     if (omit.includes(poll)) continue;
@@ -35,7 +35,7 @@ function report({ bytes = () => atTarget, omit = [], lag = 0, shared = false, co
       });
       if (index === 2) continue;
       if (continued) flow_samples.at(-1).connection_start_utc = iso(time - 900_000);
-      const names = index === 0 ? ["fixture.googlevideo.com"] : ["unclassified.invalid"];
+      const names = index === 0 ? [domain] : ["unclassified.invalid"];
       if (shared && index === 1) names.push("other.invalid");
       for (const domain of names) {
         dns_queries.push({
@@ -104,6 +104,29 @@ test("v3 accepts exactly 80% named flow bytes and 80% catalog bytes among named 
   assert.deepEqual(result.warnings, []);
 });
 
+test("background services supply measured names but cannot pass the application minimum", () => {
+  const data = report({ bytes: () => [12_500_000], domain: "push.apple.com" });
+  assert.ok(data.traffic_facts.every(f => f.traffic_class === "service_background"));
+  const result = checkTrafficQuality(data, now);
+  assert.equal(result.coverage.destinations.identifiedPct, 100);
+  assert.equal(result.coverage.applications.attributedBytes, 0);
+  assert.equal(result.status, "below_minimum");
+});
+
+test("the optional start breakdown explains gaps without removing older transfers from the gate", () => {
+  const data = report({continued:true, bytes: () => [8_000_000, 2_000_000, 5_000_000]});
+  const result = checkTrafficQuality(data, now);
+  assert.equal(result.status, "below_minimum");
+  assert.equal(result.coverage.destinations.identifiedPct, 66.7);
+  assert.deepEqual(result.coverage.startEvidence, {
+    withStartBytes: 90_000_000, identifiedWithStartBytes: 90_000_000, withStartPct: 100,
+    withoutStartBytes: 45_000_000, identifiedWithoutStartBytes: 0, withoutStartPct: 0,
+  });
+  const unanchored = checkTrafficQuality(boundary, now).coverage.startEvidence;
+  assert.equal(unanchored.withStartPct, null);
+  assert.equal(unanchored.withoutStartPct, 80);
+});
+
 test("75% per stage no longer meets the 80% objective", () => {
   const minimum = checkTrafficQuality(report({bytes: () => belowTarget}), now);
   assert.equal(minimum.status, "below_minimum");
@@ -160,6 +183,12 @@ test("unlinked or cross-client DNS answers lose their name while preserving flow
   for (const change of [
     data => { data.traffic_facts[0].dns_link_id = ""; },
     data => { data.traffic_evidence.dns_queries[0].client_ip = "192.0.2.99"; },
+    data => { data.traffic_evidence.dns_queries[0].qtype = "AAAA"; },
+    data => { data.traffic_evidence.flow_samples[0].name_source = "invalid"; },
+    data => {
+      const sample = data.traffic_evidence.flow_samples[0];
+      sample.connection_start_utc = iso(Date.parse(sample.ts) - 100_000);
+    },
   ]) {
     const data = structuredClone(boundary);
     change(data);
@@ -185,6 +214,13 @@ test("missing, empty, stale and low-volume polls cannot pass the quality check",
 test("inconsistent byte or row counts and replayed fact IDs invalidate the report", () => {
   for (const corrupt of [
     data => data.traffic_facts[0].unknown_bytes++,
+    data => { data.traffic_facts[0].client_key = "wrong-device"; },
+    data => { data.traffic_facts[0].route = "VPS"; },
+    data => { data.traffic_facts[0].byte_confidence = "estimated"; },
+    data => { data.traffic_facts[0].allocation_basis = "inferred"; },
+    data => { data.traffic_facts[0].sources[1] = "conntrack_event_delta"; },
+    data => { data.traffic_evidence.flow_samples[0].source = "unverified"; },
+    data => { data.traffic_evidence.flow_samples[0].allocation_basis = "estimate"; },
     data => data.traffic_evidence.flow_samples[0].total_bytes++,
     data => data.collector_metrics.source_row_counts.traffic_facts++,
     data => { data.traffic_facts[1].fact_id = data.traffic_facts[0].fact_id; },

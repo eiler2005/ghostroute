@@ -16,6 +16,13 @@ addresses and raw records. Treat even these totals as private operator data.
 Exit status 1 means the history could not be read. A successful read says
 nothing about whether a release meets its quality targets.
 
+These are retained, reconciled labels. A time-approximate or weaker DNS
+match can appear here even if it would fail the live check. The original
+journal and identity proof can expire independently. Run the
+[live quality check](../../../docs/traffic-quality.md#release-decision)
+on the current combined report to validate the same-client proof.
+Background services contribute measured bytes and names, but no client app bytes.
+
 ## What the numbers cover
 
 `daily` and `weekly` cover the previous calendar week and the current week

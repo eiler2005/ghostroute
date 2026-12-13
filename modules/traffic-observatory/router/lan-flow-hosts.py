@@ -79,19 +79,23 @@ def host_event(packet, leases, now, quic=None):
         return
     client, remote = socket.inet_ntoa(packet[12:16]), socket.inet_ntoa(packet[16:20])
     sport, dport = struct.unpack_from("!HH", packet, 20)
-    if client not in leases or dport != 443 or not ipaddress.IPv4Address(remote).is_global:
+    if client not in leases:
+        return
+    address = ipaddress.IPv4Address(remote)
+    if not address.is_global:
         return
     end = int.from_bytes(packet[2:4], "big")
     if len(packet) < end:
         return
     try:
         if packet[9] == 17:
-            if not quic or int.from_bytes(packet[24:26], "big") != end - 20:
+            if (not quic or not sport or not dport or address.is_multicast
+                    or int.from_bytes(packet[24:26], "big") != end - 20):
                 return
             record = quic.initial(packet[28:end], (client, remote, sport, dport))
         else:
             offset = 20 + (packet[32] >> 4) * 4
-            if offset < 40:
+            if dport != 443 or offset < 40:
                 return
             record = packet[offset:end]
         name = server_name(record) if record else None
@@ -111,22 +115,28 @@ def hello_filter(sock, udp=False):
     class Filter(ctypes.Structure):
         _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
 
-    # Both branches reject by default. A UDP datagram must have the
-    # version-specific Initial type and at least 1,200 payload bytes.
+    # QUIC may use any nonzero port. Check the version and Initial type,
+    # ignoring only the greasable 0x40 bit and protected low bits.
+    udp_checks = [
+        (0x28, 0, 0, 20), (0x15, 16, 0, 0),     # source port
+        (0x28, 0, 0, 22), (0x15, 14, 0, 0),     # destination port
+        (0x30, 0, 0, 16), (0x35, 12, 0, 224),   # no multicast or reserved
+        (0x28, 0, 0, 24), (0x35, 10, 0, 4105),  # at most 4096 payload bytes
+    ] if udp else [(0x06, 0, 0, 0)]
     program = [
         (0x30, 0, 0, 0), (0x15, 0, 15, 0x45),    # version & IPv4 header length
         (0x28, 0, 0, 6), (0x45, 13, 0, 0x3fff),   # drop fragments
-        (0x28, 0, 0, 22), (0x15, 0, 11, 443),    # destination port
-        (0x30, 0, 0, 9), (0x15, 0, 10 if udp else 9, 6),
+        (0x30, 0, 0, 9), (0x15, 0, 12 if udp else 11, 6),
+        (0x28, 0, 0, 22), (0x15, 0, 9, 443),     # TCP destination port
         (0x30, 0, 0, 32), (0x54, 0, 0, 0xf0),
         (0x74, 0, 0, 2), (0x07, 0, 0, 0),        # X = TCP header length
         (0x48, 0, 0, 20), (0x15, 0, 3, 0x1603),
         (0x50, 0, 0, 25), (0x15, 0, 1, 1),
         (0x06, 0, 0, 16469), (0x06, 0, 0, 0),
-        (0x15, 0, 11, 17), (0x28, 0, 0, 24), (0x35, 0, 9, 1208),
-        (0x30, 0, 0, 28), (0x54, 0, 0, 0xf0),
-        (0x15, 0, 2, 0xc0), (0x20, 0, 0, 29), (0x15, 3, 4, 1),
-        (0x15, 0, 3, 0xd0), (0x20, 0, 0, 29), (0x15, 0, 1, 0x6b3343cf),
+        (0x15, 0, 10 + len(udp_checks), 17), *udp_checks, (0x35, 0, 9, 1208),
+        (0x30, 0, 0, 28), (0x54, 0, 0, 0xb0),
+        (0x15, 0, 2, 0x80), (0x20, 0, 0, 29), (0x15, 3, 4, 1),
+        (0x15, 0, 3, 0x90), (0x20, 0, 0, 29), (0x15, 0, 1, 0x6b3343cf),
         (0x06, 0, 0, 4124), (0x06, 0, 0, 0),
     ]
     code = (Instruction * len(program))(*program)
