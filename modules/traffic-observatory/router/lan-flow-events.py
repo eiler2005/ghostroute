@@ -1,0 +1,370 @@
+#!/opt/bin/python3
+"""Listen between LAN snapshots. Only the snapshot job publishes flow facts."""
+import fcntl
+import hashlib
+import ipaddress
+import os
+import socket
+import stat
+import struct
+import sys
+import time
+from datetime import datetime
+
+STATE = "/tmp/ghostroute-lan-flow"
+BASELINE = STATE + "/lan-flow-facts.prev"
+BATCH = STATE + "/lan-flow-facts.events"
+MAX_FLOWS = 6000
+
+# linux/netfilter/nfnetlink_conntrack.h. Netlink headers are native endian,
+# addresses, ports and CTA_COUNTERS_BYTES are network endian.
+NETLINK_NETFILTER = 12
+GROUPS = 1 | 4  # NFNLGRP_CONNTRACK_NEW and NFNLGRP_CONNTRACK_DESTROY
+NEW, GET, DELETE = 0x100, 0x101, 0x102
+CREATE = 0x400
+REQUEST_DUMP = 0x301  # NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH
+DUMP_INTR = 0x10
+DONE = 3
+TUPLE_ORIG, COUNTERS_ORIG, COUNTERS_REPLY, ID, ZONE = 1, 9, 10, 12, 18
+
+
+def records(data, header):
+    pos = 0
+    while pos < len(data):
+        size, kind, *rest = header.unpack_from(data, pos)
+        if size < header.size or pos + size > len(data):
+            raise ValueError("invalid netlink length")
+        yield kind, rest, data[pos + header.size:pos + size]
+        pos += (size + 3) & ~3
+
+
+ATTR = struct.Struct("=HH")
+MESSAGE = struct.Struct("=IHHII")
+
+
+def attrs(data):
+    return {key & 0x3fff: value for key, _, value in records(data, ATTR)}
+
+
+def lan_clients():
+    with open("/var/lib/misc/dnsmasq.leases") as leases:
+        return {row[2] for row in map(str.split, leases) if len(row) >= 3}
+
+
+def lan_flow(fields, lan):
+    if fields.get(ZONE, b"\0\0") != b"\0\0":
+        return None
+    original = attrs(fields[TUPLE_ORIG])
+    if original.get(3, b"\0\0") != b"\0\0":  # CTA_TUPLE_ZONE
+        return None
+    addresses, proto = attrs(original[1]), attrs(original[2])
+    client = socket.inet_ntoa(addresses[1])
+    transport = {b"\x06": "tcp", b"\x11": "udp"}.get(proto[1])
+    if client not in lan or not transport:
+        return None
+    remote = ipaddress.IPv4Address(addresses[2])
+    if not remote.is_global or remote.is_multicast:
+        return None
+    if len(fields.get(ID, b"")) != 4:
+        raise ValueError("missing conntrack identity")
+    sport, = struct.unpack("!H", proto[2])
+    dport, = struct.unpack("!H", proto[3])
+    return client, str(remote), dport, transport, sport
+
+
+def baseline_ids(lines):
+    """Only track a final counter when an earlier snapshot saw that kernel ID."""
+    known = {}
+    for line in lines:
+        row = line.decode("ascii").rstrip("\n").split("|")
+        if len(row) >= 12 and row[6] == "1" and row[9].startswith("id-"):
+            key = row[0], row[1], int(row[2]), row[3], int(row[8])
+            known[key] = row[9][3:]
+    return known
+
+
+def rows(path, limit):
+    if not path or os.path.islink(path) or not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for n, line in enumerate(stream):
+            if n >= limit:
+                raise ValueError("unbounded evidence")
+            if line.endswith("\n") and len(line) <= 4096:
+                yield line[:-1].split("|")
+
+
+def hostname(value):
+    name = value.rstrip(".").lower()
+    if (len(name) <= 253 and "." in name and name.isascii() and not name.replace(".", "").isdigit()
+            and all(0 < len(label) <= 63 and label.strip("-") == label and label.replace("-", "").isalnum()
+                    for label in name.split("."))):
+        return name
+    return ""
+
+
+def bindings(events, dns_path, hosts_path, now, baseline=""):
+    """Resolve each witnessed start before any grouping by destination."""
+    starts, pinned = {}, {}
+    # Late evidence can name a blank stream or veto an existing attribution.
+    # Never substitute a different name or rewrite earlier deltas.
+    for row in rows(baseline, MAX_FLOWS):
+        if (len(row) in (12, 16) and row[10].isdigit() and row[9].startswith("id-")
+                and (len(row) == 12 or row[13] in ("", "dns_answer", "flow_host"))):
+            key = (*row[:4], row[8])
+            starts[key] = row[9][3:], int(row[10])
+            if len(row) == 16 and row[13] and row[14].isdigit():
+                pinned[key] = row[12], row[13], int(row[14])
+    for row in rows(events, MAX_FLOWS + 1):
+        if len(row) in (8, 10) and row[5] in ("open", "close") and row[7].isdigit():
+            key = tuple(row[:5])
+            pinned.pop(key, None)
+            starts[key] = row[6], int(row[7])
+    if not starts:
+        return
+    peers = {key[:2] for key in starts}
+    dns, hosts = {}, {}
+    for key, (name, source, when) in pinned.items():
+        if source == "flow_host":
+            hosts[key] = {name: when}
+    for row in rows(dns_path, 20000):
+        if (len(row) != 9 or row[3] != "A" or row[5] != "answer" or row[7] != "ok"
+                or row[8] not in ("source_seconds", "source_timestamp") or (row[1], row[4]) not in peers):
+            continue
+        raw = row[0]
+        if len(raw) >= 5 and raw[-5] in "+-" and raw[-4:].isdigit():
+            raw = raw[:-2] + ":" + raw[-2:]
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        name = hostname(row[2])
+        if name and stamp.tzinfo is not None:
+            dns.setdefault((row[1], row[4]), []).append((stamp.timestamp(), name, 601))
+    # Verified replies on the local LAN carry an explicit TTL. Do not let
+    # a duplicate log line silently extend a known expiry.
+    wire = {}
+    for row in rows(os.path.join(os.path.dirname(hosts_path), "lan-dns-answers.tsv"), 20000):
+        if (len(row) != 5 or not row[0].isdigit() or len(row[0]) > 10 or
+                not row[4].isdigit() or len(row[4]) > 3 or not 0 <= int(row[4]) <= 600):
+            continue
+        peer = (row[1], row[2])
+        name = hostname(row[3])
+        if peer in peers and name:
+            wire.setdefault(peer, []).append((int(row[0]), name, int(row[4])))
+    for peer, answers in wire.items():
+        covered = {(ts, name) for ts, name, ttl in answers}
+        for ts, name, ttl in dns.get(peer, ()):
+            # Packet and log timestamps may straddle a second boundary.
+            # Keep the suppressed text row as an expiry veto only, so even
+            # a start just before the wire observation cannot inherit it.
+            if any((second, name) in covered and abs(second - ts) <= 1
+                   for second in range(int(ts) - 1, int(ts) + 2)):
+                ttl = 0
+            answers.append((ts, name, ttl))
+        dns[peer] = answers
+    for row in rows(hosts_path, 20000):
+        key = tuple(row[1:6])
+        if len(row) != 7 or key not in starts or not row[0].isdigit():
+            continue
+        when, name = int(row[0]), hostname(row[6])
+        if name and abs(when - starts[key][1]) <= 3 and when <= int(now):
+            hosts.setdefault(key, {})[name] = when
+    resolved, expired = {}, set()
+    for key, (ident, born) in starts.items():
+        peer = key[:2], born
+        if peer not in resolved:
+            names = resolved[peer] = {}
+            for ts, name, ttl in dns.get(key[:2], ()):
+                if ttl <= born - ts <= 600:
+                    expired.add(peer)
+                if 0 <= born - ts < ttl:
+                    names[name] = max(names.get(name, 0), int(ts))
+                    if len(names) > 32:
+                        break
+        names = resolved[peer]
+        direct = hosts.get(key, {})
+        name = source = when = ""
+        if len(names) > 32 or len(direct) > 1 or (direct and names and direct.keys().isdisjoint(names)):
+            # A conflict must survive DNS eviction and cannot imply a family.
+            source = "conflict"
+        elif direct:
+            name, when = next(iter(direct.items()))
+            source = "flow_host"
+        elif len(names) == 1:
+            name, when = next(iter(names.items()))
+            source = "dns_answer"
+        elif names:
+            # A later reader may see fewer names after DNS log rotation.
+            # Only the complete set at birth can support a family consensus.
+            name = hashlib.sha256("\n".join(sorted(names)).encode("ascii")).hexdigest()
+            source = "shared"
+        elif peer in expired:
+            # Do not let a later read of the text log revive an expired answer.
+            source = "expired"
+        if key in pinned:
+            old_name, old_source, observed = pinned[key]
+            if source in ("conflict", "shared") or (name and name != old_name):
+                name, source, when = "", "conflict", ""
+            elif not (source == "expired" and old_source == "dns_answer" and
+                      any(previous == old_name and abs(ts - observed) <= 1 and ttl <= born - ts <= 600
+                          for ts, previous, ttl in dns.get(key[:2], ()))):
+                # Eviction or an unrelated expiry is not a contradiction.
+                continue
+        # A discriminator prevents equal-sized parallel streams from collapsing
+        # without exposing the client port or conntrack ID in the history.
+        stream_key = hashlib.sha256("|".join((*key, ident, str(born))).encode()).hexdigest()[:16]
+        yield ("bind", *key, ident, born, name, source, when, stream_key)
+
+
+def identities(lan, context=()):
+    # A private, unsubscribed socket carries just one read-only IPv4 dump.
+    # Publish nothing before a complete, uninterrupted NLMSG_DONE.
+    result = {}
+    count = 0
+    done = False
+    deadline = time.monotonic() + 2
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as sock:
+        sock.bind((0, 0))
+        sock.settimeout(2)
+        request = MESSAGE.pack(MESSAGE.size + 4, GET, REQUEST_DUMP, 1, 0) + bytes([socket.AF_INET, 0, 0, 0])
+        if sock.sendto(request, (0, 0)) != len(request):
+            raise ValueError("incomplete dump request")
+        while not done:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("conntrack dump timeout")
+            sock.settimeout(remaining)
+            data, _, flags, sender = sock.recvmsg(65536)
+            if not data or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or sender != (0, 0):
+                raise ValueError("incomplete or non-kernel dump")
+            for kind, (flags, seq, _), body in records(data, MESSAGE):
+                if done or seq != 1 or flags & DUMP_INTR:
+                    raise ValueError("interrupted conntrack dump")
+                if kind == DONE and body in (b"", bytes(4)):
+                    done = True
+                    continue
+                count += 1
+                if count > MAX_FLOWS or kind != NEW or body[0] != socket.AF_INET:
+                    raise ValueError("invalid conntrack dump")
+                fields = attrs(body[4:])
+                key = lan_flow(fields, lan)
+                if key is not None:
+                    if key in result:
+                        raise ValueError("duplicate conntrack tuple")
+                    result[key] = fields[ID].hex()
+    if time.monotonic() > deadline:
+        raise ValueError("late conntrack dump")
+    for key, ident in result.items():
+        print(*key, ident, sep="|")
+    if context:
+        for row in bindings(*context):
+            print(*row, sep="|")
+
+
+def observe(data, lan, flows, known=None):
+    for kind, (flags, _, _), body in records(data, MESSAGE):
+        if kind in (2, 4):  # NLMSG_ERROR or NLMSG_OVERRUN
+            raise ValueError("netlink loss")
+        if kind not in (NEW, DELETE) or body[0] != socket.AF_INET:
+            continue
+        if kind == NEW and not flags & CREATE:
+            continue
+        fields = attrs(body[4:])
+        key = lan_flow(fields, lan)
+        if key is None:
+            continue
+        ident = fields[ID].hex()
+        if kind == NEW:
+            # Tuple reuse within a batch makes a snapshot join ambiguous.
+            flows[key] = None if key in flows else ("open", ident, int(time.time()))
+        elif key in flows or (known and key in known):
+            opened = flows.get(key)
+            if (not all(i in fields for i in (COUNTERS_ORIG, COUNTERS_REPLY))
+                    or (key in flows and (not opened or opened[:2] != ("open", ident)))
+                    or (key not in flows and known[key] != ident)):
+                flows[key] = None
+                continue
+            counters = tuple(struct.unpack("!Q", attrs(fields[i])[2])[0]
+                             for i in (COUNTERS_ORIG, COUNTERS_REPLY))
+            flows[key] = ("close", ident, opened[2], *counters) if opened else ("end", ident, *counters)
+        if len(flows) > MAX_FLOWS:
+            raise ValueError("flow limit")
+
+
+def listen(lan, seconds, known):
+    flows = {}
+    deadline = time.monotonic() + seconds
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as sock:
+        sock.bind((0, GROUPS))
+        sock.settimeout(1)
+        while time.monotonic() < deadline:
+            try:
+                data, _, flags, sender = sock.recvmsg(65536)
+            except socket.timeout:
+                continue
+            if flags & socket.MSG_TRUNC or sender[0] != 0:
+                raise ValueError("incomplete or non-kernel message")
+            observe(data, lan, flows, known)
+    return flows
+
+
+def write_batch(out, inode, start, end, flows):
+    print(inode, int(start), int(end), time.strftime("%Y-%m-%d", time.localtime(start)), sep="|", file=out)
+    for key, result in flows.items():
+        # Suppress the ordinary delta too if the tuple was reused.
+        values = ("skip",) if result is None else result
+        print(*key, *values, sep="|", file=out)
+
+
+def listen_seconds(baseline_time, now):
+    # Allow five seconds to publish before the next aligned cron slot.
+    # Unscheduled invocations retain the shorter fixed observation window.
+    offset = (baseline_time - 60) % 300  # TrafficEvidence runs at 1-59/5
+    deadline = baseline_time + (295 - offset if offset <= 30 else 285)
+    seconds = int(float(os.environ.get("GHOSTROUTE_EVIDENCE_DEADLINE", deadline)) - now)
+    return seconds if 0 < seconds <= 295 else 0
+
+
+def main():
+    os.umask(0o077)
+    directory = os.lstat(STATE)
+    if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+        return
+    os.nice(10)
+    with open(BASELINE, "rb") as baseline:
+        fcntl.flock(baseline, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        prev = os.fstat(baseline.fileno())
+        start = time.time()
+        if not prev.st_size or not 0 <= start - prev.st_mtime <= 30:
+            return
+        lan = lan_clients()
+        if not lan:
+            return
+        # Leave time for handoff before the next five-minute cron slot.
+        seconds = listen_seconds(prev.st_mtime, start)
+        if not seconds:
+            return
+        flows = listen(lan, seconds, baseline_ids(baseline))
+        end = time.time()
+        if (abs(end - start - seconds) > 3 or not os.path.samestat(prev, os.lstat(BASELINE))
+                or os.path.exists(STATE + "/events.disabled")):
+            return
+        stage = BATCH + ".tmp"
+        with open(stage, "w", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600)) as out:
+            write_batch(out, prev.st_ino, start, end, flows)
+        os.replace(stage, BATCH)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:2] == ["--identities"] and len(sys.argv) in (2, 7):
+            identities(lan_clients(), sys.argv[2:])
+        elif len(sys.argv) == 1:
+            main()
+        else:
+            raise SystemExit(2)
+    except (OSError, ValueError, KeyError, IndexError, struct.error):
+        # A partial batch, unsupported kernel or receive overrun is unusable.
+        # The normal poller continues from its own baseline.
+        raise SystemExit(1)

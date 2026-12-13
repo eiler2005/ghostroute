@@ -31,9 +31,8 @@ directly without searching every history table for an earlier copy. Replaying
 an existing snapshot still clears its previous normalized rows inside the
 transaction. Older schemas that can reuse IDs keep the same cleanup.
 
-Prepared Dashboard destination rows use the same local IP/provider metadata as
-detail selectors, and app rankings are built from measured detail before display
-limits. A provider label is a hint, not a DNS/SNI observation. The collector and
+Prepared Dashboard rankings use measured names before display limits.
+Provider labels are separate estimates in the detailed IP views. The collector and
 Dashboard fallback share the app-ranking function. These enrichments never change
 volumes, assign residual bytes to popular apps, or turn unknown route evidence into
 known zeroes. Mobile Apps' DNS list reads DNS evidence, not the application byte list.
@@ -53,8 +52,10 @@ Live LAN and profile reads use a temporary copy and append a fresh counter
 endpoint. A containing counter interval supersedes its earlier partial
 observations; adjacent intervals remain additive. All-lane client summaries
 read the total pyramid, while destination lanes retain their partial coverage.
-Completed proxy streams are independent events and do not use counter interval
-replacement.
+Each [completed proxy stream](../app/tests/measurement-roles.test.mjs) contributes
+its bytes once per fact ID. Streams with identical or nested intervals remain
+independent. Their intervals cannot suppress other observations, including
+when replaying older records identified by stream evidence or allocation basis.
 
 ### Verification at the retention boundary
 
@@ -106,13 +107,20 @@ Dashboard window stores `detailCoverage` before limiting either ranking.
 | Field | Bytes counted |
 |---|---|
 | `detailBytes` | All measured flow detail in the selection, excluding volume-only counters |
-| `destinationBytes` | Detail with a usable destination label |
-| `appBytes` | Detail matched to an application family |
+| `destinationBytes` | Detail with a concrete name from a domain or SNI |
+| `appBytes` | Named detail matched to a client-facing catalog family |
 
 Each coverage ratio uses `detailBytes` as its denominator. The two matches
 can describe the same bytes and cannot be added together. The visible shares
 may sum to less than 100%. Each bar compares its row with the largest visible
 value on that card.
+
+IP-only estimates, shared answers and provider labels stay out of both
+ranking numerators. They remain visible as measured bytes in the denominator
+and may have a separate provider hint in detail views. The
+[offline diagnostic](../../traffic-intelligence/README.md#traffic-coverage)
+also measures catalog matches among DNS-named bytes. Its LAN flow window can
+differ from a selected Console window and does not include SNI-only matches.
 
 Byte confidence and app-match confidence are independent. Provider metadata
 can give a coarse label without establishing an exact application. A connection
@@ -193,17 +201,38 @@ lookup, so replaying a full snapshot does not append another copy of every flow.
 
 ### DNS on repeated samples
 
-The DNS history can expire before a retained flow sample reappears. During
-normalization, Console may preserve a previous exact, high-confidence DNS link
-when the new observation contains only an IP and no DNS match. The original
-answer must match the destination IP and carry a source timestamp. The fact
-and sample IDs, client identity and address, channel, event time, destination
-address and port, protocol and byte counts in both directions must agree.
+A witnessed connection can carry an original DNS answer as
+`connection_start`, `medium`, `approximate_ts`. An original timestamp and
+the same stream key are mandatory when a stream key is present. A replay
+may preserve that proof or an exact DNS link only on the same fact, sample,
+client, address, channel, time, protocol, port and directional totals.
+A rejected descriptor, differing stream or conflicting DNS set prevents
+reuse. A later lookup cannot retroactively name a previous connection.
 
-A different flow to the same IP cannot inherit the name. Conflicting names
-for a single sample leave it `shared` even after one answer expires. The newest
-observation supplies route evidence. Replaying a sample adds no second copy
-of its bytes. See the [replay fixtures](../app/tests/flow-dns-retention.test.mjs).
+An independent `connection_host` identifies the observed endpoint without
+adding a query. If multiple eligible DNS names agree on an app, a
+`dns_consensus` portion is counted only in application views. Its address
+remains unnamed. Both signals survive repeated import and aggregation.
+
+The five `client_destination_traffic_*` levels and
+`client_destination_by_lane` have an additive `app_evidence_json` column.
+Its empty default allows existing rows and older writers to remain valid.
+Each exceptional portion carries its own bytes, route components, flow
+count, family and last observation. Rendering splits the parent into
+portions and a remainder without increasing the parent volume. See
+[client traffic](client-traffic.md), [replay tests](../app/tests/flow-dns-retention.test.mjs)
+and [SQLite reconciliation](../app/tests/app-evidence.test.mjs).
+
+### DNS query counts
+
+The [DNS rebuild and repair checks](../app/tests/repair-history.test.mjs) use
+UTC event time, falling back to collection time if absent. Rolling rebuilds
+read the entire first five-minute bucket and exclude events at the end time.
+Console reads `normalized_dns` first and uses `dns_query_log` only when the
+range has no normalized rows. An identical hourly report row with a timestamp,
+client address, domain and both window bounds counts once across snapshots.
+Individual queries in the same second remain separate. These counts describe
+DNS activity and never allocate bytes to applications.
 
 ## Goals
 

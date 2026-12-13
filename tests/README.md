@@ -21,13 +21,41 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 
 | Gate | Command | Defects caught |
 |---|---|---|
+| Accounting | `./tests/run-traffic.sh --accounting` | Tuple reuse, closing parallel connections, directional counter resets, replay, partial coverage and route sums |
+| DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
+| Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries and synthetic v3 tests of percentage thresholds and evidence quality |
 | Collection | `./tests/run-traffic.sh --collection` | Router cadence/read-only boundary, DNS cursor replay/rotation/incomplete lines, source timestamps and source JSON/counter contracts |
 | Data | `./tests/run-traffic.sh --data` | SQLite normalization, volume/detail ownership, midnight windows, channel/client reconciliation and prepared destination/application rankings |
 | GUI/API | `./tests/run-traffic.sh --gui` | Seeded desktop/mobile/iPhone rendering, API-to-card parity, filters and selected-client DNS/application separation |
 
-Run the smallest relevant layer first; `./tests/run-traffic.sh --all` executes
-them in that order and stops at the first failed layer. The collection gate is
-part of `run-fast.sh`. The data gate is used by `run-console.sh --fast`.
+Run the smallest relevant layer first. Collection includes Accounting and DNS.
+`./tests/run-traffic.sh --all` runs Collection, Coverage, Data and GUI in that
+order. It stops on the first failure. Collection and Coverage run in
+`run-fast.sh`. The data gate is used by `run-console.sh --fast`.
+
+The separate **live release check** is `./tests/run-traffic.sh --quality`.
+It reads current router evidence and requires exact byte accounting and at least
+80% for both destination identification and catalog matches among named bytes. It never runs in offline CI. See the [release criteria](../docs/traffic-quality.md)
+for denominators, window size, prerequisites and failure handling.
+
+`test-traffic-byte-accounting.py` runs a synthetic sequence through the shell
+sampler and both Ruby reports. It compares each direction against independent
+expected increments, including a delta over 4 GiB. `test-traffic-quality.mjs`
+generates real v3 reports from synthetic raw evidence. It checks the exact
+boundary, a one-byte shortfall, weighting, shared names, missing links,
+cross-client evidence, duplicate identities and stale or partial windows.
+The stream tests cover name retention, conflicting timestamps, shared domains,
+equal-size concurrent streams and cross-client attribution. The host fixtures
+exercise the TLS filter, malformed records and proxy process boundaries.
+QUIC tests check v1 and v2 datagram selection, public derivation, invalid
+lengths, out-of-order fragments, tuple isolation, overlap and expiry. Install Python `cryptography` and OpenSSL for the
+independent authenticated packet writer and corruption checks. A skipped
+writer test leaves the optional reader unqualified for release. DNS tests
+cover relative and absolute lease clocks, ownership changes, CNAME chains,
+zero TTLs and duplicate records. The [history tests](../modules/ghostroute-console/docs/traffic-coverage-history.md)
+check byte weighting and retention gaps in a read-only database.
+SQLite tests follow partial app bytes through five levels. The client tests
+check two devices sharing a display name and independent app/domain filters.
 The GUI gate runs the full seeded functional suite. CI smoke uses the smaller
 selection below. Production source freshness and browser
 delivery/performance still require the separate post-deployment gates.
@@ -44,7 +72,9 @@ flowchart LR
   A[Router collection fixtures] --> B[SQLite facts and byte reconciliation]
   B --> C[Prepared windows and API payloads]
   C --> D[Seeded desktop and mobile GUI]
-  D --> E[Production source and aggregate verification]
+  D --> Q{Live accounting, data sufficiency and both coverage checks}
+  Q -->|Pass| E[Release and production source verification]
+  Q -->|Fail or missing| H[Hold release]
   E --> F[Live performance and public WebKit delivery]
 ```
 
@@ -52,11 +82,12 @@ flowchart LR
 |---|---|---|
 | 1. Collection | Read-only routing boundary; successful sampler status; original event timestamps; no DNS replay after polling/rotation; new records append without rewriting quiet history; hourly/safety-ceiling compaction preserves the retained records | Router reader, cursor, cadence or bounded storage helper. A load/lock skip is partial coverage, not a successful zero-byte sample |
 | 2. Facts and storage | Exact counter bytes and stable client/channel identities; no overlap/double counting; correct midnight windows; volume, destination detail and DNS interest remain separate | Normalization, fact ownership or SQLite aggregation. Never scale sparse app/DNS observations to fill a counter gap |
-| 3. Prepared/API | Prepared destination/app rankings preserve measured domain/provider evidence; sums and residuals reconcile within their own scope; repeated imports do not duplicate bytes; cache invalidation notices external commits, local writes and DDL | Prepared-window builder, API selector or cache versioning. An empty ranking with existing eligible detail is a data failure |
+| 3. Prepared/API | Prepared rankings count named destinations and catalog matches while retaining IP-only bytes in the denominator; sums and residuals reconcile within their own scope; repeated imports do not duplicate bytes; cache invalidation notices external commits, local writes and DDL | Prepared-window builder, API selector or cache versioning. An empty ranking with existing eligible detail is a data failure |
 | 4. GUI | Local seeded database and production build; API/card parity; filters, selection and pagination; distinct byte/DNS displays; applied mobile CSS and reachable controls on desktop/mobile/iPhone | Rendering, filtering or delivery. A screenshot cannot establish collection correctness |
 | 5. Production data | A completed real full collection; expected sources present without blocking errors; `verify:post-deploy`, `verify:aggregates` and `verify:timezone` pass against the deployed data | Deployed reader/access gate, ingestion or aggregation. Retain private diagnostics and resolve this before interpreting browser results |
 | 6. Production browser/performance | Live response budgets; public no-port HTTPS in Chromium and iPhone/WebKit; mobile first paint, Live summary and inline traffic detail work | Query/render/delivery path. Keep timing failures distinct from missing data or attribution gaps |
 
+The live quality check precedes release and stage 5.
 Layers 2 and 3 run together under `--data`; API-to-card assertions also run under
 `--gui`. Layers 5 and 6 are explicit live checks, not part of a fixture run.
 Ranking screenshots capture the checked cards rather than an unbounded full page,
@@ -68,7 +99,26 @@ Live browser/performance setup and commands belong to the
 
 The collection gate includes `test-traffic-measurement-core.py` for the shared
 cross-channel volume builder and `test-traffic-evidence-cadence.py` for read-only
-counter readers. Console unit tests include `dashboard-volume-contract.test.mjs`:
+counter readers. `test-lan-accounting.py` simulates the maintenance owner's
+mangle table, including an existing installation, repeated refresh, errors,
+fallback and rollback without resetting accumulated bytes.
+`test-lan-flow-events.py` decodes synthetic kernel messages
+and exercises one-shot handoff, tuple reuse, counter width, crash recovery
+and polling fallback with the actual shell sampler. The identity-dump tests
+reject partial data and verify the start survives only a continuous tuple.
+`test-dns-query-snapshot.sh` covers cache hits, interleaved requesters and
+CNAME chains across a cursor boundary. `test-traffic-evidence-v3.sh` compares
+20- and 21-field inputs, query timing, conflicting names and stable route,
+byte and replay identifiers. Run the DNS forensics and managed-domain policy
+fixtures before switching the resolver log format.
+
+Console `application-coverage.test.mjs` distinguishes coverage of all sampled
+bytes from coverage of named bytes. It checks catalog suffix boundaries,
+conflicting names, separate estimates and duplicate facts.
+`overnight-detail.test.mjs` and `dashboard-view.test.mjs` guard against
+counting an IP provider as a named service in prepared and fallback rankings.
+
+Console unit tests include `dashboard-volume-contract.test.mjs`:
 all-channel totals survive a narrower router summary, more than 200 clients,
 overlapping destination detail and registry channel hints. The seeded GUI gate
 also runs `dashboard-volume.spec.ts` on desktop, mobile and iPhone. It compares

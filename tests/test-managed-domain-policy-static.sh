@@ -304,6 +304,9 @@ Apr 29 10:00:01 dnsmasq[100]: query[A] api.telegram.org from 192.168.50.10
 Apr 29 10:00:02 dnsmasq[100]: query[A] mobile-bank.ru from 192.168.50.10
 Apr 29 10:00:03 dnsmasq[100]: query[A] championat.com from 192.168.50.10
 Apr 29 10:00:04 dnsmasq[100]: query[A] api.existing-auto.example from 192.168.50.10
+Apr 29 10:00:05 dnsmasq[100]: 31 192.0.2.2/49321 query[A] serialized.example from 192.0.2.2
+Apr 29 10:00:06 dnsmasq[100]: query[A] serialized.example from 192.0.2.1
+Apr 29 10:00:07 dnsmasq[100]: 32 192.0.2.2/49321 query[AAAA] serialized.example from 192.0.2.2
 EOF_LOG
 cat > "$TMPDIR/auto-runtime.conf" <<'EOF_AUTO_RUNTIME'
 ipset=/existing-auto.example/STEALTH_DOMAINS
@@ -314,6 +317,7 @@ vtb.ru
 EOF_NO_VPN
 cat > "$TMPDIR/blocked-list.txt" <<'EOF_BLOCKED'
 blocked.example
+serialized.example
 EOF_BLOCKED
 
 PATH="$TMPDIR/fakebin:$PATH" \
@@ -330,6 +334,9 @@ PROBE_HISTORY_STATE="$TMPDIR/probe-history.tsv" \
   sh "${PROJECT_ROOT}/${AUTO_ADD_SCRIPT}" >/dev/null
 
 assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/blocked.example/STEALTH_DOMAINS"
+assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/serialized.example/STEALTH_DOMAINS"
+assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "(queries: 3, from: 192.0.2.1,192.0.2.2)"
+assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "192.0.2.2/"
 assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/existing-auto.example/STEALTH_DOMAINS"
 assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "telegram.org"
 assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "mobile-bank.ru"

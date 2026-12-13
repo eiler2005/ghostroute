@@ -7,11 +7,26 @@ function lower(value) {
   return text(value).trim().toLowerCase().replace(/\.$/, "");
 }
 
+function hostname(value) {
+  const host = lower(value).replace(/^https?:\/\//, "").split(/[/?#]/)[0];
+  const bracketed = host.match(/^\[([0-9a-f:.]+)\](?::\d+)?$/);
+  if (bracketed) return bracketed[1];
+  return isIpLiteral(host) ? host : host.replace(/:\d+$/, "").replace(/\.$/, "");
+}
+
 function hostFor(input) {
-  if (typeof input === "string") return lower(input);
+  if (typeof input === "string") return hostname(input);
   const row = input || {};
-  const value = text(row.dns_qname || row.domain || row.sni || row.destination || row.destination_key || row.destination_label || "");
-  return lower(value).replace(/^https?:\/\//, "").split("/")[0].split(":")[0];
+  const dns = hostname(row.dns_qname || row.domain);
+  const sni = hostname(row.sni);
+  // An IP placeholder can coexist with a usable name on the same flow.
+  // Never pick a winner when the two explicit names disagree.
+  if (dns && !isIpLiteral(dns)) {
+    if (sni && !isIpLiteral(sni) && dns !== sni) return null;
+    return dns;
+  }
+  if (sni && !isIpLiteral(sni)) return sni;
+  return hostname(row.destination || row.destination_key || row.destination_label || dns || sni);
 }
 
 function hintText(input) {
@@ -190,6 +205,14 @@ const RULES = [
     "clients3.google.com",
     "otel.",
   ]),
+  // Product-specific endpoints precede their parent suites.
+  rule("Zoom", "collaboration", "client", "high", ["zoom.us", "zoom.com"]),
+  rule("Microsoft Teams", "collaboration", "client", "high", [
+    "teams.microsoft.com",
+    "teams.cloud.microsoft",
+  ]),
+  rule("Google Meet", "collaboration", "client", "high", ["meet.google.com"]),
+  rule("Webex", "collaboration", "client", "high", ["webex.com"]),
   rule("Google", "google_services", "mixed_client_system", "medium", [
     "google.com",
     "googleapis.com",
@@ -497,7 +520,8 @@ function hintedFamily(input, host) {
   const make = (family, category, confidence, matched) => ({
     app_family: family,
     app_category: category,
-    traffic_role: hints.includes("cdn") || hints.includes("infra") ? "provider_fallback" : "client",
+    traffic_role: category === "service_system" ? "service_system"
+      : category === "provider_cdn" || hints.includes("cdn") || hints.includes("infra") ? "provider_fallback" : "client",
     app_confidence: confidence,
     app_source: hints.includes("ip_asn") || hints.includes("provider") || hints.includes("network") ? "provider_hint" : "category_hint",
     matched_pattern: matched,
@@ -526,12 +550,7 @@ function hintedFamily(input, host) {
   return null;
 }
 
-export function classifyAppFamily(input) {
-  if (input && typeof input === 'object' && (input.attribution_source === 'aggregate_residual' || input.app_source === 'aggregate_residual')) {
-    return { app_family: 'Other / uncategorized', app_category: 'uncategorized', traffic_role: 'unknown',
-      app_confidence: 'residual', app_source: 'aggregate_residual', matched_pattern: '' };
-  }
-  const host = hostFor(input);
+function catalogFamily(host) {
   if (host && !isIpLiteral(host)) {
     for (const entry of RULES) {
       const matched = entry.patterns.find((pattern) => matchRule(host, pattern));
@@ -546,9 +565,53 @@ export function classifyAppFamily(input) {
       };
     }
   }
-  const hinted = hintedFamily(input, host);
-  if (hinted) return hinted;
-  return unknownFamily(host);
+  return null;
+}
+
+function validName(value) {
+  return typeof value === "string" && value.length <= 254 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(value);
+}
+
+// traffic-facts only supplies the complete set of same-client DNS answers.
+// A family match never selects one of the competing names as the destination.
+function sharedFamily(row) {
+  const candidates = row.dns_candidate_domains;
+  if (!row.client_ip || row.destination_kind !== "ip" || !isIpLiteral(row.destination_ip) ||
+      row.dns_qname || row.sni || row.connection_host || !Array.isArray(candidates) ||
+      candidates.length > 32 || !candidates.every(validName)) return null;
+  const domains = new Set(candidates.map(lower));
+  if (domains.size < 2) return null;
+  let family;
+  for (const domain of domains) {
+    const app = catalogFamily(domain);
+    if (!isClientFacingAppFamily(app) || app.app_source !== "app_family_catalog" ||
+        (family && app.app_family !== family.app_family)) return null;
+    family = app;
+  }
+  return { ...family, app_source: "dns_consensus", app_confidence: "medium", matched_pattern: "" };
+}
+
+export function hasConnectionHost(row) {
+  return row?.destination_confidence === "connection_host" && row.destination_kind === "domain" &&
+    row.dns_status === "no_match" && !row.dns_qname && validName(row.connection_host) &&
+    lower(row.destination) === lower(row.connection_host) && (!row.sni || lower(row.sni) === lower(row.connection_host));
+}
+
+export function classifyAppFamily(input) {
+  if (input && typeof input === 'object' && (input.attribution_source === 'aggregate_residual' || input.app_source === 'aggregate_residual')) {
+    return { app_family: 'Other / uncategorized', app_category: 'uncategorized', traffic_role: 'unknown',
+      app_confidence: 'residual', app_source: 'aggregate_residual', matched_pattern: '' };
+  }
+  if (input?.dns_status === "shared") return sharedFamily(input) || unknownFamily(input.destination_ip);
+  if (input?.connection_host && !input.dns_qname) {
+    if (!hasConnectionHost(input)) return unknownFamily("");
+    const app = catalogFamily(lower(input.connection_host));
+    return app ? { ...app, app_source: "connection_host", app_confidence: "medium" } : unknownFamily(input.connection_host);
+  }
+  const host = hostFor(input);
+  if (host === null || (input?.connection_host && lower(input.connection_host) !== host)) return unknownFamily("");
+  return catalogFamily(host) || hintedFamily(input, host) || unknownFamily(host);
 }
 
 export function isClientFacingAppFamily(input) {

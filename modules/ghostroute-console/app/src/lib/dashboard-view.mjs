@@ -2,7 +2,7 @@ import { observedClientLabel } from "./device-attribution.mjs";
 import { groupAttributionRows, isPrimaryTrafficDestinationLabel, trafficDisplayDestination } from "./traffic-window.mjs";
 import { trafficIntelligenceFor } from "./traffic-classification.mjs";
 import { attributionEligibility, isAttributableSiteRow, isDomainLikeLabel } from "./attribution-eligibility.mjs";
-import { rankAppFamilyEvidence, routeByteSplit } from "./dashboard-analytics.mjs";
+import { dashboardDestinationName, rankAppFamilyEvidence, routeByteSplit } from "./dashboard-analytics.mjs";
 import { trafficMeasurement } from "./traffic-measurement.mjs";
 import { trafficRankingMetrics } from "./traffic-ranking.mjs";
 
@@ -167,7 +167,7 @@ export function dashboardRankings(model, detailBytes = null) {
   return {
     inventoryTopClients: rankClients(analytics.topClients?.length ? analytics.topClients : model.devices,
       analytics.trafficReconciliation?.clientEvidenceBytes),
-    topDestinations: rankEvidence(analytics.topDestinations, () => groupDashboardDestinations(clientRows), 10, detailBytes),
+    topDestinations: rankEvidence(analytics.topDestinations, () => groupDashboardDestinations(clientRows.filter(dashboardDestinationName)), 10, detailBytes),
     topApps: rankEvidence(analytics.topAppFamilies, () => rankAppFamilyEvidence(clientRows, 5), 5, detailBytes),
     serviceTraffic: rankEvidence(analytics.serviceBackgroundTraffic, () => groupDashboardDestinations(serviceRows), 10),
     needsAttribution: groupAttributionRows(flows.filter(isNeedsAttributionRow), 10),

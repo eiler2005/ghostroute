@@ -1,20 +1,37 @@
-import { isPrimaryTrafficDestinationLabel, trafficDisplayDestination } from "./traffic-window.mjs";
+import { concreteTrafficDestination, isPrimaryTrafficDestinationLabel } from "./traffic-window.mjs";
 import { classifyAppFamily, isClientFacingAppFamily } from "./app-family.mjs";
+
+// Provider estimates remain available in the IP detail view. Only a name
+// observed on this flow can contribute to the dashboard's named coverage.
+function hasObservedDetail(row) {
+  for (const evidence of [row, row.raw]) {
+    if (evidence && (evidence.accounting_bucket || evidence.byte_confidence === "estimated" ||
+        ["aggregate_residual", "provider_hint", "category_hint", "dns_inferred"].includes(evidence.attribution_source))) return false;
+  }
+  return true;
+}
+
+export function dashboardDestinationName(row) {
+  if (!hasObservedDetail(row) || row.dns_status === "shared" || row.raw?.dns_status === "shared") return "";
+  const domain = row.domain || row.raw?.domain;
+  return concreteTrafficDestination(row) || (domain ? concreteTrafficDestination({ destination: domain }) : "");
+}
 
 export function rankAppFamilyEvidence(rows, limit = 5) {
   const grouped=new Map();
   for(const row of rows){
-    if(row.accounting_bucket || row.attribution_source==='aggregate_residual')continue;
-    const app=classifyAppFamily(row);
+    const label=dashboardDestinationName(row);
+    const app=row.app_evidence || classifyAppFamily(row);
+    if(!label && (app.app_source !== "dns_consensus" || !hasObservedDetail(row)))continue;
     const bytes=rowBytes(row);
-    if(bytes<=0 || !isClientFacingAppFamily(app))continue;
+    if(bytes<=0 || !["app_family_catalog","dns_linked","connection_host","dns_consensus"].includes(app.app_source) || !isClientFacingAppFamily(app))continue;
     const current=grouped.get(app.app_family)||{...app,app_family:app.app_family,bytes:0,total_bytes:0,
       viaVpsBytes:0,directBytes:0,unknownBytes:0,dns_queries:0,samples:new Set(),routes:new Set()};
     const split=routeByteSplit(row);
     current.bytes+=bytes;current.total_bytes+=bytes;
+    if(app.app_confidence==="medium")current.app_confidence="medium";
     current.viaVpsBytes+=split.viaVpsBytes;current.directBytes+=split.directBytes;current.unknownBytes+=split.unknownBytes;
     current.dns_queries+=number(row.dns_queries||row.query_count);
-    const label=trafficDisplayDestination(row);
     if(isPrimaryTrafficDestinationLabel(label))current.samples.add(label);
     if(row.route)current.routes.add(row.route);
     grouped.set(app.app_family,current);
@@ -197,10 +214,6 @@ function routeFromSplit(row) {
   return text(row?.route, "Unknown");
 }
 
-function destinationLabel(row) {
-  return trafficDisplayDestination(row);
-}
-
 export function isMobileTrafficRow(row) {
   const haystack = [
     row?.channel,
@@ -329,7 +342,7 @@ function topClients(rows, limit = 5) {
 function topDestinations(rows, limit = 5) {
   const grouped = new Map();
   for (const row of rows) {
-    const label = destinationLabel(row);
+    const label = dashboardDestinationName(row);
     if (!isPrimaryTrafficDestinationLabel(label)) continue;
     const key = label.toLowerCase();
     const current = grouped.get(key) || {

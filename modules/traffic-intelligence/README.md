@@ -48,12 +48,71 @@ App-family attribution follows the same evidence priority. Exact DNS, SNI or
 domain matches win first. If the byte row is IP/provider-only, local
 `destination_enrichment` or `ip_enrichment_cache` provider/category hints may
 assign a coarse family such as Apple/iCloud, Meta, Google, CDN/provider or
-service/system. When selected-client destination bytes are only available as an
-aggregate residual, Console may distribute that residual across client-facing
-DNS evidence by query count. Those rows are explicitly marked as inferred
-(`attribution_source=dns_inferred`, `byte_confidence=estimated`) and are kept
-separate from factual byte rows; if no DNS evidence exists, the residual remains
-`Other / uncategorized`.
+service/system. These hints belong in the detail view. A selected client's
+aggregate residual remains `Other / uncategorized`. DNS query frequency
+never allocates the remaining bytes. Historical estimates cannot raise the
+named or catalog coverage shown on the Dashboard.
+
+## Traffic coverage
+
+For release acceptance run `./tests/run-traffic.sh --quality`. This
+[separate live check](../../docs/traffic-quality.md) requires verified links
+and current observations. Both stages require at least 80%. The first uses
+the union of verified DNS and independent connection names. Pure DNS below
+80% remains visible even if the combined stage passes.
+
+For exploration, run from the repository root with the Console Node runtime. Use one combined
+report to avoid comparing different poll windows. The command prints only
+aggregate counts, bytes, times and percentages.
+
+```sh
+./modules/traffic-observatory/bin/traffic-facts --json today --with-evidence |
+  node modules/traffic-intelligence/bin/traffic-coverage.mjs
+```
+
+Pass `--since <ISO-time-with-zone>` to the Node command for a new observation
+period. Use the first completed sample after a change. Compare equivalent
+durations with similar traffic. A percentage with zero denominator is null.
+
+| Metric | Numerator | Denominator |
+| --- | --- | --- |
+| `dns.namedPct` | Flow bytes with a usable DNS name, including qualified continuations | All measured flow bytes |
+| `dns.exactClientPct` | Exact, high-confidence matches for that client | All measured flow bytes |
+| `dns.connectionStartPct` | Names retained from a witnessed connection start | All measured flow bytes |
+| `applications.ofNamedPct` | Named bytes matched to a client-facing catalog entry | Bytes with a usable DNS name |
+| `applications.ofAllPct` | Same catalog matches | All measured flow bytes |
+| `destinations.identifiedPct` | DNS plus verified connection host bytes without overlap | All measured flow bytes |
+| `applications.ofIdentifiedPct` | App matches on identified names | Bytes with an identified name |
+| `applications.attributedPct` | App matches including same-family consensus | All measured flow bytes |
+
+`unidentified.bytes` is the difference between sampled and identified bytes.
+Its `byTransport` and `byReason` breakdowns each add up to this difference.
+Do not add them together. The reason is the available evidence at the time
+of publication. `shared` includes app-only consensus, `rejected` indicates
+unusable or conflicting metadata, `noStart` means the collector did not
+verify creation, `noNameAtStart` means it witnessed creation without a
+usable name and `unavailable` means the original sample was not supplied.
+None of these diagnoses establishes whether a client used encrypted DNS.
+
+The diagnostic counts each positive `flow_sample` fact ID once. Client
+counter volume, DNS popularity, provider guesses and residual allocations
+cannot increase either numerator. A shared address never supplies a unique domain. If every eligible
+same-client name resolves to one client-facing catalog family, its bytes can
+appear in the app-only estimate with medium confidence.
+`noAnswerInReportBytes` describes addresses absent from the returned answer
+set. It cannot prove the device did not use DNS. Retention and clipping can
+also remove answers. A small sample dominated by one transfer can change
+both rates substantially.
+
+Service-specific suffixes precede broad vendor families. A literal address
+does not mask usable SNI. Conflicting explicit names remain unclassified.
+The optional `--zoom-meetings-cidrs <local-file>` reads a locally reviewed
+[IPv4 list](https://assets.zoom.us/docs/ipranges/ZoomMeetings.txt), one
+prefix per line. It requires a matching [media transport](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0060548)
+and an exact same-client service observation within the previous ten minutes
+of the selected samples. `possibleMeetingBytesWithoutName` is an estimate,
+excluded from DNS, application and billing totals. The diagnostic performs
+no network lookup and installs no routing rules.
 
 The supported offline bootstrap is iptoasn's `ip2asn-v4-u32.tsv.gz` snapshot.
 Console imports it into `ip_prefix_catalog` and refreshes observed IPv4

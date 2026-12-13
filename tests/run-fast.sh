@@ -22,6 +22,7 @@ python3 "${PROJECT_ROOT}/tests/test-runner-coverage.py"
 "${PROJECT_ROOT}/modules/dns-catalog-intelligence/tests/test-catalog-review.sh"
 "${PROJECT_ROOT}/modules/dns-catalog-intelligence/tests/test-dns-forensics.sh"
 "${PROJECT_ROOT}/tests/run-traffic.sh" --collection
+"${PROJECT_ROOT}/tests/run-traffic.sh" --coverage
 "${PROJECT_ROOT}/modules/ghostroute-health-monitor/tests/test-health-monitor.sh"
 python3 "${PROJECT_ROOT}/modules/ghostroute-health-monitor/tests/test-channel-health-report.py"
 python3 "${PROJECT_ROOT}/modules/ghostroute-health-monitor/tests/test-probe-availability.py"

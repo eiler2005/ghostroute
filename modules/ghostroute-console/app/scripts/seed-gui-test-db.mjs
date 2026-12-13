@@ -390,8 +390,9 @@ function seed(db) {
   const destinations = [
     ["Apple/iCloud", "icloud.test.invalid", "203.0.113.10"],
     ["Google/YouTube", "youtube.test.invalid", "203.0.113.20"],
-    ["Telegram", "telegram.test.invalid", "203.0.113.30"],
-    ["Meta/Instagram", "instagram.test.invalid", "203.0.113.40"],
+    // These synthetic names exercise catalog matches independently of IP hints.
+    ["Telegram", "fixture.telegram.org", "203.0.113.30"],
+    ["Meta/Instagram", "fixture.instagram.com", "203.0.113.40"],
     ["Retail/RU", "retail.test.invalid", "203.0.113.50"],
     ["Home Reality ingress", "", "198.51.100.30"],
     ["Unclassified domain", "unknown-destination.test.invalid", "198.51.100.20"],

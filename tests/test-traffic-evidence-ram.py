@@ -129,6 +129,43 @@ class EvidenceRamTests(unittest.TestCase):
             self.assertGreater(int(opts['skip']) * int(opts['bs']), 7_900_000)
             self.assertLess(int(opts['count']) * int(opts['bs']), 100_000)
 
+    def test_dns_replay_is_scoped_to_complete_lines_from_one_log(self):
+        answer = 'May 11 09:00:01 dnsmasq[1]: reply {}.invalid is 198.51.100.10\n'
+        self.sample(DNS)
+        self.append(self.dns, answer.format('old') + QUERY.format('rotated'))
+        self.sample(DNS)
+        self.dns.rename(self.root / 'old.log')
+        self.dns.write_text(answer.format('rotated') + QUERY.format('truncated'))
+        self.sample(DNS)
+        # Truncate and regrow past the previous cursor on the same inode.
+        self.dns.write_text('x' * 400 + '\n' + answer.format('truncated') + QUERY.format('new'))
+        self.sample(DNS)
+        self.append(self.dns, answer.format('new')[:-1])
+        self.sample(DNS)
+        self.assertNotIn('|answer|', self.facts.read_text())
+        self.append(self.dns, '\n')
+        self.sample(DNS)
+        self.assertEqual(self.facts.read_text().count('|answer|'), 1)
+        self.assertIn('|new.invalid|A|198.51.100.10|answer|', self.facts.read_text())
+        self.assertNotIn('.invalid', self.facts.with_suffix('.cursor').read_text())
+
+    def test_dns_backlog_replays_only_unambiguous_context(self):
+        self.sample(DNS)
+        query = QUERY.format('burst')
+        answer = 'May 11 09:00:01 dnsmasq[1]: cached burst.invalid is 198.51.100.10\n'
+        # The first requester falls outside the bounded context.
+        self.append(self.dns, query.replace('192.0.2.1', '192.0.2.2') + query * 256 + answer)
+        self.env['GHOSTROUTE_DNS_QUERY_MAX_LINES'] = '257'
+        self.sample(DNS)
+        self.sample(DNS)
+        self.assertNotIn('|answer|', self.facts.read_text())
+        self.env['GHOSTROUTE_DNS_QUERY_MAX_LINES'] = '1'
+        self.append(self.dns, query.replace('09:00', '09:01') + answer.replace('09:00', '09:01'))
+        self.sample(DNS)
+        self.sample(DNS)
+        self.assertEqual(self.facts.read_text().count('|answer|'), 1)
+        self.assertEqual(self.facts.read_text().count('|query|'), 258)
+
     def test_retention_clips_whole_rows_by_bytes_and_count(self):
         self.sample(DNS)
         row = '2026-05-01T10:00:00Z|192.0.2.1|' + 'a' * 210 + '.invalid|A||query|log|ok|source_seconds\n'

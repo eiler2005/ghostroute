@@ -24,24 +24,43 @@ if [ -z "$LOG_PATH" ] || [ ! -r "$LOG_PATH" ]; then
   exit 0
 fi
 evidence_read "$LOG_PATH" dnsmasq || evidence_failed read_failed
-if [ ! -s "$WORK/log" ]; then
-  evidence_finish no_dns_rows
-  exit 0
+
+# Only replay complete, already consumed lines from this log. The cursor
+# remembers a count, never transaction IDs, requester ports or domain names.
+context_rows=0
+clipped=0
+: > "$WORK/blocks" || evidence_failed context_failed
+if [ "$CURSOR_CONTIGUOUS" = 1 ]; then
+  context_rows="$(awk '$1 == "dns-context" && NF == 2 && $2 ~ /^[0-9]+$/ && $2 <= 256 { n=$2 }
+    END { print n + 0 }' "$CURSOR_FILE")" || evidence_failed context_failed
+  if [ "$context_rows" -gt 0 ] && [ -s "$WORK/log" ]; then
+    # The 16 KiB overlap may start inside a line.
+    if [ "$CONTEXT_BEGIN" -gt 0 ]; then
+      sed '1d' "$WORK/context" > "$WORK/chunk" || evidence_failed context_failed
+      mv "$WORK/chunk" "$WORK/context" || evidence_failed context_failed
+    fi
+    tail -n "$context_rows" "$WORK/context" > "$WORK/blocks" || evidence_failed context_failed
+    if [ "$context_rows" -eq 256 ] || [ "$(wc -l < "$WORK/blocks")" -lt "$context_rows" ]; then clipped=1; fi
+  fi
 fi
 
-awk -v snapshot_ts="$timestamp" -v source_log="$LOG_PATH" '
+awk -v snapshot_ts="$timestamp" -v source_log="$LOG_PATH" -v retained="$context_rows" -v clipped="$clipped" -v cursor="$WORK/stage/cursor" '
   BEGIN {
     OFS = "|"
     split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", names, " ")
     for (m = 1; m <= 12; m++) months[names[m]] = m
   }
+  function valid_clock(value) {
+    return value ~ /^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/
+  }
   function event_time(year, month) {
     precision = "snapshot_approx"
-    if ($1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/) {
+    if ($1 ~ /^[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T/ &&
+        valid_clock(substr($1, 12, 8)) && substr($1, 20) ~ /^([.][0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):?[0-5][0-9])?$/) {
       precision = "source_timestamp"
       return $1
     }
-    if (($1 in months) && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) {
+    if (($1 in months) && $2 ~ /^(0?[1-9]|[12][0-9]|3[01])$/ && valid_clock($3)) {
       year = substr(snapshot_ts, 1, 4) + 0
       month = months[$1]
       if (month > substr(snapshot_ts, 6, 2) + 0) year--
@@ -52,7 +71,61 @@ awk -v snapshot_ts="$timestamp" -v source_log="$LOG_PATH" '
   }
   function clean_domain(value) {
     gsub(/[.;]$/, "", value)
-    return value
+    return tolower(value)
+  }
+  function address_type(value, fields, count, j, compressed) {
+    if (value ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+      split(value, fields, ".")
+      for (j = 1; j <= 4; j++)
+        if (length(fields[j]) > 3 || fields[j] + 0 > 255) return ""
+      return "A"
+    }
+    if (value !~ /^[0-9A-Fa-f:]+$/ || value !~ /:/ || value ~ /:::|::.*::|^:[^:]|[^:]:$/) return ""
+    compressed = index(value, "::")
+    count = split(value, fields, ":")
+    for (j = 1; j <= count; j++)
+      if (length(fields[j]) > 4) return ""
+    if (compressed) {
+      if (value ~ /^::/) count--
+      if (value ~ /::$/) count--
+    }
+    return (compressed ? count <= 8 : count == 8) ? "AAAA" : ""
+  }
+  function set_clock(value, zone) {
+    zone = substr(value, 20)
+    sub(/^[.][0-9]+/, "", zone)
+    day = substr(value, 1, 10) zone
+    seconds = substr(value, 12, 2) * 3600 + substr(value, 15, 2) * 60 + (substr(value, 18) + 0)
+  }
+  function recent(key, age) {
+    if (query_date[key] != day) return 0
+    age = seconds - query_seconds[key]
+    return age >= 0 && age <= 10
+  }
+  function remember(domain, qtype, client, replay, key) {
+    key = domain SUBSEP qtype
+    if (!recent(key)) requester[key] = client
+    else if (requester[key] != client) requester[key] = ""
+    # A clipped tail may hide a competing requester just before its start.
+    if (day == clipped_day && seconds <= clipped_seconds + 10) requester[key] = ""
+    query_date[key] = day
+    query_seconds[key] = seconds
+    replayed[key] = replay
+  }
+  # log-queries=extra (or proto) binds all answers to one request. Keep
+  # the serial, source port and resolver PID only for this in-memory batch.
+  function request_key(pos, process, proto, endpoint) {
+    if (pos < 4 || $(pos-2) !~ /^[0-9]+$/) return ""
+    process = $(pos-3)
+    if (pos >= 5 && process ~ /^(TCP|UDP)$/) {
+      proto = process
+      process = $(pos-4)
+    }
+    if (process !~ /^dnsmasq\[[0-9]+\]:$/) return ""
+    if (split($(pos-1), endpoint, "/") != 2 || !address_type(endpoint[1]) ||
+        endpoint[2] !~ /^[0-9]+$/ || endpoint[2] + 0 > 65535) return "invalid"
+    serial_client = endpoint[1]
+    return process SUBSEP proto SUBSEP $(pos-2) SUBSEP $(pos-1)
   }
   function qtype_from_token(value) {
     if (value ~ /^query\[[^]]+\]$/) {
@@ -63,30 +136,56 @@ awk -v snapshot_ts="$timestamp" -v source_log="$LOG_PATH" '
     return ""
   }
   {
+    replay = FILENAME == ARGV[1]
+    if (!replay) retained++
     if (length($0) > 4096) next
     ts = event_time()
+    if (replay && precision == "snapshot_approx") next
+    set_clock(ts)
+    if (replay && clipped && !clipped_day) { clipped_day = day; clipped_seconds = seconds }
     for (i = 1; i <= NF; i++) {
       qtype = qtype_from_token($i)
       if (qtype != "" && (i + 3) <= NF && $(i + 2) == "from") {
         domain = clean_domain($(i + 1))
         client = $(i + 3)
-        last_client[domain] = client
-        last_qtype[domain] = qtype
+        key = request_key(i)
+        if (key == "invalid" || (key != "" && serial_client != client)) break
+        if (key != "") {
+          if (precision == "snapshot_approx") break
+          if (key in original) { original[key] = ""; break }
+          original[key] = domain
+          record_type[key] = qtype
+          query_date[key] = day
+          query_seconds[key] = seconds
+          requester[key] = client
+        } else {
+          # Plain replies have no client field. Drop concurrent lookups.
+          remember(domain, qtype, client, replay)
+        }
+        if (replay) break
         printf "%s|%s|%s|%s|%s|query|%s|ok|%s\n", ts, client, domain, qtype, "", source_log, precision
         break
-      } else if ($i == "reply" && (i + 3) <= NF && $(i + 2) == "is") {
+      } else if (($i == "reply" || $i == "cached") && (i + 3) <= NF && $(i + 2) == "is") {
         domain = clean_domain($(i + 1))
         answer = $(i + 3)
-        if (answer ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || answer ~ /^[0-9A-Fa-f:]+$/) {
-          client = last_client[domain]
-          qtype = last_qtype[domain]
-          if (qtype == "") qtype = (answer ~ /:/ ? "AAAA" : "A")
-          printf "%s|%s|%s|%s|%s|answer|%s|ok|%s\n", ts, client, domain, qtype, answer, source_log, precision
-          break
-        }
+        qtype = address_type(answer)
+        key = request_key(i)
+        if (key == "invalid") break
+        if (key != "") {
+          if (!original[key] || !recent(key) || precision == "snapshot_approx") break
+          if (answer == "<CNAME>" && domain == original[key]) alias_seen[key] = 1
+          if (qtype != record_type[key] || (domain != original[key] && !alias_seen[key])) break
+          domain = original[key]
+        } else key = domain SUBSEP qtype
+        if (qtype == "" || requester[key] == "" || !recent(key)) break
+        if (replayed[key] && precision == "snapshot_approx") break
+        if (replay) break
+        printf "%s|%s|%s|%s|%s|answer|%s|ok|%s\n", ts, requester[key], domain, qtype, answer, source_log, precision
+        break
       }
     }
   }
-' "$WORK/log" > "$WORK/batch" || evidence_failed parse_failed
+  END { if (retained) printf "dns-context %d\n", (retained > 256 ? 256 : retained) >> cursor }
+' "$WORK/blocks" "$WORK/log" > "$WORK/batch" || evidence_failed parse_failed
 
 evidence_finish no_dns_rows

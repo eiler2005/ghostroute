@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Exercise kernel-message parsing and the real one-shot BusyBox handoff."""
+import hashlib
+import io
+from pathlib import Path
+import runpy
+import socket
+import struct
+import sys
+import time
+import unittest
+from unittest.mock import mock_open, patch
+
+TESTS = Path(__file__).resolve().parent
+ROUTER = TESTS.parent / "modules/traffic-observatory/router"
+events = runpy.run_path(str(ROUTER / "lan-flow-events.py"))
+fixtures = runpy.run_path(str(TESTS / "test-lan-flow-connection-deltas.py"))
+CLIENT = "192.0.2.10"
+PEER = "198.51.100.20"
+KEY = CLIENT, PEER, 443, "tcp", 10002
+
+
+def attr(kind, value):
+    size = 4 + len(value)
+    return struct.pack("=HH", size, kind) + value + bytes(-size % 4)
+
+
+def message(create=True, ident=17, sent=200, received=300, zone=0, flags=None, udp=False, seq=0):
+    addresses = attr(1, socket.inet_aton(CLIENT)) + attr(2, socket.inet_aton(PEER))
+    protocol = attr(1, bytes([17 if udp else 6])) + attr(2, struct.pack("!H", KEY[-1])) + attr(3, struct.pack("!H", KEY[2]))
+    body = bytes([socket.AF_INET, 0, 0, 0])
+    body += attr(0x8001, attr(0x8001, addresses) + attr(0x8002, protocol))
+    if ident is not None:
+        body += attr(12, struct.pack("!I", ident))
+    body += attr(18, struct.pack("!H", zone))
+    if not create:
+        body += attr(9, attr(2, struct.pack("!Q", sent)))
+        if received is not None:
+            body += attr(10, attr(2, struct.pack("!Q", received)))
+    if flags is None:
+        flags = 0x600 if create else 0
+    return struct.pack("=IHHII", len(body) + 16, 256 if create else 258, flags, seq, 0) + body
+
+
+class Listener(unittest.TestCase):
+    def decode(self, data, lan=(CLIENT,), known=None):
+        flows = {}
+        # Documentation addresses stand in for global destinations.
+        with patch.object(events["ipaddress"].IPv4Address, "is_global", True):
+            events["observe"](data, lan, flows, known)
+        return flows
+
+    def test_multiple_records_and_64_bit_directions(self):
+        data = message() + message(False, received=2**34 + 9) + message(udp=True)
+        with patch.object(time, "time", return_value=1700000000.9):
+            flows = self.decode(data)
+        self.assertEqual(flows[KEY], ("close", "00000011", 1700000000, 200, 2**34 + 9))
+        self.assertEqual(flows[CLIENT, PEER, 443, "udp", 10002], ("open", "00000011", 1700000000))
+        out = io.StringIO()
+        events["write_batch"](out, 1, 1699999999, 1700000010, flows)
+        self.assertEqual(out.getvalue().splitlines()[1:], [
+            f"{CLIENT}|{PEER}|443|tcp|10002|close|00000011|1700000000|200|{2**34 + 9}",
+            f"{CLIENT}|{PEER}|443|udp|10002|open|00000011|1700000000",
+        ])
+        self.assertFalse(self.decode(data, ()))
+        self.assertFalse(self.decode(message(zone=1)))
+        self.assertFalse(self.decode(message(flags=0)))
+        self.assertFalse(self.decode(message(False)))
+
+    def test_conflicts_no_partial_counts_and_no_publication_on_loss(self):
+        for other in (message(), message(False, ident=99), message(False, received=None)):
+            self.assertIsNone(self.decode(message() + other)[KEY])
+        for bad in (message()[:-1], struct.pack("=IHHII", 16, 4, 0, 0, 0)):
+            with self.assertRaises(ValueError):
+                self.decode(bad)
+
+    def test_existing_flow_destroy_requires_the_baseline_id(self):
+        baseline = f"{CLIENT}|{PEER}|443|tcp|100|100|1|ESTABLISHED|10002|id-00000011||1700000000\n"
+        known = events["baseline_ids"]([baseline.encode()])
+        closed = message(False, received=2**34)
+        self.assertEqual(self.decode(closed, known=known)[KEY], ("end", "00000011", 200, 2**34))
+        for data in (message(False, ident=99), message(False, received=None), closed + closed, closed + message()):
+            self.assertIsNone(self.decode(data, known=known)[KEY])
+
+    def test_listener_finishes_before_the_next_cron_slot(self):
+        self.assertEqual(events["listen_seconds"](662, 664), 291)
+        self.assertEqual(events["listen_seconds"](680, 685), 270)
+        self.assertEqual(events["listen_seconds"](780, 782), 283)
+        with patch.dict(events["os"].environ, GHOSTROUTE_EVIDENCE_DEADLINE="955"):
+            self.assertEqual(events["listen_seconds"](708, 712), 243)
+            self.assertEqual(events["listen_seconds"](640, 645), 0)
+            self.assertEqual(events["listen_seconds"](954, 955), 0)
+
+    def test_volatile_io_only_and_no_new_disk_job(self):
+        self.assertEqual(events["STATE"], "/tmp/ghostroute-lan-flow")
+        self.assertEqual(Path(events["BATCH"]).parent, Path(events["STATE"]))
+        cron = (ROUTER / "cron-traffic-evidence").read_text()
+        self.assertIn('-I -S -B "$SCRIPT_DIR/lan-flow-events.py"', cron)
+        self.assertNotIn("lan-flow-events", (ROUTER / "cron-traffic-snapshot").read_text())
+        self.assertNotIn("traffic-rollup", cron)
+
+
+def packet(data, flags=0, sender=(0, 0)):
+    return data, [], flags, sender
+
+
+class Identities(unittest.TestCase):
+    row = message(ident=0xABC012, seq=1, flags=2)
+    done = struct.pack("=IHHIIi", 20, 3, 2, 1, 0, 0)
+
+    def dump(self, replies, error=False, sent=20):
+        with patch.object(socket, "AF_NETLINK", 16, create=True), patch.object(socket, "socket") as create, \
+                patch.object(events["ipaddress"].IPv4Address, "is_global", True), patch("sys.stdout", new_callable=io.StringIO) as out:
+            sock = create.return_value.__enter__.return_value
+            sock.recvmsg.side_effect = replies
+            sock.sendto.return_value = sent
+            if error:
+                with self.assertRaises((ValueError, OSError, struct.error)):
+                    events["identities"]({CLIENT})
+                self.assertEqual(out.getvalue(), "")
+            else:
+                events["identities"]({CLIENT})
+            sock.bind.assert_called_once_with((0, 0))
+            request = struct.pack("=IHHII", 20, 0x101, 0x301, 1, 0) + bytes([socket.AF_INET, 0, 0, 0])
+            sock.sendto.assert_called_once_with(request, (0, 0))
+            self.assertLessEqual(sock.settimeout.call_args[0][0], 2)
+            return out.getvalue()
+
+    def test_complete_read_only_dump(self):
+        udp = message(ident=0xFFAA2233, seq=1, flags=2, udp=True)
+        foreign_zone = message(ident=18, seq=1, flags=2, zone=1)
+        result = self.dump([packet(self.row + foreign_zone), packet(udp + self.done)])
+        self.assertEqual(result.splitlines(), [
+            f"{CLIENT}|{PEER}|443|tcp|10002|00abc012",
+            f"{CLIENT}|{PEER}|443|udp|10002|ffaa2233",
+        ])
+        self.assertEqual(self.dump([packet(self.done)]), "")
+
+    def test_cli_dump_only_reads_leases_and_does_not_open_the_listener(self):
+        source = str(ROUTER / "lan-flow-events.py")
+        leases = mock_open(read_data=f"0 fixture {CLIENT} fixture *\n")
+        with patch("sys.argv", [source, "--identities"]), patch("builtins.open", leases), \
+                patch.object(socket, "AF_NETLINK", 16, create=True), patch.object(socket, "socket") as create, \
+                patch.object(events["ipaddress"].IPv4Address, "is_global", True), patch("sys.stdout", new_callable=io.StringIO) as out:
+            sock = create.return_value.__enter__.return_value
+            sock.sendto.return_value = 20
+            sock.recvmsg.return_value = packet(self.row + self.done)
+            runpy.run_path(source, run_name="__main__")
+            self.assertEqual(out.getvalue(), f"{CLIENT}|{PEER}|443|tcp|10002|00abc012\n")
+            leases.assert_called_once_with("/var/lib/misc/dnsmasq.leases")
+            sock.bind.assert_called_once_with((0, 0))
+
+    def test_no_partial_output_on_failed_dump_or_duplicate(self):
+        self.dump([], error=True, sent=0)
+        for bad in [
+            packet(self.done, flags=socket.MSG_TRUNC), packet(self.done, sender=(42, 0)),
+            packet(self.done, flags=socket.MSG_CTRUNC),
+            packet(self.done[:-1]), packet(self.done[:-4] + struct.pack("=i", -1)),
+            packet(message(seq=2)), packet(message(seq=1, flags=0x12)),
+            packet(message(seq=1, ident=None)), packet(message(seq=1, ident=99)),
+            packet(self.row), packet(self.done + self.row), packet(b""),
+            packet(struct.pack("=IHHII", 16, 4, 0, 1, 0)),
+            packet(struct.pack("=IHHII", 16, 2, 0, 1, 0)),
+            socket.timeout(), OSError("receive loss"),
+        ]:
+            with self.subTest(bad=bad):
+                self.dump([packet(self.row), bad], error=True)
+
+    def test_limits_apply_before_filtering_and_between_messages(self):
+        foreign = packet(message(seq=1, zone=1))
+        with patch.dict(events["identities"].__globals__, MAX_FLOWS=1):
+            self.dump([packet(self.row), foreign, packet(self.done)], error=True)
+        with patch.object(time, "monotonic", side_effect=[1.0, 1.1, 3.1]):
+            self.dump([packet(self.row), packet(self.done)], error=True)
+
+
+class Handoff(unittest.TestCase):
+    def setUp(self):
+        f = self.fixture = fixtures["SamplerWindow"]()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.sample(1000)
+        self.batch = f.ram / "lan-flow-facts.events"
+
+    def stage(self, flows, age=0, inode=None, duration=0):
+        out = io.StringIO()
+        end = time.time() - age
+        events["write_batch"](out, inode or self.fixture.baseline.stat().st_ino, end - duration, end, flows)
+        self.batch.write_text(out.getvalue())
+
+    def use_bindings(self):
+        # Run the production RAM join, replacing only the kernel dump.
+        f = self.fixture
+        f.env["GHOSTROUTE_TRAFFIC_STATE_DIR"] = str(f.ram)
+        f.stub("python", f'exec "{sys.executable}" "$@"')
+        f.script.write_text(f.script.read_text().replace("/opt/bin/python3", str(f.root / "python")))
+        (f.root / "lan-flow-events.py").write_text(
+            "import os,runpy,sys\n"
+            f"reader = runpy.run_path({str(ROUTER / 'lan-flow-events.py')!r})\n"
+            "if os.getenv('IDENTITIES'): print(os.environ['IDENTITIES'])\n"
+            "for row in reader['bindings'](*sys.argv[2:]): print(*row, sep='|')\n")
+
+    def test_terminal_increment_once_without_dns_or_lifetime_replay(self):
+        f = self.fixture
+        now = int(time.time())
+        initial = f.baseline.read_text().replace("10001", "10002").strip()
+        for ident, up, down in [("000000ab", 1600, 1000), ("000000aa", 999, 1200),
+                                ("000000aa", 1200, 899), ("000000aa", 1005, 2**34 + 900)]:
+            f.baseline.write_text(f"{initial}|id-000000aa||{now}\n")
+            self.stage({KEY: ("end", ident, up, down)})
+            f.sample(10)
+        self.assertEqual(f.totals(), [2**34 + 5])
+        self.assertEqual(f.facts.read_text().split("|")[6:8], ["5", str(2**34)])
+        self.stage({KEY: ("end", "000000aa", 1005, 2**34 + 900)})
+        f.sample(10)
+        self.assertEqual(f.totals(), [2**34 + 5])
+
+    def test_parallel_streams_equal_bytes_distinct_names_and_tokens(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born + 1))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{stamp}|{CLIENT}|video.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
+        (f.ram / "lan-flow-hosts.tsv").write_text(
+            f"{born+3}|{CLIENT}|{PEER}|443|tcp|10002|media.invalid\n"
+            f"{born-4}|{CLIENT}|{PEER}|443|tcp|10003|stale.invalid\n")
+        self.stage({KEY: ("close", "000000aa", born, 10, 990),
+                    (*KEY[:-1], 10003): ("close", "000000bb", born+2, 10, 990)}, duration=20)
+        f.sample(1000)
+        rows = [line.split("|") for line in f.facts.read_text().splitlines()]
+        self.assertCountEqual([row[20:24] for row in rows], [
+            [str(born), "media.invalid", "flow_host", str(born+3)],
+            [str(born+2), "video.invalid", "dns_answer", str(born+1)]])
+        self.assertEqual(len({row[24] for row in rows}), 2)
+        for row in rows:
+            self.assertEqual(row[6:10], ["10", "990", "1000", "1"])
+            self.assertRegex(row[24], r"^[0-9a-f]{16}$")
+
+    def test_verified_answer_requires_original_client_valid_ttl_and_prior_time(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(born - 5))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{stamp}|{CLIENT}|expired.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
+        (f.ram / "lan-dns-answers.tsv").write_text(
+            f"{born-5}|{CLIENT}|{PEER}|expired.invalid|5\n"
+            f"{born-2}|192.0.2.55|{PEER}|foreign.invalid|20\n"
+            f"{born+1}|{CLIENT}|{PEER}|future.invalid|20\n"
+            f"{born-1}|{CLIENT}|{PEER}|active.invalid|8\n")
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
+                         ["active.invalid", "dns_answer", str(born-1)])
+
+    def test_expired_dns_is_not_an_unbound_stream(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        (f.ram / "lan-dns-answers.tsv").write_text(
+            f"{born-5}|{CLIENT}|{PEER}|expired.invalid|5\n")
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        self.assertEqual(f.facts.read_text().strip().split("|")[21:24], ["", "expired", ""])
+
+    def test_conflicting_names_stay_unassigned(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(born - 5))
+        (f.ram / "dns-query-facts.tsv").write_text("".join(
+            f"{stamp}|{CLIENT}|{name}.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n"
+            for name in ("second", "first", "second")))
+        (f.ram / "lan-flow-hosts.tsv").write_text("".join(
+            f"{born}|{CLIENT}|{PEER}|443|tcp|{sport}|{name}.invalid\n"
+            for sport, name in [(10002, "first"), (10002, "second"), (10004, "other"), (10005, "second")]))
+        self.stage({KEY: ("close", "000000aa", born, 10, 990),
+                    (*KEY[:-1], 10003): ("close", "000000bb", born, 10, 990),
+                    (*KEY[:-1], 10004): ("close", "000000cc", born, 10, 990),
+                    (*KEY[:-1], 10005): ("close", "000000dd", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        rows = [line.split("|") for line in f.facts.read_text().splitlines()]
+        digest = hashlib.sha256(b"first.invalid\nsecond.invalid").hexdigest()
+        self.assertCountEqual([row[21:24] for row in rows], [
+            ["", "conflict", ""], ["", "conflict", ""], [digest, "shared", ""],
+            ["second.invalid", "flow_host", str(born)]])
+
+    def test_too_many_dns_names_never_become_a_partial_consensus(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born))
+        (f.ram / "dns-query-facts.tsv").write_text("".join(
+            f"{stamp}|{CLIENT}|cdn{i}.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n"
+            for i in range(33)))
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        self.assertEqual(f.facts.read_text().split("|")[21:24], ["", "conflict", ""])
+
+    def test_verified_active_stream_survives_hour_without_a_new_lookup(self):
+        self.use_bindings()
+        f = self.fixture
+        now = int(time.time())
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        previous = f.baseline.read_text().strip()
+        original = f"{now-7200}|video.invalid|dns_answer|{now-7210}|0000000000000001"
+        f.baseline.write_text(f"{previous}|id-000000aa|{now-7200}|{now-300}|{original.split('|', 1)[1]}\n")
+        self.stage({})
+        f.sample(1250)
+        self.assertEqual(f.facts.read_text().strip().split("|")[20:], original.split("|"))
+
+    def test_late_conflict_or_proven_expiry_revokes_only_future_deltas(self):
+        self.use_bindings()
+        f = self.fixture
+        initial = f.baseline.read_text().replace("10001", "10002")
+        key = (*KEY[:-1], 10001)
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 4))
+        dns, host, wire = (f.ram / file for file in ("dns-query-facts.tsv", "lan-flow-hosts.tsv", "lan-dns-answers.tsv"))
+        for pinned, reason in [("dns_answer", "conflict"), ("flow_host", "conflict"), ("dns_answer", "expired")]:
+            f.baseline.write_text(initial)
+            host.write_text(f"{born}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n" if pinned == "flow_host" else "")
+            dns.write_text(f"{stamp}|{CLIENT}|one.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n" if pinned == "dns_answer" else "")
+            self.stage({key: ("open", "000000aa", born)}, duration=12)
+            f.sample(200)
+            first = f.facts.read_text()
+            label = first.splitlines()[-1].split("|")
+            self.assertEqual(label[21:23], ["one.invalid", pinned])
+            host.write_text("")
+            dns.write_text("")
+            if reason == "expired":
+                wire.write_text(f"{born-4}|{CLIENT}|{PEER}|one.invalid|0\n")
+            elif pinned == "dns_answer":
+                host.write_text(f"{born}|{CLIENT}|{PEER}|443|tcp|10001|two.invalid\n")
+            else:
+                dns.write_text(f"{stamp}|{CLIENT}|two.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
+            self.stage({})
+            f.sample(300)
+            for file in (dns, host, wire):
+                file.write_text("")
+            self.stage({})
+            f.sample(350)
+            self.assertTrue(f.facts.read_text().startswith(first))
+            for line in f.facts.read_text().splitlines()[-2:]:
+                self.assertEqual(line.split("|")[21:], ["", reason, "", label[24]])
+
+    def midnight_clock(self):
+        # 2024-01-01 00:01 UTC, independent of the test host timezone.
+        self.fixture.stub("date", """
+            case "$1" in
+              +%s) echo 1704067260 ;;
+              -d) [ "$NO_EPOCH" != 1 ] || exit 1
+                  [ "${2#@}" -lt 1704067200 ] && echo 2023-12-31 || echo 2024-01-01 ;;
+              *) echo 2024-01-01T00:01:00+0000 ;;
+            esac""")
+
+    def test_midnight_preserves_validated_stream_and_closed_event(self):
+        self.midnight_clock()
+        self.use_bindings()
+        f = self.fixture
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        f.baseline.write_text(f.baseline.read_text().strip() +
+            "|id-000000aa|1704066900|1704066960|one.invalid|dns_answer|1704066895|0000000000000001\n")
+        self.batch.write_text(f"{f.baseline.stat().st_ino}|1704066960|1704067255|2023-12-31\n"
+                              f"{CLIENT}|{PEER}|443|tcp|10002|close|000000bb|1704067000|10|500\n")
+        f.sample(1050)
+        rows = [line.split("|") for line in f.facts.read_text().splitlines()]
+        self.assertEqual([row[8] for row in rows], ["50", "510"])
+        self.assertEqual(rows[0][20:23], ["1704066900", "one.invalid", "dns_answer"])
+        self.assertEqual(rows[1][20], "1704067000")
+
+    def test_midnight_rejects_wrong_date_stale_or_unsupported_conversion(self):
+        self.midnight_clock()
+        f = self.fixture
+        for start, day, unsupported in [(1704066960, "2024-01-01", "0"), (1704067210, "2023-12-31", "0"),
+                                        (1704066960, "2023-12-31", "1"), (1704066900, "2023-12-31", "0")]:
+            self.batch.write_text(f"{f.baseline.stat().st_ino}|{start}|1704067255|{day}\n"
+                                  f"{CLIENT}|{PEER}|443|tcp|10002|10|500\n")
+            f.sample(1000, NO_EPOCH=unsupported)
+            self.assertFalse(f.facts.exists())
+
+    def test_udp_delayed_log_enriches_only_subsequent_increments_and_close(self):
+        self.use_bindings()
+        f = self.fixture
+        f.stub("conntrack", """sed 's/tcp 6 100 ESTABLISHED/udp 17 100/' "$FIXTURE" """)
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|udp|10001|000000aa"
+        key = CLIENT, PEER, 443, "udp", 10001
+        born = int(time.time()) - 15
+        self.stage({key: ("open", "000000aa", born)}, duration=30)
+        f.sample(100)
+        first = f.facts.read_text()
+        self.assertEqual(first.strip().split("|")[20:24], [str(born), "", "", ""])
+        def answer(offset, name, client=CLIENT, precision="source_seconds"):
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born + offset))
+            return f"{ts}|{client}|{name}.invalid|A|{PEER}|answer|fixture|ok|{precision}\n"
+        dns = f.ram / "dns-query-facts.tsv"
+        dns.write_text(answer(-600, "video") + answer(1, "late") + answer(-601, "old")
+                       + answer(-3, "other", "192.0.2.11") + answer(-1, "approx", precision="snapshot_approx"))
+        self.stage({})
+        f.sample(200)
+        self.assertTrue(f.facts.read_text().startswith(first))
+        dns.unlink()
+        self.stage({})
+        f.sample(300)
+        self.stage({key: ("end", "000000aa", 305, 2**33 + 900)})
+        del f.env["IDENTITIES"]
+        f.stub("conntrack", 'cat "$FIXTURE"')
+        f.sample(300)
+        rows = [line.split("|") for line in f.facts.read_text().splitlines()]
+        self.assertEqual([int(row[8]) for row in rows], [1000, 100, 100, 2**33 + 5])
+        self.assertEqual(len({row[24] for row in rows}), 1)
+        for row in rows[1:]:
+            self.assertEqual(row[20:24], [str(born), "video.invalid", "dns_answer", str(born-600)])
+
+    def test_fact_cap_keeps_largest_combined_deltas_and_reports_loss(self):
+        f = self.fixture
+        self.stage({KEY: (7, 2**33), (CLIENT, "198.51.100.21", 443, "tcp", 10002): (0, 2**32)})
+        f.sample(1010, GHOSTROUTE_LAN_FLOW_MAX_FACTS="1")
+        self.assertEqual(f.totals(), [2**33 + 7])
+        self.assertIn(f"dropped_groups=2|dropped_bytes={2**32 + 10}|", f.status.read_text())
+        f.sample(1011)
+        self.assertEqual(f.totals(), [2**33 + 7, 1])
+
+    def test_input_cap_distinguishes_unread_rows_from_measured_loss(self):
+        f = self.fixture
+        f.stub("conntrack", 'cat "$FIXTURE" "$FIXTURE"')
+        f.sample(1020, GHOSTROUTE_LAN_FLOW_MAX_ROWS="1")
+        self.assertEqual(f.totals(), [20])
+        self.assertIn("input_capped=1|dropped_groups=0|dropped_bytes=0|", f.status.read_text())
+
+    def test_parallel_completed_flows_are_grouped_without_lifetime_replay(self):
+        f = self.fixture
+        self.stage({KEY: (7, 700), (*KEY[:-1], 10003): (7, 700), (*KEY[:-1], 10004): None})
+        f.sample(1010)
+        self.assertEqual(f.totals(), [10, 1414])
+        row = f.facts.read_text().splitlines()[-1].split("|")
+        self.assertEqual(row[6:12], ["14", "1400", "1414", "2", "conntrack_event_delta", "observed_delta"])
+        self.assertFalse(self.batch.exists())
+        f.sample(1020)
+        self.assertEqual(f.totals(), [10, 1414, 10])
+
+    def test_legacy_open_counts_initial_bytes_then_only_snapshot_increments(self):
+        f = self.fixture
+        f.baseline.write_text(f.baseline.read_text().replace("10001", "9999"))
+        self.stage({(*KEY[:-1], 10001): ("open",)})
+        f.sample(1100)
+        f.sample(1105)
+        self.assertEqual(f.totals(), [2000, 5])
+
+    def test_reuse_stale_wrong_day_and_wrong_baseline(self):
+        f = self.fixture
+        for result in (None, ("open",), (1000, 1000)):
+            self.stage({(*KEY[:-1], 10001): result})
+            f.sample(2000)
+            self.assertFalse(f.facts.exists())
+        for options in ({"age": 60}, {"inode": 123}):
+            self.stage({KEY: (200, 400)}, **options)
+            f.sample(2000)
+            self.assertFalse(f.facts.exists())
+        self.stage({KEY: (200, 400)})
+        self.batch.write_text(self.batch.read_text().replace(time.strftime("%Y-%m-%d"), "1970-01-01"))
+        f.sample(2000)
+        self.assertFalse(f.facts.exists())
+
+    def test_disabled_listener_leaves_regular_poll_intact(self):
+        f = self.fixture
+        self.stage({KEY: (100, 400)})
+        (f.ram / "events.disabled").touch()
+        f.sample(1210)
+        self.assertEqual(f.totals(), [210])
+
+    def test_publish_recovery_is_exactly_once(self):
+        f = self.fixture
+        self.stage({KEY: (100, 400)})
+        f.sample(1100, error=True, FAIL_MOVE="current")
+        f.sample(1200)
+        self.assertEqual(f.totals(), [100, 500, 100])
+
+
+if __name__ == "__main__":
+    unittest.main()

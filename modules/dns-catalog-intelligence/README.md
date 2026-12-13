@@ -20,6 +20,12 @@ configured policy and writes auto-discovered catalog state on the router. Local
 report commands review repo catalogs and DNS snapshots without changing runtime
 state.
 
+The discovery and forensics readers accept plain dnsmasq queries and
+`log-queries=extra` in the same log. Both read the question and client from
+the end of the line. Source-device lookup uses the complete queried name.
+Install these readers before enabling tagged logging. Restore plain logging
+before rolling back to positional readers.
+
 ## Architecture
 
 - `router/` contains router-side discovery and blocklist refresh scripts.

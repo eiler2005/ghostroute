@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { checkTrafficQuality } from "../modules/traffic-intelligence/lib/traffic-quality.mjs";
+import { classifyAppFamily } from "../modules/traffic-intelligence/lib/app-family.mjs";
+
+const exporter = fileURLToPath(new URL("../modules/traffic-observatory/bin/traffic-facts", import.meta.url));
+const end = Date.parse("2026-03-16T08:42:00.000Z");
+const iso = t => new Date(t).toISOString();
+const client = "192.0.2.10";
+const remote = "198.51.100.10";
+const first = "cdn.googlevideo.com";
+const risk = "unknown.invalid";
+const size = 6_000_000;
+const birth = (end - 3 * 3600000) / 1000;
+
+function read(streams, answers = []) {
+  const state = mkdtempSync(join(tmpdir(), "stream-test-"));
+  try {
+    const rows = [];
+    for (let poll = 0; poll < 9; poll++) {
+      const time = iso(end - 60000 - (8 - poll) * 300000);
+      for (const [i, [source, name, offset, who = client]] of streams.entries()) {
+        rows.push([time, who, remote, 443, "tcp", "Unknown", 42, size - 42, size, 1,
+          "conntrack_connection_delta", "observed_delta", "ip", "ok", "", "", "", "", "",
+          "", birth, name, source, offset == null ? "" : birth + offset, (i+1).toString(16).padStart(16, "0")].join("|"));
+      }
+    }
+    writeFileSync(join(state, "lan-flow-facts.tsv"), rows.join("\n") + "\n");
+    writeFileSync(join(state, "dns-query-facts.tsv"), answers.map(([who, name, delta]) =>
+      [iso((birth + delta) * 1000), who, name, "A", remote, "answer", "dnsmasq", "ok", "source_seconds"].join("|")
+    ).join("\n") + "\n");
+    const result = JSON.parse(execFileSync(exporter, ["--json", "today", "--with-evidence"], {
+      encoding: "utf8", env: { PATH: process.env.PATH, GHOSTROUTE_TRAFFIC_STATE_DIR: state,
+        GHOSTROUTE_TRAFFIC_WINDOW_NOW: iso(end), GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN: "0",
+        GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE: "0", GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE: "0" },
+    }));
+    // Export time always uses the wall clock, independent of the window fixture.
+    result.generated_at = iso(end);
+    return result;
+  } finally { rmSync(state, { recursive: true, force: true }); }
+}
+
+test("equal parallel streams stay distinct past an hour after DNS eviction", () => {
+  const report = read([["flow_host", "mail.yandex.ru", 1], ["dns_answer", first, -2]]);
+  const quality = checkTrafficQuality(report, end);
+  assert.equal(quality.status, "pass");
+  assert.equal(quality.coverage.flowBytes, 18 * size);
+  assert.equal(quality.coverage.dns.connectionStartBytes, 9 * size);
+  assert.equal(quality.coverage.destinations.connectionHostBytes, 9 * size);
+  assert.equal(quality.coverage.applications.attributedPct, 100);
+  assert.equal(report.traffic_evidence.dns_queries.length, 0);
+  assert.equal(new Set(report.traffic_facts.map(f => f.fact_id)).size, 18);
+  assert.ok(report.traffic_facts.every(f => f.client_ip === client && f.bytes_up === 42 &&
+    f.bytes_down === size - 42 && f.bytes === f.unknown_bytes));
+  const corrupted = structuredClone(report);
+  const sample = corrupted.traffic_evidence.flow_samples.find(s => s.name_source === "dns_answer");
+  sample.connection_name = risk;
+  assert.ok(checkTrafficQuality(corrupted, end).coverage.destinations.identifiedBytes < 18 * size);
+});
+
+test("shared domains can agree on one app without adding a single domain byte", () => {
+  const digest = createHash("sha256").update([first, "youtube.com"].sort().join("\n")).digest("hex");
+  const report = read([["shared", digest, null]], [[client, first, -5], [client, "youtube.com", -1],
+    ["192.0.2.15", risk, -4], [client, risk, 600]]);
+  const result = checkTrafficQuality(report, end);
+  assert.equal(result.coverage.dns.namedBytes, 0);
+  assert.equal(result.coverage.applications.consensusBytes, 9 * size);
+  assert.equal(result.coverage.unidentified.byReason.shared, 9 * size);
+  assert.equal(result.coverage.unidentified.byTransport.tcp, 9 * size);
+  assert.equal(result.status, "below_minimum");
+  assert.ok(report.traffic_facts.every(row => !row.dns_qname && row.destination === remote &&
+    classifyAppFamily(row).app_source === "dns_consensus"));
+});
+
+test("trimming a conflicting DNS answer cannot create a false consensus", () => {
+  const digest = createHash("sha256").update([first, "youtube.com", risk].sort().join("\n")).digest("hex");
+  const report = read([["shared", digest, null], ["conflict", "", null]],
+    [[client, first, -5], [client, "youtube.com", -1]]);
+  assert.equal(checkTrafficQuality(report, end).coverage.applications.attributedBytes, 0);
+});
+
+test("invalid time, conflicting evidence and cross-client attribution leave the bytes unassigned", () => {
+  const data = read([["flow_host", risk, 1], ["flow_host", risk, 4], ["dns_answer", risk, 5],
+    ["shared", "", null, "192.0.2.15"]], [[client, first, -1], [client, "youtube.com", -2]]);
+  const result = checkTrafficQuality(data, end);
+  assert.equal(result.coverage.flowBytes, size * 36);
+  const missing = result.coverage.unidentified;
+  assert.equal(missing.bytes, size * 36);
+  assert.equal(missing.byReason.rejected, missing.bytes);
+  for (const buckets of [missing.byReason, missing.byTransport]) {
+    assert.equal(Object.values(buckets).reduce((a,b) => a+b, 0), missing.bytes);
+  }
+  assert.equal(result.coverage.destinations.identifiedBytes, 0);
+  assert.equal(result.coverage.applications.attributedBytes, 0);
+});

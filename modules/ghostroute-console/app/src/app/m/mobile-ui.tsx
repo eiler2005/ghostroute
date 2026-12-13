@@ -53,18 +53,20 @@ export function routeFilterForm({
 }
 
 export function MobileSection({
+  id,
   title,
   detail,
   href,
   children,
 }: {
+  id?: string;
   title: string;
   detail?: string;
   href?: string;
   children: React.ReactNode;
 }) {
   return (
-    <section className="mobile-card">
+    <section className="mobile-card" id={id}>
       <div className="mobile-card-title">
         <div>
           <h2>{title}</h2>
@@ -125,19 +127,20 @@ export function clientDetail(row: Record<string, any>, title: string) {
   return [row.owner, row.client_label, row.device_type, row.role].find(value => value && value !== title);
 }
 
-export function MobileClientList({ rows, search, showInactive }: { rows: Array<Record<string, any>>; search?: string; showInactive?: boolean }) {
+export function MobileClientList({ rows, keep, selected }: {
+  rows: Array<Record<string, any>>; keep?: Record<string, string | undefined>; selected?: string;
+}) {
   function clientHref(row: Record<string, any>) {
-    const params = new URLSearchParams({ client: row.id || row.label || "" });
-    if (search) params.set("search", search);
-    if (showInactive) params.set("showInactive", "1");
-    return `/m/clients?${params}`;
+    const params = new URLSearchParams({ client: row.id || row.client_key || row.label || "" });
+    for (const [key, value] of Object.entries(keep || {})) if (value) params.set(key, value);
+    return `/m/clients?${params}#client-usage`;
   }
 
   if (rows.length === 0) return <div className="mobile-empty">No client rows.</div>;
   return (
     <div className="mobile-list">
       {rows.map((row) => (
-        <a className="mobile-row" href={clientHref(row)} key={row.id || row.label}>
+        <a className="mobile-row" href={clientHref(row)} key={row.id || row.label} aria-current={selected && selected === row.id ? "true" : undefined}>
           <span>
             <strong>{row.device_label || row.label || row.id}</strong>
             <small>{[clientDetail(row, row.device_label || row.label || row.id), shortDateTime(row.last_seen || row.collected_at)].filter(Boolean).join(" · ")}</small>

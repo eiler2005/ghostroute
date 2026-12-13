@@ -4,8 +4,8 @@ import re,shutil,subprocess,tempfile,unittest
 from pathlib import Path
 
 SOURCE=(Path(__file__).resolve().parents[1]/'modules/traffic-observatory/router/lan-flow-facts-snapshot').read_text()
-PARSE=re.search(r"awk -v max_facts=.*?'\n(.*?)\n' \"\$TMP_LAN\" \"\$TMP_CONNTRACK\"",SOURCE,re.S).group(1)
-DELTA=re.search(r"awk -F'\|' -v max_facts=.*?'\n(.*?)\n' \"\$PREV_FILE\" \"\$TMP_CURRENT\"",SOURCE,re.S).group(1)
+PARSE=re.search(r"awk -v max_rows=.*?'\n(.*?)\n' \"\$TMP_LAN\" \"\$TMP_CONNTRACK\"",SOURCE,re.S).group(1)
+DELTA=re.search(r"awk -F'\|' -v ids=.*?'\n(.*?)\n' \"\$previous_input\" \"\$TMP_CURRENT\"",SOURCE,re.S).group(1)
 
 class ConnectionDeltas(unittest.TestCase):
     def snapshot(self,connections,maximum=1200):
@@ -122,6 +122,22 @@ class SamplerWindow(unittest.TestCase):
         self.sample(300001)
         self.assertEqual(self.totals(), [1])
 
+    def test_parallel_groups_share_ipset_results_for_one_tick_only(self):
+        self.stub('conntrack', '''
+            cat "$FIXTURE"
+            sed 's/dport=443/dport=80/' "$FIXTURE"''')
+        self.stub('ipset', '''
+            echo "$2" >> "$FIXTURE.lookups"
+            [ "$2" = "$MATCH" ]''')
+        self.sample(1000)
+        self.sample(1010, MATCH="STEALTH_DOMAINS")
+        self.sample(1020, MATCH="VPN_STATIC_NETS")
+        self.assertEqual(self.totals(), [10] * 4)
+        self.assertEqual((self.root / "fixture.lookups").read_text().splitlines(),
+                         ["STEALTH_DOMAINS", "STEALTH_DOMAINS", "VPN_STATIC_NETS"])
+        rows = [line.split("|") for line in self.facts.read_text().splitlines()]
+        self.assertEqual([row[16] for row in rows], ["STEALTH_DOMAINS"]*2 + ["VPN_STATIC_NETS"]*2)
+
     def test_partial_reads_and_low_memory_preserve_history_and_baseline(self):
         self.sample(1000)
         self.sample(1010)
@@ -136,6 +152,77 @@ class SamplerWindow(unittest.TestCase):
         self.memory.write_text('MemFree: 131072 kB\n')
         self.sample(1040)
         self.assertEqual(self.totals(), [10, 30])
+
+    def test_dns_anchor_requires_uninterrupted_kernel_identity(self):
+        import time
+
+        # The real shell and awk paths run here. Only the kernel dump is a stub.
+        helper = self.root / 'lan-flow-events.py'
+        helper.touch()
+        self.stub('identity-reader', '''
+            [ "$5" = "--identities" ] || exit 1
+            printf '192.0.2.10|198.51.100.20|443|tcp|10001|%s\\n' "$IDENTITY"
+            exit "${DUMP_EXIT:-0}"''')
+        self.script.write_text(self.script.read_text().replace('/opt/bin/python3', str(self.root / 'identity-reader')))
+        self.sample(100)
+        event = self.ram / 'lan-flow-facts.events'
+        born = int(time.time())
+        self.baseline.write_text(self.baseline.read_text().replace('10001', '10002'))
+        initial = self.baseline.read_text()
+        # A parallel socket that stays idle is still part of the baseline.
+        (self.root / 'fixture.idle').write_text((self.root / 'fixture').read_text().replace('10001', '10002'))
+        self.stub('conntrack', 'cat "$FIXTURE" "$FIXTURE.idle"')
+
+        def handoff(new=False):
+            now = int(time.time())
+            value = f"{self.baseline.stat().st_ino}|{born}|{now}|{time.strftime('%Y-%m-%d')}\n"
+            if new:
+                value += f'192.0.2.10|198.51.100.20|443|tcp|10001|open|000000aa|{born}\n'
+                value += '192.0.2.10|198.51.100.20|443|tcp|10003|0|0\n'
+            event.write_text(value)
+
+        def latest():
+            return self.facts.read_text().splitlines()[-1].split('|')
+
+        handoff(True)
+        self.sample(200, IDENTITY='000000aa')
+        self.assertEqual(latest()[20:], [str(born)])
+        self.assertEqual(latest()[8:10], ['1100', '1'])
+        self.assertNotIn('000000aa', self.facts.read_text())
+        baseline = self.baseline.read_text()
+        handoff()
+        self.sample(230, IDENTITY='000000aa')
+        self.assertEqual(latest()[20:], [str(born)])
+        self.assertEqual(latest()[8:10], ['30', '1'])
+        self.assertEqual(len(self.baseline.read_text().splitlines()), 2)
+
+        # A positive conflict with either a witnessed NEW or a prior anchor
+        # disqualifies this interval even when both counters have grown.
+        for new, previous in [(True, initial), (False, baseline)]:
+            self.baseline.write_text(previous)
+            handoff(new)
+            before = self.facts.read_bytes()
+            self.sample(240, IDENTITY='000000ab')
+            self.assertEqual(self.facts.read_bytes(), before)
+            self.assertNotIn(f'|{born}|', self.baseline.read_text())
+            handoff()
+            self.sample(247, IDENTITY='000000ab')
+            self.assertEqual(latest()[20:], [])
+            self.assertEqual(latest()[8], '7')
+
+        # An incomplete dump or a missed poll only loses the optional anchor.
+        for identity, code, present in [('000000ab', '1', True), ('000000aa', '0', False)]:
+            self.baseline.write_text(baseline)
+            if present:
+                handoff()
+            self.sample(240, IDENTITY=identity, DUMP_EXIT=code)
+            self.assertEqual(latest()[20:], [])
+            self.assertEqual(latest()[8], '40')
+            self.assertNotIn(f'|{born}|', self.baseline.read_text())
+        self.baseline.write_text(baseline)
+        handoff()
+        self.sample(10, IDENTITY='000000aa')
+        self.assertNotIn(f'|{born}|', self.baseline.read_text())
 
     def test_pending_pair_completes_without_duplicate_increments(self):
         self.sample(1000)

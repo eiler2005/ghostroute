@@ -388,6 +388,14 @@ volume totals. If EXT4 reports errors, follow the
 [offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
 before relying on the volume again.
 
+The [traffic release check](docs/traffic-quality.md) checks byte arithmetic
+and two byte-weighted rates. Require at least 80% of observed LAN flow
+bytes with a verified DNS or connection name and at least 80% of those
+bytes matched to a catalog app. The report lists DNS alone and total app
+coverage separately. [Client traffic](modules/ghostroute-console/docs/client-traffic.md)
+explains device filters and partial evidence. Run `./tests/run-traffic.sh --quality` separately
+from the [offline tests](tests/README.md#traffic-layer-gates).
+
 ---
 
 ## Operational Modules

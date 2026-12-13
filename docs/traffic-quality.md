@@ -1,0 +1,193 @@
+# Traffic quality and release checks
+
+GhostRoute measures byte volume and labels sampled connections separately.
+A high match rate says how much observed traffic has evidence for a name.
+It does not prove that the sampler saw every byte on the network.
+
+![Flow bytes, DNS coverage, application coverage and release decisions](assets/diagrams/ghostroute-traffic-coverage-en.png)
+
+## Measurement contract
+
+The [reader](../modules/traffic-observatory/docs/traffic-observability.md#cron-traffic-evidence)
+observes conntrack counters and DNS logs in bounded RAM windows. The
+[report](../modules/traffic-observatory/bin/traffic-facts) links observed flow
+bytes to DNS answers. The [catalog](../modules/traffic-intelligence/lib/app-family.mjs)
+matches a name to an application family. Console prepares rankings from the
+result. A label never creates additional traffic.
+
+Use a single `traffic-facts --json today --with-evidence` report. The live
+check obtains it from the router with local report and time overrides
+disabled. The [coverage diagnostic](../modules/traffic-intelligence/README.md#traffic-coverage)
+also accepts an existing report for investigation. Offline examples and
+replays alone cannot approve a release.
+
+| Quantity | Population |
+| --- | --- |
+| F | Unique measured LAN flow bytes from both event and snapshot sources, including detail covered by device counters |
+| D | Bytes in F with an eligible name backed by a DNS answer from the same client for the destination IP |
+| H | Identified flow bytes from D or a verified connection host, counting a matching pair just once |
+| A | Bytes in H matched to a client-facing catalog entry |
+| C | App-only consensus bytes among otherwise unnamed flows |
+| DNS coverage | D / F, reported independently and flagged below 80% |
+| Destination coverage | H / F ≥ 80% |
+| Application coverage | A / H ≥ 80% |
+| End-to-end app coverage | (A + C) / F. Two stages at 80% guarantee only 64% end to end |
+
+A device or tunnel counter may already include a flow. Never add those totals
+to F. DNS popularity, provider guesses and residual allocations supply no
+measured bytes. An ambiguous address can contribute to C only when every
+eligible same-client candidate maps to the same family. C cannot lift either
+release ratio. Unknown traffic stays in F.
+
+The gate sums integer bytes before division. With 1,000 observed bytes, 800
+identified and 640 of those assigned to apps meet both thresholds. One byte
+below a threshold fails even if the display rounds to 80.0%.
+
+The release check follows the sample ID, client, address and connection time.
+DNS proof needs an original timestamp within ten minutes before the observation
+or verified start. A legacy start alone is usable for up to an hour. An
+uninterrupted stream can retain the original DNS descriptor after the source
+journal rotates. Its link remains medium confidence and creates no new DNS
+query. A separate connection host must match the same single client stream
+within three seconds of its creation. These are correlation windows.
+Reporting a DNS label, a connection host or a likely application does not
+establish user intent.
+
+## Validating accuracy
+
+Coverage is the portion of bytes given a label. Precision requires a known
+answer. The controlled fixtures in `tests/test-traffic-streams.mjs` check
+expected clients, domains, classes and negative examples. The byte fixtures
+compare the sampler with independent expected directional counters. Require
+exact equality and zero false assignments in those fixtures. Include a shared
+display name, two equal concurrent transfers, a rotated DNS answer, a conflict
+and a connection closing between polls.
+
+For a field trial, keep the same scope, collection dates and client set. Compare
+the candidate and the baseline on the same captured counter increments.
+Separately compare against independent directional reference counters for
+controlled transfers. Collect representative daytime and overnight intervals.
+For a daily or weekly summary sum numerator and denominator across disjoint
+polls, never average percentages or add overlapping nine-poll checks. Retain
+only private aggregates on the control machine. Use the
+[read-only Console history report](../modules/ghostroute-console/docs/traffic-coverage-history.md)
+for daily and weekly ratios over retained facts. A retention warning can
+mean that a week is only partially observed. Inspect missing polls and
+per-client outliers alongside the weighted total. A good short window cannot
+certify precision for arbitrary encrypted traffic.
+
+## Release decision
+
+Run from a trusted checkout with the Console Node runtime and Ruby.
+
+```sh
+./tests/run-traffic.sh --all
+./tests/run-traffic.sh --quality
+```
+
+The first command runs local groups and never invokes the live check.
+The second reads the latest nine nonempty five-minute polls from the
+current day. Three consecutive blocks of three polls must each contain
+at least 10 MiB. The checks allow 30 seconds of poll jitter and clock skew.
+Both the generated report and the latest observation must be fresh within
+ten minutes. A poll at the 1,200-row output cap may be incomplete.
+A quiet window or the first polls after midnight may have insufficient
+evidence. The gate never falls back to a previous, busier window.
+
+| Status | Meaning | Action |
+| --- | --- | --- |
+| `invalid` | Faulty schema, broken row identity, duplicate sample, missing fact or inconsistent byte totals | Hold and verify the source and importer |
+| `insufficient` | Missing, stale, future, saturated or low-volume window | Hold and inspect sampler status and the next complete window |
+| `below_minimum` | One or both byte-weighted percentages fall below 80% | Hold and investigate the failing stage |
+| `pass` | Arithmetic, observation window and both minima passed | Continue with the normal release checks |
+
+Only `pass` returns zero. A reader, network or parsing error also stops
+the check. The command performs no deployment. Run this check alongside the
+[local test groups](../tests/README.md#traffic-layer-gates) and the existing
+channel preflight, release and rollback procedures. An untested change to
+DNS delivery cannot be inferred to work from a successful catalog replay.
+Use a contemporaneous candidate observation when changing the collector.
+Repeat the check after a release and compare the same measurement scope.
+
+The gate checks that every selected positive flow sample has one fact,
+that upload plus download and all route components independently equal
+its total, and that both directional values match the raw observation.
+A correct sum cannot detect an omitted connection. Review sampler
+status, lost event batches, log rotation, hardware offload and client
+counters separately. The report does not include every router status file.
+
+## Candidate observation and rollback
+
+1. Keep the candidate sampler, baseline and runtime markers in a separate,
+   private RAM directory. Test the metadata filters before opening an
+   observation window. Share only the read-only DNS log as an input.
+   The production scheduler and forwarding rules remain under their owners.
+2. Establish the initial connection baseline. Keep the same observer version
+   and capture at least nine subsequent five-minute intervals. Inspect the
+   status of every interval for overload, read errors and clipped data.
+   A five-minute sampler cannot retroactively identify every flow that was
+   open at the beginning of a trial.
+3. On the trusted control host, read the isolated facts with the same v3
+   reader and quality check. Compare the same sample IDs and directional
+   counts with optional name evidence omitted. Document the two weighted
+   ratios and their denominators. A comparison replay is diagnostic only.
+4. Stop the temporary observers at their interval boundary. Remove only
+   their private RAM directory. A failed gate leaves the running release
+   in place. A passing gate still requires the protected channel checks
+   and the [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md).
+5. To revert an installed version, follow the
+   [accounting hook rollback](../modules/traffic-observatory/docs/traffic-observability.md#lan-accounting-maintenance)
+   first if the new accounting owner was enabled. Restore plain resolver
+   logging before downgrading DNS readers. Revert the release with
+   `git revert <release-commit>`, run the relevant local groups, then apply
+   the reviewed previous owners and Console. Verify counters, channel health
+   and public delivery. Leave the historical data and additive columns intact.
+
+## Investigating a failed stage
+
+1. **DNS.** Compare `exactClientBytes`, `connectionStartBytes`, `sharedBytes`
+   and `noAnswerInReportBytes`. A missing answer can result from clipping,
+   cache reuse, a different resolver or an address used without DNS.
+   Check the source before increasing the time window. A source change
+   cannot recover an unrecorded transaction from historical counters.
+2. **Applications.** Review the heaviest unmatched names privately. Add
+   verified service suffixes before broad provider rules. Test both a real
+   suffix boundary and a misleading lookalike. Compare the old and new
+   catalogs on the same report, then repeat on a different window.
+3. **Totals.** Compare the same clients, interval, route and direction.
+   Preserve gaps across counter resets. See the [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
+   for the difference between collection and publication.
+
+## Design references
+
+- [dnsmasq logging](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html)
+  supports request identifiers and requester addresses. A tagged reply
+  can establish a CNAME chain without guessing by adjacency.
+- [Zeek DNS records](https://docs.zeek.org/en/current/reference/logs/dns.html)
+  retain answers and TTLs. [Zeek connection records](https://docs.zeek.org/en/current/reference/logs/conn.html)
+  distinguish application payload from IP bytes. GhostRoute caps a verified
+  client answer at the shortest TTL on its alias chain and ten minutes.
+- [QUIC v1 Initial protection](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2)
+  and [the v2 changes](https://www.rfc-editor.org/rfc/rfc9369.html#section-3)
+  define the public Initial format. The optional helper uses the native
+  [OpenSSL EVP API](https://docs.openssl.org/3.0/man3/EVP_EncryptInit/)
+  for header protection and tag verification. Validate against Appendix A.2
+  of both RFCs. Split Initials must retain the same tuple, version and
+  connection IDs. A visible server name is evidence for one connection.
+  Neither an entire session nor the user's intent can be inferred from it.
+- [Suricata EVE](https://docs.suricata.io/en/latest/output/eve/eve-json-format.html)
+  ties events to a flow identifier. The DNS transaction and the subsequent
+  data connection are separate flows. GhostRoute checks the client, address
+  and time when joining them.
+- [Cilium DNS cache handling](https://github.com/cilium/cilium/blob/main/Documentation/contributing/development/debugging.rst)
+  checks whether expired address associations still have active connections.
+  GhostRoute uses a similar distinction for observation only. A continuing
+  flow keeps its own start evidence. A new flow needs independent evidence.
+- [NatStream](https://github.com/FastNetMon/NatStream) provides a conntrack
+  exporter comparison for full-width directional counters. [nDPI](https://github.com/ntop/nDPI)
+  provides a separate protocol signal. Neither a protocol guess nor an
+  IP range establishes a domain.
+- [DNS over HTTPS](https://www.rfc-editor.org/rfc/rfc8484.html) and
+  [Encrypted Client Hello](https://www.rfc-editor.org/rfc/rfc9849.html)
+  can limit name visibility. The thresholds are local acceptance criteria.
+  No external service receives observed addresses or names.

@@ -1,2 +1,2 @@
-log-queries
+log-queries=extra
 log-facility=/opt/var/log/dnsmasq.log

@@ -1,4 +1,5 @@
 import { ConsoleShell } from "@/components/ConsoleShell";
+import { ClientUsage } from "@/components/ClientUsage";
 import { ArrowUpRight, MonitorSmartphone } from "lucide-react";
 import {
   bytes,
@@ -17,12 +18,9 @@ import {
   timeWithMillis,
 } from "@/components/Widgets";
 import {
-  clientTokens,
   selectedClientValue,
-  listClientDomainBreakdown,
   listClientActivity,
   listClientDestinationsByLane,
-  listClientSiteEvidence,
   listClientInventory,
   listClientLaneSummary,
   listAlarmEvents,
@@ -32,7 +30,7 @@ import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { boundedPageSize, isMobileRequest } from "@/lib/server/mobile";
 import { trafficDisplayDestination } from "@/lib/traffic-window.mjs";
-import { composePopularSiteRows, counterFallbackRows, counterOnlyRows, groupPopularSites, siteBytes } from "@/lib/client-popular-sites.mjs";
+import { siteBytes } from "@/lib/client-popular-sites.mjs";
 
 function scalar(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
@@ -83,7 +81,7 @@ function ClientActivityChart({ rows }: { rows: Array<Record<string, any>> }) {
         <polyline points={line} />
         {points.map((point, idx) => (
           <circle key={idx} cx={point.x} cy={point.y} r="3.5">
-            <title>{hourLabel(point.row.hour_key)}h · {bytes(point.row.bytes)}</title>
+            <title>{`${hourLabel(point.row.hour_key)}h · ${bytes(point.row.bytes)}`}</title>
           </circle>
         ))}
       </svg>
@@ -296,52 +294,6 @@ function fallbackClientActivityRows(selected: Record<string, any> | undefined, r
   }];
 }
 
-function PopularSitesList({ title: heading, rows, dnsFallback, counterFallback, emptyTitle, emptyDetail }: { title: string; rows: Array<Record<string, any>>; dnsFallback?: Array<Record<string, any>>; counterFallback?: Array<Record<string, any>>; emptyTitle?: string; emptyDetail?: string }) {
-  const residualRows = counterFallback || [];
-  const visible: Array<Record<string, any>> = composePopularSiteRows(rows, dnsFallback || [], []);
-  const evidenceLabel = rows.length && residualRows.length
-    ? "byte-attributed + unmapped residual"
-    : rows.length ? "byte-attributed traffic" : "fallback evidence";
-  return (
-    <section className="card client-popular-sites-list">
-      <div className="toolbar">
-        <h3>{heading}</h3>
-        <span className="subtle">{evidenceLabel}</span>
-      </div>
-      {visible.length === 0 && residualRows.length === 0 ? (
-        <EmptyState
-          title={emptyTitle || "No site evidence for this client"}
-          detail={emptyDetail || "No DNS, flow, or destination evidence was tied to this client in the selected day."}
-        />
-      ) : (
-        <div className="detail-list">
-          {visible.map((row) => (
-            <div className="detail-row popular-site-row" key={`${row.id || row.label}-${row.rank}`}>
-              <span>
-                <strong>{row.rank}. {row.label}</strong>
-                <small className="subtle block-detail">{row.laneLabel} · {row.flows || 0} {row.dnsOnly ? "DNS hits" : row.counterOnly ? "counter flows" : "flows"}</small>
-              </span>
-              <strong>
-                {row.dnsOnly ? "not byte-attributed" : bytes(siteBytes(row))}
-                <RouteBadge value={row.route || routeFromBytes(row)} />
-              </strong>
-            </div>
-          ))}
-          {residualRows.map((row) => (
-            <div className="detail-row popular-site-row" key={row.id || row.label}>
-              <span>
-                <strong>{row.label}</strong>
-                <small className="subtle block-detail">{row.laneLabel} · {row.flows || 0} counter flows</small>
-              </span>
-              <strong>{bytes(siteBytes(row))} <RouteBadge value={row.route || routeFromBytes(row)} /></strong>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
 function ReviewSummaryBadges({ rows, labelFor }: { rows: Array<[string, number]>; labelFor: (value: string) => string }) {
   if (rows.length === 0) return <span className="subtle">No rows</span>;
   return (
@@ -398,12 +350,11 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   }, {});
   const activeRows = inventoryRows.filter((row) => Number(row.total_bytes || 0) > 0);
   const knownRows = primaryRows.filter((row: Record<string, any>) => row.client_attributed !== false && !String(row.role || row.label || "").toLowerCase().includes("unknown"));
-  const selected: Record<string, any> | undefined = selectedClientParam
+  const selected: Record<string, any> | undefined = selectedClientParam && selectedClientParam !== "all"
     ? listClientInventory({ page: 1, pageSize: 1, filters: { ...listFilters, client: selectedClientParam }, showInactive: true }).rows[0]
     : undefined;
   const selectedClientId = selectedClientValue(selected);
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });
-  const tokens = clientTokens(selected);
   const selectedAlerts = selected ? listAlarmEvents({ page: 1, pageSize: 5, filters: { ...filters, search: selectedClientId } }).rows : [];
   const selectedRoute = selected ? routeFromBytes(selected) : "Unknown";
   const rawSelectedActivity = selected ? listClientActivity(selected, filters.period || "today") : [];
@@ -413,34 +364,6 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   const selectedLaneSummary = reconcileLaneSummary(summarizeLaneRows(selectedLaneRows), selected);
   const rawSelectedLaneDestinations = selected ? listClientDestinationsByLane(selected, filters.period || "today", { lane: selectedLane, limit: 16 }) : [];
   const selectedLaneDestinations = rawSelectedLaneDestinations.length ? rawSelectedLaneDestinations : fallbackClientDestinationRows(selected, selectedRoute, selectedLane);
-  const rawSelectedAllDestinations = selected ? listClientDestinationsByLane(selected, filters.period || "today", { lane: "all", limit: 120 }) : [];
-  const selectedAllDestinations = rawSelectedAllDestinations.length ? rawSelectedAllDestinations : fallbackClientDestinationRows(selected, selectedRoute, "all");
-  const selectedDomainBreakdown = selected ? listClientDomainBreakdown(selected, filters.period || "today", { limit: 120 }) : [];
-  const selectedSiteEvidence = selected ? listClientSiteEvidence(selected, filters.period || "today", { limit: 160 }) : [];
-  const selectedSiteRows = selectedSiteEvidence.length ? selectedSiteEvidence : [...selectedAllDestinations, ...selectedDomainBreakdown];
-  const excludedSiteLabels = selected ? [
-    selected.id,
-    selected.label,
-    selected.client,
-    selected.client_key,
-    selected.device_key,
-    selected.owner,
-    selected.owner_profile,
-    ...(tokens || []),
-  ] : [];
-  const selectedClientSites = groupPopularSites(selectedSiteRows, "client", 15, { excludeLabels: excludedSiteLabels });
-  const selectedServiceSites = groupPopularSites(selectedSiteRows, "service", 8, { excludeLabels: excludedSiteLabels });
-  const selectedServiceCounterSites = counterOnlyRows(selectedSiteRows, "service", 1);
-  const attributedSiteBytes = [...selectedClientSites, ...selectedServiceSites, ...selectedServiceCounterSites].reduce((sum, row) => sum + siteBytes(row), 0);
-  const hasMappedSiteRows = selectedClientSites.length > 0 || selectedServiceSites.length > 0 || selectedServiceCounterSites.length > 0;
-  const selectedClientFallbackSites = hasMappedSiteRows ? [] : counterFallbackRows(selected, selectedLaneRows, selectedRoute, "client", attributedSiteBytes)
-    .map((row) => ({
-      ...row,
-      label: "Unattributed traffic not mapped to sites",
-      destination: "Unattributed traffic not mapped to sites",
-      destinationLabel: "Unattributed traffic not mapped to sites",
-      laneLabel: "counter-only · not mapped to a site",
-    }));
   const selectedRouteEvidence = selected ? listRouteEvidenceDefects(filters.period || "today", { client: selected, limit: 12 }) : [];
   const selectedEvidenceSummary = evidenceSummary(selectedRouteEvidence, Number(selected?.total_bytes || 0));
   const filterParams = {
@@ -481,18 +404,19 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
     next.set("pageSize", String(clientsPage.pageSize));
     next.set("client", String(selectedClientValue(row)));
     if (selectedLane !== "all") next.set("lane", selectedLane);
-    return `/clients?${next.toString()}`;
+    return `/clients?${next.toString()}#client-usage`;
   };
   const isSelectedRow = (row: Record<string, any>) => selectedClientId ? selectedClientValue(row) === selectedClientId : false;
   return (
-    <ConsoleShell active="/clients" model={model} filters={filters} keep={{ showInactive: showInactive ? "1" : undefined }}>
+    <ConsoleShell active="/clients" model={model} filters={filters} keep={{ client: selectedClientId, showInactive: showInactive ? "1" : undefined }}>
       <div className="grid cards clients-kpis explorer-metrics">
         <MetricCard label="Traffic-active" value={String(activeRows.length)} detail="clients with traffic in selected window" />
         <MetricCard label="Known/trusted" value={String(knownRows.length)} detail="operator-attributed or inferred" />
         <MetricCard label="Needs attribution" value={String(unattributedRows.length)} detail="raw, stale, service or low-signal sources" />
         <MetricCard label="Inactive hidden" value={String((clientsPage as any).hiddenInactive || 0)} detail={showInactive ? "shown from client repo" : "registered clients without window traffic"} />
       </div>
-      <div className="grid two clients-layout">
+      {selected && <ClientUsage client={selected} filters={filters} params={params} />}
+      <div className="grid two clients-layout" id="inventory">
         <section className="card clients-card inventory-card">
           <div className="toolbar">
             <h2>Device Inventory</h2>
@@ -618,7 +542,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
             <div className="device-placeholder">
               <MonitorSmartphone size={32} strokeWidth={1.5} />
               <strong>Select a device to inspect details</strong>
-              <span>View routes, traffic lanes and activity for the selected window.</span>
+              <span>See apps, domains and traffic for the selected window.</span>
             </div>
           ) : (
             <>
@@ -752,24 +676,6 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
           )}
         </aside>}
       </div>
-      {!mobile && selected ? (
-        <section className="client-popular-sites-section" style={{ marginTop: 14 }}>
-          <div className="toolbar">
-            <h2>Most popular sites for {selected.label || selected.client_label || selected.id}</h2>
-            <span className="subtle">{filters.period || "today"} · byte-attributed traffic for selected client</span>
-          </div>
-          <div className="grid two">
-            <PopularSitesList title="Client sites" rows={selectedClientSites} counterFallback={selectedClientFallbackSites} />
-            <PopularSitesList
-              title="Service/system sites"
-              rows={selectedServiceSites}
-              counterFallback={selectedServiceCounterSites}
-              emptyTitle="No service/system site evidence"
-              emptyDetail="No service-background DNS, flow, or destination evidence was tied to this client in the selected day."
-            />
-          </div>
-        </section>
-      ) : null}
     </ConsoleShell>
   );
 }

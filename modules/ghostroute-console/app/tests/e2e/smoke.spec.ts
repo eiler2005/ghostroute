@@ -213,15 +213,48 @@ test("apps includes large unattributed clients and shows residual app traffic", 
 });
 
 test("client sites do not manufacture byte-attributed domains from DNS interest", async ({ page, isMobile }) => {
-  test.skip(isMobile, "desktop-only selected client site panel");
-  await page.goto(isMobile ? "/clients?client=test-iphone-heavy&desktop=1" : "/clients?client=test-iphone-heavy");
-  const popular = page.locator("section").filter({ has: page.getByRole("heading", { name: "Most popular sites for Test/iPhone Heavy" }) });
+  await page.goto((isMobile ? "/m/clients" : "/clients") + "?client=test-iphone-heavy&usageView=domains");
+  const popular = page.getByRole("region", { name: "Client usage" });
   await expect(popular).toBeVisible();
-  const rows = popular.locator(".popular-site-row");
+  await expect(popular.getByRole("heading")).toContainText("Test/iPhone Heavy");
+  const rows = popular.getByRole("listitem");
+  await expect(rows.first()).toBeVisible();
+  await expect(popular).not.toContainText("ip-only-dns.example.invalid");
+  await expect(popular).not.toContainText("youtubei.googleapis.com");
   await expect(popular).not.toContainText("dns_inferred");
   const labels = await rows.locator("strong").evaluateAll((nodes) => nodes.map((node) => node.textContent || ""));
   const domainLabels = labels.filter((value) => /\b[a-z0-9-]+\.[a-z]{2,}\b/i.test(value));
   expect(domainLabels.length).toBeLessThan(10);
+});
+
+test("client usage follows the selected device and drills into the same app bytes", async ({ page, isMobile }) => {
+  await page.goto((isMobile ? "/m/clients" : "/clients") + "?period=week&search=Heavy");
+  await page.locator('a[href*="client=test-iphone-heavy"]').first().click();
+  const usage = page.getByRole("region", { name: "Client usage" });
+  await expect(usage.getByRole("heading")).toContainText("Test/iPhone Heavy");
+  await expect(usage).toContainText("Week");
+  const telegram = usage.getByRole("listitem").filter({ hasText: "Telegram" });
+  await expect(telegram.locator("time")).toContainText("MSK");
+  const volume = await telegram.locator("progress").getAttribute("value");
+  expect(Number(volume)).toBeGreaterThan(0);
+  await telegram.getByRole("link").click();
+  await expect(usage.getByRole("listitem")).toHaveCount(1);
+  await expect(usage.getByRole("listitem")).toContainText("fixture.telegram.org");
+  await expect(usage.locator("progress")).toHaveAttribute("value", String(volume));
+  await usage.getByRole("link", { name: /^Domains/ }).click();
+  await usage.getByLabel("Find an app or domain").fill("instagram");
+  await usage.getByLabel("Sort usage").selectOption("recent");
+  await usage.getByRole("button", { name: "Filter" }).click();
+  await expect(usage.getByRole("listitem")).toHaveCount(1);
+  await expect(usage.getByRole("listitem")).toContainText("fixture.instagram.com");
+  await expect(usage.getByLabel("Sort usage")).toHaveValue("recent");
+  expect(await usage.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const url = new URL(page.url());
+  expect(url.searchParams.get("period")).toBe("week");
+  expect(url.searchParams.get("search")).toBe("Heavy");
+  expect(url.searchParams.get("client")).toBe("test-iphone-heavy");
+  await usage.getByRole("link", { name: "Close client usage" }).click();
+  await expect(usage).toHaveCount(0);
 });
 
 test("retained Home Reality connection counts cannot manufacture app or site byte rankings", async ({ page, isMobile }) => {
@@ -236,9 +269,11 @@ test("retained Home Reality connection counts cannot manufacture app or site byt
   const latestDns = page.locator("section").filter({ has: page.getByRole("heading", { name: "Latest DNS domains for Test/Home Reality Estimated" }) });
   await expect(latestDns).toContainText("No DNS domains for this device");
 
-  await page.goto("/clients?client=test-home-reality-estimated");
-  const popular = page.locator("section").filter({ has: page.getByRole("heading", { name: "Most popular sites for Test/Home Reality Estimated" }) });
+  await page.goto("/clients?client=test-home-reality-estimated&usageView=domains");
+  const popular = page.getByRole("region", { name: "Client usage" });
   await expect(popular).toBeVisible();
+  await expect(popular.getByRole("heading")).toContainText("Test/Home Reality Estimated");
+  await expect(popular).toContainText("No domains linked to measured traffic");
   await expect(popular).not.toContainText("youtubei.googleapis.com");
   await expect(popular).not.toContainText("api.telegram.org");
 });

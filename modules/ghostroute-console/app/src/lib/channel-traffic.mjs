@@ -1,4 +1,5 @@
 import { classifyAppFamily, isClientFacingAppFamily } from './app-family.mjs';
+import { splitAppEvidence } from './app-evidence.mjs';
 import { observedClientLabel } from './device-attribution.mjs';
 
 function totalSource(db, granularity) {
@@ -70,25 +71,29 @@ export function channelClientsFromSegments(db, segments) {
 export function channelAppEvidence(db, segments, clients, options = {}) {
   const groups = new Map();
   const query = db.prepare(`
-    select destination_label, category, provider, sum(bytes) as bytes, max(last_seen_utc) as last_seen
+    select destination_key, destination_label, category, provider, sum(bytes) as bytes,
+           sum(via_vps_bytes) as via_vps_bytes, sum(direct_bytes) as direct_bytes,
+           sum(unknown_bytes) as unknown_bytes, sum(flows) as flows, max(last_seen_utc) as last_seen_utc,
+           json_group_array(json(app_evidence_json)) filter (where app_evidence_json <> '') as app_groups
       from client_destination_by_lane
      where client_key = ? and bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?
        and channel = ? and traffic_lane != 'all' and bytes > 0
-     group by destination_label, category, provider order by bytes desc limit 200
+     group by destination_key, destination_label, category, provider
   `);
   const selectedClients = clients.filter(row => (!options.channel || options.channel === 'all' || row.channel === options.channel) && (!options.client || options.client === 'all' || row.client === options.client));
   // A search or explicit profile must not be restricted to the busiest 20.
   const examinedClients = options.search || (options.client && options.client !== 'all') ? selectedClients : selectedClients.slice(0, 20);
   for (const client of examinedClients) for (const segment of segments) {
-    for (const row of query.all(client.client, segment.granularity, segment.start, segment.end, client.channel)) {
-      const domain = String(row.destination_label || '').trim().toLowerCase();
-      if (!domain.includes('.') || /^(\d{1,3}\.){3}\d{1,3}$/.test(domain) || /[\s:/]/.test(domain)) continue;
-      const app = classifyAppFamily({ destination: domain, category: row.category, provider: row.provider });
-      if (!isClientFacingAppFamily(app) || app.app_source !== 'app_family_catalog') continue;
+    const destinations = query.all(client.client, segment.granularity, segment.start, segment.end, client.channel);
+    for (const row of destinations.flatMap(splitAppEvidence)) {
+      const domain = String(row.destination_key || row.destination_label || '').trim().toLowerCase();
+      if (!row.app_evidence && (!domain.includes('.') || /[\s:/]/.test(domain))) continue;
+      const app = row.app_evidence || classifyAppFamily(domain);
+      if (!isClientFacingAppFamily(app)) continue;
       const key = JSON.stringify([client.channel, client.client, app.app_family]);
       const entry = groups.get(key) || { channel: client.channel, client: client.client, label: client.label || client.client, app: app.app_family, bytes: 0, last_seen: '' };
       entry.bytes += Number(row.bytes || 0);
-      if (String(row.last_seen || '') > entry.last_seen) entry.last_seen = row.last_seen;
+      if (String(row.last_seen_utc || '') > entry.last_seen) entry.last_seen = row.last_seen_utc;
       groups.set(key, entry);
     }
   }

@@ -64,6 +64,27 @@ test("coverage includes IP-only traffic and aggregates streaming hosts before th
   }
 });
 
+test("shared answers and provider-only rows stay outside dashboard rankings, including the fallback", () => {
+  const anonymous = [
+    { destination: "192.0.2.10", destination_ip: "192.0.2.10", provider: "Google", category: "ip_asn.network_provider.google",
+      dns_status: "shared", bytes: 800 },
+    { destination: "Google Inc. network", provider: "Google", attribution_source: "provider_hint", bytes: 100 },
+    { destination: "video.invalid", dns_status: "shared", dns_qname: "www.youtube.com", bytes: 50 },
+  ];
+  const stats = preparedEvidenceRankings(anonymous, 950);
+  assert.deepEqual(stats.detailCoverage, { detailBytes: 950, destinationBytes: 0, appBytes: 0 });
+  const fallback = dashboardRankings({ dashboardAnalytics: stats, flows: anonymous }, 950);
+  assert.deepEqual(fallback.topDestinations, []);
+  assert.deepEqual(fallback.topApps, []);
+
+  const evidence = preparedEvidenceRankings([...anonymous,
+    { destination: "media.example.invalid", provider: "Google", bytes: 25 },
+    { destination: "192.0.2.11", sni: "sample.googlevideo.com", bytes: 25 },
+  ], 1000);
+  assert.deepEqual(evidence.detailCoverage, { detailBytes: 1000, destinationBytes: 50, appBytes: 25 });
+  assert.deepEqual(evidence.topAppFamilies.map(row => [row.app_family, row.bytes]), [["YouTube", 25]]);
+});
+
 test("route counters preserve explicit zeros and leave unmeasured bytes unattributed", () => {
   const { inventoryTopClients } = dashboardRankings({ devices: [
     { bytes: 60, route: "Direct", via_vps_bytes: 0, direct_bytes: 0 },

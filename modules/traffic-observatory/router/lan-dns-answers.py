@@ -1,0 +1,281 @@
+#!/opt/bin/python3
+"""Match the LAN resolver's IPv4 answers in RAM. Never export queries or packets."""
+import ctypes
+import fcntl
+import ipaddress
+import os
+import re
+import socket
+import stat
+import struct
+import time
+
+STATE = "/tmp/ghostroute-traffic-evidence"
+LIMIT = 6000
+HISTORY = 20000
+MAX_PACKET = 28 + 4096
+HOST, OUTGOING = 0, 4
+LABEL = re.compile(rb"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def dns_name(data, pos, suffixes):
+    # A pointer can only reference a previously decoded label boundary.
+    # No recursion, forward references, pointers into other fields or cycles.
+    labels = []
+    while True:
+        size = data[pos]
+        if size == 0:
+            tail = ""
+            end = pos + 1
+            break
+        if size >= 192:
+            target = ((size & 63) << 8) | data[pos + 1]
+            tail = suffixes[target]
+            end = pos + 2
+            break
+        value = data[pos + 1:pos + 1 + size]
+        if not LABEL.fullmatch(value) or len(value) != size or len(labels) >= 127:
+            raise ValueError("invalid DNS label")
+        labels.append((pos, value.decode("ascii").lower()))
+        pos += size + 1
+    suffixes[pos] = tail
+    for offset, label in reversed(labels):
+        tail = label + "." + tail if tail else label
+        if len(tail) > 253:
+            raise ValueError("oversized name")
+        suffixes[offset] = tail
+    return tail, end
+
+
+def parse_dns(data, reply):
+    ident, flags, questions, answers, authority, extra = struct.unpack_from("!6H", data)
+    if (questions != 1 or answers + authority + extra > 96 or
+            (reply and (flags & ~0x0430 != 0x8180 or not answers)) or
+            (not reply and (flags & ~0x0030 != 0x0100 or answers or authority or extra > 1))):
+        raise ValueError("not a complete recursive DNS exchange")
+    suffixes = {}
+    question, pos = dns_name(data, 12, suffixes)
+    if data[pos:pos+4] != b"\x00\x01\x00\x01" or "." not in question or not question.rsplit(".", 1)[1][0].isalpha():
+        raise ValueError("expected an IN A question")
+    pos += 4
+    alias, addresses = {}, {}
+    for index in range(answers + authority + extra):
+        owner, pos = dns_name(data, pos, suffixes)
+        kind, family, ttl, size = struct.unpack_from("!HHIH", data, pos)
+        pos += 10
+        end = pos + size
+        if end > len(data):
+            raise ValueError("truncated resource record")
+        if index < answers:
+            if family != 1 or ttl >= 2**31:
+                raise ValueError("invalid answer")
+            # Zero is retained solely as an expiry veto for the matching
+            # dnsmasq line, which does not include TTL.
+            ttl = min(ttl, 600)
+            if kind == 5:
+                target, last = dns_name(data, pos, suffixes)
+                if last != end or owner in alias or not target:
+                    raise ValueError("ambiguous CNAME")
+                alias[owner] = target, ttl
+            elif kind == 1 and size == 4:
+                addr = ipaddress.IPv4Address(data[pos:end])
+                if addr.is_global and not addr.is_multicast:
+                    addresses.setdefault(owner, []).append((str(addr), ttl))
+            elif kind != 46:  # RRSIG is never an address.
+                raise ValueError("unexpected answer type")
+        elif kind == 41:
+            if owner or index < answers + authority or ttl >> 16:
+                raise ValueError("unsupported EDNS reply")
+        elif not reply:
+            raise ValueError("unexpected query record")
+        pos = end
+    if pos != len(data):
+        raise ValueError("trailing bytes")
+    owner, lifetime = question, 600
+    while owner in alias:
+        if owner in addresses:
+            raise ValueError("CNAME also owns an address")
+        owner, ttl = alias.pop(owner)
+        lifetime = min(ttl, lifetime)
+    if alias or (reply and set(addresses) != {owner}):
+        raise ValueError("incomplete or unrelated CNAME chain")
+    rrset = addresses.get(owner, ())
+    # Conflicting TTLs in one A RRset must never prolong an association.
+    for _, ttl in rrset:
+        lifetime = min(lifetime, ttl)
+    return ident, question, [(ip, lifetime) for ip, _ in rrset]
+
+
+def consume(packet, direction, mac, local, leases, pending, now):
+    if (len(packet) < 40 or len(packet) > MAX_PACKET or direction not in (HOST, OUTGOING)
+            or packet[0] != 0x45 or packet[9] != 17 or int.from_bytes(packet[6:8], "big") & 0x3fff
+            or int.from_bytes(packet[2:4], "big") != len(packet)):
+        return ()
+    src, dst = packet[12:16], packet[16:20]
+    sport, dport, size = struct.unpack_from("!HHH", packet, 20)
+    reply = direction == OUTGOING
+    if reply:
+        src, dst, sport, dport = dst, src, dport, sport
+    if dst != local or dport != 53 or sport in (0, 53) or size != len(packet) - 20:
+        return ()
+    client = socket.inet_ntoa(src)
+    if client not in leases or (not reply and mac != leases[client]):
+        return ()
+    try:
+        ident, question, answers = parse_dns(packet[28:], reply)
+    except (ValueError, KeyError, IndexError, struct.error):
+        return ()
+    key = client, sport, ident
+    if not reply:
+        stamp, old = pending.get(key, (now, question))
+        pending[key] = now, None if now - stamp <= 10 and old != question else question
+        if len(pending) > LIMIT:
+            raise OverflowError("query limit")
+        return ()
+    stamp, old = pending.pop(key, (now, None))
+    if old != question or not 0 <= now - stamp <= 10:
+        return ()
+    return [(int(now), client, addr, question, ttl) for addr, ttl in answers]
+
+
+def dns_filter(sock, local):
+    class Instruction(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
+                    ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
+
+    class Filter(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
+
+    # SOCK_DGRAM datagrams, IPv4 only. SKF_AD_PROTOCOL and SKF_AD_PKTTYPE
+    # distinguish the two local directions from forwarded traffic on br0.
+    address = int.from_bytes(local, "big")
+    program = [
+        (0x20, 0, 0, 0xfffff000), (0x15, 0, 22, 0x0800),
+        (0x30, 0, 0, 0), (0x15, 0, 20, 0x45),
+        (0x30, 0, 0, 9), (0x15, 0, 18, 17),
+        (0x28, 0, 0, 6), (0x45, 16, 0, 0x3fff),
+        (0x20, 0, 0, 0xfffff004), (0x15, 0, 6, HOST),
+        (0x20, 0, 0, 16), (0x15, 0, 12, address),
+        (0x28, 0, 0, 22), (0x15, 0, 10, 53),
+        (0x30, 0, 0, 30), (0x45, 8, 7, 0x80),  # query
+        (0x15, 0, 7, OUTGOING),
+        (0x20, 0, 0, 12), (0x15, 0, 5, address),
+        (0x28, 0, 0, 20), (0x15, 0, 3, 53),
+        (0x30, 0, 0, 30), (0x45, 0, 1, 0x80),   # answer
+        (0x06, 0, 0, MAX_PACKET), (0x06, 0, 0, 0),
+    ]
+    code = (Instruction * len(program))(*program)
+    sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Filter(len(code), code)))  # SO_ATTACH_FILTER
+
+
+def observe(leases, deadline):
+    events, pending = set(), {}
+    count = 0
+    # Protocol 0 receives nothing before filter installation. ETH_P_ALL
+    # after bind is necessary to receive the router's own outgoing replies.
+    with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
+        local = fcntl.ioctl(sock.fileno(), 0x8915, b"br0" + bytes(253))[20:24]  # SIOCGIFADDR
+        dns_filter(sock, local)
+        sock.bind(("br0", 3))
+        sock.settimeout(1)
+        while time.monotonic() < deadline:
+            try:
+                packet, addr = sock.recvfrom(MAX_PACKET)
+            except socket.timeout:
+                continue
+            count += 1
+            now = time.time()
+            if count % 256 == 0:
+                pending = {key: pair for key, pair in pending.items() if 0 <= now - pair[0] <= 10}
+            events.update(consume(packet, addr[2], addr[4], local, leases, pending, now))
+            if len(events) > LIMIT or count > 40000:
+                raise OverflowError("DNS batch limit")
+        _, drops = struct.unpack("=II", sock.getsockopt(263, 6, 8))  # SOL_PACKET, PACKET_STATISTICS
+        if drops:
+            raise ValueError("incomplete DNS batch")
+    return events
+
+
+def private_file(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW, 0o600)
+
+
+def publish(path, events, start, stable=None):
+    # Keep expiry information for the full DNS log join window. Otherwise
+    # its TTL-less duplicate could revive an already expired answer.
+    if os.path.exists(path):
+        with open(path, opener=private_file) as previous:
+            for index, line in enumerate(previous):
+                if index >= HISTORY or len(line) > 320 or not line.endswith("\n"):
+                    raise ValueError("invalid prior DNS batch")
+                stamp, client, remote, name, ttl = line.rstrip("\n").split("|")
+                if 0 <= start - int(stamp) <= 600 and (stable is None or client in stable):
+                    events.add((int(stamp), client, remote, name, int(ttl)))
+    with open(path + ".tmp", "w", opener=private_file) as out:
+        if len(events) <= HISTORY:
+            previous = None
+            for row in sorted(events):
+                # Sorting puts the shortest TTL first for identical evidence.
+                if row[:-1] != previous:
+                    print(*row, sep="|", file=out)
+                    previous = row[:-1]
+    os.replace(path + ".tmp", path)
+
+
+def lease_map(lines, start, duration):
+    # dnsmasq built without a real-time clock persists a duration instead of
+    # Unix expiry. Check ownership again after the batch in either mode.
+    leases = {}
+    seen = set()
+    for parts in map(str.split, lines):
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        client = parts[2]
+        if client in seen:
+            leases.pop(client, None)
+            continue
+        seen.add(client)
+        lifetime = int(parts[0])
+        if lifetime and lifetime <= (duration if lifetime < 10**9 else start + duration):
+            continue
+        if re.fullmatch(r"(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}", parts[1]):
+            leases[client] = bytes.fromhex(parts[1].replace(":", ""))
+    return leases
+
+
+def read_leases(start, duration):
+    with open("/var/lib/misc/dnsmasq.leases") as source:
+        return lease_map(source, start, duration)
+
+
+def main():
+    os.umask(0o077)
+    directory = os.lstat(STATE)
+    if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+        return
+    os.nice(10)
+    path = STATE + "/lan-dns-answers.tsv"
+    with open(path + ".lock", "a", opener=private_file) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        start = int(time.time())
+        offset = (start - 60) % 300
+        fallback = start + (290 - offset if offset <= 30 else 280)
+        duration = int(os.environ.get("GHOSTROUTE_EVIDENCE_DEADLINE", fallback)) - start
+        if not 0 < duration <= 295:
+            return
+        deadline = time.monotonic() + duration
+        leases = read_leases(start, duration)
+        if not leases:
+            return
+        events = observe(leases, deadline)
+        if abs(time.time() - start - duration) <= 3:
+            final = read_leases(int(time.time()), 0)
+            stable = {ip for ip, mac in leases.items() if final.get(ip) == mac}
+            publish(path, {row for row in events if row[1] in stable}, start, stable)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, OverflowError, AttributeError, struct.error):
+        raise SystemExit(1)

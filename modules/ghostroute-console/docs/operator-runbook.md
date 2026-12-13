@@ -52,6 +52,20 @@ For a UI release, follow [Console UI release and Git rollback](#console-ui-relea
 The container and the proxy load separate copies of the shared CSS. Verify the
 public first paint even when the local app already looks correct.
 
+## Client traffic review
+
+Open [Clients](client-traffic.md) on either layout. Select a client by its
+inventory identity before comparing periods. Apps and Domains overlap.
+Compare their measured rows to the same time range. Check client counters
+and named flow evidence separately if the panel flags an excess. A shared
+DNS address can carry a likely application even without a unique domain.
+
+Run the [traffic quality checks](../../../docs/traffic-quality.md) before
+publication. Verify a repeated import does not change totals, inspect the
+observation time and confirm both tabs on the public mobile shell after
+release. The extra columns have empty defaults. Reverting the application
+through Git leaves the added columns dormant. No history rebuild is needed.
+
 ## Device Attribution Registry
 
 Operator-local client identity is stored in the same data directory as
@@ -172,6 +186,16 @@ minutes, expect new totals around 10:18 or later if another job is running.
 The cumulative chart groups observations by Moscow hour. During the first
 hour after midnight the point at 00:00 can change value several times
 before a second point appears.
+
+### Traffic quality before release
+
+Run `./tests/run-traffic.sh --quality` from the trusted control checkout.
+Check the machine status and both coverage ratios. A fresh Console header
+cannot establish that the DNS links are usable. See the
+[accounting and coverage decision](../../../docs/traffic-quality.md)
+for the sample window, thresholds and stop conditions. The [coverage
+history report](traffic-coverage-history.md) gives daily and weekly
+diagnostics and flags incomplete retention.
 
 ### Bounded traffic collection
 

@@ -135,6 +135,10 @@ require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/traffic-e
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-evidence"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-traffic-accounting-refresh"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-device-counters-snapshot"
+require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-events.py"
+require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-quic-initial.py"
+require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-hosts.py"
+require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-dns-answers.py"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-facts-snapshot"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/dns-query-snapshot"
 require_local_file "${PROJECT_ROOT}/modules/traffic-observatory/router/sing-box-route-evidence-snapshot"
@@ -196,6 +200,10 @@ upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/traffic-evidence
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/cron-traffic-evidence" "${REMOTE_STAGE}/scripts/cron-traffic-evidence"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-traffic-accounting-refresh" "${REMOTE_STAGE}/scripts/lan-traffic-accounting-refresh"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-device-counters-snapshot" "${REMOTE_STAGE}/scripts/lan-device-counters-snapshot"
+upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-events.py" "${REMOTE_STAGE}/scripts/lan-flow-events.py"
+upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-quic-initial.py" "${REMOTE_STAGE}/scripts/lan-quic-initial.py"
+upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-hosts.py" "${REMOTE_STAGE}/scripts/lan-flow-hosts.py"
+upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-dns-answers.py" "${REMOTE_STAGE}/scripts/lan-dns-answers.py"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/lan-flow-facts-snapshot" "${REMOTE_STAGE}/scripts/lan-flow-facts-snapshot"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/dns-query-snapshot" "${REMOTE_STAGE}/scripts/dns-query-snapshot"
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/sing-box-route-evidence-snapshot" "${REMOTE_STAGE}/scripts/sing-box-route-evidence-snapshot"
@@ -396,6 +404,19 @@ install_fully_managed_script \
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-device-counters-snapshot" \
   /jffs/scripts/lan-device-counters-snapshot
+
+install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/lan-flow-events.py" \
+  /jffs/scripts/lan-flow-events.py
+install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/lan-quic-initial.py" \
+  /jffs/scripts/lan-quic-initial.py
+install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/lan-flow-hosts.py" \
+  /jffs/scripts/lan-flow-hosts.py
+install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/lan-dns-answers.py" \
+  /jffs/scripts/lan-dns-answers.py
 
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-flow-facts-snapshot" \

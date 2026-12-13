@@ -26,8 +26,9 @@ class CadenceTests(unittest.TestCase):
         accounting = {'lan-traffic-accounting-refresh', 'lan-device-counters-snapshot'}
         self.assertTrue(role.isdisjoint(accounting))
         for name in ('cron-traffic-evidence', 'traffic-evidence-lib', 'dns-query-snapshot',
-                     'sing-box-route-evidence-snapshot', 'lan-flow-facts-snapshot', 'traffic-rollup-lib',
-                     'traffic-rollup-snapshot', 'traffic-rollup-export', *sorted(accounting)):
+                     'sing-box-route-evidence-snapshot', 'lan-flow-events.py', 'lan-flow-hosts.py', 'lan-quic-initial.py', 'lan-dns-answers.py', 'lan-flow-facts-snapshot',
+                     'traffic-rollup-lib', 'traffic-rollup-snapshot', 'traffic-rollup-export',
+                     *sorted(accounting)):
             with self.subTest(script=name):
                 self.assertTrue((R/name).is_file())
                 self.assertIn(name, full if name in accounting else role)
@@ -67,16 +68,30 @@ class CadenceTests(unittest.TestCase):
     def test_maintenance_does_not_repeat_the_five_minute_sample(self):
         job = (R/'cron-traffic-snapshot').read_text()
         self.assertIn('traffic-rollup-snapshot', job)
-        for name in ('lan-flow-facts-snapshot', 'dns-query-snapshot', 'sing-box-route-evidence-snapshot'):
+        for name in ('lan-flow-facts-snapshot', 'lan-flow-events.py', 'dns-query-snapshot',
+                     'sing-box-route-evidence-snapshot'):
             self.assertNotIn(name, job)
     def test_frequent_job_only_runs_evidence_readers(self):
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d);job=folder/'cron-traffic-evidence';job.write_text((R/job.name).read_text())
-            expected=['lan-flow-facts-snapshot','dns-query-snapshot','sing-box-route-evidence-snapshot']
+            expected=['dns-query-snapshot','lan-flow-facts-snapshot','sing-box-route-evidence-snapshot']
             for name in expected+['lan-traffic-accounting-refresh','mobile-reality-accounting-refresh']:
                 p=folder/name;p.write_text('#!/bin/sh\necho '+name+' >> "'+str(folder/'calls')+'"\n');p.chmod(0o755)
             subprocess.run(['sh',str(job)],check=True)
             self.assertEqual((folder/'calls').read_text().splitlines(),expected)
+    def test_only_a_load_skip_may_retry_once(self):
+        for reason, expected in [('load_high_900', 2), ('sampled', 1), ('lock_busy', 1), ('memory_low', 1)]:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as d:
+                folder = Path(d)
+                job = folder / 'cron-traffic-evidence'
+                job.write_text((R/job.name).read_text().replace('/tmp/ghostroute-lan-flow', d)
+                               .replace('sleep 15', ':'))
+                sampler = folder / 'lan-flow-facts-snapshot'
+                sampler.write_text(f"#!/bin/sh\necho poll >> {d}/calls\necho '|reason={reason}|' > {d}/lan-flow-facts.status\n")
+                sampler.chmod(0o700)
+                subprocess.run(['sh', str(job)], check=True)
+                self.assertEqual((folder/'calls').read_text().splitlines(), ['poll'] * expected)
+
     def test_supervisor_registers_five_minute_evidence_separately_from_maintenance(self):
         source=(ROOT/'modules/routing-core/router/ghostroute-runtime-supervisor').read_text()
         self.assertIn('cron_set TrafficSnapshot "0 */6 * * *"',source)

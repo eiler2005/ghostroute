@@ -39,17 +39,76 @@ ensure_forward_hook() {
     iptables -t mangle -I FORWARD 1 "$direction_flag" "$iface" -j "$chain"
 }
 
+legacy_reality_jump() {
+  set_name="$1"
+  shift
+  iptables -t mangle "$@" -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j "$REALITY_OUT_CHAIN"
+}
+
+remove_legacy_reality_jump() {
+  while :; do
+    # Only exit status 1 means absent. A busy table is not proof of removal.
+    legacy_reality_jump "$1" -C PREROUTING 2>/dev/null || { [ "$?" -eq 1 ]; return; }
+    legacy_reality_jump "$1" -D PREROUTING || return 1
+  done
+}
+
+reality_input_jump() {
+  # INPUT sees every original packet after REDIRECT, even after the connection
+  # is marked. Exclude direct connections to the local listener and replies.
+  iptables -t mangle "$@" -i br0 -p tcp --dport "$REDIRECT_PORT" -m conntrack --ctstate DNAT --ctdir ORIGINAL -j "$REALITY_OUT_CHAIN"
+}
+
+ensure_reality_input_jump() {
+  reality_input_jump -C INPUT 2>/dev/null && return 0
+  [ "$?" -eq 1 ] && reality_input_jump -I INPUT 1 2>/dev/null
+}
+
 ensure_reality_prerouting_hook() {
   set_name="$1"
+  position=1
+  if [ "$2" = legacy ]; then
+    # Restore a detached jump immediately before its existing mark. Putting
+    # both jumps first would count a destination in both sets twice.
+    legacy_reality_jump "$set_name" -C PREROUTING 2>/dev/null || {
+      [ "$?" -eq 1 ] || return 1
+      rules="$(iptables-save -t mangle)" || return 1
+      slot="$(printf '%s\n' "$rules" | awk -v name="$set_name" '
+        $1 == "-A" && $2 == "PREROUTING" {
+          n++
+          if (index($0, " --match-set " name " dst ") && / -j CONNMARK /) { print n; exit }
+        }')"
+      legacy_reality_jump "$set_name" -I PREROUTING "${slot:-1}" || return 1
+    }
+    position=2
+  fi
+  iptables -t mangle -C PREROUTING -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j CONNMARK --set-xmark "$REALITY_CONNMARK" 2>/dev/null || {
+    [ "$?" -eq 1 ] || return 1
+    iptables -t mangle -I PREROUTING "$position" -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j CONNMARK --set-xmark "$REALITY_CONNMARK"
+  }
+}
 
-  # Count the original LAN client bytes before nat REDIRECT changes the
-  # destination to the local sing-box listener. The connmark prevents double
-  # counting when an IP exists in both STEALTH_DOMAINS and VPN_STATIC_NETS.
-  iptables -t mangle -C PREROUTING -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j "$REALITY_OUT_CHAIN" 2>/dev/null || \
-    iptables -t mangle -I PREROUTING 1 -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j "$REALITY_OUT_CHAIN"
-
-  iptables -t mangle -C PREROUTING -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j CONNMARK --set-xmark "$REALITY_CONNMARK" 2>/dev/null || \
-    iptables -t mangle -I PREROUTING 2 -i br0 -p tcp -m set --match-set "$set_name" dst -m connmark ! --mark "$REALITY_CONNMARK" -j CONNMARK --set-xmark "$REALITY_CONNMARK"
+ensure_reality_out_hook() {
+  # Detach only our legacy jumps before enabling INPUT. Never flush the
+  # client chains or reset their cumulative counters during the transition.
+  if [ "${1:-}" != --legacy-out ] && remove_legacy_reality_jump "$STEALTH_SET" &&
+     remove_legacy_reality_jump "$STATIC_SET" && ensure_reality_input_jump; then
+    mode=input
+  else
+    # Older firmware may lack the conntrack match. A partially reverted
+    # installation can already have an INPUT jump alongside the legacy ones.
+    iptables-save -t mangle >/dev/null || return 1
+    while :; do
+      reality_input_jump -C INPUT 2>/dev/null || {
+        case "$?" in 1|2) break ;; *) return 1 ;; esac
+      }
+      reality_input_jump -D INPUT || return 1
+    done
+    logger -t lan-traffic-accounting-refresh "Using legacy first-packet accounting"
+    mode=legacy
+  fi
+  ensure_reality_prerouting_hook "$STEALTH_SET" "$mode"
+  ensure_reality_prerouting_hook "$STATIC_SET" "$mode"
 }
 
 ensure_reality_output_hook() {
@@ -72,8 +131,7 @@ ensure_chain "$REALITY_OUT_CHAIN"
 ensure_chain "$REALITY_IN_CHAIN"
 ensure_forward_hook -i br0 "$LAN_OUT_CHAIN"
 ensure_forward_hook -o br0 "$LAN_IN_CHAIN"
-ensure_reality_prerouting_hook "$STEALTH_SET"
-ensure_reality_prerouting_hook "$STATIC_SET"
+ensure_reality_out_hook "${1:-}"
 ensure_reality_output_hook
 
 [ -f "$LEASES_FILE" ] || exit 0

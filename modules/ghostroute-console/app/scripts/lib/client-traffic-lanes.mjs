@@ -1,4 +1,5 @@
 import { classifyDestination } from "../../../../traffic-intelligence/lib/classification.mjs";
+import { addAppEvidence } from "../../src/lib/app-evidence.mjs";
 import { bucketStartUtc, toMskKey, toUtcIsoFromMskKey } from "../../src/lib/time/window.mjs";
 
 export const CLIENT_TRAFFIC_LANE_TABLES = [
@@ -272,8 +273,8 @@ function insertGroupedRows(db, detailRows, totalRows, layer, updatedAt) {
     insert into client_destination_by_lane(bucket_granularity, bucket_key, bucket_start_utc, client_key, client_label,
       channel, route, confidence, traffic_class, traffic_lane, dns_category, decision_hint, destination_key,
       destination_label, category, provider, traffic_role, traffic_purpose, source, enrichment_status,
-      bytes, via_vps_bytes, direct_bytes, unknown_bytes, flows, first_seen_utc, last_seen_utc, updated_at_utc)
-    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      bytes, via_vps_bytes, direct_bytes, unknown_bytes, flows, first_seen_utc, last_seen_utc, updated_at_utc, app_evidence_json)
+    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertSummary = db.prepare(`
     insert into client_traffic_by_lane(bucket_granularity, bucket_key, bucket_start_utc, client_key, client_label,
@@ -304,6 +305,7 @@ function insertGroupedRows(db, detailRows, totalRows, layer, updatedAt) {
     ].join("|");
     const detail = detailGrouped.get(detailKey) || { ...row, bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0 };
     addMetrics(detail, row);
+    addAppEvidence(detail, sourceRow);
     if (row.last_seen_utc > detail.last_seen_utc) {
       detail.client_label = row.client_label;
       detail.destination_label = row.destination_label;
@@ -366,7 +368,7 @@ function insertGroupedRows(db, detailRows, totalRows, layer, updatedAt) {
       row.channel, row.route, row.confidence, row.traffic_class, row.traffic_lane, row.dns_category, row.decision_hint,
       row.destination_key, row.destination_label, row.category, row.provider, row.traffic_role, row.traffic_purpose,
       row.source, row.enrichment_status, row.bytes, row.via_vps_bytes, row.direct_bytes, row.unknown_bytes,
-      row.flows, row.first_seen_utc, row.last_seen_utc, updatedAt);
+      row.flows, row.first_seen_utc, row.last_seen_utc, updatedAt, row.app_parts ? json(row.app_parts) : "");
   }
   const measuredAll = new Map();
   for (const sourceRow of totalRows) {
@@ -405,6 +407,7 @@ function sourceRows(db, meta, startUtc, endUtc) {
            d.confidence,
            d.traffic_class,
            d.destination_key,
+           d.app_evidence_json,
            d.bytes,
            d.via_vps_bytes,
            d.direct_bytes,

@@ -1,3 +1,7 @@
+import { clientUsage } from "../../client-usage.mjs";
+import { listClientSiteEvidence } from "../selectors";
+import type { ConsoleFilters } from "../types";
+
 export {
   buildClientsModel,
   listAppDeviceRows,
@@ -37,4 +41,15 @@ export function clientTokens(client?: Record<string, any>) {
 
 export function selectedClientValue(client?: Record<string, any>) {
   return client?.id || client?.device_key || client?.label || client?.client_key || client?.client_label || client?.device_label || "";
+}
+
+export function clientUsageForDevice(
+  client: Record<string, any>,
+  filters: ConsoleFilters,
+  options: { view: string; family: string; query: string; recent: boolean; page: string },
+) {
+  const rows = listClientSiteEvidence({ ...client, client_key: client.client_key || client.id }, filters.period || "today", {
+    filters, allSites: true, includeService: true, includeDnsQueries: false,
+  });
+  return clientUsage(rows, options);
 }

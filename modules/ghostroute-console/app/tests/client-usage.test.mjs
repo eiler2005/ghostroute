@@ -1,0 +1,118 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clientUsage } from "../src/lib/client-usage.mjs";
+
+const older = "2026-01-01T04:30:00Z";
+const newer = "2026-01-01T05:30:00Z";
+function sample(domain, factual_bytes, extra = {}) {
+  return {
+    domain, factual_bytes, latest: older, app_source: "dns_exact", traffic_role: "client",
+    app_family: "Video", attribution_source: "byte_exact", ...extra,
+  };
+}
+
+test("app-only consensus never creates a domain, and host evidence carries its own bytes", () => {
+  const rows = [
+    sample("media.example.invalid", 100),
+    sample("edge.example.invalid", 40, { app_source: "connection_host", latest: newer }),
+    sample("", 60, { app_source: "dns_consensus", url_label: "192.0.2.1" }),
+    sample("static.example.invalid", 15, { app_source: "provider_hint" }),
+    sample("sync.example.invalid", 7, { traffic_class: "service_background" }),
+  ];
+  const apps = clientUsage(rows);
+  assert.equal(apps.appCount, 1);
+  assert.equal(apps.domainCount, 4);
+  assert.equal(apps.appBytes, 200);
+  assert.equal(apps.domainBytes, 162);
+  assert.equal(apps.rows[0].latest, newer);
+  assert.equal(apps.rows[0].ambiguousBytes, 60);
+  const selected = clientUsage(rows, { family: "Video", recent: true });
+  assert.equal(selected.appOnlyBytes, 60);
+  assert.deepEqual(selected.rows.map(row => row.label), ["edge.example.invalid", "media.example.invalid"]);
+  assert.equal(selected.rows[0].hostBytes, 40);
+  assert.equal(clientUsage(rows, { view: "domains" }).rows.at(-1).background, true);
+  assert.equal(clientUsage(rows, { family: "Absent" }).total, 0);
+});
+
+test("DNS and connection host measurements use a single domain row without losing the source or app scope", () => {
+  const rows = [
+    sample("cdn.example.invalid", 900, { route: "Direct" }),
+    sample("CDN.example.invalid", 40, { app_source: "connection_host", latest: newer, route: "VPS" }),
+    sample("cdn.example.invalid", 100, { traffic_class: "service_background" }),
+  ];
+  const usage = clientUsage(rows, { view: "domains" });
+  assert.equal(usage.domainCount, 1);
+  assert.equal(usage.rows.length, 1);
+  assert.equal(usage.rows[0].bytes, 1040);
+  assert.equal(usage.rows[0].hostBytes, 40);
+  assert.equal(usage.rows[0].route, "Mixed");
+  assert.equal(usage.rows[0].latest, newer);
+  assert.equal(clientUsage(rows, { family: "Video" }).rows[0].bytes, 940);
+});
+
+test("device totals, DNS queries, inferred and residual amounts cannot become observed app or domain bytes", () => {
+  const usage = clientUsage([
+    sample("chat.example.invalid", 0, { effective_bytes: 300, dns_queries: 10, inferred_bytes: 300 }),
+    sample("music.example.invalid", 200, { attribution_source: "dns_inferred" }),
+    sample("residual.example.invalid", 900, { attribution_source: "aggregate_residual", accounting_conflict: true }),
+    sample("address.example.invalid", -20),
+    sample("192.0.2.2", 140, { app_source: "category_hint" }),
+  ]);
+  assert.equal(usage.appBytes, 0);
+  assert.equal(usage.domainBytes, 0);
+  assert.equal(usage.conflict, true);
+  assert.deepEqual(usage.rows, []);
+});
+
+test("a query finds the complete app by one of its domains and pagination preserves all-page totals", () => {
+  const rows = Array.from({ length: 10 }, (_, index) =>
+    sample("edge" + index + ".example.invalid", index + 1));
+  assert.equal(clientUsage(rows, { query: "EDGE3" }).rows[0].bytes, 55);
+  const filtered = clientUsage(rows, { view: "domains", query: "edge3" });
+  assert.equal(filtered.domainBytes, 55);
+  assert.equal(filtered.rows[0].bytes, 4);
+  const result = clientUsage(rows, { view: "domains", page: "80" });
+  assert.equal(result.page, 2);
+  assert.equal(result.domainBytes, 55);
+  assert.deepEqual(result.rows.map(row => row.bytes), [2, 1]);
+});
+
+test("the selected client's key owns its bytes even if a different device shares its display label", async t => {
+  const root = mkdtempSync(join(tmpdir(), "console-usage-"));
+  process.env.GHOSTROUTE_CONSOLE_DATA_DIR = root;
+  process.env.GHOSTROUTE_CONSOLE_REPO_ROOT = root;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      return next(/^\.{1,2}\/\w[\w-]*$/.test(specifier) && context.parentURL?.endsWith(".ts")
+        ? specifier + ".ts" : specifier, context);
+    },
+  });
+  const { getDb } = await import("../src/lib/server/store.ts");
+  const { clientUsageForDevice, listClientDestinationsByLane } = await import("../src/lib/server/selectors/clients.ts");
+  hooks.deregister();
+  const db = getDb();
+  t.after(() => {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const now = new Date().toISOString();
+  const write = db.prepare(`insert into client_destination_by_lane
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,client_label,destination_key,bytes,route,last_seen_utc)
+    values ('5min',?,?,?,'Tablet',?,?,?,?)`);
+  write.run(now, now, "first", "static.example.invalid", 90, "Direct", now);
+  write.run(now, now, "first", "media.example.invalid", 10, "VPS", now);
+  write.run(now, now, "second", "private.example.invalid", 800, "Direct", now);
+  const target = { client_key: "first", id: "local-alias", label: "Tablet", total_bytes: 100 };
+  const usage = clientUsageForDevice(target, { period: "today" }, { view: "domains" });
+  assert.equal(usage.domainBytes, 100);
+  assert.equal(usage.rows.length, 2);
+  assert.equal(listClientDestinationsByLane(target).length, 2);
+  assert.equal(clientUsageForDevice({ id: "absent", label: "Tablet" }, {}, {}).domainBytes, 0);
+  const direct = clientUsageForDevice(target, { period: "today", route: "Direct" }, { view: "domains" });
+  assert.equal(direct.domainBytes, 90);
+  assert.deepEqual(direct.rows.map(row => row.label), ["static.example.invalid"]);
+});

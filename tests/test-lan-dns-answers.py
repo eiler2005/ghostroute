@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Synthetic DNS datagrams and an offline interpreter for the narrow cBPF filter."""
+import ctypes
+import importlib.util
+from pathlib import Path
+import runpy
+import socket
+import struct
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+path = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router/lan-dns-answers.py"
+spec = importlib.util.spec_from_file_location("dns", path)
+dns = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dns)
+
+CLIENT = "192.0.2.10"
+LOCAL = socket.inet_aton("192.0.2.1")
+MAC = bytes.fromhex("020000000001")
+ANSWER = struct.pack("!I", 0x08080808)
+QUESTION = b"\x03CDN\x07example\x07invalid\0\0\1\0\1"
+PTR = b"\xc0\x0c"
+
+
+def rr(owner=PTR, value=ANSWER, ttl=20, kind=1):
+    return owner + struct.pack("!HHIH", kind, 1, ttl, len(value)) + value
+
+
+def packet(answers=(), question=QUESTION, client=CLIENT, port=15200, ident=17, flags=None, extra=b""):
+    reply = bool(answers)
+    if flags is None:
+        flags = 0x8180 if reply else 0x0100
+    data = struct.pack("!6H", ident, flags, 1, len(answers), 0, bool(extra))
+    data += question + b"".join(answers) + extra
+    src, dst = socket.inet_aton(client), LOCAL
+    sport, dport = port, 53
+    if reply:
+        src, dst, sport, dport = dst, src, dport, sport
+    ip = b"\x45\0" + struct.pack("!H", 28 + len(data)) + bytes(5) + b"\x11\0\0"
+    return ip + src + dst + struct.pack("!HHHH", sport, dport, 8 + len(data), 0) + data
+
+
+class Exchange(unittest.TestCase):
+    def setUp(self):
+        self.pending = {}
+
+    def feed(self, data, reply=False, now=1000, mac=MAC):
+        return dns.consume(data, dns.OUTGOING if reply else dns.HOST, mac, LOCAL,
+                           {CLIENT: MAC}, self.pending, now)
+
+    def test_compressed_cname_retains_original_question_and_shortest_ttl(self):
+        opt = b"\0" + struct.pack("!HHIH", 41, 1232, 0, 0)
+        self.assertFalse(self.feed(packet(extra=opt)))
+        # "edge.example.invalid" uses the suffix from the question. The A
+        # owner is itself compressed to the CNAME's earlier RDATA offset.
+        cname = rr(value=b"\x04edge\xc0\x10", ttl=15, kind=5)
+        owner = struct.pack("!H", 0xc000 | (12 + len(QUESTION) + 12))
+        data = packet([cname, rr(owner)], extra=opt)
+        self.assertEqual(self.feed(data, True, 1001),
+                         [(1001, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 15)])
+        self.assertFalse(self.feed(data, True, 1001))
+
+    def test_capped_ttl_no_additional_addresses(self):
+        self.feed(packet())
+        data = packet([rr(ttl=7200)], extra=rr(value=struct.pack("!I", 0x01010101)))
+        self.assertEqual(self.feed(data, True), [(1000, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 600)])
+
+    def test_reject_foreign_clients_wrong_ids_ambiguous_names_and_stale_answers(self):
+        other = QUESTION.replace(b"CDN", b"api")
+        for data in [packet([rr()], ident=99), packet([rr()], port=32000), packet([rr()], question=other),
+                     packet([rr()], client="192.0.2.11"), packet([rr()], flags=0x8380),
+                     packet([rr()], flags=0x8183), packet([rr()], flags=0x0100)]:
+            self.feed(packet())
+            self.assertFalse(self.feed(data, True))
+        for when in (999, 1011):
+            self.feed(packet())
+            self.assertFalse(self.feed(packet([rr()]), True, when))
+        self.feed(packet())
+        self.feed(packet(question=other))
+        self.assertFalse(self.feed(packet([rr()]), True))
+        self.feed(packet(), mac=bytes(6))
+        self.assertFalse(self.feed(packet([rr()]), True))
+
+    def test_bad_chain_or_truncation_cannot_publish_partial_answers(self):
+        for records in [[rr(ttl=2**31)], [rr(value=PTR, kind=5), rr()],
+                        [rr(value=b"\xff\xff", kind=5)], [rr(owner=b"\xc0\x0d")],
+                        [rr(), rr(owner=b"\x03bad\xc0\x10")], [rr(), rr(value=b"\x00")],
+                        [rr(value=b"\x03bad\xc0\x10", kind=5), rr()],
+                        [rr(value=LOCAL)], [rr()] * 97]:
+            self.feed(packet())
+            self.assertFalse(self.feed(packet(records), True))
+        response = packet([rr()])
+        for end in range(40, len(response)):
+            self.feed(packet())
+            data = bytearray(response[:end])
+            struct.pack_into("!H", data, 2, end)
+            struct.pack_into("!H", data, 24, end - 20)
+            self.assertFalse(self.feed(data, True))
+
+    def test_duration_epoch_static_and_reassigned_leases(self):
+        now = 1800000000
+        for lifetime in (0, 3600, now + 600):
+            row = f"{lifetime} {MAC.hex(':')} {CLIENT}"
+            self.assertEqual(dns.lease_map([row], now, 300), {CLIENT: MAC})
+            self.assertEqual(dns.lease_map([row, row], now, 300), {})
+        for lifetime in (60, 300, now - 1, now + 300):
+            row = f"{lifetime} {MAC.hex(':')} {CLIENT}"
+            self.assertFalse(dns.lease_map([row], now, 300))
+        with tempfile.TemporaryDirectory() as folder:
+            target = str(Path(folder) / "answers.tsv")
+            dns.publish(target, {(now, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 600)}, now)
+            dns.publish(target, set(), now + 300, set())
+            self.assertEqual(Path(target).read_bytes(), b"")
+
+    def test_expiry_and_bound_preserve_complete_sets_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = str(Path(folder) / "answers.tsv")
+            def answer(when):
+                return (when, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 60)
+            dns.publish(target, {answer(399), answer(400)}, 350)
+            dns.publish(target, {answer(1010)}, 1000)
+            self.assertEqual(Path(target).stat().st_mode & 0o777, 0o600)
+            self.assertEqual(Path(target).read_text().splitlines(),
+                             ["|".join(map(str, answer(t))) for t in (400, 1010)])
+            with patch.object(dns, "HISTORY", 2):
+                dns.publish(target, {answer(1020), answer(1021)}, 1010)
+            self.assertEqual(Path(target).read_bytes(), b"")
+
+    def test_expired_answer_still_vetoes_a_duplicate_log_line_next_tick(self):
+        bindings = runpy.run_path(str(path.with_name("lan-flow-events.py")))["bindings"]
+        with tempfile.TemporaryDirectory() as folder:
+            target = str(Path(folder) / "lan-dns-answers.tsv")
+            remote = socket.inet_ntoa(ANSWER)
+            host = "cdn.example.invalid"
+            dns.publish(target, {(980, CLIENT, remote, host, ttl) for ttl in (20, 200)}, 750)
+            dns.publish(target, set(), 1050)
+            log = Path(folder) / "dns-query-facts.tsv"
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(980))
+            log.write_text(f"{stamp}|{CLIENT}|{host}|A|{remote}|answer|fixture|ok|source_seconds\n")
+            events = Path(folder) / "events"
+            events.write_text("".join(
+                f"{CLIENT}|{remote}|443|tcp|{sport}|open|000000aa|{birth}\n"
+                for sport, birth in [(15001, 999), (15002, 1000), (15003, 1070)]))
+            hosts = str(Path(folder) / "lan-flow-hosts.tsv")
+            rows = list(bindings(str(events), str(log), hosts, 1100))
+            self.assertEqual([row[8:10] for row in rows], [(host, "dns_answer"), ("", "expired"), ("", "expired")])
+
+    def test_zero_ttl_veto_requires_verified_response_peer_name_and_one_second(self):
+        bindings = runpy.run_path(str(path.with_name("lan-flow-events.py")))["bindings"]
+        remote = socket.inet_ntoa(ANSWER)
+        name = "cdn.example.invalid"
+        cname = rr(value=b"\x04edge\xc0\x10", ttl=0, kind=5)
+        for records in ([rr(ttl=0)], [cname, rr(owner=b"\x04edge\xc0\x10")]):
+            self.assertFalse(self.feed(packet(records), True))
+            self.feed(packet())
+            proof = self.feed(packet(records), True)
+            self.assertEqual(proof, [(1000, CLIENT, remote, name, 0)])
+        with tempfile.TemporaryDirectory() as folder:
+            target = str(Path(folder) / "lan-dns-answers.tsv")
+            hosts = str(Path(folder) / "lan-flow-hosts.tsv")
+            log = Path(folder) / "dns-query-facts.tsv"
+            events = Path(folder) / "events"
+            dns.publish(target, set(proof), 950)
+
+            def result(stamp, client=CLIENT, ip=remote, domain=name, born=1010):
+                ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(stamp))
+                ts += ".500Z" if stamp % 1 else "Z"
+                log.write_text(f"{ts}|{client}|{domain}|A|{ip}|answer|fixture|ok|source_timestamp\n")
+                events.write_text(f"{client}|{ip}|443|udp|15200|open|000000aa|{born}\n")
+                return next(bindings(str(events), str(log), hosts, 1100))[8:10]
+
+            for stamp in (999, 999.5, 1000, 1000.5, 1001):
+                self.assertEqual(result(stamp), ("", "expired"))
+            self.assertEqual(result(999, born=999), ("", "expired"))
+            self.assertEqual(result(1000, born=1000), ("", "expired"))
+            self.assertEqual(result(998.5), (name, "dns_answer"))
+            self.assertEqual(result(1001.5), (name, "dns_answer"))
+            self.assertEqual(result(1000, client="192.0.2.11"), (name, "dns_answer"))
+            self.assertEqual(result(1000, ip="198.51.100.11"), (name, "dns_answer"))
+            self.assertEqual(result(1000, domain="other.invalid"), ("other.invalid", "dns_answer"))
+
+
+class Filter(unittest.TestCase):
+    def setsockopt(self, level, option, argument):
+        self.assertEqual((level, option), (socket.SOL_SOCKET, 26))
+        size, pointer = struct.unpack("@HP", argument)
+        self.program = list(struct.iter_unpack("=HBBI", ctypes.string_at(pointer, size * 8)))
+
+    def apply(self, packet, direction, protocol=0x0800):
+        pos = value = 0
+        while pos < len(self.program):
+            op, yes, no, arg = self.program[pos]
+            pos += 1
+            if op == 0x20 and arg in (0xfffff000, 0xfffff004):
+                value = protocol if arg == 0xfffff000 else direction
+            elif op in (0x20, 0x28, 0x30):
+                width = {0x20: 4, 0x28: 2, 0x30: 1}[op]
+                value = int.from_bytes(packet[arg:arg+width], "big")
+            elif op in (0x15, 0x45):
+                matched = value == arg if op == 0x15 else value & arg
+                pos += yes if matched else no
+            elif op == 6:
+                return arg
+            else:
+                self.fail("unexpected instruction")
+        self.fail("filter did not terminate")
+
+    def test_only_local_questions_and_outgoing_local_replies_pass(self):
+        dns.dns_filter(self, LOCAL)
+        for data, direction in [(packet(), dns.HOST), (packet([rr()]), dns.OUTGOING)]:
+            self.assertEqual(self.apply(data, direction), dns.MAX_PACKET)
+            self.assertFalse(self.apply(data, direction, 0x86dd))
+            for other in (0, 1, 2, 3, 4):
+                if direction != other:
+                    self.assertFalse(self.apply(data, other))
+            for offset in (0, 6, 9, 30, 12 if direction else 16, 20 if direction else 22):
+                altered = bytearray(data)
+                altered[offset] ^= 0x80 if offset == 30 else 1
+                self.assertFalse(self.apply(altered, direction))
+
+    def test_no_unfiltered_fallback_or_partial_output_after_drops(self):
+        with patch.object(socket, "AF_PACKET", 17, create=True), patch.object(socket, "socket") as factory, \
+                patch.object(dns.fcntl, "ioctl", return_value=bytes(20) + LOCAL):
+            sock = factory.return_value.__enter__.return_value
+            sock.setsockopt.side_effect = OSError("filter unavailable")
+            with self.assertRaises(OSError):
+                dns.observe({CLIENT: MAC}, 0)
+            factory.assert_called_once_with(17, socket.SOCK_DGRAM, 0)
+            sock.bind.assert_not_called()
+            sock.setsockopt.side_effect = None
+            sock.getsockopt.return_value = struct.pack("=II", 20, 1)
+            with self.assertRaises(ValueError):
+                dns.observe({CLIENT: MAC}, 0)
+            sock.bind.assert_called_once_with(("br0", 3))
+
+
+if __name__ == "__main__":
+    unittest.main()

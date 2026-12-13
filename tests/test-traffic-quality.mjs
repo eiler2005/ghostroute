@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { checkTrafficQuality } from "../modules/traffic-intelligence/lib/traffic-quality.mjs";
+
+const exporter = fileURLToPath(new URL("../modules/traffic-observatory/bin/traffic-facts", import.meta.url));
+const now = Date.parse("2026-03-16T08:42:00.000Z");
+const client = "192.0.2.10";
+const hash = (...parts) => createHash("sha1").update(parts.join("|")).digest("hex");
+const iso = ms => new Date(ms).toISOString();
+const belowTarget = [7_031_250, 2_343_750, 3_125_000];
+const atTarget = [8_000_000, 2_000_000, 2_500_000];
+
+// Each poll has three independent destinations. A fresh address per poll keeps
+// the DNS correlation window from linking answers across test cases.
+function report({ bytes = () => atTarget, omit = [], lag = 0, shared = false, continued = false } = {}) {
+  const flow_samples = [], dns_queries = [];
+  for (let poll = 0; poll < 9; poll++) {
+    if (omit.includes(poll)) continue;
+    const time = now - lag - 60_000 - (8 - poll) * 300_000;
+    const ts = iso(time);
+    for (const [index, total] of bytes(poll).entries()) {
+      const ip = `198.51.100.${1 + poll * 3 + index}`;
+      const source = index === 1 ? "conntrack_event_delta" : "conntrack_connection_delta";
+      flow_samples.push({
+        ts, client_ip: client, remote_ip: ip, remote_port: "443", proto: "tcp", route: "Unknown",
+        source, allocation_basis: "observed_delta", destination_kind: "ip", status: "ok", connections: 1,
+        out_bytes: 10, in_bytes: total - 10, total_bytes: total,
+        sample_id: hash(ts, client, ip, "443", "tcp", total, source),
+      });
+      if (index === 2) continue;
+      if (continued) flow_samples.at(-1).connection_start_utc = iso(time - 900_000);
+      const names = index === 0 ? ["fixture.googlevideo.com"] : ["unclassified.invalid"];
+      if (shared && index === 1) names.push("other.invalid");
+      for (const domain of names) {
+        dns_queries.push({
+          id: hash(ts, ip, domain), ts: iso(time - (continued ? 905_000 : 5000)), client_ip: client, domain,
+          qtype: "A", answer_ip: ip, event_type: "answer", source: "dnsmasq", status: "ok", ts_source: "source_seconds",
+        });
+      }
+    }
+  }
+  const evidence = {
+    schema_version: 1, generated_at: iso(now), source: { command: "traffic-evidence", schema: "traffic-evidence-v1" },
+    window: { period: "today", timezone: "Europe/Moscow", start_ts_utc: "2026-03-15T21:00:00.000Z", end_ts_utc: "2026-03-16T21:00:00.000Z" },
+    flow_samples, dns_queries, warnings: [],
+    collector_metrics: { source_row_counts: { flow_samples: flow_samples.length, dns_queries: dns_queries.length } },
+  };
+  const directory = mkdtempSync(join(tmpdir(), "traffic-quality-"));
+  try {
+    const file = join(directory, "evidence.json");
+    writeFileSync(file, JSON.stringify(evidence));
+    return JSON.parse(execFileSync(exporter, ["--json", "today", "--with-evidence"], {
+      encoding: "utf8", env: {
+        PATH: process.env.PATH, GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE: file,
+        GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE: "0", GHOSTROUTE_TRAFFIC_STATE_DIR: directory,
+      },
+    }));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+const boundary = report();
+
+test("host evidence is exclusive to a matching stream and never boosts DNS", () => {
+  const data = structuredClone(boundary);
+  const sample = data.traffic_evidence.flow_samples[0];
+  const row = data.traffic_facts.find(item => item.sample_id === sample.sample_id);
+  const domain = row.dns_qname;
+  Object.assign(sample, { stream_key: "ba9e340f9fac0778", connection_start_utc: sample.ts,
+    name_source: "flow_host", connection_name: domain, name_observed_utc: sample.ts });
+  Object.assign(row, { dns_qname: "", dns_link_id: "", dns_status: "no_match",
+    destination_confidence: "connection_host", connection_host: domain });
+  const result = checkTrafficQuality(data, now);
+  assert.equal(result.dnsPass, false);
+  assert.equal(result.destinationsPass, true);
+  assert.equal(result.coverage.destinations.identifiedPct, 80);
+  assert.equal(result.coverage.applications.ofIdentifiedPct, 80);
+  assert.equal(result.coverage.applications.attributedPct, 64);
+  assert.deepEqual(result.warnings, ["dns_below_target"]);
+  for (const change of [{ connections: 2 }, { name_source: "dns_answer" },
+    { stream_key: "" }, { connection_name: "other.invalid" },
+    { name_observed_utc: iso(Date.parse(sample.ts) - 4000) }]) {
+    const bad = structuredClone(data);
+    Object.assign(bad.traffic_evidence.flow_samples[0], change);
+    assert.equal(checkTrafficQuality(bad, now).status, "invalid");
+  }
+});
+
+test("v3 accepts exactly 80% named flow bytes and 80% catalog bytes among named flows", () => {
+  const result = checkTrafficQuality(boundary, now);
+  assert.equal(result.status, "pass");
+  assert.equal(result.dnsPass, true);
+  assert.equal(result.appsPass, true);
+  assert.equal(result.coverage.dns.namedPct, 80);
+  assert.equal(result.coverage.applications.ofNamedPct, 80);
+  assert.equal(result.coverage.applications.ofAllPct, 64);
+  assert.deepEqual(result.warnings, []);
+});
+
+test("75% per stage no longer meets the 80% objective", () => {
+  const minimum = checkTrafficQuality(report({bytes: () => belowTarget}), now);
+  assert.equal(minimum.status, "below_minimum");
+  assert.equal(minimum.minimumPct, 80);
+  assert.equal(minimum.targetPct, 80);
+  assert.equal(minimum.destinationsPass, false);
+  assert.equal(minimum.coverage.dns.namedPct, 75);
+  assert.equal(minimum.coverage.applications.ofNamedPct, 75);
+  const close = checkTrafficQuality(report({ bytes: i => i === 8 ? [7_999_999, 2_000_001, 2_500_000] : atTarget }), now);
+  assert.equal(close.status, "below_minimum");
+  assert.equal(close.appsPass, false);
+});
+
+test("one byte below either minimum fails even when the displayed percentage rounds to 80", () => {
+  const dns = checkTrafficQuality(report({ bytes: i => i === 8 ? [8_000_000, 1_999_999, 2_500_001] : atTarget }), now);
+  assert.equal(dns.coverage.dns.namedPct, 80);
+  assert.equal(dns.status, "below_minimum");
+  assert.equal(dns.dnsPass, false);
+  assert.equal(dns.appsPass, true);
+  const apps = checkTrafficQuality(report({ bytes: i => i === 8 ? [7_999_999, 2_000_001, 2_500_000] : atTarget }), now);
+  assert.equal(apps.coverage.applications.ofNamedPct, 80);
+  assert.equal(apps.status, "below_minimum");
+  assert.equal(apps.dnsPass, true);
+  assert.equal(apps.appsPass, false);
+});
+
+test("shared answers contribute to flow volume but never increase named bytes", () => {
+  const result = checkTrafficQuality(report({ shared: true }), now);
+  assert.equal(result.status, "below_minimum");
+  assert.equal(result.dnsPass, false);
+  assert.equal(result.coverage.dns.namedPct, 64);
+  assert.ok(result.coverage.dns.sharedBytes > 0);
+  assert.equal(result.coverage.applications.ofNamedPct, 100);
+});
+
+test("app coverage uses byte totals across all nine polls, not an average of percentages", () => {
+  // The arithmetic mean is 85%, but the busiest three polls account for 80% of bytes.
+  const result = checkTrafficQuality(report({
+    bytes: poll => poll < 3 ? [55_000_000, 45_000_000] : [12_500_000],
+  }), now);
+  assert.equal(result.coverage.dns.namedPct, 100);
+  assert.equal(result.coverage.applications.ofNamedPct, 64);
+  assert.equal(result.status, "below_minimum");
+  assert.equal(result.dnsPass, true);
+  assert.equal(result.appsPass, false);
+
+  const uneven = checkTrafficQuality(report({
+    bytes: poll => poll < 3 ? [7_000_000, 3_000_000, 2_500_000] : [9_500_000, 500_000, 2_500_000],
+  }), now);
+  assert.equal(uneven.status, "pass");
+});
+
+test("unlinked or cross-client DNS answers lose their name while preserving flow bytes", () => {
+  for (const change of [
+    data => { data.traffic_facts[0].dns_link_id = ""; },
+    data => { data.traffic_evidence.dns_queries[0].client_ip = "192.0.2.99"; },
+  ]) {
+    const data = structuredClone(boundary);
+    change(data);
+    const result = checkTrafficQuality(data, now);
+    assert.equal(result.status, "below_minimum");
+    assert.equal(result.dnsPass, false);
+    assert.equal(result.coverage.flowBytes, 112_500_000);
+    assert.equal(result.coverage.dns.namedBytes, 82_000_000);
+  }
+});
+
+test("missing, empty, stale and low-volume polls cannot pass the quality check", () => {
+  for (const [reason, options] of [
+    ["missing poll", { omit: [4] }],
+    ["empty report", { bytes: () => [] }],
+    ["stale samples with a fresh report timestamp", { lag: 3_600_000 }],
+    ["one quiet group", { bytes: poll => poll < 3 ? [800, 200, 250] : atTarget }],
+  ]) {
+    assert.equal(checkTrafficQuality(report(options), now).status, "insufficient", reason);
+  }
+});
+
+test("inconsistent byte or row counts and replayed fact IDs invalidate the report", () => {
+  for (const corrupt of [
+    data => data.traffic_facts[0].unknown_bytes++,
+    data => data.traffic_evidence.flow_samples[0].total_bytes++,
+    data => data.collector_metrics.source_row_counts.traffic_facts++,
+    data => { data.traffic_facts[1].fact_id = data.traffic_facts[0].fact_id; },
+  ]) {
+    const data = structuredClone(boundary);
+    corrupt(data);
+    assert.equal(checkTrafficQuality(data, now).status, "invalid", String(corrupt));
+  }
+});
+
+test("an original answer can support a verified continuing tuple, never an IP-only estimate", () => {
+  const data = report({ continued: true });
+  const result = checkTrafficQuality(data, now);
+  assert.equal(result.status, "pass");
+  assert.equal(result.coverage.dns.connectionStartPct, 80);
+  assert.equal(result.coverage.dns.exactClientPct, 0);
+  delete data.traffic_evidence.flow_samples[0].connection_start_utc;
+  assert.equal(checkTrafficQuality(data, now).status, "below_minimum");
+});
+
+test("a future sample, a malformed time, or a stale report cannot pass with perfect percentages", () => {
+  assert.equal(checkTrafficQuality(boundary, now - 900_000).status, "insufficient");
+  const stale = structuredClone(boundary);
+  stale.generated_at = iso(now - 900_000);
+  assert.equal(checkTrafficQuality(stale, now).status, "insufficient");
+  const malformed = structuredClone(boundary);
+  malformed.traffic_evidence.flow_samples[0].ts = "malformed";
+  assert.equal(checkTrafficQuality(malformed, now).status, "invalid");
+});
+
+test("the release CLI rejects historical reports, filters and invalid input without echoing evidence", () => {
+  const command = fileURLToPath(new URL("../modules/traffic-intelligence/bin/traffic-coverage.mjs", import.meta.url));
+  for (const [args, input] of [
+    [[], JSON.stringify({...boundary, generated_at: "2001-01-01T00:00:00.000Z"})],
+    [["--since", iso(now)], JSON.stringify(boundary)],
+    [[], "private-fixture-invalid-json"],
+  ]) {
+    // A large synchronous stdin pipe can block on macOS. Test the same
+    // CLI with a regular file descriptor and a bounded child lifetime.
+    const folder = mkdtempSync(join(tmpdir(), "coverage-stdin-"));
+    const file = join(folder, "input");
+    let fd;
+    try {
+      writeFileSync(file, input);
+      fd = openSync(file, "r");
+      const run = spawnSync(process.execPath, [command, "--check", ...args],
+        { stdio: [fd, "pipe", "pipe"], encoding: "utf8", timeout: 10_000 });
+      assert.equal(run.status, 1);
+      assert.doesNotMatch(run.stdout + run.stderr, /private-fixture|fixture\.googlevideo|192\.0\.2\./);
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+});

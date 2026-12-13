@@ -473,8 +473,9 @@ Keep these boundaries stable:
   `counter_allocated`, `intent_only`, `mismatch` or `unknown`.
 - `accounting_status` is only `ok` or `accounting_error`.
 - `dns_status` is `exact`, `shared`, `no_match` or `approximate_ts`.
-- `dns_ts_source` is `parsed_log` or `snapshot_approx`; approximate DNS
-  timestamps must cap attribution confidence.
+- `dns_ts_source` preserves the precision of the original record. The router
+  emits `source_seconds`, `source_timestamp` or `snapshot_approx`. Older data
+  can contain `parsed_log`. A fallback timestamp caps confidence.
 
 The allocation labels above are retained for compatibility. The current
 evidence pipeline does not distribute counter bytes by connection share.
@@ -645,8 +646,9 @@ This is intentional drift detection. If the report complains about `VPN_DOMAINS`
 
 ### `cron-traffic-evidence`
 
-Every five minutes this job runs the LAN sampler and the DNS and route-log
-readers in sequence. Both storage modes use a dedicated
+Every five minutes this job runs the DNS reader, the LAN sampler and
+the route-log reader in that order. The LAN sampler starts bounded
+[connection and name observers](#lan-connection-events) for the next interval. Both storage modes use a dedicated
 [LAN window in RAM](../README.md#lan-detail-in-ram). The two log readers use
 `/tmp/ghostroute-traffic-evidence`, a root-owned directory with mode `0700`.
 Each private window, `dns-query-facts.tsv` and `sing-box-route-evidence.tsv`,
@@ -657,10 +659,44 @@ They leave the service logs and retired on-disk evidence files untouched.
 On installation or after reboot, the first poll of each available log sets
 its cursor at the end. The corresponding TSV appears after the first new
 event. A normal poll reads up to 512 KiB of new data per source, with a limit
-of 4,000 DNS lines and 5,000 lines per route log. Route correlation may use
+of 4,000 DNS lines and 5,000 lines per route log. The readers may use
 up to 16 KiB of preceding context. A partial final line waits for completion.
 Rotation or truncation can lose events beyond the bounded read. A skipped
 poll leaves the prior window and cursor available for the next run.
+
+The DNS reader records queries separately from address answers. An A or
+AAAA request can yield several addresses. Only `reply` and `cached` lines
+qualify. Negative responses, `cached-stale` and alias markers alone supply
+no address. The response must follow the request within ten seconds on the
+same date and offset. A contiguous poll can recover up to 256 complete log
+lines within the overlap, without emitting duplicate queries. The cursor
+holds a count. A change of inode or failed digest check drops the context.
+
+- Plain logs require the same normalized name and record type. When two
+  clients request that name and type within ten seconds, the reader waits
+  for a quiet interval before accepting a new mapping. Fallback timestamps
+  carry `snapshot_approx` and cannot provide cross-poll context.
+- The managed DNS logging fragment uses [`log-queries=extra`](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html).
+  The reader checks resolver process, query number, requester address and
+  source port, plus transport when present. A valid CNAME marker for the
+  original question permits an address under the canonical name in that
+  same transaction. The result uses the name the client requested.
+  Adjacent lines alone never link an alias. The source port and serial
+  stay out of the evidence TSV and Console payload.
+
+The collector never edits resolver settings. Install compatible readers
+(including DNS catalog discovery) before changing an existing logging
+fragment. Confirm the log target uses RAM, allow for longer lines and check
+the cursor for backlog. Test the effective resolver configuration and check
+the protected channels before and after a managed service change. Roll back
+the fragment to `log-queries` before restoring an older catalog reader.
+Plain and tagged records may coexist during a transition.
+
+The query-to-answer check is separate from the default ten-minute window
+that `traffic-facts` uses to link a prior DNS answer to a flow sample.
+A cache hit may explain an existing byte delta. A DNS observation alone
+never adds traffic. Existing history cannot recover skipped address lines.
+Run `bash tests/test-dns-query-snapshot.sh` for the incremental log fixtures.
 
 Check `dns-query-facts.status` and `sing-box-route-evidence.status` for
 `initial_baseline`, `backlog_pending`, `history_clipped`, `memory_low` or
@@ -669,6 +705,145 @@ and a one-minute load average of at most 6 before reading its sources.
 Quiet polls leave the TSV unchanged. Only successfully imported observations
 survive on the Console host after eviction or router reboot. The separate
 DNS forensics archive has its own lifecycle.
+
+### LAN accounting maintenance
+
+`lan-traffic-accounting-refresh` owns the counter hooks. For LAN uploads the
+former PREROUTING jump ran only while a connection was unmarked. Once marked,
+later packets of the same connection skipped the counter. The current owner
+keeps the existing marks and counts original-direction DNAT packets arriving
+from the LAN at the redirect listener. A single INPUT jump covers overlapping
+destination sets. Direct listener access, forwarded traffic and replies do
+not match that jump. The per-device chains and their cumulative values remain
+in place. Download counters and the direct FORWARD path are independent.
+A redirect counter measures the local proxy leg only. It cannot prove a
+specific application, remote exit or final delivery.
+
+With an authorized maintenance window and a passing anyT check, install the
+tested owner and run it once. Verify one INPUT jump to `RC_LAN_REALITY_OUT`,
+no remaining legacy jumps for the managed sets, both original mark rules,
+and growing client counters. Check that the forwarding and NAT rules are
+unchanged and repeat the authenticated anyT check. An unsupported matcher
+falls back to the old first-packet rules. A failed or interrupted switch
+between hooks can miss packets. Check actual rules before trusting totals.
+
+For Git rollback run the **new** owner with `--legacy-out` first. Verify
+that the INPUT jump is gone and each of the two previous accounting jumps
+precedes its mark. Then restore the prior file from Git before the next
+maintenance cycle. Running the old script alone could enable both counting
+paths. Do not flush counters or recreate old traffic from the corrected rate.
+
+### LAN connection events
+
+After a successful baseline the same cron job starts `lan-flow-events.py`
+when the optional Python runtime is available. The process runs at low
+priority with bytecode writes disabled. It passively reads IPv4 TCP/UDP
+conntrack notifications for DHCP clients and public destinations. No packet
+payloads, routing changes or additional persistent log are involved.
+
+The listener locks the baseline inode. It keeps at most 6,000 tuples in RAM.
+The cron job supplies the same absolute deadline to all three observers,
+five seconds before the next poll. A delayed poll shortens their observation
+window. An already missed deadline suppresses a late listener. Clock
+jumps, truncated messages, receive errors and capacity overflow discard
+the batch. The private handoff in `/tmp/ghostroute-lan-flow/lan-flow-facts.events`
+is published by rename and claimed once. An inode mismatch, incorrect start
+date, handoff older than 45 seconds or start more than 330 seconds ago
+invalidates it. A continuous connection can cross local midnight. The
+five-minute delta belongs to its end date. After a load-related skip the
+cron job makes one retry after 15 seconds with the same resource limits.
+
+| Observation | Increment |
+| --- | --- |
+| Existing tuple and nondecreasing directional counters | Subtract each previous counter |
+| Witnessed creation absent from baseline, still open | First snapshot counters once |
+| Creation and deletion with matching ID, absent at both endpoints | Both final 64-bit counters |
+| Terminal event for a previously sampled ID and tuple | Subtract the last baseline from both terminal counters once |
+| Conflicting ID, reused tuple, reset or missing terminal counter | Reject disputed increment |
+
+A separate bounded, read-only conntrack dump verifies continuity. A raw
+kernel ID and local port stay in private RAM. A new connection gets an opaque
+stream key before grouping. Equal parallel increments stay separate even
+when destination, time and byte count coincide. One IP-set lookup per
+distinct remote address per poll supplies policy evidence. An address match
+does not establish which exit delivered the bytes.
+
+Fields 1–20 remain compatible. Optional fields 21–25 hold the witnessed
+start, name or candidate digest, evidence source, observation time and
+stream key. Rows without a name still carry their bytes. The counter
+baseline retains idle connections. Above the output limit, the largest
+measured groups take priority. Inspect `input_capped`, `dropped_groups` and
+`dropped_bytes`. The latter cannot measure an unread input row.
+
+#### Name evidence in private RAM
+
+The same job can start two low-priority metadata readers. Both install a
+kernel filter **before** binding to the LAN. They do not write packets,
+visit URLs, request bodies, TLS keys or persistent per-connection logs.
+There is no listener on a network port. No command changes forwarding,
+resolver selection or proxy configuration.
+
+- `lan-dns-answers.py` matches a local IPv4 UDP resolver reply to the
+  original DHCP client, LAN MAC, client port, transaction ID, IN A question
+  and time within ten seconds. Follow compressed CNAME records to the
+  terminal A response. Use the shortest TTL in the chain, capped at 600
+  seconds. A zero or expired TTL vetoes a duplicate log row within one
+  second. Support both absolute lease expiry and firmware that records
+  lease duration. Recheck client ownership at the end of each batch.
+  The reader bounds the input and rejects incomplete batches.
+- `lan-flow-hosts.py` reads only a visible TLS server name in a matching
+  ClientHello prefix or a host linked by a single redirect log ID to
+  the original tuple. Skip ECH markers, ambiguous fragments and malformed
+  names. A fully parsed name before a large, length-checked key share
+  can survive segmentation only when the key share is the final extension.
+  A host can describe a shared front end.
+- The optional `lan-quic-initial.py` helper reads public handshake metadata
+  in a client QUIC v1 or v2 Initial using the router's existing OpenSSL 3
+  library. Check the version and type, minimum datagram size, public header
+  protection and authentication tag before reading a ClientHello. Match
+  CRYPTO fragments by endpoint tuple, version and both connection IDs.
+  Buffer up to eight fragments in 4 KiB per handshake for at most 64
+  incomplete handshakes. Expire after three seconds. Only a complete
+  ClientHello without gaps or conflicting overlaps can provide a name.
+  No session key, browser certificate, plaintext traffic history or
+  external service is involved.
+  Missing library support disables this branch. Packet loss or more than
+  12,000 handshake packets discards the packet batch. A separate bounded
+  redirect log may still provide names.
+- `lan-flow-events.py` joins at connection creation, before grouping.
+  A host requires the exact client, remote, ports, protocol and creation
+  time within three seconds. DNS requires a same-client address answer
+  up to ten minutes before the start. A witness first observed afterwards
+  cannot establish the original DNS identity. A log arriving late with
+  a valid earlier timestamp can label subsequent increments only.
+- An uninterrupted ID can retain its original proof across DNS eviction.
+  Legacy start-only hints expire after one hour. A missing handoff, counter
+  reset or ID change breaks continuity. A hostname conflict
+  stays unknown. Shared DNS sets with two to 32 names carry a digest of
+  the whole set. An incomplete replay cannot select a surviving name.
+
+Only the shell sampler publishes flow history. The name readers supply no
+volume. Gaps are possible for hardware offload, unsupported clients, cached
+or encrypted DNS, direct IP use, encrypted names, unsupported protocols,
+limits and the time between listeners. Measure the effect using the
+[traffic release checks](../../../docs/traffic-quality.md).
+
+#### Operating and reverting the observers
+
+Run the accounting, DNS and collection groups before installing the readers.
+Install the helper scripts before the sampler and cron entry. Check one
+baseline and consecutive five-minute samples. Require healthy RAM and source
+status, no input or output clipping, consistent direction and route totals,
+then verify the Console full import. Its normal interval starts 15 minutes
+after the last completed run. The separate six-hour rollup is unchanged.
+
+Create `hosts.disabled` in the private LAN flow directory to prevent both
+metadata readers from starting next cycle. `events.disabled` stops new
+event and metadata jobs and suppresses event handoff. Both switches clear
+on reboot. For rollback restore the previous cron and sampler from Git,
+then retire the new readers after their bounded observation finishes.
+Keep counters and stored history intact. Follow the separate accounting
+owner rollback above if that owner also changed.
 
 ### `cron-traffic-snapshot`
 
@@ -781,7 +956,9 @@ the job. These period totals do not depend on the LAN detail TSV.
 Important interpretation:
 
 - REDIRECT `:<lan-redirect-port>` counters and sing-box logs are the primary matched LAN egress signal.
-- `Via Reality` is counted by mangle rules before nat REDIRECT rewrites the destination.
+- `Via Reality` counts redirected LAN TCP requests in mangle INPUT and
+  listener replies in OUTPUT. The first-packet fallback on older firmware
+  can undercount uploads. See [LAN accounting maintenance](#lan-accounting-maintenance).
 - `Direct WAN` is counted by per-device `FORWARD ... -o/-i wan0` rules.
 - Per-device LAN byte accounting is best-effort and based on router-side counters, not app telemetry.
 - `lan-flow-facts-snapshot` is a read-only observer with lock, max-row/fact and

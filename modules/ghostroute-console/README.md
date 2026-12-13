@@ -1,5 +1,13 @@
 # GhostRoute Console
 
+[Coverage history](docs/traffic-coverage-history.md) provides byte-weighted
+daily and weekly diagnostics for the retained flow samples.
+
+[Client traffic](docs/client-traffic.md) covers the desktop and mobile
+Apps and Domains views, client isolation, filters and drilldown.
+[Traffic quality](../../docs/traffic-quality.md) defines the byte accounting
+and release checks.
+
 ### Collector ownership and freshness
 
 Use the [traffic reset procedure](docs/operator-runbook.md#explicit-traffic-history-reset)
@@ -346,8 +354,8 @@ stored for debug/history, but they are not allowed into prepared traffic windows
 
 Detailed ingestion defaults to fifteen minutes both day and night. Router evidence
 is sampled every five minutes independently of accounting-rule maintenance. Dashboard
-rankings are prepared from measured destination evidence with shared local provider
-and application classification. Top destinations and Top app families show
+rankings use measured destination names and catalog matches. A provider
+estimate stays in the detailed IP view. Top destinations and Top app families show
 shares of all flow-detail bytes in the selected window, including unnamed IP
 traffic. The client total can cover more traffic. For a discrepancy, follow
 [the comparison steps](docs/operator-runbook.md#investigating-different-traffic-totals).

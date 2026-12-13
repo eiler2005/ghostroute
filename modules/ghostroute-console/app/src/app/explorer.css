@@ -277,7 +277,6 @@
 .clients-layout .client-activity-chart polygon { fill: color-mix(in srgb, var(--text) 10%, transparent); }
 .clients-layout .client-activity-chart polyline { stroke: var(--text); stroke-width: 2; }
 .clients-layout .client-activity-chart circle { fill: var(--text); stroke: var(--raised); }
-.client-popular-sites-section .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .app-families, .app-domains { margin-top: 14px; }
 .app-families .explorer-scroll { max-height: 62dvh; }
 .app-diagnostics { display: grid; gap: 7px; margin: 10px 0 14px; }
@@ -317,7 +316,7 @@
 }
 @media (max-width: 760px) {
   .main .explorer-metrics:is(.dns-kpis, .clients-kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .main .explorer-metrics.flow-kpi-grid, .app-domains .detail-list, .client-popular-sites-section .grid.two { grid-template-columns: minmax(0, 1fr); }
+  .main .explorer-metrics.flow-kpi-grid, .app-domains .detail-list { grid-template-columns: minmax(0, 1fr); }
   .main .explorer-scroll :is(.flow-events-table, .clients-table) tr > :first-child { left: auto; }
   .inventory-card .explorer-scroll, .explorer-log .traffic-table-wrap { scroll-padding-inline-start: 0; }
   .main .explorer-log .dense-top-pager .pagination { justify-content: flex-start; }

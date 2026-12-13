@@ -36,6 +36,16 @@ assert_contains "$WRITER_SNAPSHOT" "CLIENT|1|192.168.50.34|?|5|3|aaplimg.com|3"
 assert_contains "$WRITER_SNAPSHOT" "TOPDOMAIN|192.168.50.34|1|3|stocks-data-service.v.aaplimg.com"
 assert_contains "$WRITER_SNAPSHOT" "TOPFAMILY|192.168.50.36|2|1|github.com"
 
+# A log can span the change to log-queries=extra. Serial numbers and
+# requester ports must not become domains or new client identities.
+awk 'NR % 2 == 0 && $5 ~ /^query\[/ { $4 = $4 " " NR " " $8 "/49321" } { print }' \
+  "${MODULE_DIR}/fixtures/dns-forensics/dnsmasq-sample.log" > "$TMPDIR/mixed.log"
+DOMAIN_AUTO_ADD_LOG_FILE="$TMPDIR/mixed.log" \
+DOMAIN_AUTO_ADD_LEASES_FILE="${MODULE_DIR}/fixtures/dns-forensics/dnsmasq-leases-sample.txt" \
+DOMAIN_AUTO_ADD_FORENSICS_DIR="$TMPDIR/mixed" \
+  sh "${PROJECT_ROOT}/modules/dns-catalog-intelligence/router/domain-auto-add.sh" --forensics-only
+diff -u <(sed '1d' "$WRITER_SNAPSHOT") <(sed '1d' "$TMPDIR"/mixed/*.tsv)
+
 DNS_FORENSICS_SOURCE_DIR="${MODULE_DIR}/fixtures/dns-forensics" \
 DNS_FORENSICS_DEVICE_METADATA_FILE="${MODULE_DIR}/fixtures/dns-forensics/device-metadata-sample.tsv" \
 "${PROJECT_ROOT}/modules/dns-catalog-intelligence/bin/dns-forensics-report" 2026-04-21T05 > "$REPORT_OUT"

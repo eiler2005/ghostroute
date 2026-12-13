@@ -126,6 +126,14 @@ month_to_number() {
   esac
 }
 
+# Both dnsmasq formats end with "query[type] name from client".
+# log-queries=extra adds a serial and requester/port before that suffix.
+query_sources() {
+  grep -F "query[A] $1 from " "$LOG" \
+    | awk 'NF >= 8 && $(NF-3) == "query[A]" && $(NF-1) == "from" {print $NF}' \
+    | sort -u | tr '\n' ',' | sed 's/,$//'
+}
+
 write_dns_forensics_snapshot() {
   [ -f "$LOG" ] || return 0
 
@@ -154,9 +162,9 @@ write_dns_forensics_snapshot() {
       }
       next
     }
-    / query\[/ && / from / && NF >= 8 {
-      domain = $6
-      client = $8
+    NF >= 8 && $(NF-3) ~ /^query\[[^]]+\]$/ && $(NF-1) == "from" {
+      domain = $(NF-2)
+      client = $NF
       if (domain == "" || client == "") next
       total[client]++
       domain_key = client SUBSEP domain
@@ -269,10 +277,9 @@ extract_literal_domains() {
 }
 
 domain_in_list_exact() {
-  domain="$1"
-  list_file="$2"
-  [ -f "$list_file" ] || return 1
-  grep -qxF "$domain" "$list_file" 2>/dev/null
+  # A suffix lookup must not overwrite the caller's full query name.
+  [ -f "$2" ] || return 1
+  grep -qxF "$1" "$2" 2>/dev/null
 }
 
 find_covering_domain_in_lists() {
@@ -601,8 +608,7 @@ if [ "$MODE" = "--cleanup-only" ]; then
 fi
 
 # ── Process each unique domain ──────────────────────────────────────────────
-grep "query\[A" "$LOG" \
-  | awk '{print $6}' \
+awk 'NF >= 8 && $(NF-3) ~ /^query\[A[^]]*\]$/ && $(NF-1) == "from" {print $(NF-2)}' "$LOG" \
   | sort | uniq -c | sort -rn \
   | while read count domain; do
 
@@ -636,8 +642,7 @@ grep "query\[A" "$LOG" \
       fi
 
       # Source devices (computed early for both candidates and additions)
-      srcs=$(grep "query\[A\] ${domain} from" "$LOG" \
-             | awk '{print $8}' | sort -u | tr '\n' ',' | sed 's/,$//')
+      srcs=$(query_sources "$domain")
 
       # Check against blocked domains list — only add known-blocked domains.
       # If the list is missing/empty, default-skip to avoid polluting the
@@ -796,8 +801,7 @@ while IFS='	' read -r cand_effective_score cand_count24 cand_count7 cand_days7 c
   if [ "$http_code" = "000" ]; then
     interest_tag=""
     [ "$cand_interest" -eq 1 ] && interest_tag=" interest"
-    cand_srcs=$(grep "query\[A\] ${cand_domain} from" "$LOG" \
-                | awk '{print $8}' | sort -u | tr '\n' ',' | sed 's/,$//')
+    cand_srcs=$(query_sources "$cand_domain")
     {
       printf '\n# geo-blocked (ISP:000%s) %s (queries24h: %d, queries7d: %d, from: %s)\n' \
              "$interest_tag" "$NOW" "$cand_count24" "$cand_count7" "$cand_srcs"

@@ -195,11 +195,28 @@ Resumed sampling establishes a new baseline after an inactive period.
 The LAN conntrack sampler calculates deltas per connection tuple, including the
 client port, before grouping by destination. Closing one parallel connection
 must not reset a destination's aggregate and replay the surviving connection's
-lifetime bytes. Newly observed/reappearing tuples and decreasing counters
-initialize a baseline; their previous lifetime is not an interval measurement.
-All bounded observed connections retain a baseline even when the output fact
-limit is smaller. Conntrack detail remains a sampled lower bound: short-lived
-connections between polls and initial baseline bytes cannot be reconstructed.
+lifetime bytes. A decreasing counter or a new tuple without a witnessed start
+initializes a baseline. The sampler retains all bounded connections in that
+baseline even when the output fact limit is smaller.
+
+On supported routers, [the passive listener](docs/traffic-observability.md#lan-connection-events)
+supplies evidence of new connections between snapshots. A connection that
+closes within the same window supplies its final counters. A new connection
+still present at the next snapshot supplies its initial counters exactly once.
+An interrupted observation, ambiguous tuple or missing counter can leave gaps.
+An optional connection start links the original DNS answer while the kernel
+confirms the same connection. A retained stream ID keeps its name until
+continuity breaks. A legacy start alone expires after one hour. A terminal
+event for an existing ID contributes only its last positive increment.
+Optional readers join verified resolver replies and visible TCP TLS, QUIC
+Initial and redirect metadata in bounded RAM. Unknown and conflicting
+names stay out of name coverage.
+Existing history contains no missing events to replay.
+
+The DNS reader supports plain logs and numbered transactions, including
+CNAME chains and replies across a poll boundary. See the [reader limits and
+rollout order](docs/traffic-observability.md#cron-traffic-evidence) and the
+[separate coverage measures](../traffic-intelligence/README.md#traffic-coverage).
 
 The five-minute sampler publishes one batch per active poll under
 `/tmp/ghostroute-lan-flow` (root-owned, mode `0700`). The window
@@ -221,12 +238,14 @@ and leaves any existing layers intact. Never seed the new window from retired
 disk files. Follow the [storage recovery procedure](../recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
 if the filesystem reports errors.
 
-Corrected rows use `conntrack_connection_delta`. Legacy grouped
+Regular snapshot differences use `conntrack_connection_delta`.
+Witnessed starts use `conntrack_event_delta`. Legacy grouped
 `conntrack_snapshot_delta` rows in retained inputs are excluded by evidence
 export and edge rollups. The evidence exporter issues a warning.
 Do not use them to reconstruct historical app bytes. The independent LAN and
 profile counters remain the volume sources. Test the actual router awk stages
-with `python3 tests/test-lan-flow-connection-deltas.py` before deployment.
+with `python3 tests/test-lan-flow-connection-deltas.py` and the handoff with
+`python3 tests/test-lan-flow-events.py` before deployment.
 The collection suite also checks that exported destination rollups preserve the
 byte totals and route split at every bucket size, and that isolated-channel
 facts pass through the same export contract.

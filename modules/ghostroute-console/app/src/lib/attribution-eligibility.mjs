@@ -129,6 +129,9 @@ export function attributionEligibility(row = {}) {
   if (isServiceEvidenceRow(row)) {
     return { state: "service_only", reason: "service/background evidence", appAttributable: false, siteAttributable: true, serviceOnly: true };
   }
+  if (row.app_evidence?.app_source === "dns_consensus") {
+    return { state: "app_attributable", reason: "all candidate names agree on the family", appAttributable: true, siteAttributable: false, serviceOnly: false };
+  }
   if (isDomainLikeLabel(domain) || isDomainLikeLabel(label)) {
     return { state: "app_attributable", reason: "domain/SNI evidence", appAttributable: true, siteAttributable: true, serviceOnly: false };
   }

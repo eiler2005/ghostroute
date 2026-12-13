@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import {
-  ensureConsoleSchema, normalizeSnapshot, rebuildAllTrafficReadModels, repairAggregateRange,
+  ensureConsoleSchema, normalizeSnapshot, rebuildAllTrafficReadModels, rebuildPreparedWindows, repairAggregateRange,
 } from "../scripts/lib/normalize.mjs";
 
 const start = "2026-05-10T10:00:00.000Z";
@@ -31,6 +31,43 @@ function addFact(db, id, event, collected, bytes) {
 function history(db) {
   return db.prepare("select bucket_start_utc, sum(bytes) bytes from client_traffic_5min group by bucket_start_utc order by 1").all();
 }
+
+test("rolling DNS rebuild keeps the entire first bucket and ignores out-of-range events", t => {
+  const db = fixture(t);
+  const now = "2026-05-10T16:03:00Z";
+  const query = { domain: "example.invalid", client_ip: "192.0.2.1", count: 2 };
+  const hourly = { ...query, ts: start, ts_confidence: "window", window_from: "09:00", window_to: "10:00" };
+  addFact(db, 1, start, start, 10);
+  normalizeSnapshot(db, 2, "dns", start, { queries: [hourly, query, query] });
+  normalizeSnapshot(db, 3, "dns", middle, { queries: [
+    hourly, { ...query, ts: "2026-05-10T09:59:59Z" }, { ...query, ts: now },
+  ] });
+  rebuildPreparedWindows(db, now);
+  db.prepare("update dns_log_5min set query_count=17 where bucket_start_utc < ?").run(start);
+  rebuildPreparedWindows(db, now);
+  assert.deepEqual(db.prepare("select bucket_start_utc, query_count from dns_log_5min order by 1").all(), [
+    { bucket_start_utc: "2026-05-10T09:55:00.000Z", query_count: 17 },
+    { bucket_start_utc: start, query_count: 6 },
+  ]);
+  const state = JSON.parse(db.prepare("select detail_json from aggregate_state where model='dns_log_5min' and window_key='all'").pluck().get());
+  assert.equal(state.range_start_utc, start);
+  assert.equal(state.dirty_start_utc, start);
+  assert.equal(state.metric, 6);
+});
+
+test("DNS repair reads event time for diagnostics and fallback without adding the mirrored log", t => {
+  const db = fixture(t);
+  normalizeSnapshot(db, 1, "dns", end, { queries: [{ domain: "example.invalid", ts: start, count: 3 }] });
+  db.prepare(`insert into dns_query_log(id,collected_at,event_ts_utc,event_ts,domain,count)
+    values ('fixture',?, '2026-05-10T13:00:00+03:00',?,'example.invalid',3)`).run(end, end);
+  const result = repairAggregateRange(db, bounds);
+  assert.equal(result.source.normalized_dns.min_ts, start);
+  assert.equal(result.source.dns_query_log.min_ts, start);
+  assert.equal(db.prepare("select sum(query_count) from dns_log_5min").pluck().get(), 3);
+  db.exec("delete from normalized_dns; delete from dns_log_5min");
+  assert.equal(repairAggregateRange(db, bounds).repaired, true);
+  assert.equal(db.prepare("select sum(query_count) from dns_log_5min where bucket_start_utc=?").pluck().get(start), 3);
+});
 
 test("different route labels with the same measured split share one aggregate primary key", t => {
   const db = fixture(t);

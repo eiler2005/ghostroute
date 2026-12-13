@@ -515,9 +515,13 @@ production snapshots, performance and public mobile delivery.
 The current traffic accounting architecture is:
 
 ```text
+router, between polls where supported
+  kernel NEW / DESTROY events → one private RAM batch per LAN baseline
+  DHCP-scoped DNS replies and visible TLS / QUIC names → time-limited RAM evidence
 router, every 5 minutes
-  LAN flow deltas (RAM, up to 12 MiB)
-  DNS and route-log observations (RAM, up to 4 MiB each)
+  LAN snapshot + validated event batch → flow deltas (RAM, up to 12 MiB)
+  bounded connection IDs and start times → optional DNS continuity hint
+  DNS questions + tagged answers and route-log observations (RAM, up to 4 MiB each)
               + LAN, Home Reality and isolated-channel counter deltas
         ↓
 traffic-evidence --json
@@ -532,6 +536,7 @@ Console SQLite factual read models
         ↓
 Traffic Intelligence read model
   destination_enrichment + dry-run decision_candidates
+  separate domain and application coverage for measured flow bytes
         ↓
 UI / reports / review surfaces
 
@@ -545,12 +550,32 @@ source. Channel A/B/C routing and managed-domain logic are unchanged by the
 observability pipeline; router-side evidence collectors remain read-only and
 never mutate dnsmasq, ipset, sing-box, iptables or route rules.
 
+![Traffic evidence and the two release thresholds](assets/diagrams/ghostroute-traffic-coverage-en.png)
+
+The [release check](traffic-quality.md) validates byte arithmetic and live
+data sufficiency before requiring 80% coverage at each stage. The
+[client views](../modules/ghostroute-console/docs/client-traffic.md) group
+measured traffic by stable client key and period. The RAM observer matches
+counter deltas to a connection generation before aggregation. Its host signal
+is independent of the DNS journal and never creates a DNS query. App-only
+agreement between several domains cannot establish a unique domain.
+
+The [two coverage stages](../modules/traffic-intelligence/README.md#traffic-coverage)
+use the same measured flow population. Traffic Observatory links an answer
+to a client and address. Traffic Intelligence classifies a supported name.
+Provider estimates and unassigned bytes cannot fill a missing DNS answer.
+The router retains the hot state in RAM. No historical migration is required.
+
 Home Reality profile accounting is intentionally narrow: read-only
 `mobile-reality-counters.tsv` deltas become `home_reality_samples`, and
 `traffic_facts` represents them as `Home Reality ingress` with all bytes in
 `unknown_bytes`, `route_status=unknown` and `dns_status=no_match`. The pipeline
 does not recreate legacy per-destination estimates such as Apple/iCloud from
 encrypted ingress counters unless real DNS/flow evidence exists.
+
+The [LAN accounting owner](../modules/traffic-observatory/docs/traffic-observability.md#lan-accounting-maintenance)
+counts original redirected uploads on INPUT and replies on OUTPUT.
+The evidence readers never install those hooks.
 
 LAN/Wi-Fi route accounting may additionally use read-only
 `lan-device-counters.tsv` deltas. When destination flow samples are present but

@@ -57,8 +57,9 @@ status() {
   # The private directory is owned by root. Firmware may lack mktemp.
   status_tmp="$STATE_DIR/.status.$$"
   [ ! -e "$status_tmp" ] && [ ! -L "$status_tmp" ] || exit 1
-  printf '%s|%s|reason=%s|rows=%s|facts=%s|duration_ms=%s|acct=%s|source=conntrack\n' \
-    "$timestamp" "$state" "$reason" "$rows" "$facts" "$duration_ms" "$acct" > "$status_tmp" &&
+  printf '%s|%s|reason=%s|rows=%s|facts=%s|duration_ms=%s|acct=%s|input_capped=%s|dropped_groups=%s|dropped_bytes=%s|source=conntrack\n' \
+    "$timestamp" "$state" "$reason" "$rows" "$facts" "$duration_ms" "$acct" \
+    "${input_capped:-0}" "${dropped_groups:-0}" "${dropped_bytes:-0}" > "$status_tmp" &&
     mv -f "$status_tmp" "$STATUS_FILE" || { rm -f "$status_tmp"; exit 1; }
 }
 
@@ -81,7 +82,8 @@ publish_pending() {
 }
 
 cleanup_sample() {
-  rm -f "$1/conntrack" "$1/read_failed" "$1/lan" "$1/delta" "$1/batch" "$1/stage/current" "$1/stage/window"
+  rm -f "$1/remotes" "$1/routes"
+  rm -f "$1/ids" "$1/anchored" "$1/events" "$1/conntrack" "$1/read_failed" "$1/lan" "$1/delta" "$1/ranked" "$1/batch" "$1/stage/current" "$1/stage/window"
   rmdir "$1/stage" 2>/dev/null || true
   rmdir "$1" 2>/dev/null || return 0
   rmdir "$LOCK_DIR" 2>/dev/null || true
@@ -105,6 +107,8 @@ acquire_lock() {
 case "$MAX_ROWS" in ''|*[!0-9]*) MAX_ROWS=6000 ;; esac
 case "$MAX_FACTS" in ''|*[!0-9]*) MAX_FACTS=1200 ;; esac
 case "$MAX_LOAD_X100" in ''|*[!0-9]*) MAX_LOAD_X100=600 ;; esac
+[ "$MAX_ROWS" -gt 0 ] || MAX_ROWS=6000
+[ "$MAX_FACTS" -gt 0 ] || MAX_FACTS=1200
 
 WORK="$LOCK_DIR/$$"
 if ! acquire_lock; then
@@ -165,14 +169,15 @@ if [ ! -s "$TMP_LAN" ]; then
   exit 0
 fi
 
+read_limit=$((MAX_ROWS + 1))
 if command -v conntrack >/dev/null 2>&1; then
   # A producer may receive SIGPIPE at the row cap. Reject earlier failures.
   { conntrack -L 2>/dev/null || : > "$WORK/read_failed"; } |
-    head -n "$MAX_ROWS" > "$TMP_CONNTRACK" || failed conntrack_failed
+    head -n "$read_limit" > "$TMP_CONNTRACK" || failed conntrack_failed
 elif [ -r /proc/net/nf_conntrack ]; then
-  head -n "$MAX_ROWS" /proc/net/nf_conntrack > "$TMP_CONNTRACK" || failed conntrack_failed
+  head -n "$read_limit" /proc/net/nf_conntrack > "$TMP_CONNTRACK" || failed conntrack_failed
 elif [ -r /proc/net/ip_conntrack ]; then
-  head -n "$MAX_ROWS" /proc/net/ip_conntrack > "$TMP_CONNTRACK" || failed conntrack_failed
+  head -n "$read_limit" /proc/net/ip_conntrack > "$TMP_CONNTRACK" || failed conntrack_failed
 else
   status "partial" "conntrack_unavailable" 0 0 "$acct_state"
   exit 0
@@ -180,7 +185,7 @@ fi
 
 rows_seen="$(wc -l < "$TMP_CONNTRACK" 2>/dev/null | tr -d ' ')"
 case "$rows_seen" in ''|*[!0-9]*) rows_seen=0 ;; esac
-if [ -f "$WORK/read_failed" ] && [ "$rows_seen" -lt "$MAX_ROWS" ]; then
+if [ -f "$WORK/read_failed" ] && [ "$rows_seen" -lt "$read_limit" ]; then
   failed conntrack_failed
 fi
 if [ "$rows_seen" -eq 0 ]; then
@@ -188,7 +193,12 @@ if [ "$rows_seen" -eq 0 ]; then
   exit 0
 fi
 
-awk -v max_facts="$MAX_FACTS" '
+if [ "$rows_seen" -gt "$MAX_ROWS" ]; then
+  input_capped=1
+  rows_seen="$MAX_ROWS"
+fi
+
+awk -v max_rows="$MAX_ROWS" '
   BEGIN { OFS = "|" }
   NR == FNR {
     lan[$1] = 1
@@ -208,6 +218,7 @@ awk -v max_facts="$MAX_FACTS" '
       oct[1] >= 224
   }
   {
+    if (max_rows && FNR > max_rows) exit
     proto = $1
     if ($1 ~ /^ipv[46]$/ && NF >= 3) proto = $3
     src_count = dst_count = sport_count = dport_count = bytes_count = 0
@@ -220,7 +231,7 @@ awk -v max_facts="$MAX_FACTS" '
       else if ($i ~ /^bytes=/) bytes[++bytes_count] = clean($i) + 0
       else if ($i ~ /^(ESTABLISHED|SYN_SENT|SYN_RECV|FIN_WAIT|TIME_WAIT|CLOSE|CLOSE_WAIT|LAST_ACK|LISTEN|CLOSING|UNREPLIED|ASSURED)$/) conn_state = $i
     }
-    if (src_count < 1 || dst_count < 1 || bytes_count < 2) next
+    if (src_count < 1 || dst_count < 1 || sport_count < 1 || dport_count < 1 || bytes_count < 2) next
 
     client = remote = port = local_port = ""
     out_bytes = in_bytes = 0
@@ -256,45 +267,209 @@ awk -v max_facts="$MAX_FACTS" '
   }
 ' "$TMP_LAN" "$TMP_CONNTRACK" > "$TMP_CURRENT" || failed parse_failed
 
-if [ ! -s "$PREV_FILE" ]; then
-  mv -f "$TMP_CURRENT" "$PREV_FILE" || failed baseline_failed
-  status "partial" "baseline_initialized" "$rows_seen" 0 "$acct_state"
-  exit 0
+previous_input="$PREV_FILE"
+[ -s "$PREV_FILE" ] || previous_input=/dev/null
+
+# Claim the optional observer handoff once, under the same lock as the
+# baseline. An interrupted or late handoff may lose detail, never replay it.
+events="$STATE_DIR/lan-flow-facts.events"
+event_file=""
+baseline_inode=""
+event_day="${timestamp%T*}"
+if [ "$previous_input" != /dev/null ] && [ ! -e "$STATE_DIR/events.disabled" ] &&
+   [ -f "$events" ] && [ ! -L "$events" ] && mv "$events" "$WORK/events"; then
+  event_file="$WORK/events"
+  baseline_inode="$(ls -i "$PREV_FILE" | awk 'NR == 1 {print $1}')"
+  # A fresh handoff can straddle local midnight. Check the actual start
+  # date, retaining the same-day restriction if date lacks epoch support.
+  case "${timestamp#*T}" in
+    00:0[0-5]:*)
+      if IFS='|' read -r batch_inode batch_start batch_end batch_day < "$event_file"; then
+        case "$batch_start" in
+          ''|*[!0-9]*) ;;
+          *) if day="$(date -d "@$batch_start" +%Y-%m-%d 2>/dev/null)" && [ -n "$day" ]; then
+               event_day="$day"
+             fi ;;
+        esac
+      fi ;;
+  esac
 fi
 
-awk -F'|' -v max_facts="$MAX_FACTS" '
-  BEGIN { OFS = "|" }
-  NR == FNR {
+# Join a witnessed start to the exact tuple and kernel ID. Failure of
+# this optional lookup must never block the ordinary byte sampler.
+identities=""
+helper="$(dirname "$0")/lan-flow-events.py"
+log_state="${GHOSTROUTE_TRAFFIC_STATE_DIR:-/tmp/ghostroute-traffic-evidence}"
+dns_file="${GHOSTROUTE_DNS_QUERY_FACTS_FILE:-$log_state/dns-query-facts.tsv}"
+hosts_file="${GHOSTROUTE_LAN_FLOW_HOSTS_FILE:-$log_state/lan-flow-hosts.tsv}"
+if [ ! -e "$STATE_DIR/events.disabled" ] && [ -f "$helper" ] && [ -x /opt/bin/python3 ] &&
+   /opt/bin/python3 -I -S -B "$helper" --identities "$event_file" "$dns_file" "$hosts_file" "$start_epoch" "$previous_input" > "$WORK/ids" 2>/dev/null &&
+   [ -s "$WORK/ids" ]; then
+  identities="$WORK/ids"
+fi
+
+awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_file" -v inode="$baseline_inode" \
+    -v now="$start_epoch" -v event_day="$event_day" '
+  BEGIN {
+    OFS = "|"
+    if (ids != "") {
+      while ((getline < ids) > 0) {
+        if (NF == 6 && length($6) == 8 && $6 ~ /^[0-9a-f]+$/)
+          identity[$1 "|" $2 "|" $3 "|" $4 "|" $5] = "id-" $6
+        if (NF == 12 && $1 == "bind" && length($12) == 16 && $12 ~ /^[0-9a-f]+$/)
+          binding[$2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7 "|" $8] = $9 "|" $10 "|" $11 "|" $12
+      }
+      close(ids)
+    }
+    if (events != "" && inode != "" && (getline < events) > 0 && NF == 4 &&
+        $1 == inode && $4 == event_day && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ &&
+        now - $2 <= 330 && $2 <= $3 && $3 <= now && now - $3 <= 45) {
+      start = $2
+      finish = $3
+      while ((getline < events) > 0) {
+        key = $1 "|" $2 "|" $3 "|" $4 "|" $5
+        if (key in seen) { reused[key] = 1; next }
+        seen[key] = 1
+        if ((NF == 8 || NF == 10) && $8 ~ /^[0-9]+$/ && $8 >= start && $8 <= finish) {
+          hint[key] = binding[key "|" $7 "|" $8]
+          if ($6 == "close" && NF == 10 && $9 ~ /^[0-9]+$/ && $10 ~ /^[0-9]+$/) {
+            born[key] = $8
+            closed_out[key] = $9
+            closed_in[key] = $10
+          }
+        }
+        if (NF == 9 && $6 == "end" && $8 ~ /^[0-9]+$/ && $9 ~ /^[0-9]+$/) {
+          terminal[key] = "id-" $7
+          closed_out[key] = $8
+          closed_in[key] = $9
+        }
+        if ((NF == 6 || NF == 8) && $6 == "open") {
+          opened[key] = 1
+          if (NF == 8 && (key in identity)) {
+            if (identity[key] != ("id-" $7)) reused[key] = 1
+            else if ($8 ~ /^[0-9]+$/ && $8 >= start && $8 <= finish) born[key] = $8
+          }
+        }
+        if (NF == 6 && $6 == "skip") reused[key] = 1
+        if (NF == 7 && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/) {
+          closed_out[key] = $6
+          closed_in[key] = $7
+        }
+      }
+      close(events)
+    }
+  }
+  FILENAME == ARGV[1] {
     # Legacy aggregate baselines lack a local port and cannot identify a flow.
     if (NF < 9 || $9 == "") next
     key = $1 "|" $2 "|" $3 "|" $4 "|" $9
     previous[key] = 1
     prev_out[key] = $5 + 0
     prev_in[key] = $6 + 0
+    if (NF >= 12 && $7 == 1 && ((key in identity) || (key in terminal))) {
+      # Counters and IDs come from separate reads. A confirmed mismatch
+      # invalidates this interval even if the new counters are larger.
+      if ((key in terminal) ? terminal[key] != $10 : identity[key] != $10) reused[key] = 1
+      else if ($12 <= now && now - $12 <= 330) {
+        if (key in terminal) final_ok[key] = 1
+        if (finish && $11 ~ /^[0-9]+$/ && $11 <= $12) {
+          carried[key] = $11
+          if (NF == 16) prior_hint[key] = $13 "|" $14 "|" $15 "|" $16
+          late = binding[key "|" substr($10, 4) "|" $11]
+          if (late != "") {
+            split(late, update, "|")
+            if ($14 == "" || (($14 == "flow_host" || $14 == "dns_answer") &&
+                $16 == update[4] && (update[2] == "conflict" || update[2] == "expired")))
+              prior_hint[key] = late
+          }
+        }
+      }
+    }
     next
   }
   {
     key = $1 "|" $2 "|" $3 "|" $4 "|" $9
-    # New/reappearing tuples and reset counters have no interval baseline.
-    # Their lifetime bytes must not be replayed into this sample interval.
-    if (!(key in previous) || ($5 + 0) < prev_out[key] || ($6 + 0) < prev_in[key]) next
     group = $1 "|" $2 "|" $3 "|" $4
-    out[group] += ($5 + 0) - prev_out[key]
-    inb[group] += ($6 + 0) - prev_in[key]
-    conn[group] += 1
-    state[group] = $8
+    # Keep only verified continuity in the next private baseline. A missed
+    # handoff, counter reset, ID change or tuple reuse drops the DNS anchor.
+    birth = label = ""
+    if ($7 == 1 && !(key in reused) && !(key in closed_out)) {
+      if (!(key in previous) && (key in born)) {
+        birth = born[key]
+        label = hint[key]
+      }
+      if (!(key in opened) && (key in carried) && ($5 + 0) >= prev_out[key] && ($6 + 0) >= prev_in[key]) {
+        birth = carried[key]
+        label = prior_hint[key]
+      }
+    }
+    if (ids != "") {
+      # Retain the ID even without a DNS name so a later DESTROY can supply
+      # the final increment. Never attach a conflicting ID to these counters.
+      if ($7 == 1 && (key in identity) && !(key in reused) && !(key in closed_out))
+        print $0, identity[key], birth, now (label != "" ? "|" label : "") > anchored
+      else print $0 > anchored
+    }
+    if (key in reused) next
+    if (key in closed_out) { delete closed_out[key]; next }
+    if (key in opened) {
+      # Only a witnessed creation after the baseline justifies counting
+      # the initial bytes. The next cycle subtracts this same snapshot.
+      if (!(key in previous) && $7 == 1) add(group, $5, $6, "", "conntrack_event_delta", birth, label)
+      next
+    }
+    if (!(key in previous) || ($5 + 0) < prev_out[key] || ($6 + 0) < prev_in[key]) next
+    # Idle siblings remain in the baseline but contribute no traffic to
+    # attribute. Only byte contributors can make the group ambiguous.
+    add(group, $5 - prev_out[key], $6 - prev_in[key], $8, "", birth, label)
+  }
+  function add(group, sent, received, status, source, started, metadata, slot) {
+    if (sent < 0 || received < 0 || sent + received <= 0) return
+    slot = group SUBSEP source SUBSEP metadata
+    out[slot] += sent
+    inb[slot] += received
+    conn[slot]++
+    state[slot] = status
+    anchor[slot] = started (metadata != "" ? "|" metadata : "")
   }
   END {
-    for (group in out) {
-      total = out[group] + inb[group]
-      if (total <= 0) continue
-      split(group, parts, "|")
-      printf "%s|%s|%s|%s|%.0f|%.0f|%.0f|%d|%s\n", parts[1], parts[2], parts[3], parts[4], out[group], inb[group], total, conn[group], state[group]
-      emitted++
-      if (emitted >= max_facts) break
+    for (key in closed_out) {
+      if (key in reused) continue
+      split(key, parts, "|")
+      group = parts[1] "|" parts[2] "|" parts[3] "|" parts[4]
+      if (key in terminal) {
+        if (key in final_ok)
+          add(group, closed_out[key] - prev_out[key], closed_in[key] - prev_in[key], "CLOSE", "", carried[key], prior_hint[key])
+      } else if (!(key in previous)) {
+        add(group, closed_out[key], closed_in[key], "", "conntrack_event_delta", born[key], hint[key])
+      }
+    }
+    for (pass = 0; pass <= 1; pass++) for (slot in out) {
+      split(slot, parts, SUBSEP)
+      if ((parts[2] != "") != pass) continue
+      printf "%s|%.0f|%.0f|%.0f|%d|%s|%s|%s\n", parts[1], out[slot], inb[slot], out[slot] + inb[slot], conn[slot], state[slot], parts[2], (conn[slot] == 1 ? anchor[slot] : "")
     }
   }
-' "$PREV_FILE" "$TMP_CURRENT" > "$TMP_DELTA" || failed delta_failed
+' "$previous_input" "$TMP_CURRENT" > "$TMP_DELTA" || failed delta_failed
+
+if [ -s "$WORK/anchored" ]; then
+  mv -f "$WORK/anchored" "$TMP_CURRENT" || failed baseline_failed
+fi
+if [ "$previous_input" = /dev/null ]; then
+  mv -f "$TMP_CURRENT" "$PREV_FILE" || failed baseline_failed
+  status "partial" "baseline_initialized" "$rows_seen" 0 "$acct_state"
+  exit 0
+fi
+
+# Rank the combined candidate set only when full. Keep every baseline row
+# regardless of the display cap so omitted bytes never replay next cycle.
+groups="$(wc -l < "$TMP_DELTA")" || failed delta_failed
+if [ "$groups" -gt "$MAX_FACTS" ]; then
+  TMPDIR="$WORK" sort -t '|' -k7,7nr "$TMP_DELTA" > "$WORK/ranked" || failed delta_failed
+  mv "$WORK/ranked" "$TMP_DELTA" || failed delta_failed
+  dropped_groups=$((groups - MAX_FACTS))
+  dropped_bytes="$(awk -F'|' -v cap="$MAX_FACTS" 'NR > cap { dropped += $7 } END { printf "%.0f", dropped }' "$TMP_DELTA")" || failed delta_failed
+fi
 
 route_evidence_for_ip() {
   ip="$1"
@@ -313,23 +488,31 @@ route_evidence_for_ip() {
   printf 'Unknown|none|no_ipset|'
 }
 
-facts_written=0
-while IFS='|' read -r client remote port proto out_delta in_delta total conns conn_state; do
-  [ -n "$client" ] || continue
-  route_evidence="$(route_evidence_for_ip "$remote")"
-  route="${route_evidence%%|*}"
-  rest="${route_evidence#*|}"
-  route_source="${rest%%|*}"
-  rest="${rest#*|}"
-  route_basis="${rest%%|*}"
-  matched_ipset="${rest#*|}"
-  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|conntrack_connection_delta|observed_delta|ip|ok|%s|%s|%s|%s|%s|%s\n' \
-    "$timestamp" "$client" "$remote" "$port" "$proto" "$route" \
-    "$out_delta" "$in_delta" "$total" "${conns:-1}" \
-    "$route_source" "$route_basis" "$matched_ipset" "" "" "${conn_state:-}" || failed batch_failed
-  facts_written=$((facts_written + 1))
-  if [ "$facts_written" -ge "$MAX_FACTS" ]; then break; fi
-done < "$TMP_DELTA" > "$TMP_BATCH" || failed batch_failed
+# Parallel connections to one address share this tick's policy lookup.
+# Resolve only the retained candidates, never cache a route across snapshots.
+awk -F'|' -v cap="$MAX_FACTS" 'NR <= cap && !seen[$2]++ { print $2 }' \
+  "$TMP_DELTA" > "$WORK/remotes" || failed batch_failed
+while IFS= read -r remote; do
+  printf '%s|' "$remote" && route_evidence_for_ip "$remote" && printf '\n' || failed batch_failed
+done < "$WORK/remotes" > "$WORK/routes" || failed batch_failed
+awk -F'|' -v cap="$MAX_FACTS" -v stamp="$timestamp" '
+  BEGIN { OFS = "|" }
+  FILENAME == ARGV[1] {
+    route[$1] = $2
+    details[$1] = $3 "|" $4 "|" $5
+    next
+  }
+  FNR > cap { exit }
+  {
+    if (!($2 in route)) exit 1
+    state = $9
+    if ($11 != "") for (i = 11; i <= NF; i++) state = state "|" $i
+    print stamp, $1, $2, $3, $4, route[$2], $5, $6, $7, $8,
+      ($10 != "" ? $10 : "conntrack_connection_delta"), "observed_delta", "ip", "ok",
+      details[$2], "", "", state
+  }
+' "$WORK/routes" "$TMP_DELTA" > "$TMP_BATCH" || failed batch_failed
+facts_written="$(wc -l < "$TMP_BATCH" | tr -d " ")" || failed batch_failed
 
 if [ "$facts_written" -gt 0 ]; then
   # Retain only complete rows. Keep the candidate private until both files

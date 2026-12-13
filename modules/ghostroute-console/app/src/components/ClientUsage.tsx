@@ -1,0 +1,120 @@
+import { ArrowUpRight, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { bytes, shortDateTime } from "./Widgets";
+import { clientUsageForDevice, selectedClientValue } from "@/lib/server/selectors/clients";
+import type { ConsoleFilters } from "@/lib/server/types";
+import type { SearchParams } from "@/lib/server/page";
+
+type Props = {
+  client: Record<string, any>;
+  params: NonNullable<Awaited<SearchParams>>;
+  filters: ConsoleFilters;
+  mobile?: boolean;
+};
+
+export function ClientUsage({ client, params, filters, mobile }: Props) {
+  function param(key: string) {
+    const value = params[key];
+    return (Array.isArray(value) ? value[0] : value) || "";
+  }
+  const family = param("usageApp");
+  const query = param("usageQuery");
+  const recent = param("usageSort") === "recent";
+  const usage = clientUsageForDevice(client, filters, {
+    family, query, recent, view: param("usageView"), page: param("usagePage"),
+  });
+  const path = mobile ? "/m/clients" : "/clients";
+  const base = new URLSearchParams();
+  for (const key of ["period", "search", "route", "channel", "trafficClass", "confidence",
+    "showInactive", "page", "pageSize", "desktop", "lane"]) {
+    if (param(key)) base.set(key, param(key));
+  }
+  const close = path + (base.size ? "?" + base : "") + "#inventory";
+  base.set("client", selectedClientValue(client));
+  if (usage.showDomains) base.set("usageView", "domains");
+  if (family) base.set("usageApp", family);
+  function href(change: Record<string, string>) {
+    const next = new URLSearchParams(base);
+    if (query) next.set("usageQuery", query);
+    if (recent) next.set("usageSort", "recent");
+    for (const [key, value] of Object.entries(change)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    return path + "?" + next + "#client-usage";
+  }
+  const period = filters.period === "week" ? "Week" : filters.period === "month" ? "Month" : "Today";
+  const scope = [filters.channel, filters.route, filters.trafficClass, filters.confidence]
+    .filter(value => value && value !== "all");
+  const viewBytes = usage.showDomains ? usage.domainBytes : usage.appBytes;
+  return (
+    <section className="card client-usage" id="client-usage" aria-label="Client usage">
+      <header>
+        <div>
+          <h2>Traffic for {client.label || client.client_label || client.id}</h2>
+          <small>{period} · {bytes(client.total_bytes || 0)} device total{scope.length ? " · Filtered by " + scope.join(" · ") : ""}</small>
+        </div>
+        <a href={close} aria-label="Close client usage"><X size={18} aria-hidden /></a>
+      </header>
+      <nav className="usage-tabs" aria-label="Usage breakdown">
+        <a href={href({ usageView: "", usageApp: "" })} aria-current={!usage.showDomains ? "page" : undefined}>
+          Apps ({usage.appCount}) <strong>{bytes(usage.appBytes)}</strong>
+        </a>
+        <a href={href({ usageView: "domains", usageApp: "" })} aria-current={usage.showDomains ? "page" : undefined}>
+          Domains ({usage.domainCount}) <strong>{bytes(usage.domainBytes)}</strong>
+        </a>
+      </nav>
+      <p>App and domain totals overlap.</p>
+      {usage.conflict && <p role="status">All samples, including unnamed traffic, exceed the device total.</p>}
+      {family && (
+        <div className="usage-family">
+          <a href={href({ usageApp: "" })}>{family} <X size={16} aria-label="Clear app filter" /></a>
+          {usage.appOnlyBytes > 0 && <small>{bytes(usage.appOnlyBytes)} matched the app without a unique domain.</small>}
+        </div>
+      )}
+      <form action={path + "#client-usage"}>
+        {Array.from(base).map(([name, value]) => <input type="hidden" name={name} value={value} key={name} />)}
+        <label>
+          <Search size={16} aria-hidden />
+          <input type="text" name="usageQuery" aria-label="Find an app or domain" defaultValue={query} placeholder="Find an app or domain" />
+        </label>
+        <select name="usageSort" aria-label="Sort usage" defaultValue={recent ? "recent" : "bytes"}>
+          <option value="bytes">Most traffic</option>
+          <option value="recent">Last seen</option>
+        </select>
+        <button type="submit">Filter</button>
+        {query && <a href={href({ usageQuery: "" })}>Clear</a>}
+      </form>
+      {usage.rows.length ? (
+        <ul aria-label={usage.showDomains ? "Domains" : "Applications"}>
+          {usage.rows.map((row: Record<string, any>) => (
+            <li key={row.label}>
+              <div>
+                {usage.showDomains || !row.domains.length
+                  ? <strong>{row.label}</strong>
+                  : <a href={href({ usageApp: row.label, usageView: "domains", usageQuery: "" })}><strong>{row.label}</strong> <ArrowUpRight size={14} aria-hidden /></a>}
+                <small>
+                  {usage.showDomains
+                    ? [row.background ? "Background" : row.family || "No app match", row.hostBytes && bytes(row.hostBytes) + " by host", row.route].filter(Boolean).join(" · ")
+                    : [row.sample, row.ambiguousBytes && bytes(row.ambiguousBytes) + " likely · shared host"].filter(Boolean).join(" · ")}
+                </small>
+              </div>
+              <time dateTime={row.latest || undefined}>{row.latest ? "Last seen " + shortDateTime(row.latest).replace(/\.\d{3}$/, "") + " MSK" : "Time unavailable"}</time>
+              <div className="usage-volume">
+                <strong>{bytes(row.bytes)}</strong>
+                <progress aria-label={"Share of " + (usage.showDomains ? "domain" : "app") + " traffic"} max={viewBytes} value={row.bytes} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : <p>{query || family ? "No matching traffic." : "No " + (usage.showDomains ? "domains" : "apps") + " linked to measured traffic in this window."}</p>}
+      {usage.pages > 1 && (
+        <nav className="usage-pages" aria-label="Usage pages">
+          {usage.page > 1 && <a href={href({ usagePage: String(usage.page - 1) })}><ChevronLeft size={16} aria-hidden /> Previous</a>}
+          <small>{usage.page} / {usage.pages} · {usage.total} results</small>
+          {usage.page < usage.pages && <a href={href({ usagePage: String(usage.page + 1) })}>Next <ChevronRight size={16} aria-hidden /></a>}
+        </nav>
+      )}
+      <p className="usage-note">Connections can include background activity. DNS queries alone add no traffic.</p>
+    </section>
+  );
+}

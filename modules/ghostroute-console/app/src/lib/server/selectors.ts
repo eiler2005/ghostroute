@@ -56,6 +56,7 @@ import {
   trafficDisplayDestination,
 } from "../traffic-window.mjs";
 import { classifyAppFamily, isClientFacingAppFamily } from "../app-family.mjs";
+import { addAppEvidence, splitAppEvidence } from "../app-evidence.mjs";
 import { normalizeRoutingPolicySnapshot } from "../routing-policy-snapshot.mjs";
 import {
   attributionEligibility,
@@ -66,7 +67,7 @@ import {
   isIpOnlyAttributionLabel,
   isUsefulCoarseAttribution,
 } from "../attribution-eligibility.mjs";
-import { buildDashboardAnalyticsFromRows } from "../dashboard-analytics.mjs";
+import { buildDashboardAnalyticsFromRows, dashboardDestinationName, rankAppFamilyEvidence } from "../dashboard-analytics.mjs";
 import { normalizeChannelLabel } from "../channel-labels.mjs";
 import { bucketStartUtc, mskWindowBounds, rollingMskDayStart, newestSourceTimestamp, toMskKey } from "../time/window.mjs";
 import { budgetHistory } from "./budget-history.mjs";
@@ -2032,6 +2033,10 @@ function isMobileProfileTarget(target: Record<string, any>) {
 function flowDnsFallback(row: Record<string, any>) {
   if (row.dns_status === "shared" || row.dns_link_confidence === "low" ||
       isDomainLikeValue(row.dns_qname) || isDomainLikeValue(row.sni) || isDomainLikeValue(row.domain)) return null;
+  // Only traffic-facts can verify a witnessed start. A later same-address
+  // answer from a neighbouring flow must not relabel a rejected match.
+  const raw = row.raw || rawJson(row);
+  if (raw?.evidence_level === "flow_sample" && evidenceJson(raw)?.sample?.connection_start_utc) return null;
   const destination = String(row.destination || "").trim();
   const clientIp = String(row.client_ip || "").trim();
   const destinationIp = String(row.destination_ip || "").trim();
@@ -2247,6 +2252,8 @@ function mapFlowSessionListRow(row: any) {
     device_key: row.device_key,
     channel: row.channel,
     destination: row.destination,
+    connection_host: row.dns_status === "no_match" && isDomainLikeValue(row.destination)
+      ? evidenceJson(row)?.connection_host : undefined,
     destination_ip: row.destination_ip,
     destination_port: row.destination_port,
     route: row.route,
@@ -2800,6 +2807,7 @@ function normalizeAppEvidenceSource(app: Record<string, any>, row: Record<string
 }
 
 function withAppFamily(row: Record<string, any>): Record<string, any> {
+  if (row.app_evidence) return { ...row, ...row.app_evidence };
   const domain = String(row.domain || row.dns_qname || row.destination || row.destination_key || row.destination_label || "").trim();
   const app = normalizeAppEvidenceSource(classifyAppFamily({
     ...row,
@@ -3112,7 +3120,7 @@ function makeSiteEvidenceRow(base: Record<string, any>): Record<string, any> {
   const app = withAppFamily({
     ...base,
     domain,
-    dns_qname: domain || base.dns_qname,
+    dns_qname: base.connection_host ? "" : domain || base.dns_qname,
     destination: domain || label,
     category: base.category || base.dns_category,
     provider: base.provider,
@@ -3145,7 +3153,7 @@ function mergeSiteEvidenceRows(rows: Array<Record<string, any>>, limit = 200) {
   for (const row of rows) {
     const label = String(row.domain || row.url_label || row.label || row.destination || "").trim();
     if (!label) continue;
-    const key = normalizedSiteKey(label);
+    const key = JSON.stringify([normalizedSiteKey(label), row.app_evidence?.app_source, row.app_evidence?.app_family]);
     const current = grouped.get(key) || {
       ...row,
       effective_bytes: 0,
@@ -3307,34 +3315,37 @@ function appLaneFilters(filters: ConsoleFilters = {}) {
 }
 
 export function listClientSiteEvidence(client: Record<string, any> | string, period = "today", options: {
-  limit?: number; includeService?: boolean; filters?: ConsoleFilters; allSites?: boolean;
+  limit?: number; includeService?: boolean; filters?: ConsoleFilters; allSites?: boolean; includeDnsQueries?: boolean;
 } = {}) {
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
   // The prepared identity owns its counters even if a different device
   // happens to share a label or an alias.
-  const exactKey = Boolean(target.client_key && target.client_key === target.id);
+  const exactKey = Boolean(target.client_key && target.id);
   const keys = exactKey ? [target.client_key] : uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]);
   const limit = Math.max(1, Number(options.limit || 200));
   const includeService = Boolean(options.includeService);
   const scope = appLaneFilters(options.filters);
   const selectedBytes = observedByteValue(target) || (target.total_bytes == null ? null : 0);
-  const key = JSON.stringify([period, keys, exactKey, limit, !!options.allSites, includeService, scope, selectedBytes]);
+  const includeDnsQueries = options.includeDnsQueries !== false;
+  const key = JSON.stringify([period, keys, exactKey, limit, !!options.allSites, includeService, includeDnsQueries, scope, selectedBytes]);
   return cacheGet(`client-site-evidence:${dbContentVersion()}:${key}`, () => {
     const byteRows = clientDestinationLaneRows(keys, period, "all", scope, exactKey);
     // Full-domain aggregation does not require unbounded DNS lookups.
     const dnsLimit = options.allSites ? 2000 : Math.max(limit * 4, 200);
-    const dnsRows = clientFacingDnsEvidenceRows(listClientDnsEvidence(target, period, { limit: dnsLimit }), includeService);
+    const dnsRows = includeDnsQueries
+      ? clientFacingDnsEvidenceRows(listClientDnsEvidence(target, period, { limit: dnsLimit }), includeService)
+      : [];
     const byDomainDns = new Map(dnsRows.map((row) => [normalizedSiteKey(row.domain), row]));
     const byteEvidenceRows = byteRows
       .map((row) => {
-        const label = byteSiteLabel(row);
+        const label = row.app_source === "dns_consensus" ? row.destination_key : byteSiteLabel(row);
         if (!label) return null;
-        const source = isDomainLikeValue(label)
+        const source = row.app_evidence?.app_source || (isDomainLikeValue(label)
           ? "byte_exact"
-          : row.provider ? "provider_hint" : row.category || row.dns_category ? "category_hint" : "";
+          : row.provider ? "provider_hint" : row.category || row.dns_category ? "category_hint" : "");
         if (!source) return null;
         const homeRealityEstimated = String(row.channel || "").includes("Home Reality") && String(row.confidence || "").toLowerCase() === "estimated";
-        const dns = homeRealityEstimated ? undefined : byDomainDns.get(normalizedSiteKey(label));
+        const dns = homeRealityEstimated || row.app_evidence ? undefined : byDomainDns.get(normalizedSiteKey(label));
         const bytes = Number(row.bytes || row.total_bytes || 0);
         return makeSiteEvidenceRow({
           ...row,
@@ -3346,10 +3357,11 @@ export function listClientSiteEvidence(client: Record<string, any> | string, per
           dns_queries: Number(dns?.count || 0),
           latest: row.last_seen_utc || dns?.latest || "",
           attribution_source: source,
-          byte_confidence: homeRealityEstimated ? "estimated" : source === "byte_exact" ? "factual" : "estimated",
+          byte_confidence: homeRealityEstimated ? "estimated" : source === "byte_exact" || row.app_evidence ? "factual" : "estimated",
         });
       })
-      .filter((row) => row && isAttributableSiteRow(row, { includeService }))
+      .filter((row) => row && (isAttributableSiteRow(row, { includeService }) ||
+        (row.app_source === "dns_consensus" && !row.excluded_from_app_attribution)))
       .filter(Boolean) as Array<Record<string, any>>;
     // A whole-device counter cannot tell us how much belongs to one lane or class.
     const targetBytes = scope.length ? 0 : selectedBytes ?? observedByteValue(clientWindowTrafficSummary(target, period));
@@ -3930,8 +3942,8 @@ function dashboardEvidenceAnalytics(filters: ConsoleFilters = {}) {
   const clientRows = siteRows.filter((row) => !dashboardIsServiceEvidenceRow(row));
   const serviceRows = siteRows.filter(dashboardIsServiceEvidenceRow);
   return {
-    topDestinations: groupDashboardEvidenceDestinations(clientRows, 10),
-    topAppFamilies: groupAppFamilyRowsFromSiteEvidence(clientRows).slice(0, 10),
+    topDestinations: groupDashboardEvidenceDestinations(clientRows.filter(dashboardDestinationName), 10),
+    topAppFamilies: rankAppFamilyEvidence(clientRows, 10),
     serviceBackgroundTraffic: groupDashboardEvidenceDestinations(serviceRows, 10),
   };
 }
@@ -5250,6 +5262,7 @@ function laneClientKeyCandidates(target: Record<string, any>) {
 }
 
 function resolveLaneClientKey(target: Record<string, any>, table: "client_traffic_by_lane" | "client_destination_by_lane" | "client_route_evidence_defects") {
+  if (target.client_key && target.id) return target.client_key;
   const candidates = laneClientKeyCandidates(target);
   if (candidates.length === 0) return "";
   const db = getDb();
@@ -5426,6 +5439,7 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
              max(category) as category,
              max(provider) as provider,
              max(enrichment_status) as enrichment_status,
+             json_group_array(json(app_evidence_json)) filter (where app_evidence_json <> '') as app_groups,
              sum(bytes) as bytes,
              sum(via_vps_bytes) as via_vps_bytes,
              sum(direct_bytes) as direct_bytes,
@@ -5466,6 +5480,7 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
         flows: 0,
         last_seen_utc: row.last_seen_utc || "",
       };
+      addAppEvidence(current, row);
       current.bytes += Number(row.bytes || 0);
       current.total_bytes += Number(row.bytes || 0);
       current.via_vps_bytes += Number(row.via_vps_bytes || 0);
@@ -5476,7 +5491,7 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
       grouped.set(key, current);
     }
   }
-  return Array.from(grouped.values()).sort((a, b) => Number(b.bytes || 0) - Number(a.bytes || 0));
+  return Array.from(grouped.values()).flatMap(splitAppEvidence).sort((a, b) => Number(b.bytes || 0) - Number(a.bytes || 0));
 }
 
 function appSourceRank(value: unknown) {
@@ -5626,7 +5641,8 @@ function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>
     current.dns_queries += Number(row.dns_queries || row.count || 0);
     if (row.client_key || row.client_label || row.client) current.clients.add(String(row.client_key || row.client_label || row.client));
     if (row.route) current.routes.add(String(row.route));
-    if (!residual && (row.domain || row.url_label || row.label)) current.sample_domains.add(String(row.domain || row.url_label || row.label));
+    if (!residual && row.app_source !== "dns_consensus" && (row.domain || row.url_label || row.label)) current.sample_domains.add(String(row.domain || row.url_label || row.label));
+    if (row.app_evidence && row.app_confidence === "medium") current.app_confidence = "medium";
     if (row.attribution_source) current.attributionSources.add(String(row.attribution_source));
     if (!current.provider && row.provider) current.provider = row.provider;
     if (!current.category && (row.category || row.dns_category)) current.category = row.category || row.dns_category;
@@ -5857,10 +5873,11 @@ export function listClientLaneSummary(client: Record<string, any> | string, peri
 
 export function listClientDestinationsByLane(client: Record<string, any> | string, period = "today", options: { lane?: string; limit?: number } = {}) {
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
-  const keys = uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]);
+  const exactKey = Boolean(target.client_key && target.id);
+  const keys = exactKey ? [target.client_key] : uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]);
   const lane = String(options.lane || "all");
   const limit = Math.max(1, Number(options.limit || 50));
-  return cacheGet(`client-destination-lanes:${latestSnapshotVersion()}:${period}:${keys.join("|")}:${lane}:${limit}`, () => clientDestinationLaneRows(keys, period, lane).slice(0, limit));
+  return cacheGet(`client-destination-lanes:${dbContentVersion()}:${period}:${exactKey}:${JSON.stringify(keys)}:${lane}:${limit}`, () => clientDestinationLaneRows(keys, period, lane, [], exactKey).slice(0, limit));
 }
 
 export function listRouteEvidenceDefects(period = "today", options: { client?: Record<string, any> | string; evidence?: string; limit?: number } = {}) {

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { recordSchemaVersions } from "../schema-versions.mjs";
+import { APP_EVIDENCE_TABLES } from "../app-evidence.mjs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { dataDir, dbPath, snapshotsDir } from "./paths";
@@ -1080,6 +1081,7 @@ export function getDb() {
     addColumnIfMissing(db, "normalized_devices", "mac", "text not null default ''");
     addColumnIfMissing(db, "normalized_devices", "channel", "text not null default 'Unknown'");
     addColumnIfMissing(db, "normalized_flows", "channel", "text not null default 'Unknown'");
+    for (const table of APP_EVIDENCE_TABLES) addColumnIfMissing(db, table, "app_evidence_json", "text not null default ''");
     for (const [table, columns] of Object.entries({
       normalized_flows: {
         client_ip: "text not null default ''",

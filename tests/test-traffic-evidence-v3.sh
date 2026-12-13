@@ -87,6 +87,8 @@ ruby -rjson -e '
   abort "future DNS was linked" unless future && future["dns_link_confidence"] == "no_dns_match" && future["dns_qname"].to_s.empty?
   shared = facts["traffic_facts"].find { |row| row["destination_ip"] == "192.0.2.50" }
   abort "shared answer should be low confidence" unless shared && shared["dns_link_confidence"] == "low" && shared["dns_qname"].to_s.empty? && shared["destination"] == "192.0.2.50"
+  abort "shared address was labelled as a hostname" unless shared["destination_kind"] == "ip" && shared["destination_confidence"] == "ip_only" &&
+    shared["dns_status"] == "shared" && !shared["dns_link_id"].empty?
   abort "unscoped outbound log was assigned to a LAN client" unless shared["route_verification"] == "intent_only" && shared["outbound"].empty? && shared["unknown_bytes"].to_i == shared["bytes"].to_i
   no_ipset = facts["traffic_facts"].find { |row| row["destination_ip"] == "192.0.2.70" }
   abort "no_ipset should not become intent_only" unless no_ipset && no_ipset["route_verification"] == "unknown" && no_ipset["route_status"] == "unknown"
@@ -97,6 +99,128 @@ ruby -rjson -e '
    abort "connection counts manufactured route bytes" unless home.all? { |row| row["unknown_bytes"] == row["bytes"] && row["route"] == "Unknown" }
    abort "counter reset gap missing" unless evidence["warnings"].any? { |row| row["code"] == "counter_reset_gap" }
 ' "$TMP_DIR/evidence.json" "$TMP_DIR/facts.json"
+
+# Equal byte counts for distinct destinations must survive a replay of one row.
+EVENT_DIR="$TMP_DIR/events"
+mkdir "$EVENT_DIR"
+cat > "$EVENT_DIR/lan-flow-facts.tsv" <<'EOF'
+2026-05-11T09:10:00+0300|192.0.2.4|198.51.100.10|443|tcp|Unknown|800|778000|778800|1|conntrack_event_delta|observed_delta|ip|ok|none|no_ipset||||TIME_WAIT
+2026-05-11T09:10:00+0300|192.0.2.4|198.51.100.11|443|tcp|Unknown|800|778000|778800|1|conntrack_event_delta|observed_delta|ip|ok|none|no_ipset||||TIME_WAIT
+2026-05-11T09:10:00+0300|192.0.2.4|198.51.100.10|443|tcp|Unknown|800|778000|778800|1|conntrack_event_delta|observed_delta|ip|ok|none|no_ipset||||TIME_WAIT
+2026-05-11T09:10:00+0300|192.0.2.5|198.51.100.10|443|tcp|Unknown|100|500|600|1|conntrack_event_delta|observed_delta|ip|ok|none|no_ipset||||TIME_WAIT
+2026-05-11T09:10:01+0300|192.0.2.4|198.51.100.10|443|tcp|Unknown|400|444000|444400|1|conntrack_event_delta|observed_delta|ip|ok|none|no_ipset||||TIME_WAIT
+EOF
+cat > "$EVENT_DIR/dns-query-facts.tsv" <<'EOF'
+2026-05-11T09:00:00+0300|192.0.2.4|video.invalid|A|198.51.100.10|answer|dnsmasq|ok|source_seconds
+2026-05-11T09:09:00+0300|192.0.2.4|music.invalid|A|198.51.100.11|answer|dnsmasq|ok|source_seconds
+EOF
+cat > "$EVENT_DIR/lan-device-counters.tsv" <<'EOF'
+2026-05-11T09:00:00+0300|192.0.2.4|fixture|0|0|0|0|0|0
+2026-05-11T09:15:00+0300|192.0.2.4|fixture|0|3100000|0|0|0|0
+EOF
+read_event_facts() {
+  GHOSTROUTE_TRAFFIC_STATE_DIR="$1" \
+  GHOSTROUTE_TRAFFIC_WINDOW_NOW="2026-05-11T12:00:00+0300" \
+  GHOSTROUTE_TRAFFIC_WINDOW_TZ=Europe/Moscow \
+  GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE=0 \
+  GHOSTROUTE_DNS_LINK_WINDOW_SECONDS=600 \
+    "$PROJECT_ROOT/modules/traffic-observatory/bin/traffic-facts" --json today --with-evidence
+}
+read_event_facts "$EVENT_DIR" > "$EVENT_DIR/facts.json"
+ruby -rjson -e '
+  payload = JSON.parse(File.read(ARGV[0]))
+  events = payload.fetch("traffic_facts").select { |row| row.fetch("sources").include?("conntrack_event_delta") }
+  abort "event replay changed byte totals" unless events.length == 4 && events.sum { |row| row["bytes"] } == 2002600
+  named, unnamed = events.partition { |row| row["dns_status"] == "exact" }
+  abort "same-client services merged or swapped" unless named.map { |row| [row["destination_ip"], row["dns_qname"]] }.sort ==
+    [["198.51.100.10", "video.invalid"], ["198.51.100.11", "music.invalid"]]
+  abort "event measurement changed" unless named.all? { |row| row["bytes_up"] == 800 && row["bytes_down"] == 778000 &&
+    row["measurement_kind"] == "flow_sample" && row["measurement_role"] == "detail" && row["dns_link_confidence"] == "high" }
+  abort "stale or cross-client answer leaked" unless unnamed.map { |row| row["bytes"] }.sort == [600, 444400] &&
+    unnamed.all? { |row| row["dns_status"] == "no_match" && row["dns_qname"].empty? && row["destination"] == "198.51.100.10" }
+  # The device counter owns the first client. Only the second client adds event volume.
+  abort "event detail counted twice with device volume" unless payload.dig("coverage", "traffic_fact_bytes") == 3100600
+' "$EVENT_DIR/facts.json"
+
+# Compare identical measurements with and without a witnessed TCP start.
+START_DIR="$TMP_DIR/started"
+mkdir "$START_DIR"
+ruby -rtime - "$START_DIR" <<'RUBY'
+Dir.chdir(ARGV.fetch(0))
+at = Time.iso8601("2026-05-11T10:00:00+03:00")
+start = at - 1800
+def flow(ip, at, start, count: 1, source: "conntrack_connection_delta")
+  row = [at.iso8601, "192.0.2.4", "198.51.100.#{ip}", 443, "tcp", "Unknown", 100, 900, 1000, count,
+    source, "observed_delta", "ip", "ok", "none", "no_ipset", "", "", "", "ESTABLISHED", start]
+  File.open("lan-flow-facts.tsv", "a") { |file| file.puts row.join("|") }
+end
+def answer(ip, ts, name = "video.invalid", client: "192.0.2.4", precision: "source_seconds")
+  row = [ts.iso8601, client, name, "A", "198.51.100.#{ip}", "answer", "dnsmasq", "ok", precision]
+  File.open("dns-query-facts.tsv", "a") { |file| file.puts row.join("|") }
+end
+flow(1, at, (at - 3600).to_i)
+answer(1, at - 4200)
+answer(1, at - 3601, "other.invalid", client: "192.0.2.5")
+answer(1, at + 1, "future.invalid")
+flow(2, at, start.to_i, source: "conntrack_event_delta")
+answer(2, start - 60)
+answer(2, start, precision: "source_timestamp")
+(3..6).each { |ip| flow(ip, at, start.to_i); answer(ip, start - 60) }
+answer(3, at - 30, "other.invalid")
+answer(4, start - 90, "other.invalid")
+answer(5, start + 60, "other.invalid")
+answer(6, at - 30)
+(7..10).each { |ip| flow(ip, at, start.to_i) }
+answer(7, start - 60, client: "192.0.2.5")
+answer(8, start - 60, precision: "snapshot_approx")
+answer(9, start - 601)
+answer(10, start + 1)
+flow(11, at, start.to_i, count: 2)
+flow(12, at, start.to_i, source: "other")
+flow(13, at, "#{start.to_i}.5")
+flow(14, at, (at + 1).to_i)
+flow(15, at, (at - 3601).to_i)
+flow(16, at - 34200, (at - 36001).to_i) # Before local midnight
+(11..15).each { |ip| answer(ip, start - 60) }
+# A fresh lookup can belong to a newer connection using the same address.
+flow(17, at, start.to_i)
+answer(17, at - 5)
+File.write("sing-box-route-evidence.tsv",
+  "#{at.iso8601}|1|VPS|reality-out|video.invalid:443|video.invalid|443|sing-box.log|ok|||192.0.2.4|Home Wi-Fi/LAN|tcp\n")
+RUBY
+read_event_facts "$START_DIR" > "$START_DIR/started.json"
+cut -d'|' -f1-20 "$START_DIR/lan-flow-facts.tsv" > "$START_DIR/ordinary.tsv"
+mv "$START_DIR/ordinary.tsv" "$START_DIR/lan-flow-facts.tsv"
+read_event_facts "$START_DIR" > "$START_DIR/legacy.json"
+ruby -rjson - "$START_DIR/started.json" "$START_DIR/legacy.json" <<'RUBY'
+started, legacy = ARGV.map { |path| JSON.parse(File.read(path)) }
+stable = %w[fact_id sample_id event_ts_utc bytes bytes_up bytes_down route route_verification via_vps_bytes direct_bytes unknown_bytes measurement_role]
+rows = ->(payload) { payload.fetch("traffic_facts").map { |fact| fact.values_at(*stable) } }
+abort "connection start changed accounting or route" unless rows.call(started) == rows.call(legacy)
+samples = started.fetch("traffic_evidence").fetch("flow_samples")
+abort "wrong set of accepted connection starts" unless samples.select { |s| s["connection_start_utc"] }.map { |s| s["remote_ip"] } ==
+  ((1..10).to_a + [17]).map { |i| "198.51.100.#{i}" }
+find = ->(ip) { started.fetch("traffic_facts").find { |f| f["destination_ip"] == "198.51.100.#{ip}" } }
+[1, 2].each do |ip|
+  fact = find.call(ip)
+  link = started.fetch("dns_links").find { |row| row["id"] == fact["dns_link_id"] }
+  abort "missing qualified start link" unless fact["dns_qname"] == "video.invalid" && fact["dns_link_confidence"] == "medium" &&
+    fact["dns_status"] == "approximate_ts" && link["link_type"] == "connection_start" && link["confidence"] == "medium"
+  abort "start link altered event times" unless link["flow_event_ts_utc"] == "2026-05-11T07:00:00.000Z" &&
+    link["dns_event_ts_utc"] == (ip == 1 ? "2026-05-11T05:50:00.000Z" : "2026-05-11T06:30:00.000Z")
+  evidence = JSON.parse(link["evidence_json"])
+  abort "missing start evidence" unless JSON.parse(fact["evidence_json"])["dns_link_type"] == "connection_start" &&
+    evidence["connection_start_utc"] == samples[ip - 1]["connection_start_utc"] && evidence["age_seconds"] == (ip == 1 ? 4200 : 1800)
+end
+(3..5).map(&find).each do |row|
+  abort "conflicting name attached to stream" unless row["dns_status"] == "shared" && row["dns_link_confidence"] == "low" &&
+    row["dns_qname"].empty? && row["destination_kind"] == "ip" && row["destination_confidence"] == "ip_only"
+end
+abort "ordinary fresh answer downgraded" unless find.call(6)["dns_link_confidence"] == "high" && find.call(6)["dns_qname"] == "video.invalid"
+(7..17).map(&find).each do |row|
+  abort "unsafe start link accepted" unless row["dns_status"] == "no_match" && row["dns_qname"].empty?
+end
+RUBY
 
 CURRENT_DIR="$TMP_DIR/current-home-reality"
 mkdir -p "$CURRENT_DIR"

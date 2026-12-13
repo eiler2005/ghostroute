@@ -40,7 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ -z "$STATE_DIR" ]; then
+if [ -z "$STATE_DIR" ] && [ "${GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE:-0}" != 1 ]; then
   for candidate in \
     "$PROJECT_ROOT/.ghostroute/traffic" \
     "$PROJECT_ROOT/reports/traffic" \
@@ -70,6 +70,11 @@ if [ -z "$STATE_DIR" ] && [ "${GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE:-1}" =
     fi
     STATE_DIR="$TMP_STATE_DIR"
   fi
+fi
+
+if [ "${GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE:-0}" = 1 ] && [ -z "$TMP_STATE_DIR" ]; then
+  echo "Live router evidence is unavailable." >&2
+  exit 1
 fi
 
 prepare_current_state() {
@@ -321,10 +326,11 @@ def iso_time(value)
 end
 
 def sample_id(row)
-  Digest::SHA1.hexdigest([
-    row['ts'], row['client_ip'], row['remote_ip'], row['remote_port'],
-    row['proto'], row['total_bytes'], row['source']
-  ].join('|'))
+  key = [row['ts'], row['client_ip'], row['remote_ip'], row['remote_port'],
+         row['proto'], row['total_bytes'], row['source']]
+  # Equal byte deltas on concurrent streams must retain separate identities.
+  key << row['stream_key'] if row['stream_key']
+  Digest::SHA1.hexdigest(key.join('|'))
 end
 
 def evidence_id(*parts)
@@ -493,6 +499,33 @@ else
         'conn_state' => text(parts[19]),
         'raw_refs' => [{ 'source' => 'lan-flow-facts.tsv', 'line' => index + 1 }]
       }
+      # Legacy hints expire after one hour. A live stream key survives only
+      # while the router witnessed the same tuple and connection generation.
+      streamed = parts.length == 25 && parts[24].match?(/\A[0-9a-f]{16}\z/)
+      row['stream_key'] = parts[24] if streamed
+      row['name_source'] = 'invalid' if streamed && parts[21..23].any? { |part| !part.empty? }
+      if (streamed || parts.length == 21) && parts[20].match?(/\A[1-9]\d{9}\z/) && row['connections'] == 1 &&
+         %w[conntrack_connection_delta conntrack_event_delta].include?(row['source'])
+        started = Time.at(parts[20].to_i).utc
+        if started <= parsed_ts && (!origin.cutoff || started > origin.cutoff) &&
+           (streamed || (started > window_start && parsed_ts - started <= 3600))
+          row['connection_start_utc'] = started.iso8601(3)
+          if streamed && parts[22] == 'shared' && parts[21].match?(/\A[0-9a-f]{64}\z/)
+            row['name_source'] = 'shared'
+            row['candidate_digest'] = parts[21]
+          elsif streamed && %w[dns_answer flow_host].include?(parts[22]) && parts[23].match?(/\A[1-9]\d{9}\z/)
+            observed = Time.at(parts[23].to_i).utc
+            name = parts[21].downcase
+            valid_time = parts[22] == 'dns_answer' ? (0..600).cover?(started - observed) : (started - observed).abs <= 3
+            if valid_time && observed <= parsed_ts && (!origin.cutoff || observed > origin.cutoff) &&
+               name.bytesize <= 253 && name.match?(/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\z/)
+              row['name_source'] = parts[22]
+              row['connection_name'] = name
+              row['name_observed_utc'] = observed.iso8601(3)
+            end
+          end
+        end
+      end
       row['sample_id'] = sample_id(row)
       flow_samples << row
       route_evidence << {

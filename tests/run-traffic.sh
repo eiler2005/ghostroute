@@ -1,24 +1,52 @@
 #!/bin/bash
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-}" in
+  --accounting)
+    echo '[traffic/accounting] Connection deltas, source counters and byte conservation'
+    python3 "$ROOT/tests/test-lan-flow-connection-deltas.py"
+    python3 "$ROOT/tests/test-lan-flow-events.py"
+    python3 "$ROOT/tests/test-lan-accounting.py"
+    python3 "$ROOT/tests/test-traffic-byte-accounting.py"
+    python3 "$ROOT/tests/test-traffic-measurement-core.py"
+    ruby "$ROOT/tests/test-traffic-counter-intervals.rb"
+    ;;
+  --dns)
+    echo '[traffic/dns] DNS logs, correlation and raw report compatibility'
+    python3 "$ROOT/tests/test-traffic-evidence-ram.py"
+    bash "$ROOT/tests/test-dns-query-snapshot.sh"
+    python3 "$ROOT/tests/test-lan-flow-hosts.py"
+    python3 "$ROOT/tests/test-lan-quic-initial.py"
+    python3 "$ROOT/tests/test-lan-dns-answers.py"
+    bash "$ROOT/tests/test-traffic-evidence-v3.sh"
+    ;;
+  --coverage)
+    echo '[traffic/coverage] Offline catalog and release threshold fixtures'
+    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs"
+    ;;
+  --quality)
+    # Live observation only. Do not select a convenient fixture or period.
+    unset GHOSTROUTE_TRAFFIC_STATE_DIR GHOSTROUTE_TRAFFIC_WINDOW_NOW GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE
+    export GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE=1
+    export GHOSTROUTE_TRAFFIC_FACTS_SOURCE=evidence GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE=1
+    export GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN=0 GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE=0
+    "$ROOT/modules/traffic-observatory/bin/traffic-facts" --json today --with-evidence |
+      node "$ROOT/modules/traffic-intelligence/bin/traffic-coverage.mjs" --check
+    ;;
   --collection)
     echo '[traffic/collection] Router readers, cadence, DNS cursor and source contracts'
+    "$0" --accounting
+    "$0" --dns
     python3 "$ROOT/tests/test-traffic-evidence-cadence.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test_traffic_origin.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test_channel_d_spool.py"
-    python3 "$ROOT/tests/test-lan-flow-connection-deltas.py"
     python3 "$ROOT/tests/test-traffic-facts-index.py"
     python3 "$ROOT/tests/test-traffic-evidence-retention.py"
-    python3 "$ROOT/tests/test-traffic-evidence-ram.py"
-    bash "$ROOT/tests/test-dns-query-snapshot.sh"
-    bash "$ROOT/tests/test-traffic-evidence-v3.sh"
     python3 "$ROOT/tests/test-universal-traffic-evidence.py"
-    python3 "$ROOT/tests/test-traffic-measurement-core.py"
     bash "$ROOT/tests/test-traffic-summary-midnight.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-router-rollups.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
-    ruby "$ROOT/tests/test-traffic-counter-intervals.rb"
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-home-reality.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
     ;;
@@ -32,8 +60,9 @@ case "${1:-}" in
     ;;
   --all)
     "$0" --collection
+    "$0" --coverage
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --collection|--data|--gui|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--quality|--data|--gui|--all' >&2; exit 2 ;;
 esac

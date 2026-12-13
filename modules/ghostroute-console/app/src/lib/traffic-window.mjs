@@ -283,6 +283,10 @@ export function destinationEvidence(row) {
   }
   const sni = text(row?.sni || row?.raw?.sni).trim();
   if (sni && !isGenericTrafficDestination(sni)) return { label: sni, kind: "SNI", exact: true };
+  const host = text(row?.connection_host || row?.raw?.connection_host).trim();
+  if (host && host === row?.destination && (row.dns_status || row.raw?.dns_status) === "no_match") {
+    return { label: host, kind: "Connection host", exact: false };
+  }
   const ip = text(row?.destination_ip || row?.raw?.destination_ip || (isIpLiteral(row?.destination) ? row?.destination : "")).trim();
   if (ip) {
     const label = ipEnrichmentLabel(row) || "IP-only destination";

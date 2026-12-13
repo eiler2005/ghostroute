@@ -55,6 +55,10 @@
     - traffic-rollup-lib
     - traffic-rollup-snapshot
     - traffic-rollup-export
+    - lan-flow-events.py
+    - lan-quic-initial.py
+    - lan-flow-hosts.py
+    - lan-dns-answers.py
     - lan-flow-facts-snapshot
     - dns-query-snapshot
     - sing-box-route-evidence-snapshot

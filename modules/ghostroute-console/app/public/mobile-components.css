@@ -214,3 +214,50 @@ body:has(.mobile-shell){background:#101214}
 .mobile-card .app-coverage progress { display: block; width: 100%; height: 5px; margin: 8px 0; border: 0; border-radius: 4px; overflow: hidden; background: #30353b; accent-color: #69e2c0; }
 .mobile-card .app-coverage progress::-webkit-progress-bar { background: #30353b; }
 .mobile-card .app-coverage progress::-webkit-progress-value { background: #69e2c0; }
+
+/* Shared server-rendered client breakdown. Mobile also receives this inline. */
+.client-usage{margin-bottom:16px;scroll-margin-top:12px;overflow-wrap:anywhere;--usage-dim:#a1a9b2;--usage-line:#30353b}
+.client-usage header,.client-usage .usage-tabs,.client-usage .usage-pages,.client-usage .usage-family,.client-usage form{display:flex;align-items:center;gap:10px}
+.client-usage header{justify-content:space-between}
+.client-usage h2{margin-bottom:0}
+.client-usage small,.client-usage time,.client-usage p{display:block;color:var(--usage-dim);font-size:14px;line-height:1.45}
+.client-usage small{margin-top:3px}
+.client-usage p[role=status]{color:#f5bb62}
+.client-usage p.usage-note{margin-top:16px;border-top:1px solid var(--usage-line);padding-top:12px}
+.client-usage a{color:var(--mint);display:inline-flex;align-items:center;gap:5px;text-decoration:none;min-height:40px}
+.client-usage a svg{flex:none}
+.client-usage header a{justify-content:center;min-width:42px}
+.client-usage .usage-tabs{margin-top:16px;align-items:stretch}
+.client-usage .usage-tabs a{display:flex;flex:1;flex-wrap:wrap;justify-content:space-between;align-content:center;padding:11px 14px;color:var(--usage-dim);background:var(--raised);border:1px solid transparent;border-radius:10px;font-size:14px}
+.client-usage .usage-tabs a[aria-current]{background:#62e6bc12;border-color:#62e6bc70;color:var(--mint)}
+.client-usage .usage-tabs strong{font-size:18px;color:var(--text);font-weight:600;white-space:nowrap}
+.client-usage .usage-family{flex-wrap:wrap;gap:0 12px;margin-top:8px}
+.client-usage form{flex-wrap:wrap;gap:8px;margin:14px 0}
+.client-usage form label{display:flex;position:relative;align-items:center;min-width:0;flex:1}
+.client-usage form svg{position:absolute;left:12px;color:var(--usage-dim)}
+.client-usage :is(input[type=text],select,button){background:var(--raised);border:1px solid var(--usage-line);border-radius:8px;color:var(--text);font:inherit;min-height:44px;padding:8px 12px}
+.client-usage form input[type=text]{min-width:0;width:100%;padding-left:36px}
+.client-usage input::placeholder{color:var(--usage-dim)}
+.client-usage button{color:var(--mint);font-weight:600}
+.client-usage a:hover,.client-usage button:hover{text-decoration:underline}
+.client-usage ul{list-style:none;padding:0;margin:0}
+.client-usage li{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(100px,18%);align-items:center;border-top:1px solid var(--usage-line);gap:10px 24px;padding:12px 0}
+.client-usage li a{min-height:0}
+.client-usage li strong{font-weight:600}
+.client-usage li:last-child{padding-bottom:0}
+.client-usage .usage-volume{display:grid;justify-items:end;gap:7px;white-space:nowrap}
+.client-usage progress{display:block;width:100%;height:4px;appearance:none;border:0;border-radius:3px;background:var(--usage-line);overflow:hidden;accent-color:var(--mint)}
+.client-usage progress::-webkit-progress-bar{background:var(--usage-line)}
+.client-usage progress::-webkit-progress-value{background:var(--mint)}
+.client-usage progress::-moz-progress-bar{background:var(--mint)}
+.client-usage .usage-pages{margin-top:12px;justify-content:center;gap:16px}
+@media (max-width:760px){
+  .client-usage li{grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
+  .client-usage .usage-volume{grid-column:2;grid-row:1;min-width:74px}
+  .client-usage li time{grid-column:1/-1;font-size:13px}
+  .client-usage li a{min-height:32px}
+  .client-usage form label{flex-basis:100%}
+  .client-usage form select{flex:1;min-width:0;height:44px}
+  .client-usage .usage-tabs a{padding:10px;display:grid;gap:4px}
+  .client-usage form input[type=text]{font-size:16px}
+}

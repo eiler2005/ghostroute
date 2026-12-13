@@ -194,7 +194,7 @@ end
 def dns_status_for(link_type, confidence, ts_source)
   return 'no_match' if confidence == 'no_dns_match'
   return 'shared' if link_type == 'shared_answer'
-  return 'approximate_ts' if ts_source == 'snapshot_approx'
+  return 'approximate_ts' if ts_source == 'snapshot_approx' || link_type == 'connection_start'
   confidence.to_s.empty? ? 'no_match' : 'exact'
 end
 
@@ -222,23 +222,96 @@ def dns_answer_rows(evidence)
   (evidence['dns_queries'] || []).select { |row| row.is_a?(Hash) && text(row['answer_ip']) != '' }
 end
 
-def dns_link_for(sample, answers, generated_at, window_seconds)
+def connection_start_for(sample, sample_ts, window_start)
+  return unless sample['connection_start_utc'] && window_start && sample['connections'] == 1 &&
+    %w[conntrack_connection_delta conntrack_event_delta].include?(sample['source'])
+  started = Time.iso8601(sample['connection_start_utc'])
+  continuous = sample['stream_key'].to_s.match?(/\A[0-9a-f]{16}\z/)
+  started if started.subsec.zero? && started <= sample_ts &&
+    (continuous || (started > window_start && sample_ts - started <= 3600))
+rescue ArgumentError, TypeError
+  nil
+end
+
+def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
   sample_ip = text(sample['remote_ip'] || sample['destination_ip'])
   sample_client = text(sample['client_ip'])
   sample_ts = Time.parse(iso_time(sample['ts'] || sample['event_ts'], generated_at)) rescue Time.parse(generated_at)
-  candidates = answers.fetch(sample_ip, []).map do |row, dns_ts|
+  started = connection_start_for(sample, sample_ts, window_start)
+  candidates = []
+  start_answer = nil
+  connection_domains = []
+  answers.fetch(sample_ip, []).each do |row, dns_ts|
     dns_client = text(row['client_ip'])
     next if dns_client != '' && sample_client != '' && dns_client != sample_client
-    next unless dns_ts
+    next unless dns_ts && dns_ts <= sample_ts
     age = sample_ts - dns_ts
-    next if age.negative? || age > window_seconds
-    [dns_client != '' && dns_client == sample_client ? 0 : 1, age, row]
-  end.compact
-  return [{}, 'no_dns_match', 'no_dns_match', ''] if candidates.empty?
-
+    same_client = dns_client != '' && dns_client == sample_client
+    candidates << [same_client ? 0 : 1, age, row] if age <= window_seconds
+    # Only the original client and address can anchor a continuing flow.
+    # Even a later competing name outside the fresh window vetoes that anchor.
+    next unless started && same_client && dns_ts >= window_start && started - dns_ts <= [600, window_seconds].min
+    next if text(row['domain']).empty?
+    connection_domains << row['domain']
+    next unless dns_ts <= started && row['event_type'] == 'answer' && row['status'] == 'ok' &&
+      %w[source_seconds source_timestamp].include?(dns_ts_source_for(row))
+    start_answer = [0, age, row] if !start_answer || age < start_answer[1]
+  end
   domains = candidates.map { |candidate| text(candidate[2]['domain']) }.reject(&:empty?).uniq.sort
-  ranked = candidates.sort_by { |rank| [rank[0], rank[1]] }
-  best = ranked.first
+  fresh = candidates.min_by { |rank| [rank[0], rank[1]] }
+  # Route verification must see only the ordinary sample-time DNS result.
+  route_dns = fresh && domains.length <= 1 ? { 'domain' => fresh[2]['domain'] } : {}
+  missing = [{}, 'no_dns_match', 'no_dns_match', '', route_dns]
+  return missing if sample['name_source'] == 'invalid' || (sample['stream_key'] && !started)
+  if started && sample['stream_key']
+    # Preserve the birth-time proof across DNS eviction and day boundaries.
+    # Later answers for a reused address are not evidence about this stream.
+    observed = Time.iso8601(sample['name_observed_utc'].to_s) rescue nil
+    pinned = text(sample['connection_name'])
+    before = answers.fetch(sample_ip, []).select do |entry, ts|
+      ts && ts <= started && started - ts <= [600, window_seconds].min &&
+        !sample_client.empty? && text(entry['client_ip']) == sample_client &&
+        entry['qtype'] == 'A' && entry['event_type'] == 'answer' && entry['status'] == 'ok' &&
+        %w[source_seconds source_timestamp].include?(dns_ts_source_for(entry))
+    end
+    domains = before.map { |entry, _| text(entry['domain']) }.uniq.sort
+    valid = observed && observed <= sample_ts && !sample_client.empty? && pinned.bytesize <= 253 &&
+      pinned.match?(/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\z/)
+    if sample['name_source'] == 'flow_host'
+      return missing unless valid && (started - observed).abs <= 3
+      return missing if !domains.empty? && !domains.include?(pinned)
+      return [*missing, [], pinned] unless domains == [pinned]
+    elsif sample['name_source'] == 'dns_answer'
+      return missing unless valid && (0..[600, window_seconds].min).cover?(started - observed)
+      return missing if domains.any? { |name| name != pinned }
+      domains = [pinned]
+      if before.empty?
+        # This is the descriptor retained with the original counter delta.
+        # It never creates a query event or increments the DNS query count.
+        retained = { 'domain' => pinned, 'client_ip' => sample_client, 'answer_ip' => sample_ip,
+          'ts' => observed.utc.iso8601(3), 'ts_source' => 'source_seconds', 'event_type' => 'answer',
+          'status' => 'ok', 'source' => 'connection_registry',
+          'id' => fact_hash('retained', sample['stream_key'], pinned, observed.to_i) }
+        before = [[retained, observed]]
+      end
+    elsif sample['name_source'] == 'shared'
+      return missing unless (2..32).cover?(domains.length) &&
+        Digest::SHA256.hexdigest(domains.join("\n")) == sample['candidate_digest']
+    end
+    return missing if before.empty?
+    candidates = before.map { |entry, ts| [0, sample_ts - ts, entry] }
+    start_answer = candidates.min_by { |_, age, _| age }
+    connection_domains = domains
+    fresh = nil
+  end
+  return missing if candidates.empty? && !start_answer
+  # A lookup first seen after a known start cannot identify that session.
+  # Preserve the independent route-log result even when the name is rejected.
+  if started && !start_answer && candidates.all? { |_, age, _| age < sample_ts - started }
+    return [{}, 'no_dns_match', 'no_dns_match', '', route_dns]
+  end
+  domains = (domains + connection_domains).uniq.sort if start_answer
+  best = fresh || start_answer
   row = best[2]
   age = best[1]
   client_match = best[0] == 0
@@ -247,12 +320,18 @@ def dns_link_for(sample, answers, generated_at, window_seconds)
     link_type = 'shared_answer'
     confidence = 'low'
     domain = ''
+  elsif !fresh
+    link_type = 'connection_start'
+    confidence = 'medium'
+    domain = text(row['domain'])
   else
     link_type = client_match ? 'exact_client_ip' : 'recent_answer'
     confidence = client_match ? 'high' : 'medium'
     confidence = 'medium' if confidence == 'high' && ts_source == 'snapshot_approx'
     domain = text(row['domain'])
   end
+  evidence = { 'dns_query' => row, 'candidate_domains' => domains, 'sample_id' => sample['sample_id'], 'age_seconds' => age }
+  evidence['connection_start_utc'] = started.utc.iso8601(3) if start_answer
   link = {
     'id' => fact_hash('dns-link', sample['sample_id'], row['id'], sample_ip),
     'collected_at_utc' => generated_at,
@@ -269,9 +348,13 @@ def dns_link_for(sample, answers, generated_at, window_seconds)
     'flow_event_ts_utc' => iso_time(sample['ts'] || sample['event_ts'], generated_at),
     'link_type' => link_type,
     'confidence' => confidence,
-    'evidence_json' => JSON.generate({ 'dns_query' => row, 'candidate_domains' => domains, 'sample_id' => sample['sample_id'], 'age_seconds' => age })
+    'evidence_json' => JSON.generate(evidence)
   }
-  [link, link_type, confidence, ts_source]
+  unanimous_input = link_type == 'shared_answer' && domains.length <= 32 &&
+    candidates.all? { |rank, _, entry| rank == 0 && entry['status'] == 'ok' && entry['event_type'] == 'answer' &&
+      %w[source_seconds source_timestamp].include?(dns_ts_source_for(entry)) } &&
+    domains == candidates.map { |_, _, entry| text(entry['domain']) }.uniq.sort
+  [link, link_type, confidence, ts_source, route_dns, unanimous_input ? domains : []]
 end
 
 def route_candidates_for(sample, dns_link)
@@ -446,18 +529,20 @@ else
   end
   sing_box_evidence.each_value { |rows| rows.sort_by! { |entry| entry[1] } }
   window_seconds = [1, number(ENV['GHOSTROUTE_DNS_LINK_WINDOW_SECONDS'] || 600)].max
+  window_start = Time.iso8601(window['start_ts_utc']) rescue nil
   (input['warnings'] || []).each { |warning| warnings << warning if warning.is_a?(Hash) }
   (input['flow_samples'] || []).each_with_index do |sample, index|
     next unless sample.is_a?(Hash)
     total = number(sample['total_bytes'])
     next if total <= 0 && number(sample['connections']) <= 0
-    dns_link, link_type, link_confidence, dns_ts_source = dns_link_for(sample, answers, generated_at, window_seconds)
+    dns_link, link_type, link_confidence, dns_ts_source, route_dns, candidate_names, host = dns_link_for(sample, answers, generated_at, window_seconds, window_start)
     dns_links << dns_link unless dns_link.empty?
     dns_status = dns_status_for(link_type, link_confidence, dns_ts_source)
     destination = text(dns_link['domain'], text(sample['remote_ip'], 'unknown destination'))
-    destination_kind = dns_link.empty? ? 'ip' : 'domain'
-    destination_confidence = dns_link.empty? ? 'ip_only' : "dns_#{link_confidence}"
-    route_verification, log_route_evidence = verification_with_evidence(sample, dns_link, sing_box_evidence, generated_at, window_seconds)
+    destination_kind = text(dns_link['domain']).empty? ? 'ip' : 'domain'
+    destination_confidence = destination_kind == 'ip' ? 'ip_only' : "dns_#{link_confidence}"
+    destination, destination_kind, destination_confidence = host, 'domain', 'connection_host' if host
+    route_verification, log_route_evidence = verification_with_evidence(sample, route_dns, sing_box_evidence, generated_at, window_seconds)
     route_status = route_status_for(route_verification)
     total, vps, direct, unknown = split_for_verification(route_verification, total)
     total, vps, direct, unknown, corrected_split = enforce_split(total, vps, direct, unknown)
@@ -524,6 +609,8 @@ else
         'sing_box_route_evidence' => log_route_evidence
       })
     }
+    fact['dns_candidate_domains'] = candidate_names if candidate_names && !candidate_names.empty?
+    fact['connection_host'] = host if host
     if corrected_split
       warnings << { 'code' => 'accounting_split_corrected', 'sample_id' => text(sample['sample_id']), 'message' => 'byte split was corrected to unknown_bytes to preserve invariant' }
     end

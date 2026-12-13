@@ -76,6 +76,76 @@ test('measured volume and application detail are independent partitions, not add
   assert.throws(()=>assertTrafficVolumeContract(db),/volume differs/,'the production verifier rejects a broken consumer partition');
  } finally {db.close()}
 });
+test('event and snapshot samples of equal size share a destination without adding volume on replay', () => {
+  const db = new Database(':memory:');
+  try {
+    ensureConsoleSchema(db);
+    const end = '2026-03-16T08:05:00.000Z';
+    const common = {
+      client_key: 'fixture', client_ip: '192.0.2.10', channel: 'Home Wi-Fi/LAN',
+      traffic_class: 'client', route: 'Direct', confidence: 'observed', event_ts_utc: end,
+      via_vps_bytes: 0, unknown_bytes: 0,
+    };
+    const samples = ['conntrack_connection_delta', 'conntrack_event_delta'].map(source => ({
+      ...common, fact_id: source, sample_id: source, destination: 'example.invalid',
+      destination_kind: 'domain', measurement_role: 'detail', evidence_level: 'flow_sample',
+      sources: ['traffic-evidence', source], allocation_basis: 'observed_delta',
+      bytes: 700, direct_bytes: 700,
+    }));
+    const counter = {
+      ...common, fact_id: 'volume', destination_kind: 'unattributed_counter',
+      measurement_role: 'volume', measurement_scope: 'lan_route_counter',
+      interval_start_utc: '2026-03-16T08:00:00.000Z', interval_end_utc: end,
+      bytes: 3000, direct_bytes: 3000,
+    };
+    for (const id of [1, 2]) {
+      const now = '2026-03-16T08:07:0' + id + '.000Z';
+      normalizeSnapshot(db, id, 'traffic_facts', now, { traffic_facts: [counter, ...samples] });
+      rebuildPreparedWindows(db, now);
+      assert.equal(db.prepare('select sum(bytes) from client_traffic_5min').pluck().get(), 3000);
+      assert.equal(db.prepare('select sum(bytes) from client_destination_traffic_5min').pluck().get(), 1400);
+      assertTrafficVolumeContract(db);
+    }
+  } finally { db.close(); }
+});
+
+test('completed streams count independently across overlapping intervals and snapshot replays', () => {
+  const db = new Database(':memory:');
+  try {
+    ensureConsoleSchema(db);
+    const stream = (id, start, end, bytes) => ({
+      fact_id: id, sample_id: id, client_key: 'fixture', channel: 'Channel D',
+      traffic_class: 'client', route: 'Unknown', confidence: 'observed',
+      event_ts_utc: end, interval_start_utc: start, interval_end_utc: end,
+      destination_kind: 'unattributed_counter', measurement_role: 'volume',
+      measurement_kind: 'completed_stream', measurement_scope: 'completed_stream',
+      evidence_level: 'caddy_connect_stream', allocation_basis: 'completed_proxy_stream',
+      bytes, unknown_bytes: bytes, via_vps_bytes: 0, direct_bytes: 0,
+    });
+    const start = '2026-03-16T08:00:00.000Z';
+    const end = '2026-03-16T08:12:00.000Z';
+    const streams = [
+      stream('first', start, end, 1000),
+      stream('parallel', start, end, 300),
+      stream('nested', '2026-03-16T08:03:00.000Z', '2026-03-16T08:06:00.000Z', 700),
+    ];
+    // Retained records can predate the explicit measurement kind.
+    const legacy = streams.map(({ measurement_kind, measurement_scope, ...row }) => row);
+    for (const [id, collectedAt, facts] of [
+      [1, '2026-03-16T08:13:00.000Z', legacy],
+      [2, '2026-03-16T08:14:00.000Z', streams],
+    ]) {
+      normalizeSnapshot(db, id, 'traffic_facts', collectedAt, { traffic_facts: facts });
+      rebuildPreparedWindows(db, '2026-03-16T08:15:00.000Z');
+      assert.equal(db.prepare('select sum(bytes) from normalized_flows').pluck().get(), 2000);
+      assert.deepEqual(db.prepare('select bytes from client_traffic_5min order by bucket_start_utc').pluck().all(), [700, 1300]);
+      assert.equal(db.prepare('select sum(bytes) from client_traffic_daily').pluck().get(), 2000);
+      assert.equal(db.prepare('select count(*) from client_destination_traffic_5min').pluck().get(), 0);
+      assertTrafficVolumeContract(db);
+    }
+  } finally { db.close(); }
+});
+
 test('rank share uses sum and bar geometry uses maximum',()=>{
  const m=trafficRankingMetrics([{bytes:100},{bytes:60},{bytes:40}]);
  assert.deepEqual(m.map(r=>r.sharePct),[50,30,20]);

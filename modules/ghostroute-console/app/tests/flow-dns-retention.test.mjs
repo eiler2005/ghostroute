@@ -109,3 +109,53 @@ test("conflicting exact answers stay ambiguous even when only one remains in lat
   ingest(shared);
   assert.equal(ingest({ ...exact(), fact_id: shared.fact_id }).dns_status, "shared");
 });
+
+test("replay preserves the original DNS link type and does not upgrade a witnessed start", t => {
+  const { ingest } = fixture(t);
+  const start = {...exact(), connections:1, dns_status:"approximate_ts", dns_link_confidence:"medium",
+    destination_confidence:"dns_medium", evidence_json:JSON.stringify({dns_link_type:"connection_start"})};
+  ingest(start);
+  for (let i=0; i<2; i++) {
+    const row = ingest({...missing, connections:1});
+    assert.equal(row.dns_status, "approximate_ts");
+    assert.equal(row.dns_link_confidence, "medium");
+    assert.equal(row.dns_qname, start.dns_qname);
+    assert.equal(JSON.parse(JSON.parse(row.evidence_json).evidence_json).dns_link_type, "connection_start");
+  }
+  const other = { ...start, fact_id:"unverified", evidence_json:JSON.stringify({dns_link_type:"recent_answer"}) };
+  ingest(other);
+  assert.equal(ingest({...missing, connections:1, fact_id:other.fact_id}).dns_qname, "");
+});
+
+test("a new stream or an explicitly rejected descriptor cannot recover a stale connection host", t => {
+  const { ingest } = fixture(t);
+  const host = "a.googlevideo.com";
+  const proof = sample => JSON.stringify({sample});
+  const row = {...missing, connections:1, destination:host, destination_kind:"domain",
+    connection_host:host, destination_confidence:"connection_host", evidence_json:proof({stream_key:"one"})};
+  ingest(row);
+  const absent = {...missing, connections:1, evidence_json:row.evidence_json};
+  assert.equal(ingest(absent).destination, host);
+  assert.equal(ingest({...absent,evidence_json:proof({stream_key:"two"})}).destination, sample.destination_ip);
+  for (const name_source of ["flow_host", "invalid"]) {
+    ingest(row);
+    assert.equal(ingest({...absent,evidence_json:proof({stream_key:"one",name_source})}).destination, sample.destination_ip);
+  }
+});
+
+test("replay of a shared stream cannot narrow its candidates or recover a conflicting name", t => {
+  const { ingest } = fixture(t);
+  const base = {...missing, connections:1, evidence_json:JSON.stringify({sample:{stream_key:"one",name_source:"shared"}})};
+  const shared = {...base, dns_status:"shared", dns_link_confidence:"low",
+    dns_candidate_domains:["a.youtube.com","b.googlevideo.com"]};
+  ingest(shared);
+  const names = row => JSON.parse(row.evidence_json).dns_candidate_domains;
+  assert.deepEqual(names(ingest(base)), shared.dns_candidate_domains);
+  const other = {...shared, dns_candidate_domains:["a.youtube.com","zoom.us"]};
+  ingest(other);
+  const replay = ingest(shared);
+  assert.deepEqual(names(replay), [...shared.dns_candidate_domains,"zoom.us"]);
+  assert.equal(replay.dns_status, "shared");
+  assert.equal(replay.dns_qname, "");
+  assert.equal(replay.destination, base.destination_ip);
+});
