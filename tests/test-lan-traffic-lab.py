@@ -124,6 +124,52 @@ class LabTest(unittest.TestCase):
                     with patch.object(lab.time, "time", return_value=stamp), self.assertRaises(ValueError):
                         lab.lifetimes()
 
+    def test_metadata_preserves_byte_population_and_rejects_misleading_suffixes(self):
+        details = {}
+        row = lab.tally(self.before, self.after, self.tags, self.tags,
+                        {UDP: "DNS.Discord"}, details)
+        self.assertEqual(row["combined"]["service"], 100)
+        self.assertEqual(row["protocol_bytes"], 100)
+        self.assertEqual(row["ndpi"]["other"], 100)
+        result = lab.accel.compare(self.before, self.after, details=details)
+        rows = result["clients"][0]["observations"]
+        self.assertEqual(sum(r["up_bytes"] + r["down_bytes"] for r in rows), row["sampled_bytes"])
+        self.assertEqual(rows[0]["app_family"], "Zoom")
+        self.assertNotIn(CLIENT, json.dumps(result))
+        self.assertNotIn(REMOTE, json.dumps(result))
+
+    def test_token_matches_local_source_and_reuse_invalidates_identity(self):
+        import hmac
+        key = bytes(range(32))
+        raw = bytes.fromhex("06c000020aa8cac633640a01bb")
+        flow_id = hmac.new(key, b"ghostroute-flow-v1\0" + raw, "sha256").hexdigest()
+        def get(s):
+            s["devices"]["192.0.2.10"] = s["devices"].pop(CLIENT)
+            s["flows"] = {("192.0.2.10", "198.51.100.10", "443", "tcp", "43210"): s["flows"][TCP]}
+            return lab.process_snapshot(key, s, 1234)["flows"][flow_id]
+        a, b = get(sample(10, 20)), get(sample(20, 50))
+        self.assertEqual(a["identity"], b["identity"])
+        self.assertNotEqual(a["identity"], get(sample(20, 50, identity=2))["identity"])
+        self.assertNotEqual(a["identity"], get(sample(20, 50, client=2))["identity"])
+        self.assertEqual((b["up"], b["down"]), (20, 50))
+
+    def test_five_denominators_are_independent(self):
+        def row(a, b):
+            link = {"paired_flows": 1, "paired_fc_bytes": a, "paired_conntrack_bytes": b,
+                    "up_bytes": 68, "down_bytes": 30, "unknown_bytes": 2}
+            return {"at": 5000, "sampled_bytes": 500, "protocol_bytes": 450,
+                    "counters": {"fcache_linkage": link}}
+        data = {"status": "insufficient", "polls": 2, "reasons": ["poll_gap"], "dnsPct": 24,
+                "bytes": 100000, "namedBytes": 80000, "appBytes": 79999, "appsOfNamedPct": 90}
+        result = lab.metrics([row(95, 100), row(100, 95)], data, 5005)
+        self.assertFalse(result["independent_total_verified"])
+        for name in ("paired_byte_agreement", "fc_client_link", "flow_protocol", "domain"):
+            self.assertTrue(result[name]["meets_target"])
+        self.assertEqual(result["app_all"]["pct"], 80)
+        self.assertFalse(result["app_all"]["meets_target"])
+        self.assertEqual(result["paired_byte_agreement"]["pct"], 95)
+        self.assertIsNone(lab.metrics([row(0, 0)], data, 9000)["flow_protocol"]["pct"])
+
     def test_ring_and_private_state(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "REPORT", tmp + "/out"):
             for n in range(lab.KEEP + 1):

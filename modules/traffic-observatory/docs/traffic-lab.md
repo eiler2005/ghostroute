@@ -52,6 +52,68 @@ specific service from the other reader. Treat that service as a hint only.
 An IP-only media connection may have no corresponding DNS request. Inferring a
 domain from a port, a nearby lookup or another device obscures this gap.
 
+## Five checks for the pilot
+
+Use `traffic-lab metrics` to see the ratios, integer numerators, denominators,
+thresholds and sample age. A zero denominator gives a null ratio. Values are
+rounded for display only. This command never approves a deployment.
+
+| Check | Target | What is measured |
+| --- | ---: | --- |
+| Byte agreement | 95% | Sum of smaller paired FC/conntrack totals per probe divided by sum of larger paired totals |
+| Client attribution | 98% | Stable unicast FC bytes linked to one client divided by all stable unicast FC bytes |
+| Protocol | 90% | Stable conntrack bytes with an identified protocol above transport divided by all stable sampled bytes |
+| Domain | 80% | Verified DNS or connection-host bytes H divided by all measured flow bytes F |
+| Application | 80% | Identified application bytes including unanimous shared-address evidence (A + C) divided by F |
+
+The first three rows use the most recent short observations in the last
+45 minutes. The last two use the latest nine available five-minute deltas.
+Check for gaps, clock skew and insufficient volume. The existing production
+release gate separately evaluates H/F and A/H. An app target among all bytes
+is stronger than counting app matches only among named bytes.
+
+**Independent volume verification is still required.** FC and conntrack can
+share a blind spot. Their agreement on paired flows cannot certify that 95%
+of all traffic was captured. A controlled comparison needs a known client,
+an isolated transfer, the same time and direction bounds, a separate endpoint
+byte reference and explicit overhead treatment. Inspect both directions and
+reused connection tuples. Never substitute WAN or tunnel volume for missing
+client bytes.
+
+### Flow Cache and connection identities
+
+The automatic reader only inspects the existing unicast table. Normalize
+zero-padded fields, match the exact original tuple for upload and the NAT
+reply tuple for download, then verify both endpoints of the observation.
+Require a unique lease, stable kernel ID, reply tuple and cache reference.
+Keep independent traffic classes and ACK slots distinct. Unknown or conflicting
+slots remain in the denominator when their counter identity is stable.
+The paired comparison additionally requires both directions and unchanged
+slot membership. Slot disappearance cannot be treated as a zero delta.
+
+`traffic-lab fc-check` is a separate **operator-only** firmware experiment.
+It briefly creates TCP and UDP statistics queries and removes only handles
+returned by its own create calls. It refuses to start while queries exist.
+It never clears existing counters or changes acceleration, policy or routing.
+If interrupted, check the firmware query list before retrying. Never delete
+an unknown handle. These queries are independent of the scheduled sampler.
+
+`traffic-lab observations` returns the last anonymous client breakdown with
+per-connection directional deltas, transport, ASUS category/application IDs,
+reviewed application name, protocol, evidence source and confidence. Treat
+the output as private. It contains neither raw addresses nor packet contents.
+One source yields medium application confidence. Agreement gives high
+confidence. A service conflict grants no application. A transport name alone
+does not satisfy the protocol check. Observe client totals once even when
+both classifiers agree.
+
+For optional on-host attribution see the [local process comparison](local-processes.md).
+The NAS runs the local observer only on explicit request. Identical one-time
+HMACs match a connected socket to two consistent router snapshots around the
+observation. A process observation cannot supply a missing hostname.
+Unconnected UDP, a different network namespace or unavailable host access
+leaves the relevant traffic unattributed.
+
 ## Operator procedure
 
 Check the protected channels before and after the pilot. Use the existing
@@ -83,6 +145,7 @@ lab=modules/traffic-observatory/bin/traffic-lab
 "$lab" hourly
 # After the first five-minute delta
 "$lab" coverage
+"$lab" metrics
 # After a complete pilot DNS observation
 "$lab" lifetimes
 ```

@@ -58,7 +58,16 @@ tar -xzf -
   status)
     router_ssh "$guard$enter"'
 if test -f state/slot.status; then cat state/slot.status; fi
-if test -f report.json; then cat report.json; echo; fi'
+if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
+    ;;
+  observations|process-snapshot)
+    router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-traffic-lab.py '"$1"
+    ;;
+  fc-check)
+    router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-fc-check.py'
+    ;;
+  metrics)
+    "$0" coverage | router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-traffic-lab.py metrics'
     ;;
   coverage)
     # Private workstation scratch, matching the ordinary traffic-facts reader.
@@ -81,6 +90,7 @@ if test -f report.json; then cat report.json; echo; fi'
         const { status, reasons, polls, coverage: c } = checkTrafficQuality(JSON.parse(raw));
         if (!c) throw new Error("Unusable lab data");
         console.log(JSON.stringify({ diagnosticOnly: true, status, reasons, polls,
+          namedBytes: c.destinations.identifiedBytes, appBytes: c.applications.attributedBytes,
           bytes: c.flowBytes, dnsPct: c.dns.namedPct, namedPct: c.destinations.identifiedPct,
           appsOfNamedPct: c.applications.ofIdentifiedPct, appsOfAllPct: c.applications.attributedPct }));
       ' "$root/modules/traffic-intelligence/lib/traffic-quality.mjs"
@@ -94,5 +104,5 @@ if test -f report.json; then cat report.json; echo; fi'
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|coverage|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac

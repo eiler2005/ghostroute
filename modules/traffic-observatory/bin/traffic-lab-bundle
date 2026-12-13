@@ -15,7 +15,7 @@ ROUTER = Path(__file__).resolve().parents[1] / "router"
 SCRIPTS = (
     "lan-flow-facts-snapshot", "lan-flow-events.py", "lan-flow-hosts.py", "lan-quic-initial.py",
     "lan-dns-answers.py", "lan-lab-sample", "lan-flow-ndpi.py", "lan-flow-accel.py",
-    "lan-asus-labels.py", "lan-asus-hourly.py", "lan-traffic-lab.py", "lan-lab-run",
+    "lan-asus-labels.py", "lan-asus-hourly.py", "lan-traffic-lab.py", "lan-lab-run", "lan-fc-check.py",
 )
 WHEELS = (
     ("nf.whl", "db91df3798eaf582231041186dba3c90b5a0678c1b4249c2840569cc87c7d8ca",

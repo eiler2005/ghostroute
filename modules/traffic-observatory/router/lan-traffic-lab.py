@@ -47,10 +47,10 @@ def native(keys):
     return "unavailable", 0, {}
 
 
-def tally(before, after, first, last, names):
+def tally(before, after, first, last, names, details=None):
     """Both denominators include all stable measured bytes, even without a label."""
     groups = {k: Counter() for k in ("bwdpi", "ndpi", "combined", "transport")}
-    total = active = 0
+    total = active = protocols = 0
     clients = {k for k, item in before["devices"].items()
                if accel._delta(item, after["devices"].get(k)) is not None}
     for key, flow in before["flows"].items():
@@ -64,18 +64,25 @@ def tally(before, after, first, last, names):
         a = b = ("unknown", "")
         if key in first and last.get(key) == first[key]:
             a = asus.classify(first[key][2])
-        if key in names and key[3] == "udp":
-            b = asus.classify(names[key].split(".")[-1])
+        detected = names.get(key)
+        if detected and key[3] == "udp":
+            protocol, app = asus._ndpi_parts(detected, key[3])
+            b = asus.classify(app or protocol or detected)
+        evidence = asus.classify_flow(first.get(key), last.get(key), detected, key[3])
+        if evidence["protocol"]:
+            protocols += size
+        if details is not None:
+            details.setdefault(key[0], []).append(dict(evidence, transport=key[3],
+                                                      up_bytes=delta[0], down_bytes=delta[1]))
         groups["bwdpi"][a[0]] += size
         groups["ndpi"][b[0]] += size
-        services = {app for _, app in (a, b) if app}
-        if services:
-            kind = "service" if len(services) == 1 else "conflict"
+        if evidence["conflict"] or evidence["app_family"]:
+            kind = "conflict" if evidence["conflict"] else "service"
         else:
             kind = next(k for k in ("stun", "protocol", "generic", "other", "unknown")
                         if k in (a[0], b[0]))
         groups["combined"][kind] += size
-    return dict(groups, sampled_bytes=total, active_flows=active)
+    return dict(groups, sampled_bytes=total, active_flows=active, protocol_bytes=protocols)
 
 
 def counter_check(counters):
@@ -98,7 +105,7 @@ def counter_check(counters):
         higher += measured > observed
     return {"device": device, "stable": stable, "flags": flags, "wan": counters["wan"],
             "fcache": counters["fcache_unicast"], "clients": len(counters["clients"]),
-            "clients_above_device": higher}
+            "fcache_linkage": counters.get("fcache_linkage"), "clients_above_device": higher}
 
 
 def measure():
@@ -110,8 +117,9 @@ def measure():
     time.sleep(max(0, until - time.monotonic()))
     last = asus.labels(asus.load_catalog())
     after = accel.snapshot()
-    counters = accel.compare(before, after)
-    result = tally(before, after, first, last, names)
+    details = {}
+    result = tally(before, after, first, last, names, details)
+    counters = accel.compare(before, after, details=details)
     check = counter_check(counters)
     if sum(check["stable"].values()) != result["sampled_bytes"]:
         raise ValueError("counter comparison mismatch")
@@ -188,12 +196,105 @@ def lifetimes():
         print(json.dumps(lifetime_check(answers, flows, leases, now)))
 
 
+def process_snapshot(key, snap, at):
+    """Match only IPv4 tuples using the one-time key held by the operator."""
+    import hmac
+    import socket
+    import struct
+
+    if len(key) != 32:
+        raise ValueError("invalid key")
+    output = {}
+    for flow, entry in snap["flows"].items():
+        client, remote, dport, proto, sport = flow
+        if client not in snap["devices"]:
+            continue
+        data = struct.pack("!B4sH4sH", {"tcp": 6, "udp": 17}[proto],
+                           socket.inet_aton(client), int(sport), socket.inet_aton(remote), int(dport))
+        flow_id = hmac.new(key, b"ghostroute-flow-v1\0" + data, "sha256").hexdigest()
+        if flow_id in output or len(output) >= 6000:
+            raise ValueError("ambiguous flow_id or too many flows")
+        raw = json.dumps([flow_id, entry[0], snap["devices"][client][0]]).encode()
+        ident = hmac.new(key, b"ghostroute-connection-v1\0" + raw, "sha256").hexdigest()
+        output[flow_id] = dict(identity=ident, up=entry[1][0], down=entry[1][1])
+    return {"at": at, "flows": output}
+
+
+def process_command():
+    import re
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    key = json.loads(sys.stdin.buffer.read(256))["key"]
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise ValueError("invalid key")
+    snapshot = accel.snapshot()
+    print(json.dumps(process_snapshot(bytes.fromhex(key), snapshot, int(time.time()))))
+
+
+def ratio(numerator, denominator, target):
+    if not 0 <= numerator <= denominator:
+        raise ValueError("invalid totals")
+    return {"numerator": numerator, "denominator": denominator, "target_pct": target,
+            "pct": round(100 * numerator / denominator, 2) if denominator else None,
+            "meets_target": 100 * numerator >= target * denominator if denominator else None}
+
+
+def metrics(history, coverage, now):
+    """Five independent byte-weighted diagnostics. Never an automatic release."""
+    low = high = linked = unicast = protocol = stable = pairs = 0
+    rows = [r for r in history if "protocol_bytes" in r and 0 <= now - r["at"] <= 2700]
+    for row in rows:
+        stable += row["sampled_bytes"]
+        protocol += row["protocol_bytes"]
+        link = row["counters"].get("fcache_linkage")
+        if not link:
+            continue
+        attached = link["up_bytes"] + link["down_bytes"]
+        linked += attached
+        unicast += attached + link["unknown_bytes"]
+        a, b = link["paired_conntrack_bytes"], link["paired_fc_bytes"]
+        low += min(a, b)
+        high += max(a, b)
+        pairs += link["paired_flows"]
+    return {
+        "diagnostic_only": True, "short_windows": len(rows), "paired_flows": pairs,
+        "age_seconds": now - rows[-1]["at"] if rows else None,
+        "paired_byte_agreement": ratio(low, high, 95),
+        "independent_total_verified": False,
+        "fc_client_link": ratio(linked, unicast, 98),
+        "flow_protocol": ratio(protocol, stable, 90),
+        "flow_polls": coverage["polls"], "quality": coverage["status"],
+        "reasons": coverage["reasons"], "dns_pct": coverage["dnsPct"],
+        "domain": ratio(coverage["namedBytes"], coverage["bytes"], 80),
+        "app_all": ratio(coverage["appBytes"], coverage["bytes"], 80),
+        "apps_of_named_pct": coverage["appsOfNamedPct"],
+    }
+
+
+def report_command(mode):
+    with open(REPORT) as stream:
+        report = json.load(stream)
+    if mode == "metrics":
+        coverage = json.loads(sys.stdin.buffer.read(4096))
+        print(json.dumps(metrics(report["history"], coverage, int(time.time()))))
+    elif mode == "observations":
+        print(json.dumps({"at": report["history"][-1]["at"], "clients": report["latest"]["clients"]}))
+    else:
+        for client in report["latest"]["clients"]:
+            client.pop("observations", None)
+        print(json.dumps(report))
+
+
 def main():
     if HERE != ROOT or os.getcwd() != ROOT or os.geteuid() != 0:
         return 1
     os.umask(0o077)
     if sys.argv[1:] == ["measure"]:
         publish(*measure())
+    elif len(sys.argv) == 2 and sys.argv[1] in ("metrics", "observations", "status"):
+        report_command(sys.argv[1])
+    elif sys.argv[1:] == ["process-snapshot"]:
+        process_command()
     elif sys.argv[1:] == ["lifetimes"]:
         lifetimes()
     elif sys.argv[1:] == ["udp"]:

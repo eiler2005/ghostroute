@@ -19,7 +19,7 @@ PACK = runpy.run_path(str(TOOL))
 SCRIPTS = {
     "lan-flow-facts-snapshot", "lan-flow-events.py", "lan-flow-hosts.py", "lan-quic-initial.py",
     "lan-dns-answers.py", "lan-lab-sample", "lan-flow-ndpi.py", "lan-flow-accel.py", "lan-asus-labels.py",
-    "lan-asus-hourly.py", "lan-traffic-lab.py", "lan-lab-run",
+    "lan-asus-hourly.py", "lan-traffic-lab.py", "lan-lab-run", "lan-fc-check.py",
 }
 
 

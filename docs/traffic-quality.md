@@ -84,6 +84,12 @@ to compare firmware labels and short UDP classifier observations. Its
 protocol counts cannot lift D, H, A or C. The production quality check
 continues to read the normal v3 stream independently.
 
+The [five pilot checks](../modules/traffic-observatory/docs/traffic-lab.md#five-checks-for-the-pilot)
+compare paired acceleration counters, client linkage, protocol labels, H/F
+and (A + C)/F. They have separate byte populations. Passing an individual
+comparison never overrides this release check or proves independent total
+volume. Private on-host process hints remain outside the five measurements.
+
 ## Validating accuracy
 
 Coverage is the portion of bytes given a label. Precision requires a known
