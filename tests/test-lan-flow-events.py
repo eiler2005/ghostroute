@@ -281,10 +281,67 @@ class Handoff(unittest.TestCase):
                     (*KEY[:-1], 10005): ("close", "000000dd", born, 10, 990)}, duration=20)
         f.sample(1000)
         rows = [line.split("|") for line in f.facts.read_text().splitlines()]
-        digest = hashlib.sha256(b"first.invalid\nsecond.invalid").hexdigest()
+        shared = next(row for row in rows if row[22] == "shared")
+        proof = "5:first.invalid,5:second.invalid"
+        digest = hashlib.sha256(f"shared-v1|{CLIENT}|{PEER}|443|tcp|{shared[24]}|{born}|{proof}".encode()).hexdigest()
         self.assertCountEqual([row[21:24] for row in rows], [
-            ["", "conflict", ""], ["", "conflict", ""], [digest, "shared", ""],
+            ["", "conflict", ""], ["", "conflict", ""], [digest, "shared", proof],
             ["second.invalid", "flow_host", str(born)]])
+
+    def test_wire_only_shared_set_survives_eviction_but_not_late_conflict(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        key = (*KEY[:-1], 10001)
+        f.baseline.write_text(f.baseline.read_text().replace("10001", "10002"))
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        wire = f.ram / "lan-dns-answers.tsv"
+        wire.write_text(f"{born-5}|{CLIENT}|{PEER}|second.invalid|20\n"
+                        f"{born-6}|{CLIENT}|{PEER}|first.invalid|20\n"
+                        f"{born-5}|{CLIENT}|{PEER}|expired.invalid|5\n")
+        self.stage({key: ("open", "000000aa", born)}, duration=12)
+        f.sample(200)
+        first = f.facts.read_text().splitlines()[-1].split("|")
+        self.assertEqual(first[22:24], ["shared", "6:first.invalid,5:second.invalid"])
+        wire.write_text("")
+        self.stage({})
+        f.sample(300)
+        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[20:], first[20:])
+        wire.write_text(f"{born-3}|{CLIENT}|{PEER}|other.invalid|10\n")
+        self.stage({})
+        f.sample(400)
+        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "conflict", "", first[24]])
+
+    def test_large_shared_set_retains_only_legacy_digest(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        names = sorted(f"host{index}.long-name.invalid" for index in range(24))
+        (f.ram / "lan-dns-answers.tsv").write_text("".join(
+            f"{born-5}|{CLIENT}|{PEER}|{name}|20\n" for name in names))
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+        self.assertEqual(f.facts.read_text().split("|")[21:24], [digest, "shared", ""])
+
+    def test_only_a_proven_expiry_revokes_a_shared_set(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 4))
+        f.baseline.write_text(f.baseline.read_text().replace("10001", "10002"))
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        (f.ram / "dns-query-facts.tsv").write_text("".join(
+            f"{stamp}|{CLIENT}|{name}.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n"
+            for name in ("first", "second")))
+        self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
+        f.sample(200)
+        # A text duplicate suppresses its own timestamp, not the valid packet.
+        for ttl, expected in [(10, "shared"), (4, "expired")]:
+            (f.ram / "lan-dns-answers.tsv").write_text(f"{born-4}|{CLIENT}|{PEER}|first.invalid|{ttl}\n")
+            self.stage({})
+            f.sample(400 - ttl)
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[22], expected)
 
     def test_too_many_dns_names_never_become_a_partial_consensus(self):
         self.use_bindings()

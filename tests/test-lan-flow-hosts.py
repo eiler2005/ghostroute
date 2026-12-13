@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for attribution-only metadata. No traffic or network needed."""
+import ctypes
 import importlib.util
 import ipaddress
 from pathlib import Path
@@ -7,6 +8,7 @@ import socket
 import struct
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 
 path = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router/lan-flow-hosts.py"
 spec = importlib.util.spec_from_file_location("hosts", path)
@@ -32,6 +34,51 @@ def packet(name=b"cdn.example.invalid", extra=b""):
     return ip + struct.pack("!HH", 23456, 443) + bytes(8) + b"\x50" + bytes(7) + hello
 
 
+def segment(data, seq, ack=777, sport=23456):
+    head = bytearray(packet()[:40])
+    struct.pack_into("!H", head, 2, 40 + len(data))
+    struct.pack_into("!H", head, 20, sport)
+    struct.pack_into("!II", head, 24, seq & 0xffffffff, ack)
+    head[33] = 0x10
+    return bytes(head) + data
+
+
+class Filter:
+    """Run the actual socket filter on synthetic frames without a socket."""
+    def setsockopt(self, level, option, argument):
+        assert (level, option) == (socket.SOL_SOCKET, 26)
+        size, pointer = struct.unpack("@HP", argument)
+        self.program = list(struct.iter_unpack("=HBBI", ctypes.string_at(pointer, size * 8)))
+
+    def run(self, data):
+        pc = acc = x = 0
+        while pc < len(self.program):
+            op, yes, no, arg = self.program[pc]
+            pc += 1
+            if op in (0x20, 0x28, 0x30, 0x48, 0x50):
+                length = {0x20: 4, 0x28: 2, 0x30: 1, 0x48: 2, 0x50: 1}[op]
+                offset = arg + (x if op in (0x48, 0x50) else 0)
+                if offset + length > len(data):
+                    return 0
+                acc = int.from_bytes(data[offset:offset+length], "big")
+            elif op in (0x15, 0x35, 0x45):
+                match = {0x15: acc == arg, 0x35: acc >= arg, 0x45: acc & arg}[op]
+                pc += yes if match else no
+            elif op == 0x54:
+                acc &= arg
+            elif op == 0x74:
+                acc >>= arg
+            elif op == 4:
+                acc += arg
+            elif op == 7:
+                x = acc
+            elif op in (6, 0x16):
+                return arg if op == 6 else acc
+            else:
+                raise AssertionError(op)
+        raise AssertionError("unterminated filter")
+
+
 def tproxy_lines(key=100, udp=True, sport=23456, port=8443, name="cdn.example.invalid"):
     prefix = f"+0000 2026-03-16 08:30:25 INFO [{key} 1ms] "
     packet_type = "packet " if udp else ""
@@ -42,6 +89,77 @@ def tproxy_lines(key=100, udp=True, sport=23456, port=8443, name="cdn.example.in
 
 
 class HostTests(unittest.TestCase):
+    def test_fragmented_clienthello_and_records(self):
+        body = packet()[45:]
+        def records(first):
+            return b"".join(b"\x16\x03\x03" + vector(part)
+                            for part in (body[:first], body[first:-10], body[-10:]))
+        for data in (packet()[40:], records(2), records(10)):
+            self.assertEqual(hosts.host_event(segment(data, 0), {client}, stamp)[-1],
+                             "cdn.example.invalid")
+            for cut in range(6, len(data)):
+                tcp = hosts.TcpHellos()
+                seq = 0xfffffff0
+                self.assertIsNone(hosts.host_event(segment(data[:cut], seq), {client}, stamp, tcp=tcp))
+                event = hosts.host_event(segment(data[cut:], seq + cut), {client}, stamp + 1, tcp=tcp)
+                self.assertEqual(event, (stamp, client, remote, 443, "tcp", 23456, "cdn.example.invalid"))
+                self.assertFalse(tcp.pending)
+
+    def test_tcp_conflicts_limits_and_expiry(self):
+        data = packet()[40:]
+        def read(payload, start=0, **kw):
+            return hosts.host_event(segment(payload, start, **kw), {client}, stamp, tcp=tcp)
+        for extra in [b"\xfe\x0d\0\0", b"\0\0" + vector(vector(b"\0" + vector(b"b.invalid")))]:
+            tcp = hosts.TcpHellos()
+            raw = packet(extra=extra)[40:]
+            self.assertIsNone(read(raw[:-4]))
+            self.assertIsNone(read(raw[-4:], len(raw)-4))
+            self.assertFalse(tcp.pending)
+        for start, ack in [(39, 777), (41, 777), (40, 778)]:
+            tcp = hosts.TcpHellos()
+            self.assertIsNone(read(data[:40]))
+            self.assertIsNone(read(data[40:], start, ack=ack))
+            self.assertIsNone(read(data[40:], 40))
+        tcp = hosts.TcpHellos()
+        self.assertIsNone(read(data[:40]))
+        self.assertIsNone(read(data[:39] + b"\xff"))
+        self.assertIsNone(read(data[40:], 40))
+        with patch.object(hosts.time, "monotonic", return_value=0) as clock:
+            tcp = hosts.TcpHellos()
+            for port in range(23456, 23476):
+                read(data[:40], sport=port)
+            self.assertLessEqual(len(tcp.pending), 8)
+            clock.return_value = 4
+            self.assertIsNone(read(data[40:], 40))
+            self.assertFalse(tcp.pending)
+        tcp = hosts.TcpHellos()
+        self.assertIsNone(read(data[:6]))
+        for i in range(6, 16):
+            self.assertIsNone(read(data[i:i+1], i))
+        self.assertIsNone(read(data[16:], 16))
+        self.assertFalse(tcp.pending)
+
+    def test_only_bounded_contiguous_handshake_records_can_name_a_stream(self):
+        body = packet()[45:]
+        first = b"\x16\x03\x01" + vector(body[:24])
+        last = b"\x16\x03\x03" + vector(body[24:])
+        for bad in (first + b"\x17" + last[1:], first + b"\x16\x03\x04" + last[3:],
+                    first + b"\x16\x03\x03\0\0" + last,
+                    first + b"\x16\x03\x03" + vector(body[24:] + b"x"),
+                    b"\x16\x03\x01\x40\x01\x01\0\x40\0",
+                    b"".join(b"\x16\x03\x03" + vector(body[i:i+8]) for i in range(0, len(body), 8))):
+            self.assertIsNone(hosts.host_event(segment(bad, 0), {client}, stamp))
+        tcp = hosts.TcpHellos()
+        tcp.budget = 1
+        prefix = segment(first, 200)
+        tail = segment(last, 200 + len(first))
+        for _ in range(2):
+            self.assertIsNone(hosts.host_event(prefix, {client}, stamp, tcp=tcp))
+        self.assertEqual(hosts.host_event(tail, {client}, stamp, tcp=tcp)[-1], "cdn.example.invalid")
+        self.assertIsNone(hosts.host_event(prefix, {client}, stamp, tcp=tcp))
+        self.assertFalse(tcp.pending)
+        self.assertEqual(hosts.host_event(packet(), {client}, stamp, tcp=tcp)[-1], "cdn.example.invalid")
+
     def test_only_a_complete_unambiguous_name_survives(self):
         actual = hosts.host_event(packet(), {client}, stamp)
         self.assertEqual(actual, (stamp, client, remote, 443, "tcp", 23456, "cdn.example.invalid"))
@@ -64,14 +182,29 @@ class HostTests(unittest.TestCase):
                       share[:4] + b"\0\0" + share[6:], b"\0\x34" + share[2:]]:
             self.assertIsNone(hosts.host_event(segment(packet(extra=extra)), {client}, stamp))
 
-    def test_filter_attaches_before_binding(self):
-        class Fake:
-            def setsockopt(self, level, option, argument):
-                self.args = (level, option, argument)
-        fake = Fake()
-        hosts.hello_filter(fake)
-        self.assertEqual(fake.args[:2], (socket.SOL_SOCKET, 26))
-        self.assertEqual(struct.unpack_from("H", fake.args[-1])[0], 31)
+    def test_filter_admits_only_the_next_tcp_segment_and_bounds_its_length(self):
+        tcp, filt = hosts.TcpHellos(), Filter()
+        data = packet()[40:]
+        first = segment(data[:40], 500)
+        tail = segment(data[40:], 540)
+        udp = first[:9] + b"\x11" + first[10:24] + struct.pack("!HHBI", 1208, 0, 0xc3, 1)
+        hosts.hello_filter(filt)
+        self.assertEqual(filt.run(tail), 0)
+        for port in range(23456, 23464):
+            hosts.host_event(segment(data[:40], 500, sport=port), {client}, stamp, tcp=tcp)
+        for enabled in (False, True):
+            hosts.hello_filter(filt, enabled, tcp.pending)
+            self.assertEqual(filt.run(udp), 4124 if enabled else 0)
+            self.assertEqual(filt.run(first), 16469)
+            self.assertEqual(filt.run(tail + bytes(300)), len(tail))
+            self.assertEqual(filt.run(segment(data[40:], 540, sport=23463)), len(tail))
+            for pos in (0, 6, 9, 12, 16, 20, 22, 24, 28):
+                wrong = bytearray(tail)
+                wrong[pos] ^= 0x20
+                self.assertEqual(filt.run(wrong), 0)
+        self.assertEqual(hosts.host_event(tail, {client}, stamp, tcp=tcp)[-1], "cdn.example.invalid")
+        hosts.hello_filter(filt, True, tcp.pending)
+        self.assertEqual(filt.run(tail), 0)
 
     def test_proxy_events_never_cross_clients_restarts_or_destinations(self):
         prefix = "+0000 2026-03-16 08:30:25 INFO [100 1ms] "
@@ -104,6 +237,23 @@ class HostTests(unittest.TestCase):
             return list(hosts.proxy_events(tproxy_lines(udp=udp)[:2] + [sniff], {client}, stamp))
         self.assertEqual(events(False), [(stamp, client, remote, 8443, "tcp", 23456, "cdn.example.invalid")])
         self.assertFalse(events(True))
+
+    def test_proxy_sniff_requires_real_log_format_protocol_and_consistent_name(self):
+        prefix = "+0000 2026-03-16 08:30:25 DEBUG [100 2ms] router: sniffed "
+        for udp, proto in [(False, "protocol: http"), (True, "packet protocol: quic")]:
+            src, dst, out = tproxy_lines(udp=udp)
+            sniff = prefix + proto + ", domain: cdn.example.invalid"
+            def events(*messages):
+                return list(hosts.proxy_events([src, dst, *messages], {client}, stamp + 10))
+            self.assertEqual(events(sniff), events(out))
+            self.assertEqual(events(sniff + ", client: chromium", out), events(out))
+            self.assertFalse(events(sniff, out.replace("cdn.", "different.")))
+            for bad in [sniff.replace("router:", "unknown:"), sniff + " bad.invalid",
+                        sniff.replace("08:30:25", "08:30:34"), sniff + ":8443",
+                        sniff.replace("packet protocol: quic", "protocol: quic") if udp else
+                        sniff.replace("protocol: http", "packet protocol: http"),
+                        sniff.replace("quic", "tls") if udp else sniff.replace("http", "quic")]:
+                self.assertFalse(events(bad))
 
     def test_proxy_events_reject_mixed_or_reused_tuples(self):
         src, dst, out = tproxy_lines()

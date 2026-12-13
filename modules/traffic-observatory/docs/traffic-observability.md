@@ -1,5 +1,8 @@
 # Traffic Observability
 
+For an optional side-by-side comparison see the [router traffic lab](traffic-lab.md).
+It keeps new measurements in tmpfs and produces no additional volume facts.
+
 ## Isolated-channel accounting
 
 ### Common measurement contract

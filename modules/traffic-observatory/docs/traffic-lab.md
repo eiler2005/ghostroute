@@ -1,0 +1,128 @@
+# Router traffic lab
+
+Use this optional comparison to find where traffic loses its name. Run it from
+a trusted operator checkout. All new router files are private to the lab under
+`/tmp/ghostroute-lab` on tmpfs with swap disabled. No packet capture file,
+package installation, flash writer, cron change, reboot hook or Console access
+rule is needed. The ordinary collector keeps its own cadence and state.
+
+![Counter deltas, connection evidence and classifier comparisons](../../../docs/assets/diagrams/ghostroute-traffic-lab-en.png)
+
+## Three different measurements
+
+1. **Connection deltas** come from kernel counters. Require an unchanged
+   client lease, tuple, kernel connection identity and reply tuple across the
+   short comparison. A reset in either direction discards the pair. Sum upload
+   and download once. Acceleration flags describe only the two endpoints.
+   Compare device, WAN and stable unicast cache deltas independently. Their
+   scopes overlap. Adding any of them to conntrack would double count traffic.
+2. **Names** come from same-client DNS and connection evidence. The parallel
+   five-minute collector reads the existing DNS journal and observes replies,
+   TLS ClientHello, QUIC Initial and available proxy logs. It stores compact
+   connection evidence in a bounded RAM window. Its separate diagnostic
+   uses the [ordinary accounting definitions](../../../docs/traffic-quality.md).
+3. **Classifiers** compare existing ASUS marks and a short UDP nDPI observation
+   over identical stable TCP and UDP counter deltas. The nDPI reader starts
+   with already open UDP flows, so it can miss setup packets. These short
+   samples exclude connections that opened or closed between endpoints.
+   They cannot measure daily traffic, supply DNS proof or authorize release.
+
+### What the labels mean
+
+The firmware reader follows the
+[Merlin connection dump](https://github.com/RMerl/asuswrt-merlin.ng/blob/main/release/src/router/httpd/data_arrays.c)
+and checks both the index and decoded category/application against the local
+catalog at both ends. Duplicates, missing pairs and unstable labels are
+unusable. A missing catalog does not enable any firmware service.
+
+The [NFStream engine](https://github.com/nfstream/nfstream/blob/v6.6.0/nfstream/engine/lib_engine.c)
+runs in a short-lived child. Its private packet socket filters LAN IPv4 UDP
+before binding. It excludes DNS and fragments. The worker drops groups and
+privileges before processing packets, disables core files, caps its address
+space at 80 MiB and processes at most 16,000 packets, 384 flows and 12 packets
+per flow. A dropped or truncated batch contributes no nDPI labels. Only
+un-guessed results with the pinned [full DPI confidence](https://github.com/ntop/nDPI/blob/5.0/src/include/ndpi_typedefs.h)
+qualify for consideration.
+
+Each classifier assigns every stable byte to one bucket. `service` requires
+an exact reviewed application label. `stun`, `protocol`, `generic`, `other`
+and `unknown` stay outside that bucket. Two matching services count once.
+Disagreeing services become `conflict`. A generic protocol can accompany a
+specific service from the other reader. Treat that service as a hint only.
+An IP-only media connection may have no corresponding DNS request. Inferring a
+domain from a port, a nearby lookup or another device obscures this gap.
+
+## Operator procedure
+
+Check the protected channels before and after the pilot. Use the existing
+operator SSH environment. The router needs little-endian ARM64 Linux,
+the existing Entware CPython 3.14 and standard library, working conntrack
+accounting and the LAN device counter reader. The optional firmware readers
+depend on the local ASUS build. Preflight requires at least 128 MiB available
+memory, at least 64 MiB free tmpfs, no swap and one- and five-minute loads
+at most six. Verify the checkout with the offline tests first.
+
+Download the ARM64 manylinux2014 CPython 3.14 wheels from
+[NFStream 6.6.0](https://pypi.org/project/nfstream/6.6.0/#files) and
+[CFFI 2.1.1](https://pypi.org/project/cffi/2.1.1/#files) to a private
+directory on the control machine as `nf.whl` and `ffi.whl`.
+`traffic-lab-bundle` verifies SHA-256 for both archives and both native members
+before streaming the fixed file list. Keep wheels and generated archives
+outside git. Installation refuses an existing lab directory. The router must
+pass a synthetic STUN test and a real read-only counter snapshot before the
+worker starts.
+
+```sh
+tests/run-traffic.sh --lab
+tests/run-traffic.sh --collection
+tests/run-traffic.sh --coverage
+lab=modules/traffic-observatory/bin/traffic-lab
+"$lab" preflight
+"$lab" install "$WHEEL_DIR"
+"$lab" status
+"$lab" hourly
+# After the first five-minute delta
+"$lab" coverage
+```
+
+The scheduler runs for at most 576 five-minute slots (48 hours) or until
+stopped or rebooted. It skips late slots. The first snapshot establishes a
+baseline. At each slot the readers finish before the next snapshot. An
+in-progress sample stops under memory pressure below 96 MiB or excessive load.
+Only a fresh status and three fresh publications qualify for a successful
+reader run. The controller starts a separate comparison about 12 seconds
+into a slot if capacity permits. Packet observation lasts up to 22 seconds.
+Use the actual elapsed time recorded with each counter pair.
+
+- `status` returns the last completed slot when present and the comparison
+  report when present. Check their timestamps independently. The last 24
+  comparisons retain device, stable flow, WAN and cache totals separately.
+  Each comparison must reconcile its stable byte count with the classifier
+  denominator. `clients_above_device` counts clients whose stable flows alone
+  exceeded their device delta. Inspect both directions and acceleration flags
+  across repeated windows. Check rule coverage and timing skew before
+  diagnosing a cause. Never multiply a daily total by a short sample ratio.
+  The most recent anonymous client breakdown also remains in RAM.
+  A skipped slot supplies no zero measurement. Check
+  `ndpi_status`, `seen_udp` and `asus_visible` before interpreting a result.
+- `hourly` reads an existing ASUS Traffic Analyzer file on demand. A bounded
+  snapshot (up to 8 MiB) is deserialized in memory. Journal sidecars, WAL,
+  changed files and insufficient resources prevent the read. The last recorded
+  UTC hour anchors both windows. Check age, missing offsets and invalid rows.
+  The residual `other` bucket includes unreviewed names. It is not a service
+  match rate.
+- `coverage` reads the pilot deltas for today and the current DNS journal
+  through the trusted operator connection. The standard v3 reader uses a
+  private temporary directory on the control machine and removes it on exit.
+  The result contains aggregates only. Check poll count, missing intervals and
+  volume. A pilot replay is diagnostic even when both ratios pass.
+  Only `tests/run-traffic.sh --quality` checks the current production stream.
+
+## Stop and rollback
+
+Run `modules/traffic-observatory/bin/traffic-lab stop`. The stop file stays
+in RAM. Allow a running comparison to finish. The lab never replaces production
+files or imports historical data, so stopping it leaves the original collectors
+in control. All pilot files disappear on reboot. For code rollback use the
+prior reviewed revision in git. Never reuse these observer files as a Console
+snapshot or enable a second traffic writer.

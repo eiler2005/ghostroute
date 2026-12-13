@@ -236,6 +236,29 @@ rescue ArgumentError, TypeError
   nil
 end
 
+# Shared answers are an indivisible birth-time set. Reconstruct only link
+# evidence, never query events. Bind the descriptor to this stream and peer.
+def retained_candidates(sample, started, window_seconds)
+  value = sample['candidate_descriptor']
+  return unless value.is_a?(String) && value.bytesize <= 384 &&
+    sample['stream_key'].to_s.match?(/\A[0-9a-f]{16}\z/) && !text(sample['client_ip']).empty?
+  payload = ['shared-v1', *sample.values_at('client_ip', 'remote_ip', 'remote_port', 'proto', 'stream_key'), started.to_i, value]
+  return unless Digest::SHA256.hexdigest(payload.join('|')) == sample['candidate_digest']
+  entries = value.split(',', -1)
+  return unless (2..32).cover?(entries.size)
+  entries.map do |entry|
+    age, domain = entry.split(':', 2)
+    return unless age && age.match?(/\A(?:0|[1-9]\d{0,2})\z/) && age.to_i <= [600, window_seconds].min &&
+      domain && domain.bytesize <= 253 &&
+      domain.match?(/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\z/)
+    ts = started - age.to_i
+    [{ 'domain' => domain, 'client_ip' => sample['client_ip'], 'answer_ip' => sample['remote_ip'],
+       'ts' => ts.utc.iso8601(3), 'ts_source' => 'source_seconds', 'event_type' => 'answer',
+       'status' => 'ok', 'qtype' => 'A', 'source' => 'connection_registry',
+       'id' => fact_hash('retained', sample['candidate_digest'], domain) }, ts]
+  end
+end
+
 def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
   sample_ip = text(sample['remote_ip'] || sample['destination_ip'])
   sample_client = text(sample['client_ip'])
@@ -300,6 +323,13 @@ def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
           'id' => fact_hash('retained', sample['stream_key'], pinned, observed.to_i) }
         before = [[retained, observed]]
       end
+    elsif sample['name_source'] == 'shared' && sample.key?('candidate_descriptor')
+      before = retained_candidates(sample, started, window_seconds)
+      return missing unless before
+      retained = before.map { |entry, _| entry['domain'] }
+      # Rotation may remove answers. An extra name is a contradiction.
+      return missing unless retained == retained.uniq.sort && (domains - retained).empty?
+      domains = retained
     elsif sample['name_source'] == 'shared'
       return missing unless (2..32).cover?(domains.length) &&
         Digest::SHA256.hexdigest(domains.join("\n")) == sample['candidate_digest']

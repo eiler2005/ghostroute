@@ -553,6 +553,12 @@ never mutate dnsmasq, ipset, sing-box, iptables or route rules.
 
 ![Traffic evidence and the two release thresholds](assets/diagrams/ghostroute-traffic-coverage-en.png)
 
+[Диагностика на роутере](../modules/traffic-observatory/docs/traffic-lab.md)
+сравнивает счётчики соединений и метки ASUS и nDPI в оперативной памяти.
+Пятиминутные наблюдения DNS и начала соединений хранятся отдельно от
+коротких проб классификаторов. Данные пилота не входят в расчёт объёма
+Console. При остановке пилота штатный сбор продолжается.
+
 The [release check](traffic-quality.md) validates byte arithmetic and live
 data sufficiency before requiring 80% coverage at each stage. The
 [client views](../modules/ghostroute-console/docs/client-traffic.md) group

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Build a reproducible router lab archive from two local, pinned ARM wheels."""
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import stat
+import sys
+import tarfile
+import zipfile
+
+
+ROUTER = Path(__file__).resolve().parents[1] / "router"
+SCRIPTS = (
+    "lan-flow-facts-snapshot", "lan-flow-events.py", "lan-flow-hosts.py", "lan-quic-initial.py",
+    "lan-dns-answers.py", "lan-lab-sample", "lan-flow-ndpi.py", "lan-flow-accel.py",
+    "lan-asus-labels.py", "lan-asus-hourly.py", "lan-traffic-lab.py", "lan-lab-run",
+)
+WHEELS = (
+    ("nf.whl", "db91df3798eaf582231041186dba3c90b5a0678c1b4249c2840569cc87c7d8ca",
+     "_lib_engine.abi3.so", "c700fe419dc5dd9fcd59a42727b2ea5ac2b7eadfdb90e6a5513443f688f2bf10",
+     "_lib_engine.abi3.so"),
+    ("ffi.whl", "58acb8ab8e295e6c5ea12f888cbb13cf21511ef2a3303a23f4325c29d17fe5c1",
+     "_cffi_backend.cpython-314-aarch64-linux-gnu.so",
+     "6e9697ce5e25a80a7e83c5768f56acafab73ac2b9103d638e7daae7a6ae94d8a", "_cffi_backend.so"),
+)
+
+
+def read_file(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 8 * 1024**2:
+            raise ValueError(f"invalid input: {path.name}")
+        data = source.read(info.st_size + 1)
+        if len(data) != info.st_size:
+            raise ValueError(f"input changed: {path.name}")
+        return data
+
+
+def files(directory):
+    for wheel, digest, member, member_digest, target in WHEELS:
+        raw = read_file(directory / wheel)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"SHA-256 mismatch: {wheel}")
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if archive.namelist().count(member) != 1:
+                raise ValueError(f"missing or duplicate member: {member}")
+            data = archive.read(member)
+        if hashlib.sha256(data).hexdigest() != member_digest:
+            raise ValueError(f"SHA-256 mismatch: {member}")
+        yield target, data
+    for script in SCRIPTS:
+        yield script, read_file(ROUTER / script)
+
+
+def bundle(directory):
+    # Finish validation and packing before emitting any bytes to a pipeline.
+    output = io.BytesIO()
+    with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for name, data in files(directory):
+                entry = tarfile.TarInfo(name)
+                entry.mode = 0o700
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+    return output.getvalue()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: traffic-lab-bundle <wheel-directory>")
+    try:
+        sys.stdout.buffer.write(bundle(Path(sys.argv[1])))
+    except OSError as error:
+        name = Path(error.filename).name if error.filename else "stream"
+        sys.exit(f"traffic-lab-bundle: {name}: {error.strerror}")
+    except (ValueError, zipfile.BadZipFile) as error:
+        sys.exit(f"traffic-lab-bundle: {error}")

@@ -1,5 +1,6 @@
 #!/opt/bin/python3
 """Optional LAN name observer. Never exports frames, byte counters or URLs."""
+from collections import namedtuple
 from datetime import datetime
 import ctypes
 import fcntl
@@ -12,15 +13,22 @@ import struct
 import time
 
 STATE = "/tmp/ghostroute-traffic-evidence"
+if "GHOSTROUTE_LAB_STATE" in os.environ:
+    if os.environ["GHOSTROUTE_LAB_STATE"] != "/tmp/ghostroute-lab/state" or os.getcwd() != "/tmp/ghostroute-lab":
+        raise SystemExit(1)
+    STATE = "/tmp/ghostroute-lab/state"
 LOG = "/opt/var/log/sing-box.log"
 LIMIT = 6000
+MAX_HELLO = 16384
+MAX_PARTS = 8
+Partial = namedtuple("Partial", "deadline stamp seq ack segments data remaining")
 NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
 
 
 def field(data, offset, width=2):
     start = offset + width
     end = start + int.from_bytes(data[offset:start], "big")
-    if end > len(data):
+    if start > len(data) or end > len(data):
         raise ValueError("truncated")
     return data[start:end], end
 
@@ -33,19 +41,24 @@ def server_name(record):
         return
     record_end = 5 + int.from_bytes(record[3:5], "big")
     hello_end = 9 + int.from_bytes(record[6:9], "big")
-    if record_end != hello_end or record_end > 16389:
+    if record_end != hello_end or record_end > MAX_HELLO + 5:
         return
     body = record[9:record_end]
-    _, pos = field(body, 34, 1)
-    _, pos = field(body, pos)
-    _, pos = field(body, pos, 1)
+    session, pos = field(body, 34, 1)
+    ciphers, pos = field(body, pos)
+    compression, pos = field(body, pos, 1)
+    if len(session) > 32 or not ciphers or len(ciphers) % 2 or not compression:
+        return
     extent = int.from_bytes(body[pos:pos+2], "big")
     if pos + 2 + extent != hello_end - 9:
         return
     extensions = body[pos+2:]
-    pos = 0
+    pos = count = 0
     name = None
     while pos < len(extensions):
+        count += 1
+        if count > 128:
+            return
         kind = extensions[pos:pos+2]
         if kind == b"\x00\x33" and name and pos + 6 <= len(extensions):
             # A large TLS 1.3 key_share often crosses a segment boundary.
@@ -73,8 +86,89 @@ def server_name(record):
     return name if name and NAME.fullmatch(name) else None
 
 
-def host_event(packet, leases, now, quic=None):
-    if (len(packet) < 46 or packet[0] != 0x45 or packet[9] not in (6, 17)
+def tcp_hello(data):
+    """Return a visible name or the maximum bytes still needed for this hello."""
+    if data[:2] != b"\x16\x03" or data[5:6] != b"\x01" or len(data) > MAX_HELLO + 5 * MAX_PARTS:
+        return None, 0
+    hello = bytearray()
+    pos, size = 0, MAX_HELLO
+    for _ in range(MAX_PARTS):
+        if pos + 5 > len(data):
+            # The next segment may contain several handshake records.
+            return None, size + 5 * MAX_PARTS - len(data)
+        kind, version, length = struct.unpack_from("!BHH", data, pos)
+        if kind != 22 or not 0x0301 <= version <= 0x0303 or not length:
+            return None, 0
+        end = pos + 5 + length
+        hello.extend(data[pos+5:end])
+        missing = max(0, end - len(data))
+        if len(hello) >= 4:
+            size = 4 + int.from_bytes(hello[1:4], "big")
+        if not 44 <= size <= MAX_HELLO or len(hello) + missing > size:
+            return None, 0
+        if len(hello) + missing == size:
+            # Keep the existing safe shortcut for a final large key_share.
+            # An incomplete SNI or preceding extension must wait for the rest.
+            try:
+                name = server_name(b"\x16\x03\x03" + struct.pack("!H", size) + hello)
+            except ValueError:
+                name = None
+            return name, 0 if name else missing
+        if missing:
+            return None, size + 5 * MAX_PARTS - len(data)
+        pos = end
+    return None, 0
+
+
+class TcpHellos:
+    """Only contiguous segments following a witnessed handshake prefix."""
+    def __init__(self):
+        self.pending = {}
+        self.changed = False
+        self.budget = 256
+        self.second, self.left = -1, 0
+
+    def expire(self):
+        now = time.monotonic()
+        for key in list(self.pending):
+            if self.pending[key].deadline <= now:
+                del self.pending[key]
+                self.changed = True
+        return now
+
+    def read(self, packet, data, stamp):
+        now = self.expire()
+        # IPv4 source, destination and both TCP ports, in wire order.
+        key = struct.unpack_from("!III", packet, 12)
+        seq, ack = struct.unpack_from("!II", packet, 24)
+        following = (seq + len(data)) & 0xffffffff
+        old = self.pending.get(key)
+        count, deadline = 1, now + 3
+        if old:
+            if following == old.seq and ack == old.ack and old.data.endswith(data):
+                return stamp, None
+            del self.pending[key]
+            self.changed = True
+            if seq != old.seq or ack != old.ack or len(data) > old.remaining:
+                return stamp, None
+            stamp, deadline, count = old.stamp, old.deadline, old.segments + 1
+            data = old.data + data
+        name, remaining = tcp_hello(data)
+        # Limit the cost of replacing socket filters, including under bursts
+        # of incomplete handshakes. Whole hellos never spend this budget.
+        if int(now) != self.second:
+            self.second, self.left = int(now), 8
+        if (remaining and count < MAX_PARTS and len(self.pending) < 8 and
+                self.budget and self.left):
+            self.budget -= 1
+            self.left -= 1
+            self.pending[key] = Partial(deadline, stamp, following, ack, count, data, remaining)
+            self.changed = True
+        return stamp, name
+
+
+def host_event(packet, leases, now, quic=None, tcp=None):
+    if (len(packet) < 41 or packet[0] != 0x45 or packet[9] not in (6, 17)
             or int.from_bytes(packet[6:8], "big") & 0x3fff):
         return
     client, remote = socket.inet_ntoa(packet[12:16]), socket.inet_ntoa(packet[16:20])
@@ -82,38 +176,56 @@ def host_event(packet, leases, now, quic=None):
     if client not in leases:
         return
     address = ipaddress.IPv4Address(remote)
-    if not address.is_global:
+    if not address.is_global or address.is_multicast or not sport or not dport:
         return
     end = int.from_bytes(packet[2:4], "big")
     if len(packet) < end:
         return
     try:
         if packet[9] == 17:
-            if (not quic or not sport or not dport or address.is_multicast
-                    or int.from_bytes(packet[24:26], "big") != end - 20):
+            if not quic or int.from_bytes(packet[24:26], "big") != end - 20:
                 return
             record = quic.initial(packet[28:end], (client, remote, sport, dport))
+            name = server_name(record) if record else None
         else:
             offset = 20 + (packet[32] >> 4) * 4
-            if dport != 443 or offset < 40:
+            if dport != 443 or not 40 <= offset < end or packet[33] & 7:
                 return
-            record = packet[offset:end]
-        name = server_name(record) if record else None
+            if tcp:
+                now, name = tcp.read(packet, packet[offset:end], now)
+            else:
+                name, _ = tcp_hello(packet[offset:end])
     except (ValueError, struct.error):
         return
     if name:
         return now, client, remote, dport, "udp" if packet[9] == 17 else "tcp", sport, name
 
 
-def hello_filter(sock, udp=False):
-    # IPv4 datagrams without options/fragments. Only copy a packet to user
-    # space if it starts with a TCP ClientHello or a QUIC Initial.
-    class Instruction(ctypes.Structure):
-        _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
-                    ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
+class Instruction(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
+                ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
 
-    class Filter(ctypes.Structure):
-        _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
+
+class Filter(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
+
+
+def hello_filter(sock, udp=False, pending=None):
+    # Never open a general TCP capture. For each partial hello admit only
+    # its exact next sequence, ACK and endpoint tuple. Cap the copied bytes
+    # at IP + variable TCP header + the remaining handshake length.
+    follow = []
+    for (src, dst, ports), part in (pending or {}).items():
+        follow.extend([
+            (0x20, 0, 0, 24), (0x15, 0, 13, part.seq),
+            (0x20, 0, 0, 28), (0x15, 0, 11, part.ack),
+            (0x20, 0, 0, 20), (0x15, 0, 9, ports),
+            (0x20, 0, 0, 12), (0x15, 0, 7, src),
+            (0x20, 0, 0, 16), (0x15, 0, 5, dst),
+            (0x30, 0, 0, 32), (0x54, 0, 0, 0xf0), (0x74, 0, 0, 2),
+            (0x04, 0, 0, 20 + part.remaining), (0x16, 0, 0, 0),
+        ])
+    n = len(follow)
 
     # QUIC may use any nonzero port. Check the version and Initial type,
     # ignoring only the greasable 0x40 bit and protected low bits.
@@ -124,10 +236,11 @@ def hello_filter(sock, udp=False):
         (0x28, 0, 0, 24), (0x35, 10, 0, 4105),  # at most 4096 payload bytes
     ] if udp else [(0x06, 0, 0, 0)]
     program = [
-        (0x30, 0, 0, 0), (0x15, 0, 15, 0x45),    # version & IPv4 header length
-        (0x28, 0, 0, 6), (0x45, 13, 0, 0x3fff),   # drop fragments
-        (0x30, 0, 0, 9), (0x15, 0, 12 if udp else 11, 6),
-        (0x28, 0, 0, 22), (0x15, 0, 9, 443),     # TCP destination port
+        (0x30, 0, 0, 0), (0x15, 0, 15 + n, 0x45),   # version & IPv4 header length
+        (0x28, 0, 0, 6), (0x45, 13 + n, 0, 0x3fff),  # drop fragments
+        (0x30, 0, 0, 9), (0x15, 0, n + (12 if udp else 11), 6),
+        (0x28, 0, 0, 22), (0x15, 0, 9 + n, 443),      # TCP destination port
+        *follow,
         (0x30, 0, 0, 32), (0x54, 0, 0, 0xf0),
         (0x74, 0, 0, 2), (0x07, 0, 0, 0),        # X = TCP header length
         (0x48, 0, 0, 20), (0x15, 0, 3, 0x1603),
@@ -143,11 +256,19 @@ def hello_filter(sock, udp=False):
     sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Filter(len(code), code)))  # SO_ATTACH_FILTER
 
 
+def log_time(line):
+    try:
+        zone, day, clock = line.split()[:3]
+        return int(datetime.strptime(day + clock + zone, "%Y-%m-%d%H:%M:%S%z").timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def proxy_events(lines, leases, now):
     """Keep names only for a unique LAN tuple and transport per log ID."""
     redirect = "inbound/redirect[redirect-in]"
     selected = "inbound/tproxy[channel-a-selected-lan-full-vps-in]"
-    active, candidates = {}, []
+    active, candidates = {}, {}
     generation = 0
     for line in lines:
         if "sing-box started" in line:
@@ -172,12 +293,8 @@ def proxy_events(lines, leases, now):
             if info[2] == "from":
                 if seen or address not in leases:
                     continue
-                try:
-                    zone, day, clock = line.split()[:3]
-                    stamp = int(datetime.strptime(day + clock + zone, "%Y-%m-%d%H:%M:%S%z").timestamp())
-                except ValueError:
-                    continue
-                if 0 <= now - stamp <= 330:
+                stamp = log_time(line)
+                if stamp is not None and 0 <= now - stamp <= 330:
                     active[key] = (tag, proto, stamp, address, port)
             else:
                 # The selected DNS rule overrides the original destination.
@@ -199,15 +316,28 @@ def proxy_events(lines, leases, now):
                     active[key] = None
                     continue
                 name = target[2]
-            elif proto == "tcp" and "sniffed protocol: tls, domain: " in msg:
-                name = msg.split()[-1]
+            elif msg.startswith("router: sniffed "):
+                sniff = re.fullmatch(r"router: sniffed (packet )?protocol: (tls|http|quic), "
+                                     r"domain: ([a-zA-Z0-9.-]{1,254})(?:, client: [a-zA-Z0-9_-]{1,32})?", msg)
+                if not sniff or bool(sniff[1]) != (proto == "udp") or (sniff[2] == "quic") != (proto == "udp"):
+                    continue
+                observed = log_time(line)
+                if observed is None or not stamp <= observed <= min(stamp + 3, now):
+                    continue
+                name = sniff[3]
             else:
                 continue
-            name = name.lower().rstrip(".")
+            name = name.lower()
+            if name.endswith("."):
+                name = name[:-1]
             if len(name) <= 253 and NAME.fullmatch(name):
-                candidates.append((key, (stamp, client, remote, port, proto, sport, name)))
+                event = (stamp, client, remote, port, proto, sport, name)
+                if key in candidates and candidates[key] != event:
+                    active[key] = None
+                else:
+                    candidates[key] = event
     # A second tuple on the same ID invalidates even an earlier name.
-    for key, event in candidates:
+    for key, event in candidates.items():
         if active.get(key):
             yield event
 
@@ -222,21 +352,29 @@ def observe(leases, deadline, events):
     except (OSError, AttributeError, ImportError):
         quic = None
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
+        tcp = TcpHellos()
         hello_filter(sock, quic is not None)
         sock.bind(("br0", 0x0800))
         sock.settimeout(1)
         packets = 0
         while time.monotonic() < deadline and len(events) < LIMIT:
             try:
-                packet = sock.recv(16469)
+                packet = sock.recv(80 + MAX_HELLO + 5 * MAX_PARTS)
                 packets += 1
                 if packets > 12000:
                     raise OSError("handshake batch limit")
-                event = host_event(packet, leases, int(time.time()), quic)
+                event = host_event(packet, leases, int(time.time()), quic, tcp)
             except socket.timeout:
                 if quic:
                     quic.expire()
-                continue
+                event = None
+            if tcp.pending:
+                tcp.expire()
+            if tcp.changed:
+                # Replace atomically. An early continuation can be missed,
+                # but it must never be guessed or requested without a filter.
+                hello_filter(sock, quic is not None, tcp.pending)
+                tcp.changed = False
             if event:
                 events.add(event)
         _, drops = struct.unpack("=II", sock.getsockopt(263, 6, 8))

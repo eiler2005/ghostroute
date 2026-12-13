@@ -11,6 +11,10 @@ import struct
 import time
 
 STATE = "/tmp/ghostroute-traffic-evidence"
+if "GHOSTROUTE_LAB_STATE" in os.environ:
+    if os.environ["GHOSTROUTE_LAB_STATE"] != "/tmp/ghostroute-lab/state" or os.getcwd() != "/tmp/ghostroute-lab":
+        raise SystemExit(1)
+    STATE = "/tmp/ghostroute-lab/state"
 LIMIT = 6000
 HISTORY = 20000
 MAX_PACKET = 28 + 4096

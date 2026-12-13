@@ -12,6 +12,10 @@ import time
 from datetime import datetime
 
 STATE = "/tmp/ghostroute-lan-flow"
+if "GHOSTROUTE_LAB_STATE" in os.environ:
+    if os.environ["GHOSTROUTE_LAB_STATE"] != "/tmp/ghostroute-lab/state" or os.getcwd() != "/tmp/ghostroute-lab":
+        raise SystemExit(1)
+    STATE = "/tmp/ghostroute-lab/state"
 BASELINE = STATE + "/lan-flow-facts.prev"
 BATCH = STATE + "/lan-flow-facts.events"
 MAX_FLOWS = 6000
@@ -105,20 +109,24 @@ def hostname(value):
 
 def bindings(events, dns_path, hosts_path, now, baseline=""):
     """Resolve each witnessed start before any grouping by destination."""
-    starts, pinned = {}, {}
+    starts, pinned, shared = {}, {}, {}
     # Late evidence can name a blank stream or veto an existing attribution.
     # Never substitute a different name or rewrite earlier deltas.
     for row in rows(baseline, MAX_FLOWS):
         if (len(row) in (12, 16) and row[10].isdigit() and row[9].startswith("id-")
-                and (len(row) == 12 or row[13] in ("", "dns_answer", "flow_host"))):
+                and (len(row) == 12 or row[13] in ("", "dns_answer", "flow_host")
+                     or (row[13] == "shared" and row[14]))):
             key = (*row[:4], row[8])
             starts[key] = row[9][3:], int(row[10])
-            if len(row) == 16 and row[13] and row[14].isdigit():
+            if len(row) == 16 and row[13] == "shared":
+                shared[key] = row[14]
+            elif len(row) == 16 and row[13] and row[14].isdigit():
                 pinned[key] = row[12], row[13], int(row[14])
     for row in rows(events, MAX_FLOWS + 1):
         if len(row) in (8, 10) and row[5] in ("open", "close") and row[7].isdigit():
             key = tuple(row[:5])
             pinned.pop(key, None)
+            shared.pop(key, None)
             starts[key] = row[6], int(row[7])
     if not starts:
         return
@@ -152,8 +160,10 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         name = hostname(row[3])
         if peer in peers and name:
             wire.setdefault(peer, []).append((int(row[0]), name, int(row[4])))
-    for peer, answers in wire.items():
-        covered = {(ts, name) for ts, name, ttl in answers}
+    for peer, packets in wire.items():
+        # Keep actual TTLs separate from the log-only veto below.
+        answers = packets.copy()
+        covered = {(ts, name) for ts, name, ttl in packets}
         for ts, name, ttl in dns.get(peer, ()):
             # Packet and log timestamps may straddle a second boundary.
             # Keep the suppressed text row as an expiry veto only, so even
@@ -184,8 +194,26 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                         break
         names = resolved[peer]
         direct = hosts.get(key, {})
+        # A discriminator prevents equal-sized parallel streams from collapsing
+        # without exposing the client port or conntrack ID in the history.
+        stream_key = hashlib.sha256("|".join((*key, ident, str(born))).encode()).hexdigest()[:16]
         name = source = when = ""
-        if len(names) > 32 or len(direct) > 1 or (direct and names and direct.keys().isdisjoint(names)):
+        if key in shared:
+            # Rotation can remove some or all answers. Never narrow a pinned
+            # set. A late contradiction or matching expiry vetoes future use.
+            previous = {}
+            for part in shared[key].split(","):
+                age, _, domain = part.partition(":")
+                if age.isdigit() and len(age) <= 3:
+                    previous[domain] = born - int(age)
+            if not (names.keys() | direct.keys()) <= previous.keys() or len(direct) > 1:
+                source = "conflict"
+            elif any(domain in previous and abs(previous[domain] - ts) <= 1 and ttl <= born - ts
+                     for ts, domain, ttl in wire.get(key[:2], ())):
+                source = "expired"
+            else:
+                continue
+        elif len(names) > 32 or len(direct) > 1 or (direct and names and direct.keys().isdisjoint(names)):
             # A conflict must survive DNS eviction and cannot imply a family.
             source = "conflict"
         elif direct:
@@ -197,7 +225,14 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         elif names:
             # A later reader may see fewer names after DNS log rotation.
             # Only the complete set at birth can support a family consensus.
-            name = hashlib.sha256("\n".join(sorted(names)).encode("ascii")).hexdigest()
+            descriptor = ",".join(f"{born - names[domain]}:{domain}" for domain in sorted(names))
+            if len(descriptor) <= 384:
+                when = descriptor
+                payload = "|".join(("shared-v1", *key[:4], stream_key, str(born), descriptor))
+            else:
+                # Legacy digest requires the entire set in the reader's log.
+                payload = "\n".join(sorted(names))
+            name = hashlib.sha256(payload.encode("ascii")).hexdigest()
             source = "shared"
         elif peer in expired:
             # Do not let a later read of the text log revive an expired answer.
@@ -211,9 +246,6 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                           for ts, previous, ttl in dns.get(key[:2], ()))):
                 # Eviction or an unrelated expiry is not a contradiction.
                 continue
-        # A discriminator prevents equal-sized parallel streams from collapsing
-        # without exposing the client port or conntrack ID in the history.
-        stream_key = hashlib.sha256("|".join((*key, ident, str(born))).encode()).hexdigest()[:16]
         yield ("bind", *key, ident, born, name, source, when, stream_key)
 
 

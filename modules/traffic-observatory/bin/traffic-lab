@@ -1,0 +1,95 @@
+#!/bin/bash
+# Trusted operator checkout only. Never run from Console.
+set -euo pipefail
+umask 077
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+. "$root/modules/shared/lib/router-health-common.sh"
+
+# No writable filesystem fallback, even if a mount is absent or not executable.
+guard='set -eu
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/opt/sbin:/opt/bin
+lab=/tmp/ghostroute-lab
+py=/opt/bin/python3
+"$py" -I -S -B -c "import os,sys; sys.exit(os.geteuid() != 0)"
+awk '\''$2=="/tmp" && $3=="tmpfs" && $4 !~ /noexec/ {good=1} END{exit !good}'\'' /proc/mounts
+awk '\''/^SwapTotal:/ && $2==0 {good=1} END{exit !good}'\'' /proc/meminfo
+'
+room='
+awk '\''/^MemAvailable:/ && $2>=131072 {good=1} END{exit !good}'\'' /proc/meminfo
+awk '\''$1<=6 && $2<=6 {good=1} END{exit !good}'\'' /proc/loadavg
+"$py" -I -S -B -c "import fcntl,signal,subprocess,ctypes,resource,sqlite3,socket,ipaddress,struct,os,sys,platform
+s=os.statvfs(\"/tmp\")
+sys.exit(0 if s.f_bavail*s.f_frsize>=64*1024**2 and sys.version_info[:2]==(3,14) and platform.machine()==\"aarch64\" else 1)"
+'
+enter='
+test ! -L "$lab" && test -d "$lab" || exit 1
+cd "$lab"
+"$py" -I -S -B -c "import os,stat,sys
+sys.exit(any(e.st_uid or e.st_mode != stat.S_IFDIR | 0o700 for e in map(os.lstat, [\".\", \"state\"])))"
+export TMPDIR="$lab/state"
+'
+start='
+test ! -e stop
+test ! -e state/stop
+"$py" -I -S -B ./lan-traffic-lab.py check
+(trap "" HUP; exec /bin/sh ./lan-lab-run) </dev/null >/dev/null 2>&1 &
+worker=$!
+sleep 2
+kill -0 "$worker"
+echo started
+'
+case "${1:-}" in
+  preflight)
+    router_ssh "$guard$room"'test ! -e "$lab" && test ! -L "$lab" && echo ready'
+    ;;
+  install)
+    test "$#" -eq 2 || exit 2
+    # Validate the local inputs before creating the remote directory.
+    pack="$root/modules/traffic-observatory/bin/traffic-lab-bundle"
+    "$pack" "$2" >/dev/null
+    "$pack" "$2" | router_ssh "$guard$room"'
+mkdir -m 700 "$lab"
+cd "$lab"
+mkdir -m 700 state
+tar -xzf -
+'"$enter$start"
+    ;;
+  status)
+    router_ssh "$guard$enter"'
+if test -f state/slot.status; then cat state/slot.status; fi
+if test -f report.json; then cat report.json; echo; fi'
+    ;;
+  coverage)
+    # Private workstation scratch, matching the ordinary traffic-facts reader.
+    # A replay can never authorize a release, even if its numbers look good.
+    unset GHOSTROUTE_TRAFFIC_WINDOW_NOW GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE
+    unset GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/ghostroute-lab.XXXXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+    router_ssh "$guard$enter"'test ! -L state/lan-flow-facts.tsv && cat state/lan-flow-facts.tsv' > "$tmp/lan-flow-facts.tsv"
+    . "$root/modules/traffic-observatory/lib/lan-flow-read.sh"
+    router_ssh "$DNS_QUERY_READ" > "$tmp/dns-query-facts.tsv"
+    export GHOSTROUTE_TRAFFIC_STATE_DIR="$tmp" GHOSTROUTE_TRAFFIC_FACTS_SOURCE=evidence
+    export GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE=0 GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN=0
+    export GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE=0
+    "$root/modules/traffic-observatory/bin/traffic-facts" --json today --with-evidence |
+      node --input-type=module -e '
+        const { checkTrafficQuality } = await import(process.argv[1]);
+        let raw = "";
+        for await (const chunk of process.stdin.setEncoding("utf8")) raw += chunk;
+        const { status, reasons, polls, coverage: c } = checkTrafficQuality(JSON.parse(raw));
+        if (!c) throw new Error("Unusable lab data");
+        console.log(JSON.stringify({ diagnosticOnly: true, status, reasons, polls,
+          bytes: c.flowBytes, dnsPct: c.dns.namedPct, namedPct: c.destinations.identifiedPct,
+          appsOfNamedPct: c.applications.ofIdentifiedPct, appsOfAllPct: c.applications.attributedPct }));
+      ' "$root/modules/traffic-intelligence/lib/traffic-quality.mjs"
+    ;;
+  hourly)
+    router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-asus-hourly.py'
+    ;;
+  stop)
+    router_ssh "$guard$enter"': > stop'
+    ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|coverage|hourly|stop' >&2; exit 2 ;;
+esac

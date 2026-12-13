@@ -65,6 +65,25 @@ unverified label while retaining every byte.
 Reporting a DNS label, a connection host or a likely application does not
 establish user intent.
 
+## Comparing candidate evidence
+
+A connection can retain a set of two to 32 distinct DNS names and their ages
+at connection start, within 384 bytes. The digest covers the client, remote
+endpoint, transport, stream key, start and exact descriptor. Recheck the
+digest, candidate order, time bounds and surviving answers on read. A
+conflicting name or malformed list leaves those bytes unmatched. A retained
+set can contribute only to C. It creates no additional DNS queries.
+
+The host reader can join bounded, contiguous segments and records of one
+TLS ClientHello within three seconds. A gap or conflict cannot supply a host.
+Existing proxy evidence is restricted to the same connection. Never raise
+logging levels or alter live routing to improve this score.
+
+Use the [RAM-only router lab](../modules/traffic-observatory/docs/traffic-lab.md)
+to compare firmware labels and short UDP classifier observations. Its
+protocol counts cannot lift D, H, A or C. The production quality check
+continues to read the normal v3 stream independently.
+
 ## Validating accuracy
 
 Coverage is the portion of bytes given a label. Precision requires a known

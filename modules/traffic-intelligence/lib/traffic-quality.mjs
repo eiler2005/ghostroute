@@ -86,6 +86,29 @@ function qualifiedName(row, sample, link, answers) {
      streamProof(sample, "flow_host", row.dns_qname));
 }
 
+function retainedConsensus(sample, domains, proof, link, start, names) {
+  const value = sample.candidate_descriptor;
+  if (typeof value !== "string" || value.length > 384 || start % 1000 !== 0 ||
+      proof.connection_start_utc !== sample.connection_start_utc || link.domain ||
+      [...names].some(name => !domains.includes(name))) return false;
+  const payload = ["shared-v1", sample.client_ip, sample.remote_ip, sample.remote_port,
+    sample.proto, sample.stream_key, start / 1000, value].join("|");
+  if (createHash("sha256").update(payload).digest("hex") !== sample.candidate_digest) return false;
+  const entries = value.split(",");
+  if (entries.length !== domains.length) return false;
+  let latest = -Infinity;
+  for (const [i, entry] of entries.entries()) {
+    const [age, name] = entry.split(":", 2);
+    if (!/^(0|[1-9]\d{0,2})$/.test(age) || Number(age) > 600 || !name || name !== domains[i] ||
+        entry !== `${age}:${name}` || (i && name <= domains[i-1])) return false;
+    latest = Math.max(latest, start - Number(age) * 1000);
+  }
+  const answer = proof.dns_query;
+  return answer?.source === "connection_registry" && answer.client_ip === sample.client_ip &&
+    answer.answer_ip === sample.remote_ip && timestamp(answer.ts) === latest && answer.ts === link.dns_event_ts_utc &&
+    entries.includes(`${(start - latest) / 1000}:${answer.domain}`);
+}
+
 // A shared address can identify an app only through the complete set of
 // answers available to this client at connection start (or a legacy poll).
 function qualifiedConsensus(row, sample, link, byPeer) {
@@ -98,10 +121,6 @@ function qualifiedConsensus(row, sample, link, byPeer) {
   const flow = timestamp(sample.ts);
   const start = sample.connection_start_utc ? timestamp(sample.connection_start_utc) : flow;
   if (!(start <= flow)) return false;
-  if (sample.name_source === "shared") {
-    if (!sample.stream_key ||
-        createHash("sha256").update(domains.join("\n")).digest("hex") !== sample.candidate_digest) return false;
-  } else if (sample.name_source || flow - start > 3_600_000) return false;
   const names = new Set();
   let linked = false;
   for (const answer of byPeer.get(JSON.stringify([row.client_ip, row.destination_ip])) ?? []) {
@@ -110,6 +129,13 @@ function qualifiedConsensus(row, sample, link, byPeer) {
     if (answer.id === proof.dns_query?.id && answer.ts === link.dns_event_ts_utc) linked = true;
     names.add(answer.domain);
   }
+  if (sample.name_source === "shared") {
+    if (!sample.stream_key) return false;
+    if (Object.hasOwn(sample, "candidate_descriptor")) {
+      return retainedConsensus(sample, domains, proof, link, start, names);
+    }
+    if (createHash("sha256").update(domains.join("\n")).digest("hex") !== sample.candidate_digest) return false;
+  } else if (sample.name_source || flow - start > 3_600_000) return false;
   return linked && JSON.stringify([...names].sort()) === JSON.stringify(domains);
 }
 

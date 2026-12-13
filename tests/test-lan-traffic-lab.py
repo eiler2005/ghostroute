@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Synthetic traffic only. No router, native extensions or network required."""
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router"
+spec = importlib.util.spec_from_file_location("lab", ROOT / "lan-traffic-lab.py")
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+dpi = lab.module("lan-flow-ndpi")
+CLIENT = "192.0.2.1"
+REMOTE = "198.51.100.1"
+UDP = CLIENT, REMOTE, "3478", "udp", "11111"
+TCP = CLIENT, REMOTE, "443", "tcp", "22222"
+
+
+def sample(up, down, client=1, identity=1):
+    flow = ((identity, 2), (up, down), (0, 0))
+    return {"stamp": up, "devices": {CLIENT: (client, (up, down) * 3)},
+            "flows": {UDP: flow, TCP: flow}, "cache": None, "wan": None}
+
+
+class LabTest(unittest.TestCase):
+    def setUp(self):
+        self.before = sample(10, 20)
+        self.after = sample(50, 80)
+        self.tags = {UDP: (12, (1, 21), "Zoom"), TCP: (2, (0, 4), "SSL/TLS")}
+
+    def count(self, names, after=None, last=None):
+        data = lab.tally(self.before, after or self.after, self.tags, last or self.tags, names)
+        for key in ("combined", "transport", "bwdpi", "ndpi"):
+            self.assertEqual(sum(data[key].values()), data["sampled_bytes"])
+        self.assertNotIn(CLIENT, json.dumps(data))
+        self.assertNotIn("Zoom", json.dumps(data))
+        return data
+
+    def test_conflict_agreement_and_generic(self):
+        result = self.count({UDP: "STUN.Zoom", TCP: "Zoom"})
+        self.assertEqual(result["combined"], {"service": 100, "generic": 100})
+        self.assertEqual(result["sampled_bytes"], 200)
+        self.assertEqual(result["ndpi"], {"service": 100, "unknown": 100})
+        self.assertEqual(self.count({UDP: "STUN.Discord"})["combined"]["conflict"], 100)
+
+    def test_require_stable_label_and_client(self):
+        self.assertEqual(self.count({UDP: "STUN"}, last={UDP: (13, (1, 21), "Zoom")})
+                         ["combined"], {"stun": 100, "unknown": 100})
+        for item in (sample(11, 90, client=2), sample(20, 40, identity=2), sample(11, 19)):
+            self.assertEqual(self.count({UDP: "Zoom"}, after=item)["sampled_bytes"], 0)
+
+    def test_child_result_must_use_exact_slot(self):
+        for result, expected in (({"status": "incomplete"}, ("incomplete", 0, {})),
+                                 ({"status": "ok", "seen": 1, "labels": {"0": "STUN", "-1": "Zoom"}},
+                                  ("ok", 1, {UDP: "STUN"}))):
+            with patch.object(lab.subprocess, "run") as run:
+                run.return_value.stdout = json.dumps(result)
+                self.assertEqual(lab.native([UDP]), expected)
+        with patch.object(lab.subprocess, "run", side_effect=OSError):
+            self.assertEqual(lab.native([UDP]), ("unavailable", 0, {}))
+
+    def test_udp_length_protocol_and_fragments(self):
+        packet = struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 29, 1, 0, 64, 17, 0,
+                             socket.inet_aton(CLIENT), socket.inet_aton(REMOTE),
+                             11111, 3478, 9, 0) + b"x"
+        self.assertEqual(dpi.udp_tuple(packet), UDP)
+        self.assertIsNone(dpi.udp_tuple(packet[:-1]))
+        for pos, byte in ((0, 0x46), (6, 32), (7, 1), (9, 6), (25, 10)):
+            self.assertIsNone(dpi.udp_tuple(packet[:pos] + bytes([byte]) + packet[pos+1:]))
+
+    def test_counter_comparison_never_adds_overlapping_sources(self):
+        self.after["devices"][CLIENT] = (1, (11, 22) * 3)
+        check = lab.counter_check(lab.accel.compare(self.before, self.after))
+        self.assertEqual(check["stable"], {"up_bytes": 80, "down_bytes": 120})
+        self.assertEqual(check["device"], {"up_bytes": 3, "down_bytes": 6})
+        self.assertEqual(check["clients_above_device"], 1)
+        self.assertEqual(check["flags"], {"neither": 200})
+        self.assertIsNone(check["wan"])
+        self.assertIsNone(check["fcache"])
+        self.assertNotIn(CLIENT, json.dumps(check))
+
+    def test_ring_and_private_state(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "REPORT", tmp + "/out"):
+            for n in range(lab.KEEP + 1):
+                lab.publish(dict(at=n), lab.accel.compare(self.before, self.after))
+            raw = Path(lab.REPORT).read_text()
+            self.assertNotIn(CLIENT, raw)
+            self.assertNotIn(REMOTE, raw)
+            self.assertEqual([x["at"] for x in json.loads(raw)["history"]], list(range(1, lab.KEEP+1)))
+
+
+if __name__ == "__main__":
+    unittest.main()

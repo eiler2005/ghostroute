@@ -25,6 +25,17 @@ case "${1:-}" in
     echo '[traffic/coverage] Offline catalog and release threshold fixtures'
     node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs"
     ;;
+  --lab)
+    echo '[traffic/lab] Volatile observers, acceleration and classifier comparisons'
+    python3 "$ROOT/tests/test-lan-asus-labels.py"
+    python3 "$ROOT/tests/test-lan-asus-hourly.py"
+    python3 "$ROOT/tests/test-lan-flow-accel.py"
+    python3 "$ROOT/tests/test-lan-traffic-lab.py"
+    python3 "$ROOT/tests/test-lan-lab-sample.py"
+    python3 "$ROOT/tests/test-lan-lab-run.py"
+    python3 "$ROOT/tests/test-traffic-lab-bundle.py"
+    python3 "$ROOT/tests/test-traffic-lab-control.py"
+    ;;
   --quality)
     # Live observation only. Do not select a convenient fixture or period.
     unset GHOSTROUTE_TRAFFIC_STATE_DIR GHOSTROUTE_TRAFFIC_WINDOW_NOW GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE
@@ -38,6 +49,7 @@ case "${1:-}" in
     echo '[traffic/collection] Router readers, cadence, DNS cursor and source contracts'
     "$0" --accounting
     "$0" --dns
+    "$0" --lab
     python3 "$ROOT/tests/test-traffic-evidence-cadence.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test_traffic_origin.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test_channel_d_spool.py"
@@ -64,5 +76,5 @@ case "${1:-}" in
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--quality|--data|--gui|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--quality|--data|--gui|--all' >&2; exit 2 ;;
 esac

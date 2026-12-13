@@ -28,7 +28,8 @@ function read(streams, answers = [], ageMinutes = 180) {
       for (const [i, [source, name, offset, who = client, up = 42, down = size - 42]] of streams.entries()) {
         rows.push([time, who, remote, 443, "tcp", "Unknown", up, down, up + down, 1,
           "conntrack_connection_delta", "observed_delta", "ip", "ok", "", "", "", "", "",
-          "", birth, name, source, offset == null ? "" : birth + offset, (i+1).toString(16).padStart(16, "0")].join("|"));
+          "", birth, name, source, source === "shared" ? offset : offset == null ? "" : birth + offset,
+          (i+1).toString(16).padStart(16, "0")].join("|"));
       }
     }
     writeFileSync(join(state, "lan-flow-facts.tsv"), rows.join("\n") + "\n");
@@ -117,6 +118,40 @@ test("shared domains can agree on one app without adding a single domain byte", 
   assert.equal(result.status, "below_minimum");
   assert.ok(report.traffic_facts.every(row => !row.dns_qname && row.destination === remote &&
     classifyAppFamily(row).app_source === "dns_consensus"));
+});
+
+test("the complete shared set survives DNS rotation only on the original stream", () => {
+  const birth = end / 1000 - 180 * 60;
+  const descriptor = "15:cdn.googlevideo.com,3:youtube.com";
+  const digest = (value, id = 1) => createHash("sha256")
+    .update(["shared-v1", client, remote, "443", "tcp", String(id).padStart(16, "0"), birth, value].join("|")).digest("hex");
+  const stream = ["shared", digest(descriptor), descriptor];
+  const report = read([stream]);
+  assert.equal(report.traffic_evidence.dns_queries.length, 0);
+  assert.ok(report.traffic_facts.every(row => !row.dns_qname && row.destination === remote &&
+    classifyAppFamily(row).app_source === "dns_consensus"));
+  const result = checkTrafficQuality(report, end);
+  assert.equal(result.coverage.flowBytes, 9 * size);
+  assert.equal(result.coverage.applications.consensusBytes, 9 * size);
+  assert.equal(result.coverage.destinations.identifiedBytes, 0);
+  assert.equal(result.coverage.dns.namedBytes, 0);
+  assert.equal(result.destinationsPass, false);
+  for (const change of [{stream_key:"ba".repeat(8)}, {candidate_digest:"0".repeat(64)},
+    {connection_start_utc:iso((birth+1)*1000)}, {candidate_descriptor:descriptor.replace("15:", "1:")}]) {
+    const bad = structuredClone(report);
+    Object.assign(bad.traffic_evidence.flow_samples[0], change);
+    assert.equal(checkTrafficQuality(bad, end).coverage.applications.consensusBytes, 8 * size);
+  }
+  const bad = ["601:cdn.googlevideo.com,3:youtube.com", "1:youtube.com,2:youtube.com",
+    "1:cdn.googlevideo.com,3:other.invalid", "1:youtube.com,3:cdn.googlevideo.com", "1:youtube.com,"];
+  const malformed = read([...bad.map((value, i) => ["shared", digest(value, i+1), value]),
+    stream, ["shared", digest(descriptor, 7), descriptor, "192.0.2.11"]]);
+  for (const data of [malformed, read([stream], [[client, risk, -1]])]) {
+    const coverage = checkTrafficQuality(data, end).coverage;
+    assert.equal(coverage.applications.consensusBytes, 0);
+    assert.equal(coverage.destinations.identifiedBytes, 0);
+    assert.equal(coverage.flowBytes, data.traffic_facts.length * size);
+  }
 });
 
 test("trimming a conflicting DNS answer cannot create a false consensus", () => {

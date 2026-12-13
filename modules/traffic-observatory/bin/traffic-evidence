@@ -337,6 +337,17 @@ def evidence_id(*parts)
   Digest::SHA1.hexdigest(parts.map { |part| text(part) }.join('|'))
 end
 
+def valid_shared_descriptor?(value, started, cutoff)
+  return false if value.bytesize > 384
+  entries = value.split(',', -1)
+  (2..32).cover?(entries.size) && entries.all? do |entry|
+    age, domain = entry.split(':', 2)
+    age && age.match?(/\A(?:0|[1-9]\d{0,2})\z/) && age.to_i <= 600 &&
+      (!cutoff || started - age.to_i > cutoff) && domain && domain.bytesize <= 253 &&
+      domain.match?(/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\z/)
+  end
+end
+
 def local_midnight(date)
   Time.local(date.year, date.month, date.day, 0, 0, 0)
 end
@@ -510,9 +521,11 @@ else
         if started <= parsed_ts && (!origin.cutoff || started > origin.cutoff) &&
            (streamed || (started > window_start && parsed_ts - started <= 3600))
           row['connection_start_utc'] = started.iso8601(3)
-          if streamed && parts[22] == 'shared' && parts[21].match?(/\A[0-9a-f]{64}\z/)
+          if streamed && parts[22] == 'shared' && parts[21].match?(/\A[0-9a-f]{64}\z/) &&
+             (parts[23].empty? || valid_shared_descriptor?(parts[23], started, origin.cutoff))
             row['name_source'] = 'shared'
             row['candidate_digest'] = parts[21]
+            row['candidate_descriptor'] = parts[23] unless parts[23].empty?
           elsif streamed && %w[dns_answer flow_host].include?(parts[22]) && parts[23].match?(/\A[1-9]\d{9}\z/)
             observed = Time.at(parts[23].to_i).utc
             name = parts[21].downcase
