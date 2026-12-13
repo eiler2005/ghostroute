@@ -378,6 +378,10 @@ class Handoff(unittest.TestCase):
         self.use_bindings()
         f = self.fixture
         born = int(time.time()) - 8
+        # An independent older text observation has no TTL of its own.
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 20))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{stamp}|{CLIENT}|old.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
         (f.ram / "lan-dns-answers.tsv").write_text(
             f"{born-5}|{CLIENT}|{PEER}|old.invalid|100\n"
             f"{born-2}|{CLIENT}|{PEER}|old.invalid|2\n"
@@ -402,10 +406,25 @@ class Handoff(unittest.TestCase):
         self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
                          ["edge.invalid", "dns_answer", str(born-600)])
 
+    def test_refresh_after_original_eviction_and_tied_ttls(self):
+        name = "one.invalid"
+        def revoked(*packets):
+            return events["wire_revoked"]({name: 80}, 100, packets)
+        self.assertFalse(revoked((78, name, 1), (91, "other.invalid", 0), (101, name, 0)))
+        self.assertFalse(revoked((85, name, 0)))
+        self.assertTrue(revoked((80, name, 30), (85, name, 0)))
+        self.assertTrue(revoked((85, name, 15)))
+        self.assertFalse(revoked((85, name, 15), (90, name, 12)))
+        for tied in [(12, 10), (10, 12)]:
+            self.assertTrue(revoked(*[(90, name, ttl) for ttl in tied]))
+
     def test_wire_refresh_order_applies_equally_at_birth_and_to_carried_pins(self):
         self.use_bindings()
         f = self.fixture
         born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 20))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{stamp}|{CLIENT}|one.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
         initial = f.baseline.read_text().replace("10001", "10002")
         f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
         wire = f.ram / "lan-dns-answers.tsv"
@@ -432,6 +451,19 @@ class Handoff(unittest.TestCase):
                 self.stage({})
                 f.sample(220)
                 self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "expired", "", first[24]])
+
+    def test_later_independent_log_lookup_survives_earlier_expiry(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 2))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{stamp}|{CLIENT}|video.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
+        (f.ram / "lan-dns-answers.tsv").write_text(f"{born-5}|{CLIENT}|{PEER}|video.invalid|1\n")
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
+                         ["video.invalid", "dns_answer", str(born-2)])
 
     def test_expired_dns_is_not_an_unbound_stream(self):
         self.use_bindings()

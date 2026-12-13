@@ -142,18 +142,20 @@ def valid_shared(key, born, stream, digest, descriptor, previous):
 
 
 def wire_revoked(previous, born, packets):
-    # Match the original observation, then use the same per-name refresh
-    # decision as at birth. An older short TTL cannot cancel a valid refresh.
+    # Match the original observation or a later pre-birth refresh.
+    # An older short TTL cannot cancel a valid refresh.
     # A missing packet alone could be rotation, not evidence of expiry.
-    observed, latest = set(), {}
+    latest, confirmed = {}, set()
     for ts, domain, ttl in packets:
         if domain not in previous or not 0 <= born - ts <= 600:
             continue
-        if abs(previous[domain] - ts) <= 1:
-            observed.add(domain)
+        if ts < previous[domain] - 1:
+            continue
+        if ttl or abs(previous[domain] - ts) <= 1:
+            confirmed.add(domain)
         # A tie takes the shortest TTL, regardless of packet order.
         latest[domain] = max(latest.get(domain, (-1, False)), (ts, ttl <= born - ts))
-    return any(latest[domain][1] for domain in observed)
+    return any(latest[domain][1] for domain in confirmed)
 
 
 def bindings(events, dns_path, hosts_path, now, baseline=""):
@@ -246,8 +248,10 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             names = resolved[peer] = {}
             # A later short or zero TTL can invalidate a previously longer
             # answer for this name. Only wire observations have such proof.
-            revoked = {}
+            revoked, confirmed = {}, set()
             for ts, name, ttl in wire.get(key[:2], ()):
+                if ttl and 0 <= born - ts <= 600:
+                    confirmed.add(name)
                 if ttl <= born - ts <= 600:
                     revoked[name] = max(revoked.get(name, 0), ts)
             for ts, name, ttl in dns.get(key[:2], ()):
@@ -256,9 +260,10 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                     continue
                 if ttl <= age:
                     expired.add(peer)
-                # The log-only sentinel (601) belongs to a separate lookup
-                # outside the one-second duplicate window above.
-                elif ttl == 601 or ts > revoked.get(name, -1):
+                # A standalone zero TTL vetoes only the duplicate log
+                # within one second. A confirmed wire lifetime and its
+                # refresh also supersede older TTL-less observations.
+                elif ts > revoked.get(name, -1) or (ttl == 601 and name not in confirmed):
                     names[name] = max(names.get(name, 0), int(ts))
                     if len(names) > 32:
                         break

@@ -136,10 +136,13 @@ expiry veto or contradiction. For a start with only expired DNS it requires
 independent direct evidence. A previously revoked name stays revoked. A late
 DNS log cannot renew it. This change applies only to subsequent deltas in RAM.
 
-For a DNS pin, check that the original lookup has matching wire evidence
-within one second before revoking it. Consider the latest reply for that
-name at or before connection birth. The shortest TTL wins a timestamp tie.
-An older expired reply cannot cancel a valid refresh. A log record older
+For a DNS pin, consider the latest wire reply for the same name and address
+pair at or before connection birth. It must match the original lookup within
+one second or be newer. The shortest TTL wins a timestamp tie. An older
+text entry cannot restore a name after a confirmed expiry. A standalone
+zero TTL without a known prior wire lifetime only suppresses its matching
+log entry within one second. A later independent
+lookup may qualify at birth. A log record older
 than 600 seconds is ineligible even before rounding to whole seconds.
 
 ### Application evidence on shared addresses
@@ -429,7 +432,8 @@ pass the original Unix start time as `GHOSTROUTE_LAB_FIRST` to the scheduler
 only after the previous instance released its directory lock. This preserves
 the original deadline and skips elapsed slots. For a short run also pass
 `GHOSTROUTE_LAB_TRIAL=1`. It refuses to start with fewer than five slots
-remaining. The first snapshot establishes a
+remaining. Each short execution starts a new four-interval window, even
+when reusing the grid. The first snapshot establishes a
 baseline. At each slot the readers finish before the next snapshot. An
 in-progress sample stops under memory pressure below 96 MiB or excessive load.
 Only a fresh status and three fresh publications qualify for a successful
@@ -483,7 +487,9 @@ Use the actual elapsed time recorded with each counter pair.
 For a fixed 20-minute comparison use the timestamp of a **scheduled** slot
 from `traffic-lab continuity` and the full commit hash verified on the router.
 Keep the observer and the operator catalog fixed throughout each comparison.
-Wait at least 30 seconds beyond the fourth boundary before reading.
+Wait at least 30 seconds beyond the end of the fourth interval before reading.
+If the last snapshot is pending, wait for the ledger or the scheduler to
+publish its outcome. An explicit skip can yield fewer than four intervals.
 
 ```bash
 set -euo pipefail

@@ -93,6 +93,12 @@ with open("state/slots.jsonl") as stream:
 if not any(slot in slots for slot in range(first, last, step)):
     raise SystemExit("Start must match the pilot schedule")
 ledger = reader["load"]("state/lan-client-intervals.json")
+if not 0 < ledger["at"] <= now:
+    raise SystemExit("Invalid ledger time")
+# The final snapshot can still be computing after the 30 s start allowance.
+# A committed boundary or a finished scheduler slot settles the last delta.
+if ledger["at"] < last and not any(last <= slot <= now and (slot - last) % step == 0 for slot in slots):
+    raise SystemExit("Final snapshot still pending")
 selected = []
 prev = 0
 for row in ledger["history"]:

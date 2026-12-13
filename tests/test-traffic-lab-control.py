@@ -141,6 +141,25 @@ router_ssh() {
         path.write_text(json.dumps(data))
         self.assertNotEqual(trial().returncode, 0)
 
+    def test_slow_final_snapshot_is_not_a_missing_interval_until_the_scheduler_finishes(self):
+        path = self.day(age=60)
+        data = json.loads(path.read_text())
+        last = data["at"]
+        def trial():
+            return self.invoke("trial", str(last - 1200), "abcd" * 10)
+        # A published boundary is conclusive before the scheduler exits.
+        self.assertEqual(json.loads(trial().stdout)["intervals"], 4)
+        data["history"].pop()
+        data["at"] -= 300
+        path.write_text(json.dumps(data))
+        pending = trial()
+        self.assertNotEqual(pending.returncode, 0)
+        self.assertEqual(pending.stdout, "")
+        # A terminal skip must remain visible as an incomplete trial.
+        with (path.parent / "slots.jsonl").open("a") as out:
+            out.write(json.dumps(dict(slot=last, at=last + 15, status="skipped", ledger=False)) + "\n")
+        self.assertEqual(json.loads(trial().stdout)["intervals"], 3)
+
     def test_trial_rejects_input_before_ssh_and_refuses_unfinished_windows(self):
         rev = "abcd" * 10
         for args in [(), ("0", rev), ("1700000000;", rev), ("1700000000", "head")]:
