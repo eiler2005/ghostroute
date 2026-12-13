@@ -173,6 +173,26 @@ allowing for network headers and retransmissions. An upload delta also
 includes acknowledgements. Verify that the client sum reconciles with the
 two directions once. This control only tests the observed transfer.
 
+To investigate overhead, read the reply packet and byte counters from
+the [same kernel record](https://github.com/torvalds/linux/blob/master/include/uapi/linux/netfilter/nfnetlink_conntrack.h).
+Match the cache by the translated reply tuple. When a fresh socket has
+no initial cache entry, check both the current software hits and the
+accumulated software hits in the final row. An empty accumulated column
+alone does not mean zero hits. Reject ambiguous rows or a reused tuple.
+
+For example, test a download with a 20-byte [IPv4 header](https://www.rfc-editor.org/rfc/rfc791#section-3.1)
+and a 32-byte [TCP header including options](https://www.rfc-editor.org/rfc/rfc9293#section-3.1).
+If the software cache includes a 14-byte Ethernet header, the candidate
+residual in bytes is
+
+    reply_delta - received_TLS_bytes - 52 * reply_packets - 14 * software_hits
+
+Repeat with different file sizes. A zero residual supports that explanation
+for those transfers. It cannot establish the header sizes on another path.
+Retransmissions, different options, encapsulation and hardware offload can
+change the result. Never subtract a fixed percentage from client traffic
+or apply this model to UDP.
+
 ### Flow Cache and connection identities
 
 The automatic reader only inspects the existing unicast table. Normalize
