@@ -242,6 +242,7 @@ def ratio(numerator, denominator, target):
 def metrics(history, coverage, now):
     """Five independent byte-weighted diagnostics. Never an automatic release."""
     low = high = linked = unicast = protocol = stable = pairs = 0
+    device_linked = candidates = 0
     rows = [r for r in history if "protocol_bytes" in r and 0 <= now - r["at"] <= 2700]
     for row in rows:
         stable += row["sampled_bytes"]
@@ -252,9 +253,14 @@ def metrics(history, coverage, now):
         attached = link["up_bytes"] + link["down_bytes"]
         linked += attached
         unicast += attached + link["unknown_bytes"]
-        a, b = link["paired_conntrack_bytes"], link["paired_fc_bytes"]
-        low += min(a, b)
-        high += max(a, b)
+        if "unknown_device_candidate_bytes" in link:
+            device_linked += attached
+            candidates += attached + link["unknown_device_candidate_bytes"]
+        # Older probes retained only aggregate totals, which cannot be split.
+        if "paired_min_bytes" not in link or "paired_max_bytes" not in link:
+            continue
+        low += link["paired_min_bytes"]
+        high += link["paired_max_bytes"]
         pairs += link["paired_flows"]
     return {
         "diagnostic_only": True, "short_windows": len(rows), "paired_flows": pairs,
@@ -262,6 +268,7 @@ def metrics(history, coverage, now):
         "paired_byte_agreement": ratio(low, high, 95),
         "independent_total_verified": False,
         "fc_client_link": ratio(linked, unicast, 98),
+        "fc_device_candidate_link": ratio(device_linked, candidates, 98),
         "flow_protocol": ratio(protocol, stable, 90),
         "flow_polls": coverage["polls"], "quality": coverage["status"],
         "reasons": coverage["reasons"], "dns_pct": coverage["dnsPct"],

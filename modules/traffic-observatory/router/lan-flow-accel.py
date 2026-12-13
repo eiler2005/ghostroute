@@ -76,7 +76,7 @@ def _identities():
     return ids
 
 
-def _flows(lines, ids, conflicts=None):
+def _flows(lines, ids, conflicts=None, *, devices=(), device_wires=None):
     flows, seen, wires = {}, set(), set()
     for line in _rows(lines):
         parts = line.split()
@@ -97,6 +97,10 @@ def _flows(lines, ids, conflicts=None):
                 if wire in wires:
                     conflicts.add(wire)
                 wires.add(wire)
+                # Record possible device origins before ID and counter filters.
+                # This denominator cannot be used to assign an owner.
+                if device_wires is not None and key[0] in devices:
+                    device_wires.add(wire)
         if key not in ids:
             continue
         if key in seen:
@@ -163,9 +167,9 @@ def snapshot(wan=None):
     devices = _devices(_run(DEVICES))
     ids = _identities()
     stamp = time.monotonic()
-    conflicts = set()
+    conflicts, device_wires = set(), set()
     with open("/proc/net/nf_conntrack") as source:
-        flows = _flows(source, ids, conflicts)
+        flows = _flows(source, ids, conflicts, devices=devices, device_wires=device_wires)
     final = _identities()
     flows = {k: v for k, v in flows.items() if final.get(k) == ids[k]}
     try:
@@ -178,7 +182,7 @@ def snapshot(wan=None):
     except (OSError, ValueError):
         interface = None
     return {"stamp": stamp, "devices": devices, "flows": flows, "cache": cache,
-            "conflicts": conflicts, "wan": interface}
+            "conflicts": conflicts, "device_wires": device_wires, "wan": interface}
 
 
 def _delta(left, right):
@@ -201,7 +205,7 @@ def _endpoint(field):
     return ".".join(map(str, octets)), str(int(port))
 
 
-def _links(sample):
+def _links(sample, candidates):
     """Resolve FC unicast rows only against exact original or reply wire tuples."""
     owners = {}
     conflicts = set(sample.get("conflicts", ()))
@@ -226,6 +230,8 @@ def _links(sample):
             labels[slot] = "invalid_endpoint"
             continue
         wire = src, dst, dport, "tcp" if proto == "6" else "udp", sport
+        if wire in sample.get("device_wires", ()):
+            candidates.add(slot)
         key, direction = owners.get(wire, (None, None))
         # meta begins at column 16. The reference is only a consistency check,
         # never a substitute for the tuple or the independently observed CTA_ID.
@@ -268,7 +274,8 @@ def _links(sample):
 
 def _cache_totals():
     return dict(_pair(0, 0), linked_entries=0, paired_flows=0,
-                paired_conntrack_bytes=0, paired_fc_bytes=0)
+                paired_conntrack_bytes=0, paired_fc_bytes=0,
+                paired_min_bytes=0, paired_max_bytes=0)
 
 
 def _compare_cache(before, after, clients):
@@ -278,9 +285,11 @@ def _compare_cache(before, after, clients):
     if not available:
         return None, None
     stable = {"stable_entries": 0, "total_bytes_delta": 0}
-    linked = dict(_cache_totals(), unknown_entries=0, unknown_bytes=0, unknown_reasons={})
-    first, initial = _links(before)
-    last, final = _links(after)
+    linked = dict(_cache_totals(), unknown_entries=0, unknown_bytes=0, unknown_reasons={},
+                  unknown_device_candidate_bytes=0)
+    candidates = set()
+    first, initial = _links(before, candidates)
+    last, final = _links(after, candidates)
     covered = defaultdict(Counter)
     for slot, left in before["cache"].items():
         right = after["cache"].get(slot)
@@ -304,6 +313,8 @@ def _compare_cache(before, after, clients):
             reason["bytes"] += size
             linked["unknown_entries"] += 1
             linked["unknown_bytes"] += size
+            if slot in candidates:
+                linked["unknown_device_candidate_bytes"] += size
             continue
         for sums in (linked, clients[key[0]]["fcache"]):
             sums["linked_entries"] += 1
@@ -316,13 +327,17 @@ def _compare_cache(before, after, clients):
     for key, row in covered.items():
         if "up" not in row or "down" not in row or not initial[key] == row["entries"] == final[key]:
             continue
-        ct = sum(_delta(before["flows"][key], after["flows"][key]))
+        up, down = _delta(before["flows"][key], after["flows"][key])
+        ct = up + down
         fc = row["up"] + row["down"]
         if ct or fc:
             for sums in (linked, clients[key[0]]["fcache"]):
                 sums["paired_flows"] += 1
                 sums["paired_conntrack_bytes"] += ct
                 sums["paired_fc_bytes"] += fc
+                # Disagreement in one direction or flow must not cancel another.
+                sums["paired_min_bytes"] += min(up, row["up"]) + min(down, row["down"])
+                sums["paired_max_bytes"] += max(up, row["up"]) + max(down, row["down"])
     return stable, linked
 
 

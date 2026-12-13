@@ -60,7 +60,7 @@ rounded for display only. This command never approves a deployment.
 
 | Check | Target | What is measured |
 | --- | ---: | --- |
-| Byte agreement | 95% | Sum of smaller paired FC/conntrack totals per probe divided by sum of larger paired totals |
+| Byte agreement | 95% | Sum of smaller FC/conntrack deltas divided by sum of larger deltas, paired per connection and direction |
 | Client attribution | 98% | Stable unicast FC bytes linked to one client divided by all stable unicast FC bytes |
 | Protocol | 90% | Stable conntrack bytes with an identified protocol above transport divided by all stable sampled bytes |
 | Domain | 80% | Verified DNS or connection-host bytes H divided by all measured flow bytes F |
@@ -71,6 +71,21 @@ The first three rows use the most recent short observations in the last
 Check for gaps, clock skew and insufficient volume. The existing production
 release gate separately evaluates H/F and A/H. An app target among all bytes
 is stronger than counting app matches only among named bytes.
+
+Keep `fc_client_link` as the fraction of all stable unicast cache bytes
+linked to a client. This includes router-originated connections in the
+denominator. They can carry the same data again through a proxy.
+`fc_device_candidate_link` separately compares the linked bytes with those
+bytes plus unresolved slots matching a device-originated conntrack tuple
+at either endpoint. Collect candidate tuples before identity and counter
+checks, including NAT replies. Ambiguity reduces this ratio without assigning
+any bytes. Missing tuples and unknown devices can escape the candidate set.
+Neither ratio proves that every client or connection was seen.
+
+For agreement, take the minimum and maximum of each directional pair before
+adding them. Opposite errors cannot cancel across uploads, downloads or
+different connections. Older observations without the required detail stay
+out of the corresponding ratio. No history is reconstructed.
 
 **Independent volume verification is still required.** FC and conntrack can
 share a blind spot. Their agreement on paired flows cannot certify that 95%

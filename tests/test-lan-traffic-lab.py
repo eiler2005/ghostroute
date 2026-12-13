@@ -155,8 +155,8 @@ class LabTest(unittest.TestCase):
 
     def test_five_denominators_are_independent(self):
         def row(a, b):
-            link = {"paired_flows": 1, "paired_fc_bytes": a, "paired_conntrack_bytes": b,
-                    "up_bytes": 68, "down_bytes": 30, "unknown_bytes": 2}
+            link = {"paired_flows": 1, "paired_min_bytes": min(a, b), "paired_max_bytes": max(a, b),
+                    "up_bytes": 68, "down_bytes": 30, "unknown_bytes": 2, "unknown_device_candidate_bytes": 1}
             return {"at": 5000, "sampled_bytes": 500, "protocol_bytes": 450,
                     "counters": {"fcache_linkage": link}}
         data = {"status": "insufficient", "polls": 2, "reasons": ["poll_gap"], "dnsPct": 24,
@@ -165,9 +165,14 @@ class LabTest(unittest.TestCase):
         self.assertFalse(result["independent_total_verified"])
         for name in ("paired_byte_agreement", "fc_client_link", "flow_protocol", "domain"):
             self.assertTrue(result[name]["meets_target"])
+        self.assertEqual(result["fc_client_link"]["pct"], 98)
+        self.assertEqual(result["fc_device_candidate_link"]["pct"], 98.99)
         self.assertEqual(result["app_all"]["pct"], 80)
         self.assertFalse(result["app_all"]["meets_target"])
         self.assertEqual(result["paired_byte_agreement"]["pct"], 95)
+        older = row(10, 10)
+        del older["counters"]["fcache_linkage"]["paired_min_bytes"]
+        self.assertIsNone(lab.metrics([older], data, 5005)["paired_byte_agreement"]["pct"])
         self.assertIsNone(lab.metrics([row(0, 0)], data, 9000)["flow_protocol"]["pct"])
 
     def test_ring_and_private_state(self):

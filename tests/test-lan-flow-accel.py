@@ -130,12 +130,51 @@ class CompareTests(unittest.TestCase):
         result = accel.compare(capture(0), capture(1))
         self.assertEqual(result["fcache_unicast"], {"stable_entries": 5, "total_bytes_delta": 106})
         expected = dict(up_bytes=36, down_bytes=70, linked_entries=5, paired_flows=1,
-                        paired_conntrack_bytes=71, paired_fc_bytes=101)
+                        paired_conntrack_bytes=71, paired_fc_bytes=101,
+                        paired_min_bytes=71, paired_max_bytes=101)
         self.assertEqual(result["clients"][0]["fcache"], expected)
         self.assertEqual(result["fcache_linkage"],
-                         dict(expected, unknown_entries=0, unknown_bytes=0, unknown_reasons={}))
+                         dict(expected, unknown_entries=0, unknown_bytes=0, unknown_reasons={},
+                              unknown_device_candidate_bytes=0))
         for secret in (CLIENT, PEER, MAC, "203.0.113.11", "30000", "abc123", "eth2", "0xbee"):
             self.assertNotIn(secret, json.dumps(result))
+
+    def test_device_candidate_includes_unidentified_reply_and_excludes_other_origin(self):
+        missing = (CLIENT, "198.51.100.10", *KEY[2:])
+        local = ("203.0.113.11", "198.51.100.11", *KEY[2:])
+
+        def capture(n):
+            self.step = n
+            # Only KEY has a CTA_ID. The device reply is visible at one end.
+            self.files["/proc/net/nf_conntrack"] = flow(n) + flow(n, key=local)
+            if not n:
+                self.files["/proc/net/nf_conntrack"] += flow(n, key=missing)
+            self.files["/proc/fcache/nflist"] = HEADER + "".join([
+                fc_row(n * 6, 1), fc_row(n * 4, 2, True, missing, ref="0xa"),
+                fc_row(n * 90, 3, True, local, ref="0xb")])
+            return accel.snapshot()
+
+        sums = accel.compare(capture(0), capture(1))["fcache_linkage"]
+        self.assertEqual(sums["up_bytes"], 6)
+        self.assertEqual(sums["unknown_bytes"], 94)
+        self.assertEqual(sums["unknown_device_candidate_bytes"], 4)
+
+    def test_equal_totals_cannot_mask_opposite_errors(self):
+        tcp = (*KEY[:3], "tcp", KEY[4])
+
+        def capture(n):
+            # Two connections, both with CT deltas (1, 70). FC sums to the
+            # same 142 bytes but undercounts one and reverses the other.
+            rows = [fc_row(n, 1), fc_row(n * 10, 2, True),
+                    fc_row(n * 130, 3, key=tcp, ref="0xbee"),
+                    fc_row(n, 4, True, key=tcp, ref="0xbee")]
+            return cached_sample(n, rows, (tcp, KEY))
+
+        sums = accel.compare(capture(0), capture(1))["fcache_linkage"]
+        self.assertEqual(sums["paired_flows"], 2)
+        self.assertEqual(sums["paired_conntrack_bytes"], sums["paired_fc_bytes"])
+        self.assertEqual(sums["paired_min_bytes"], 13)
+        self.assertEqual(sums["paired_max_bytes"], 271)
 
     def test_paired_scope_requires_complete_slots_but_allows_one_sided_growth(self):
         for ct, fc, count in [(0, 0, 0), (0, 3, 1), (2, 0, 1)]:
