@@ -33,7 +33,11 @@ Run the smallest relevant layer first. Collection includes Accounting and DNS.
 Accounting exercises partial event handoffs, residual byte conservation and
 the 288-slot threshold. The lab tests cover pressure, retry and resume timing,
 loss of optional readers, new UDP identity checks, TLS continuations and
-QUIC retransmissions. Coverage checks service-specific suffixes, ambiguous
+QUIC retransmissions. Check that the short trial ends on snapshot five,
+skips the log and optional probes, and preserves the original schedule.
+DNS tests exercise renewal, tied TTLs and fractional timestamps. Accounting
+follows verified hosts across early stops and rejects identity changes,
+counter resets and missing handoffs. Coverage checks service-specific suffixes, ambiguous
 addresses and the negative cases that must keep their bytes unassigned.
 `./tests/run-traffic.sh --all` runs Collection, Coverage, Data and GUI in that
 order. It stops on the first failure. Collection and Coverage run in

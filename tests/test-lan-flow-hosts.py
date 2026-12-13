@@ -116,7 +116,8 @@ class HostStatusTests(unittest.TestCase):
 
             sock = MagicMock()
             sock.recv.side_effect = receive
-            sock.getsockopt.return_value = struct.pack("=II", len(frames), drops)
+            sock.getsockopt.side_effect = lambda *args: (struct.pack("=II", len(frames), drops)
+                                                         if len(args) == 3 else 1048576)
             stack.enter_context(patch.object(hosts.socket, "AF_PACKET", 17, create=True))
             stack.enter_context(patch.object(hosts.socket, "socket")).return_value.__enter__.return_value = sock
             stack.enter_context(patch("runpy.run_path", side_effect=ImportError))
@@ -153,6 +154,21 @@ class HostStatusTests(unittest.TestCase):
                           stats["proxy_added"], stats["published"]), (1, 1, 2, 1, 2))
         self.assertEqual((stats["wire_reason"], stats["proxy_reason"]), ("ok", "ok"))
 
+    def test_short_trial_skips_log_read(self):
+        with patch.dict(hosts.os.environ, GHOSTROUTE_LAB_TRIAL="1"):
+            stats = self.slot([packet()])
+        self.assertEqual((stats["proxy_reason"], stats["published"], stats["proxy_added"],
+                          stats["receive_queue_bytes"]), ("trial", 1, 0, 1048576))
+
+    def test_receive_queue_requests_are_bounded_and_optional(self):
+        sock = MagicMock()
+        sock.getsockopt.side_effect = [2097152, 524288, 786432, OSError()]
+        self.assertEqual(hosts.receive_queue(sock), 2097152)
+        sock.setsockopt.assert_not_called()
+        self.assertEqual(hosts.receive_queue(sock), 786432)
+        sock.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_RCVBUF, 524288)
+        self.assertIsNone(hosts.receive_queue(sock))
+
     def test_interrupted_proxy_cannot_erase_checked_wire_batch_or_revive_drops(self):
         for drops, expected in ((0, 1), (2, 0)):
             stats = self.slot([packet()], drops=drops, interrupt=True)
@@ -187,6 +203,12 @@ class HostStatusTests(unittest.TestCase):
             hosts.host_event(segment(data[:40], 0), {client}, stamp, tcp=tcp)
         self.assertEqual((stats["tls_pending_started"], stats["tls_pending_completed"],
                           stats["tls_pending_expired"], stats["tls_pending_limited"]), (2, 1, 1, 1))
+        self.assertEqual((stats["tls_pending_tails"], stats["tls_pending_no_name"]), (1, 0))
+        hidden = packet(extra=b"\xfe\x0d\x00\x00")[40:]
+        tcp = hosts.TcpHellos(stats)
+        for start, data in [(0, hidden[:40]), (40, hidden[40:])]:
+            self.assertIsNone(hosts.host_event(segment(data, start), {client}, stamp, tcp=tcp))
+        self.assertEqual((stats["tls_pending_tails"], stats["tls_pending_no_name"]), (2, 1))
 
 
 class HostTests(unittest.TestCase):

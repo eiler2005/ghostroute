@@ -105,7 +105,7 @@ def record(slot, status, sample=None, measure=None, reason="", measure_reason=""
         out.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
-def run_slot(slot, lock):
+def run_slot(slot, lock, trial=""):
     issue = pressure()
     # Retry a transient peak without relaxing either resource threshold.
     # 15 s still allows adjacent snapshots to fit the 330 s bound.
@@ -117,6 +117,8 @@ def run_slot(slot, lock):
         record(slot, "skipped", reason=issue)
         return
     env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "TZ") if k in os.environ}
+    if trial:
+        env["GHOSTROUTE_LAB_TRIAL"] = trial
     opts = dict(pass_fds=(lock,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
     end = time.monotonic() + (slot + STEP - time.time())
@@ -129,7 +131,9 @@ def run_slot(slot, lock):
         # Preserve the first four minutes for events and handshakes. A
         # concurrent native probe needs extra headroom for its short-lived
         # child. If readers flushed early, use the idle tail independently.
-        if wait_until(slot + DELAY):
+        if trial:
+            measure_reason = "trial"
+        elif wait_until(slot + DELAY):
             measure_reason = pressure(163840 if sample.poll() is None else 131072)
             if not measure_reason and not os.path.isfile("lan-traffic-lab.py"):
                 measure_reason = "unavailable"
@@ -175,7 +179,13 @@ def main():
     if not 0 <= now - first < SLOTS * STEP:
         raise ValueError
     anchor = time.monotonic()
-    for index in range((now - first + STEP - 1) // STEP, SLOTS):
+    start = (now - first + STEP - 1) // STEP
+    trial = os.environ.get("GHOSTROUTE_LAB_TRIAL", "")
+    if trial not in ("", "1") or (trial and start + 5 > SLOTS):
+        raise ValueError
+    # Four observation periods require five snapshots. The last one
+    # consumes the final handoff without starting a fifth set of readers.
+    for index in range(start, start + 5 if trial else SLOTS):
         slot = first + index * STEP
         if not wait_until(slot):
             break
@@ -185,7 +195,7 @@ def main():
         if time.time() > slot + 2:
             record(slot, "late")
             continue
-        run_slot(slot, lock)
+        run_slot(slot, lock, "boundary" if index == start + 4 and trial else trial)
 
 
 try:

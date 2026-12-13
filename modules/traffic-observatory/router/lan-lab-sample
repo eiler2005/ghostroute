@@ -189,9 +189,18 @@ def main():
                    ("sampled", "baseline_initialized", "no_new_deltas")):
             reason = "incomplete_snapshot"
             return 3
+        trial = os.environ.get("GHOSTROUTE_LAB_TRIAL", "")
+        if trial == "boundary":
+            reason = "boundary" if published else "ledger_missing"
+            return 0 if published else 3
+        if trial == "1":
+            env["GHOSTROUTE_LAB_TRIAL"] = trial
         optional = optional_readers_safe()
         for reader in READERS if optional else READERS[:1]:
-            issue = pressure()
+            issue = pressure(packets=reader != READERS[0])
+            if issue == "packet_memory":
+                reason = issue
+                break
             if issue or min(deadline - time.monotonic(), end - time.time()) <= 3:
                 reason = issue or "deadline"
                 return 0 if stopped() else 3
@@ -199,6 +208,8 @@ def main():
             launch(sys.executable, "-I", "-S", "-B", reader)
         if not finished() or stopped():
             return 0 if stopped() else 3
+        if reason == "packet_memory":
+            return 3
         if not optional:
             reason = "optional_unavailable"
             return 3

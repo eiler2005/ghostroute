@@ -141,6 +141,21 @@ def valid_shared(key, born, stream, digest, descriptor, previous):
     return canonical == descriptor and hashlib.sha256(payload.encode("ascii")).hexdigest() == digest
 
 
+def wire_revoked(previous, born, packets):
+    # Match the original observation, then use the same per-name refresh
+    # decision as at birth. An older short TTL cannot cancel a valid refresh.
+    # A missing packet alone could be rotation, not evidence of expiry.
+    observed, latest = set(), {}
+    for ts, domain, ttl in packets:
+        if domain not in previous or not 0 <= born - ts <= 600:
+            continue
+        if abs(previous[domain] - ts) <= 1:
+            observed.add(domain)
+        # A tie takes the shortest TTL, regardless of packet order.
+        latest[domain] = max(latest.get(domain, (-1, False)), (ts, ttl <= born - ts))
+    return any(latest[domain][1] for domain in observed)
+
+
 def bindings(events, dns_path, hosts_path, now, baseline=""):
     """Resolve each witnessed start before any grouping by destination."""
     lab = "GHOSTROUTE_LAB_STATE" in os.environ and baseline == BASELINE
@@ -236,11 +251,14 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                 if ttl <= born - ts <= 600:
                     revoked[name] = max(revoked.get(name, 0), ts)
             for ts, name, ttl in dns.get(key[:2], ()):
-                if ttl <= born - ts <= 600:
+                age = born - ts
+                if not 0 <= age <= 600:
+                    continue
+                if ttl <= age:
                     expired.add(peer)
                 # The log-only sentinel (601) belongs to a separate lookup
                 # outside the one-second duplicate window above.
-                if 0 <= born - ts < ttl and (ttl == 601 or ts > revoked.get(name, -1)):
+                elif ttl == 601 or ts > revoked.get(name, -1):
                     names[name] = max(names.get(name, 0), int(ts))
                     if len(names) > 32:
                         break
@@ -264,8 +282,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                     previous[domain] = born - int(age)
             if not (names.keys() | direct.keys()) <= previous.keys() or len(direct) > 1:
                 source = "conflict"
-            elif any(domain in previous and abs(previous[domain] - ts) <= 1 and ttl <= born - ts
-                     for ts, domain, ttl in wire.get(key[:2], ())):
+            elif wire_revoked(previous, born, wire.get(key[:2], ())):
                 source = "expired"
             elif promote and direct and stream == stream_key and valid_shared(
                     key, born, stream, digest, descriptor, previous):
@@ -306,8 +323,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             if source in ("conflict", "shared") or (name and name != old_name):
                 name, source, when = "", "conflict", ""
             elif not (source == "expired" and old_source == "dns_answer" and
-                      any(previous == old_name and abs(ts - observed) <= 1 and ttl <= born - ts <= 600
-                          for ts, previous, ttl in wire.get(key[:2], ()))):
+                      wire_revoked({old_name: observed}, born, wire.get(key[:2], ()))):
                 # Eviction or an unrelated expiry is not a contradiction.
                 continue
         yield ("bind", *key, ident, born, name, source, when, stream_key)

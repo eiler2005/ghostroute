@@ -5,12 +5,16 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 
 MAX_SIZE = 6 * 1024 * 1024
 DAY = 86400
 STEP = 300
+LAB_STATE = "/tmp/ghostroute-lab/state"
+LAB_OWNER = 0
+DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
 
 
 def owners(lines, now):
@@ -110,7 +114,7 @@ def shared_domains(key, identity, label):
         age, _, name = entry.partition(":")
         if (not re.fullmatch("0|[1-9][0-9]{0,2}", age) or int(age) > 600
                 or len(name) > 253 or (domains and domains[-1] >= name)
-                or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]", name)):
+                or not DOMAIN.fullmatch(name)):
             return ()
         domains.append(name)
     return tuple(domains)
@@ -122,13 +126,13 @@ def pins(baseline):
         if len(row) == 16 and row[6] == "1" and row[9].startswith("id-") and row[10].isdigit():
             key = "|".join([*row[:4], row[8]]), row[9][3:]
             pin = row[13], row[12], row[10]
-            yield key, pin + (row[14], row[15]) if row[13] == "shared" else pin
+            yield key, pin + (row[14], row[15]) if row[13] in ("shared", "flow_host") else pin
 
 
 def names(baseline, evidence, previous=(), batch=None, partial=False):
     # A partial handoff clears the ordinary baseline. A previously witnessed
     # handshake still identifies the very same live connection for this
-    # delta. Never extend a DNS guess across the gap or seed the next poll.
+    # delta. Never extend a DNS guess across the gap.
     ended = {(key, event[1]) for key, event in (batch or {}).items() if event and event[0] == "end"}
     labels = dict(pins(baseline))
     for line in evidence:
@@ -141,6 +145,10 @@ def names(baseline, evidence, previous=(), batch=None, partial=False):
             continue
         key = "|".join(row[1:6]), row[6]
         pin = row[9], row[8], row[7]
+        if row[9] == "flow_host":
+            pin += row[10], row[11]
+            if partial and key in labels and labels[key] != pin:
+                pin = "conflict", "", row[7]
         if row[9] == "shared":
             pin += row[10], row[11]
             old = labels.get(key)
@@ -164,13 +172,25 @@ def names(baseline, evidence, previous=(), batch=None, partial=False):
                 elif pin[0] in ("expired", "conflict"):
                     labels[key] = pin
             if key in ended or (partial and key[0] not in batch and pin[0] == "flow_host"):
+                if partial and key in labels and labels[key][0] == "flow_host" and labels[key] != pin:
+                    labels[key] = "conflict", "", pin[2]
                 labels.setdefault(key, pin)
     for key in pending:
         labels[key] = labels[key][:3]
     return labels
 
 
-def interval(prev, now, current, leases, batch, missing, labels=None, timing=None):
+def verified_host(key, ident, pin, until):
+    if len(pin) != 5:
+        return False
+    _, name, born, observed, stream = pin
+    return (re.fullmatch("[1-9][0-9]{9}", born) and re.fullmatch("[1-9][0-9]{9}", observed)
+            and abs(int(observed) - int(born)) <= 3 and int(observed) <= until
+            and len(name) <= 253 and DOMAIN.fullmatch(name)
+            and stream == hashlib.sha256(f"{key}|{ident}|{born}".encode()).hexdigest()[:16])
+
+
+def interval(prev, now, current, leases, batch, missing, labels=None, timing=None, keep=None):
     """No lifetime credit for new tuples unless NEW was actually witnessed."""
     prior = prev["flows"]
     total = collections.defaultdict(lambda: [0, 0])
@@ -204,11 +224,17 @@ def interval(prev, now, current, leases, batch, missing, labels=None, timing=Non
         if up < 0 or down < 0:
             skipped["reset"] += 1
             continue
+        identity = event[1] if event else fresh[0]
+        label = (labels or {}).get((key, identity))
+        if keep is not None and partial and label and label[0] == "flow_host":
+            if not verified_host(key, identity, label, prev["at"] if old else now):
+                label = None
+            elif fresh and ((old and int(label[2]) <= prev["at"]) or (event and int(label[2]) == event[-1])):
+                # Quiet intervals still have an exact identity and two monotone counters.
+                keep[key] = identity, label
         if up or down:
             total[ip][0] += up
             total[ip][1] += down
-            identity = event[1] if event else fresh[0]
-            label = (labels or {}).get((key, identity))
             if label and label[0] in ("dns_answer", "flow_host") and label[1]:
                 if (event and event[0] in ("open", "close") and int(label[2]) == event[-1]) or (
                         old and int(label[2]) <= prev["at"]):
@@ -264,6 +290,60 @@ def load(path):
         return json.load(src)
 
 
+def retain_hosts(old, new, ids, handoff, keep, batch, then, now):
+    # The shell has already computed this interval. Restore only private lab
+    # anchors, never reinterpret an early batch as a continuous event stream.
+    work = f"{LAB_STATE}/lan-flow-facts.lock/{os.getppid()}"
+    if (os.environ.get("GHOSTROUTE_LAB_STATE") != LAB_STATE
+            or os.environ.get("GHOSTROUTE_TRAFFIC_STATE_DIR") != LAB_STATE
+            or os.getcwd() != os.path.dirname(LAB_STATE) or os.geteuid() != LAB_OWNER
+            or old != LAB_STATE + "/lan-flow-facts.prev"
+            or new != work + "/stage/current" or handoff != work + "/events" or ids != work + "/ids"):
+        return
+    for path in (os.getcwd(), LAB_STATE, os.path.dirname(work), work, work + "/stage"):
+        entry = os.lstat(path)
+        if entry.st_uid != LAB_OWNER or entry.st_mode != (stat.S_IFDIR | 0o700):
+            return
+    with open(handoff) as src:
+        header = src.readline().rstrip("\n").split("|")
+    if header[3] != time.strftime("%Y-%m-%d", time.localtime(int(header[1]))):
+        return
+    # Require the original shell anchor and counter pair as well as the
+    # simultaneous netlink counters already checked by interval().
+    prior = {}
+    with open(old) as src:
+        for line in src:
+            row = line.rstrip("\n").split("|")
+            if len(row) < 9:
+                continue
+            key = "|".join([*row[:4], row[8]])
+            if key not in keep:
+                continue
+            ident, (_, name, born, observed, stream) = keep[key]
+            if (key in batch or key in prior or row[6] != "1" or
+                    row[9:] != ["id-" + ident, born, str(then), name, "flow_host", observed, stream]):
+                del keep[key]
+            else:
+                prior[key] = int(row[4]), int(row[5])
+    # This scratch name is owned and cleaned by the sampler. A failed
+    # rewrite leaves the original staged file and its inode untouched.
+    scratch = work + "/anchored"
+    with open(new) as src, open(scratch, "x") as out:
+        for line in src:
+            row = line.rstrip("\n").split("|")
+            if len(row) == 12 and row[6] == "1":
+                key = "|".join([*row[:4], row[8]])
+                if key in keep:
+                    ident, (_, name, born, observed, stream) = keep[key]
+                    if (row[9:] == ["id-" + ident, "", str(now)]
+                            and (key in batch or (key in prior and int(row[4]) >= prior[key][0]
+                                                  and int(row[5]) >= prior[key][1]))):
+                        row[10] = born
+                        line = "|".join([*row, name, "flow_host", observed, stream]) + "\n"
+            out.write(line)
+    os.replace(scratch, new)
+
+
 def stage(path, old, new, ids, leases, handoff, now):
     prev = load(path)
     with open(ids) as src:
@@ -282,7 +362,13 @@ def stage(path, old, new, ids, leases, handoff, now):
                 batch = events(src, prev["inode"], prev["at"], now, timing)
         with open(new) as baseline, open(ids) as evidence, open(old) as previous:
             labels = names(baseline, evidence, previous, batch, timing.get("partial", False))
-        history.append(interval(prev, now, current, clients, batch, missing, labels, timing))
+        keep = {} if timing.get("partial") and path == LAB_STATE + "/lan-client-intervals.json" else None
+        history.append(interval(prev, now, current, clients, batch, missing, labels, timing, keep))
+        if keep:
+            try:
+                retain_hosts(old, new, ids, handoff, keep, batch, prev["at"], now)
+            except (OSError, ValueError, OverflowError):
+                pass  # Optional attribution must not block a completed counter batch.
     data = dict(at=now, inode=os.stat(new).st_ino, flows=current, owners=clients, history=history[-288:])
     payload = json.dumps(data, separators=(",", ":"))
     if len(payload) > MAX_SIZE:

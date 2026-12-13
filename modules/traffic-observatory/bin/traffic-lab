@@ -43,8 +43,12 @@ case "${1:-}" in
   preflight)
     router_ssh "$guard$room"'test ! -e "$lab" && test ! -L "$lab" && echo ready'
     ;;
-  install)
+  install|install-trial)
     test "$#" -eq 2 || exit 2
+    if [[ $1 == install-trial ]]; then
+      start='export GHOSTROUTE_LAB_TRIAL=1
+'"$start"
+    fi
     # Validate the local inputs before creating the remote directory.
     pack="$root/modules/traffic-observatory/bin/traffic-lab-bundle"
     "$pack" "$2" >/dev/null
@@ -205,5 +209,5 @@ test -f slots.jsonl || exit 1
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|trial <first-slot> <revision>|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|install-trial <wheel-directory>|status|clients|trial <first-slot> <revision>|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac

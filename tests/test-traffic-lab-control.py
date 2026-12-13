@@ -154,12 +154,26 @@ router_ssh() {
     def test_preflight_guards_and_rejected_install(self):
         calls = self.root / "commands"
         self.assertNotEqual(self.invoke("install", str(self.root)).returncode, 0)
+        self.assertNotEqual(self.invoke("install-trial", str(self.root)).returncode, 0)
         self.assertFalse(calls.exists())
         self.assertEqual(self.invoke("preflight").returncode, 0)
         guard = calls.read_text()
         for word in ("tmpfs", "SwapTotal", "MemAvailable", "loadavg", "geteuid", "statvfs"):
             self.assertIn(word, guard)
         self.assertNotIn("mkdir", guard)
+
+    def test_trial_install_explicitly_opts_in_after_bundle_validation(self):
+        pack = self.command.parent / "traffic-lab-bundle"
+        pack.write_text("#!/bin/sh\nexit 0\n")
+        for action in ("install", "install-trial"):
+            result = self.invoke(action, str(self.root))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = self.root / "commands"
+            command = calls.read_text()
+            self.assertIn("lan-lab-run", command)
+            self.assertIn("SwapTotal", command)
+            self.assertEqual("export GHOSTROUTE_LAB_TRIAL=1" in command, action == "install-trial")
+            calls.unlink()
 
     def test_coverage_is_diagnostic_and_cleans_scratch(self):
         from datetime import datetime

@@ -388,6 +388,51 @@ class Handoff(unittest.TestCase):
         self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
                          ["current.invalid", "dns_answer", str(born-1)])
 
+    def test_fractional_log_timestamp_respects_the_ten_minute_boundary(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        edge = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(born - 600))
+        older = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(born - 601))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{edge}.000Z|{CLIENT}|edge.invalid|A|{PEER}|answer|fixture|ok|source_timestamp\n"
+            f"{older}.500Z|{CLIENT}|old.invalid|A|{PEER}|answer|fixture|ok|source_timestamp\n")
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
+                         ["edge.invalid", "dns_answer", str(born-600)])
+
+    def test_wire_refresh_order_applies_equally_at_birth_and_to_carried_pins(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        initial = f.baseline.read_text().replace("10001", "10002")
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        wire = f.ram / "lan-dns-answers.tsv"
+        for state in ("shared", "dns_answer"):
+            with self.subTest(state=state):
+                f.baseline.write_text(initial)
+                # The older response expired but the newer one was valid.
+                answers = (f"{born-5}|{CLIENT}|{PEER}|one.invalid|60\n"
+                           f"{born-6}|{CLIENT}|{PEER}|one.invalid|0\n")
+                if state == "shared":
+                    answers += f"{born-4}|{CLIENT}|{PEER}|two.invalid|60\n"
+                wire.write_text(answers)
+                self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
+                f.sample(200)
+                first = f.facts.read_text().splitlines()[-1].split("|")
+                self.assertEqual(first[22], state)
+                self.stage({})
+                f.sample(210)
+                self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], first[21:])
+                # A later pre-birth refresh, outside the log duplicate window,
+                # supersedes that wire observation and expires exactly at birth.
+                wire.write_text(f"{born-2}|{CLIENT}|{PEER}|one.invalid|2\n"
+                                f"{born-5}|{CLIENT}|{PEER}|one.invalid|60\n")
+                self.stage({})
+                f.sample(220)
+                self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "expired", "", first[24]])
+
     def test_expired_dns_is_not_an_unbound_stream(self):
         self.use_bindings()
         f = self.fixture

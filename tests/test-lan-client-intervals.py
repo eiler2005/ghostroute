@@ -131,6 +131,107 @@ print(os.environ["DUMP"])
         self.assertEqual(self.intervals(), {START + 1500: (20, 5)})
 
 
+class PartialHostLab(unittest.TestCase):
+    key = f"{CLIENT}|198.51.100.20|8443|udp|10001"
+    born = START + 13
+
+    def setUp(self):
+        helper = ClientIntervals()
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        f = self.fixture = helper.fixture
+        self.ledger = helper.output
+        lab = str(f.ram.resolve())
+        f.env.update(GHOSTROUTE_TRAFFIC_STATE_DIR=lab, GHOSTROUTE_LAB_STATE=lab, TZ="UTC")
+        f.script.write_text(f'cd "{f.root}"\n' + f.script.read_text())
+        reader = f.root / "lan-client-intervals.py"
+        reader.write_text(reader.read_text().replace("/tmp/ghostroute-lab/state", lab)
+                          .replace("LAB_OWNER = 0", f"LAB_OWNER = {f.root.stat().st_uid}"))
+        f.stub("date", 'case "$1" in +%s) echo "$INTERVAL_AT" ;; *) echo "2026-01-01T10:00:00+0000" ;; esac')
+        f.stub("conntrack", """sed 's/tcp 6 100 ESTABLISHED/udp 17 100/;s/=443 /=8443 /g' "$FIXTURE" |
+                              sed "s/192.0.2.10/${SRC}/g" """)
+        self.stream = hashlib.sha256(f"{self.key}|{IDENTITY}|{self.born}".encode()).hexdigest()[:16]
+        self.proof = f"bind|{self.key}|{IDENTITY}|{self.born}|media.example|flow_host|{self.born}|{self.stream}"
+        self.poll(0)
+
+    def poll(self, tick, *, partial=False, gap=False, extra="", event="", ident=IDENTITY, mac=MAC,
+             sent=None, received=None, shell=None, day="2026-01-01"):
+        f = self.fixture
+        (f.root / "leases").write_text(f"0 {mac} {CLIENT} fixture *\n")
+        now = START + 300*tick
+        dump = "snapshot|0|0"
+        if tick:
+            if not gap:
+                marker = "|partial" if partial else ""
+                end = now - (200 if partial else 4)
+                header = f"{f.baseline.stat().st_ino}|{now-299}|{end}|{day}{marker}"
+                (f.ram / "lan-flow-facts.events").write_text(header + "\n" + event)
+            identity = f"{self.key}|{ident}"
+            dump = (f"{identity}\nsnapshot|1|1\ncounter|{identity}|"
+                    f"{tick*10 if sent is None else sent}|{tick*50 if received is None else received}\n{extra}")
+        f.sample(1000 + tick if shell is None else shell, INTERVAL_AT=str(now), DUMP=dump,
+                 SRC=CLIENT if tick else "192.0.2.11")
+        state = json.loads(self.ledger.read_text())
+        self.assertEqual(state["inode"], f.baseline.stat().st_ino)
+        return state["history"]
+
+    def start(self, partial=False, proof=None):
+        return self.poll(1, partial=partial, extra=proof or self.proof,
+                         event=f"{self.key}|open|{IDENTITY}|{self.born}\n")
+
+    def test_full_partial_full_and_quiet_continuation_keep_only_the_direct_pin(self):
+        self.start()
+        self.poll(2, partial=True)
+        self.assertIn("|media.example|flow_host|", self.fixture.baseline.read_text())
+        # Partial event evidence must never promote this slot to a full v3 row.
+        self.assertEqual(len(self.fixture.facts.read_text().splitlines()[-1].split("|")), 20)
+        self.poll(3, partial=True, sent=20, received=100)
+        rows = self.poll(4)
+        self.assertEqual([r["events"] for r in rows], [True, False, False, True])
+        self.assertFalse(rows[2]["clients"])
+        self.assertEqual([r["clients"][0]["names"] for r in rows if r["clients"]],
+                         [[["flow_host", "media.example", n]] for n in (60, 60, 120)])
+
+    def test_partial_open_retains_exact_birth_without_replaying_initial_bytes(self):
+        self.start(partial=True)
+        self.assertIn(f"|id-{IDENTITY}|{self.born}|", self.fixture.baseline.read_text())
+        rows = self.poll(2)
+        self.assertEqual([r["clients"][0]["names"] for r in rows],
+                         [[["flow_host", "media.example", 60]]] * 2)
+
+    def test_no_anchor_across_a_gap_or_invalidated_identity(self):
+        for kwargs in ({"gap": True}, {"extra": "bindings_failed"}, {"mac": OTHER_MAC},
+                       {"ident": "11112222"}, {"sent": 9}, {"received": 49}, {"shell": 500}, {"day": "wrong"},
+                       {"event": f"{self.key}|skip\n"},
+                       {"extra": self.proof.replace("media.example", "different.example")},
+                       {"extra": self.proof.replace("media.example|flow_host", "|conflict")}):
+            with self.subTest(kwargs=kwargs):
+                self.start()
+                self.poll(2, partial=True, **kwargs)
+                self.assertNotIn("flow_host", self.fixture.baseline.read_text())
+                self.fixture.baseline.unlink()
+                self.ledger.unlink()
+                self.poll(0)
+        self.start()
+        self.poll(3, partial=True)
+        self.assertNotIn("flow_host", self.fixture.baseline.read_text())
+
+    def test_invalid_fresh_proof_and_non_lab_handoffs_never_seed_the_next_poll(self):
+        for proof in [self.proof.replace(self.stream, "0"*16),
+                      self.proof.replace("flow_host", "dns_answer"),
+                      self.proof.replace(f"|{self.born}|{self.stream}", f"|{self.born+4}|{self.stream}"),
+                      self.proof + "\n" + self.proof.replace("media.example", "other.example")]:
+            self.start(True, proof)
+            self.assertNotIn("media.example", self.fixture.baseline.read_text())
+            self.fixture.baseline.unlink()
+            self.ledger.unlink()
+            self.poll(0)
+        del self.fixture.env["GHOSTROUTE_LAB_STATE"]
+        self.start()
+        self.poll(2, partial=True)
+        self.assertNotIn("flow_host", self.fixture.baseline.read_text())
+
+
 class LedgerEvents(unittest.TestCase):
     key = f"{CLIENT}|198.51.100.20|443|tcp|10001"
     other = f"{CLIENT}|198.51.100.20|443|tcp|10002"

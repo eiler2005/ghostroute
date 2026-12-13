@@ -114,10 +114,13 @@ the firewall counters, Flow Cache or tunnel totals.
    matching stream. A terminal counter can reuse the previous name only
    for that exact connection ID and tuple. Conflicts, shared names and
    expiry veto a single name, including on the last increment. The report
-   may keep a previously verified connection host for one partial interval
-   on the same live tuple, ID and lease with monotonic counters. A new
-   conflicting binding takes precedence. This exception cannot extend a DNS
-   label, seed the next baseline or turn partial evidence into a full poll.
+   can keep a verified connection host across a partial handoff. Only the
+   private pilot may restore that host to the staged baseline after computing
+   current flow facts. Both counter sources must be monotonic on the same
+   live tuple, ID and lease, or the prefix must witness the new connection.
+   Recheck the birth, three-second observation bound, stream hash and day.
+   A veto, missing handoff or reset breaks continuity. A partial interval
+   never renews DNS or qualifies as a full poll.
    The report accepts the same normalized labels as the router, including
    short suffixes.
    The operator-side `client-day.mjs` applies the shared application catalog
@@ -132,6 +135,12 @@ For an ambiguous start it must belong to the original validated set with no
 expiry veto or contradiction. For a start with only expired DNS it requires
 independent direct evidence. A previously revoked name stays revoked. A late
 DNS log cannot renew it. This change applies only to subsequent deltas in RAM.
+
+For a DNS pin, check that the original lookup has matching wire evidence
+within one second before revoking it. Consider the latest reply for that
+name at or before connection birth. The shortest TTL wins a timestamp tie.
+An older expired reply cannot cancel a valid refresh. A log record older
+than 600 seconds is ineligible even before rounding to whole seconds.
 
 ### Application evidence on shared addresses
 
@@ -205,8 +214,8 @@ from accepting it as a complete interval. The client report distinguishes
 `partial_event_intervals`, `event_intervals` and `known_event_seconds`.
 Time spent waiting for resource recovery supplies no event credit.
 
-Below 112 MiB available RAM the supervisor requests an early handoff from
-the packet readers (`packet_memory`). The kernel event listener can continue
+Below 112 MiB available RAM the supervisor skips new packet readers and
+requests an early handoff from active ones (`packet_memory`). The kernel event listener can continue
 until the usual 96 MiB or load stop. The supervisor records the ledger outcome
 before waiting for blocked children to exit. A missed status is not evidence
 of a missing byte delta. Check both continuity reports.
@@ -215,8 +224,13 @@ The pilot writes a single anonymous `state/lan-flow-hosts.status` in RAM.
 Match `started` and `at` to the slot before using it. Inspect
 `wire_reason`, `kernel_drops`, `wire_discarded`, `wire_hosts` and
 `event_limit` to distinguish a quiet interval from a rejected batch.
-`tls_pending_*` counts split handshakes started, completed with a name,
-expired or limited. `proxy_candidates` can include duplicates.
+`receive_queue_bytes` records the effective socket buffer. The lab requests
+up to 1 MiB of Linux queue space if needed, without overriding kernel limits.
+Any kernel drop still rejects the entire wire batch. `tls_pending_*` counts
+split handshakes started, completed with a name, expired or limited.
+`tls_pending_tails` counts accepted continuation segments. A terminal parse
+without a usable name increments `tls_pending_no_name`, which can include
+invalid inputs. `proxy_candidates` can include duplicates.
 `proxy_added` counts distinct additions. `published` counts records, not bytes.
 
 The pilot publishes the whole checked wire batch in RAM before reading the
@@ -397,11 +411,25 @@ lab=modules/traffic-observatory/bin/traffic-lab
 "$lab" lifetimes
 ```
 
-The scheduler runs for at most 576 five-minute slots (48 hours) or until
+For a **single 20-minute trial**, use `"$lab" install-trial "$WHEEL_DIR"`
+in place of `install` on a fresh lab. It uses the same preflight, bundle
+and native self-test. The scheduler takes five snapshots on the original
+grid, launches event, DNS and handshake readers after the first four, then
+exits automatically. The last snapshot consumes the final handoff and
+records `boundary`. It cannot start a fifth observation. This mode skips
+proxy log reads and independent classifier probes. Their reason is `trial`.
+The scheduler marks missing comparisons partial. Use the four actual
+deltas and their event seconds for the trial. A short trial cannot establish
+daily continuity or classifier agreement. The `trial` command below only
+reads results. It never starts a worker.
+
+The standard scheduler runs for at most 576 five-minute slots (48 hours) or until
 stopped or rebooted. It skips late slots. When resuming the same pilot,
 pass the original Unix start time as `GHOSTROUTE_LAB_FIRST` to the scheduler
 only after the previous instance released its directory lock. This preserves
-the original deadline and skips elapsed slots. The first snapshot establishes a
+the original deadline and skips elapsed slots. For a short run also pass
+`GHOSTROUTE_LAB_TRIAL=1`. It refuses to start with fewer than five slots
+remaining. The first snapshot establishes a
 baseline. At each slot the readers finish before the next snapshot. An
 in-progress sample stops under memory pressure below 96 MiB or excessive load.
 Only a fresh status and three fresh publications qualify for a successful

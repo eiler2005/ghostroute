@@ -163,11 +163,14 @@ class TcpHellos:
             self.changed = True
             if seq != old.seq or ack != old.ack or len(data) > old.remaining:
                 return stamp, None
+            if self.stats is not None:
+                self.stats["tls_pending_tails"] += 1
             stamp, deadline, count = old.stamp, old.deadline, old.segments + 1
             data = old.data + data
         name, remaining = tcp_hello(data)
-        if self.stats is not None and old and name:
-            self.stats["tls_pending_completed"] += 1
+        if self.stats is not None and old and not remaining:
+            # A terminal parse without a name is not proof of valid TLS.
+            self.stats["tls_pending_completed" if name else "tls_pending_no_name"] += 1
         # Limit the cost of replacing socket filters, including under bursts
         # of incomplete handshakes. Whole hellos never spend this budget.
         if int(now) != self.second:
@@ -373,6 +376,19 @@ def request_flush(*_):
     flush = True
 
 
+def receive_queue(sock):
+    # SO_RCVBUF is doubled by Linux. Do not force kernel limits or
+    # shrink a larger existing queue. Packet loss still vetoes the batch.
+    try:
+        current = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        if current < 1024 * 1024:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
+            current = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        return current
+    except OSError:
+        return None
+
+
 def observe(leases, deadline, events, stats=None):
     # No protocol is bound before installing the filter. Failure disables
     # this source, never falls back to an unfiltered socket.
@@ -383,6 +399,8 @@ def observe(leases, deadline, events, stats=None):
     except (OSError, AttributeError, ImportError):
         quic = None
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
+        if stats is not None:
+            stats["receive_queue_bytes"] = receive_queue(sock)
         tcp = TcpHellos(stats)
         hello_filter(sock, quic is not None)
         sock.bind(("br0", 0x0800))
@@ -424,6 +442,7 @@ def slot_stats(start):
     return dict(started=start, packets=0, kernel_drops=None, wire_reason="reader_error",
                 proxy_reason="unavailable", wire_discarded=0, proxy_candidates=0,
                 tls_pending_started=0, tls_pending_completed=0, tls_pending_expired=0,
+                tls_pending_tails=0, tls_pending_no_name=0, receive_queue_bytes=None,
                 tls_pending_limited=0)
 
 
@@ -488,8 +507,10 @@ def main():
             # Only a complete, drop-checked set (or an empty rejection)
             # may survive a timeout in the independent proxy log read.
             stats["proxy_reason"] = "pressure" if flush else "not_completed"
+            if not flush and os.environ.get("GHOSTROUTE_LAB_TRIAL") == "1":
+                stats["proxy_reason"] = "trial"
             publish(path, events, stats)
-            if flush:
+            if flush or stats["proxy_reason"] == "trial":
                 return
         if not flush:
             try:

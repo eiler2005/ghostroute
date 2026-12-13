@@ -85,12 +85,12 @@ else:
 open("state/measured", "w").close()
 """)
 
-    def launch(self, slots=1, success=True):
+    def launch(self, slots=1, success=True, trial=""):
         content = self.source if slots is None else self.source.replace("SLOTS = 576", f"SLOTS = {slots}")
         self.script.write_text(content)
         proc = subprocess.run(["/bin/sh", self.script], cwd=self.root.parent, timeout=8,
                               env={"TZ": "UTC", "GHOSTROUTE_TRAFFIC_STATE_DIR": "outside",
-                                   "GHOSTROUTE_EVIDENCE_DEADLINE": "0"},
+                                   "GHOSTROUTE_EVIDENCE_DEADLINE": "0", "GHOSTROUTE_LAB_TRIAL": trial},
                               capture_output=True)
         self.assertEqual(proc.returncode == 0, success, proc)
         self.assertEqual(proc.stdout + proc.stderr, b"")
@@ -110,6 +110,19 @@ open("state/measured", "w").close()
         self.source = self.source.replace('os.environ.get("GHOSTROUTE_LAB_FIRST", now)', "9590")
         self.launch(slots=3)
         self.assertEqual((self.state / "deadlines").read_text().splitlines(), ["10485"])
+
+    def test_short_trial_needs_five_slots_disables_probes_and_preserves_original_grid(self):
+        self.source = self.source.replace('os.environ.get("GHOSTROUTE_LAB_FIRST", now)', "9590")
+        self.sample.write_text('echo "$GHOSTROUTE_LAB_TRIAL" >> state/modes\n')
+        self.measure.write_text('open("state/probed","w").close()\n')
+        self.launch(slots=6, trial="1", success=False)
+        self.assertFalse(self.status.exists())
+        self.launch(slots=20, trial="1")
+        rows = [json.loads(r) for r in (self.state / "slots.jsonl").read_text().splitlines()]
+        self.assertEqual([r["slot"] for r in rows], [10190, 10490, 10790, 11090, 11390])
+        self.assertTrue(all(r["measure"] is None and r["measure_reason"] == "trial" for r in rows))
+        self.assertFalse((self.state / "probed").exists())
+        self.assertEqual((self.state / "modes").read_text().splitlines(), ["1"] * 4 + ["boundary"])
 
     def test_transient_load_retries_once_on_original_grid(self):
         self.load.write_text("7 1")

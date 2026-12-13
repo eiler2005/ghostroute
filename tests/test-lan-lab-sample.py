@@ -71,11 +71,12 @@ if not os.path.exists("skip-" + name):
     os.replace("state/" + name + ".tmp", "state/" + name)
 """)
 
-    def start(self, seconds=25, cwd=None):
+    def start(self, seconds=25, cwd=None, trial=""):
         self.end = int(time.time()) + seconds
         child = subprocess.Popen(["/bin/sh", self.script], cwd=cwd or self.root, env={
             "PATH": "/usr/bin:/bin",
             "GHOSTROUTE_EVIDENCE_DEADLINE": str(self.end),
+            "GHOSTROUTE_LAB_TRIAL": trial,
             "GHOSTROUTE_LAN_FLOW_FACTS_FILE": str(self.dns),
             "GHOSTROUTE_LAN_FLOW_HOSTS_FILE": str(self.dns),
             "GHOSTROUTE_TRAFFIC_STATE_DIR": str(self.root),
@@ -142,11 +143,31 @@ if not os.path.exists("skip-" + name):
         self.memory.write_text("MemAvailable: 131072 kB\n")
         self.load.write_text("6 6")
         original = self.sampler.read_text()
-        self.sampler.write_text(original + 'echo "MemAvailable: 98304 kB" > meminfo\n')
+        self.sampler.write_text(original + 'echo "MemAvailable: 114688 kB" > meminfo\n')
         self.assertEqual(self.start().wait(timeout=5), 0)
+        self.memory.write_text("MemAvailable: 131072 kB\n")
+        for name in READERS:
+            (self.state / name).unlink()
+        self.sampler.write_text(original + 'echo "MemAvailable: 98304 kB" > meminfo\n')
+        self.assertEqual(self.start().wait(timeout=5), 3)
+        self.assertTrue((self.state / READERS[0]).exists())
+        self.assertFalse(any((self.state / name).exists() for name in READERS[1:]))
+        self.assertEqual(json.loads((self.state / "reader.status").read_text())["reason"], "packet_memory")
         self.memory.write_text("MemAvailable: 131072 kB\n")
         self.sampler.write_text(original + 'echo "MemAvailable: 98303 kB" > meminfo\n')
         self.assertEqual(self.start().wait(timeout=5), 3)
+
+    def test_trial_boundary_consumes_last_snapshot_without_starting_readers(self):
+        self.assertEqual(self.start(trial="boundary").wait(timeout=5), 3)
+        self.assertEqual(json.loads((self.state / "reader.status").read_text())["reason"], "ledger_missing")
+        with self.sampler.open("a") as out:
+            out.write('echo "{}" > state/lan-client-intervals.json\n')
+        self.assertEqual(self.start(trial="boundary").wait(timeout=5), 0)
+        self.assertEqual(json.loads((self.state / "reader.status").read_text())["reason"], "boundary")
+        self.assertFalse(any((self.state / name).exists() for name in READERS))
+        with (self.root / READERS[1]).open("a") as out:
+            out.write('assert os.environ["GHOSTROUTE_LAB_TRIAL"] == "1"\n')
+        self.assertEqual(self.start(trial="1").wait(timeout=5), 0)
 
     def test_missing_optional_observer_still_publishes_bytes_and_events(self):
         (self.root / READERS[1]).unlink()
