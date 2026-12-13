@@ -427,6 +427,26 @@ def slot_stats(start):
                 tls_pending_limited=0)
 
 
+def publish(path, events, stats, *, write_events=True):
+    limited = len(events) >= LIMIT
+    if write_events:
+        with open(path + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
+            # Dropping part of a tuple could make conflicting names appear unique.
+            if not limited:
+                for event in sorted(events):
+                    print(*event, sep="|", file=out)
+        os.replace(path + ".tmp", path)
+    if stats is not None:
+        # A proxy ID may confirm an existing wire event.
+        stats.update(at=int(time.time()), event_limit=limited,
+                     proxy_added=len(events) - stats["wire_hosts"],
+                     published=0 if limited else len(events))
+        status = STATE + "/lan-flow-hosts.status"
+        with open(status + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
+            json.dump(stats, out, separators=(",", ":"))
+        os.replace(status + ".tmp", status)
+
+
 def main():
     os.umask(0o077)
     if LAB:
@@ -445,13 +465,14 @@ def main():
         events = set()
         # The production job runs at minute 1 modulo 5. A manual start
         # outside its slot uses a conservative fixed collection duration.
-        start = int(time.time())
+        started = time.time()
+        start = int(started)
         offset = (start - 60) % 300
         fallback = start + (290 - offset if offset <= 30 else 280)
         duration = int(os.environ.get("GHOSTROUTE_EVIDENCE_DEADLINE", fallback)) - start
         if not 0 < duration <= 295:
             return
-        deadline = time.monotonic() + duration
+        deadline = time.monotonic() + duration - (started - start)
         stats = slot_stats(start) if LAB else None
         try:
             observe(leases, deadline, events, stats)
@@ -464,8 +485,12 @@ def main():
         # Do not start a log read while the router is under pressure.
         if LAB:
             stats["wire_hosts"] = len(events)
+            # Only a complete, drop-checked set (or an empty rejection)
+            # may survive a timeout in the independent proxy log read.
+            stats["proxy_reason"] = "pressure" if flush else "not_completed"
+            publish(path, events, stats)
             if flush:
-                stats["proxy_reason"] = "pressure"
+                return
         if not flush:
             try:
                 with open(LOG, "rb") as source:
@@ -478,23 +503,9 @@ def main():
                 if LAB:
                     stats["proxy_reason"] = "ok"
             except OSError:
-                pass
-        with open(path + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
-            # Dropping part of a tuple could make conflicting names appear unique.
-            for event in sorted(events) if len(events) < LIMIT else ():
-                print(*event, sep="|", file=out)
-        os.replace(path + ".tmp", path)
-        if LAB:
-            # Only aggregate counts from the latest slot. A proxy ID may
-            # confirm an existing wire event, so report distinct additions.
-            limited = len(events) >= LIMIT
-            stats.update(at=int(time.time()), event_limit=limited,
-                         proxy_added=len(events) - stats["wire_hosts"],
-                         published=0 if limited else len(events))
-            status = STATE + "/lan-flow-hosts.status"
-            with open(status + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
-                json.dump(stats, out, separators=(",", ":"))
-            os.replace(status + ".tmp", status)
+                if LAB:
+                    stats["proxy_reason"] = "unavailable"
+        publish(path, events, stats, write_events=not LAB or len(events) != stats["wire_hosts"])
 
 
 if __name__ == "__main__":

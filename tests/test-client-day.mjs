@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { trafficCoverage } from "../modules/traffic-intelligence/lib/traffic-coverage.mjs";
+import { classifyAppFamily, isClientFacingAppFamily } from "../modules/traffic-intelligence/lib/app-family.mjs";
 
 const cli = fileURLToPath(new URL("../modules/traffic-intelligence/bin/client-day.mjs", import.meta.url));
 
@@ -18,6 +19,55 @@ function read(report) {
 
 const client = { ip: "192.0.2.10", current: true, up: 20, down: 80, total: 100 };
 const report = { source: "conntrack", measured_bytes: 100, clients: [client], intervals: 1 };
+
+test("reviewed media and messenger names stay within their DNS suffixes", () => {
+  for (const [family, suffixes] of [
+    ["VK / Mail.ru", ["vkuser.net", "vkusercdn.ru", "vkuserlive.com", "userapi.ru", "cdn-vk.net",
+      "cdn-vk.ru", "vk-cdn.me", "vk.me", "vkmessenger.app", "vkmessenger.com", "vkclips.app", "vklive.app"]],
+    ["Reddit", ["reddit.com", "redd.it", "redditmedia.com", "redditstatic.com"]],
+    ["Signal", ["chat.signal.org", "storage.signal.org", "cdn.signal.org", "cdn2.signal.org",
+      "cdn3.signal.org", "voip.signal.org", "signal.art", "signal.group", "signal.me", "signal.link", "signal.tube"]],
+  ]) {
+    for (const suffix of suffixes) {
+      assert.equal(classifyAppFamily("edge." + suffix).app_family, family, suffix);
+      assert.equal(isClientFacingAppFamily("not" + suffix), false, suffix);
+      assert.equal(isClientFacingAppFamily(suffix + ".example.invalid"), false, suffix);
+    }
+  }
+  for (const name of ["vkcloud-static.ru", "vktech-static.ru", "vkpay.ru", "stats.vk-portal.net",
+    "reddit.map.fastly.net", "redditinc.com", "signalusers.org", "updates.signal.org", "uptime.signal.org"]) {
+    assert.equal(isClientFacingAppFamily(name), false, name);
+  }
+});
+
+test("ads and telemetry retain named bytes without direct or shared app credit", () => {
+  const names = [["flow_host", "cdn2.signal.org", 20], ["dns_answer", "v.redd.it", 15],
+    ["flow_host", "media.vkusercdn.ru", 10]];
+  for (const host of ["analytics.vk.ru", "x.ms.vk.com", "advk.vk.ru", "target.vk.com", "adv.vk.com",
+    "ads.vk.ru", "adblogger.vk.ru", "r0.mradx.net", "top-fwz1.mail.ru", "events.redditmedia.com",
+    "pixel-config.reddit.com", "alb.reddit.com", "w3-reporting.reddit.com", "pi.reddit.com",
+    "telemetry.vkmessenger.app", "ads.cdn2.signal.org"]) {
+    names.push([names.length % 2 ? "dns_answer" : "flow_host", host, 1]);
+    assert.equal(isClientFacingAppFamily(host), false, host);
+  }
+  const day = read({ ...report, clients: [{ ...client, names }] });
+  assert.deepEqual(day.apps, { Signal: 20, Reddit: 15, "VK / Mail.ru": 10 });
+  const traffic_facts = names.map(([source, name, bytes], index) => ({ fact_id: String(index),
+    evidence_level: "flow_sample", event_ts_utc: "2026-03-16T08:00:00Z", bytes, traffic_class: "client",
+    destination_kind: "domain", destination: name, ...(source === "dns_answer"
+      ? { dns_status: "exact", dns_qname: name }
+      : { dns_status: "no_match", connection_host: name, destination_confidence: "connection_host" }) }));
+  const v3 = trafficCoverage({ schema_version: 3, traffic_facts });
+  assert.equal(v3.destinations.identifiedBytes, day.coverage.domain_bytes);
+  assert.equal(v3.applications.attributedBytes, 45);
+  const shared = { dns_status: "shared", client_ip: "192.0.2.1", destination_kind: "ip",
+    destination_ip: "198.51.100.10", dns_candidate_domains: ["i.redd.it", "v.redd.it"] };
+  assert.equal(classifyAppFamily(shared).app_source, "dns_consensus");
+  for (const other of ["events.redditmedia.com", "cdn2.signal.org", "reddit.map.fastly.net"]) {
+    assert.equal(isClientFacingAppFamily(classifyAppFamily({ ...shared, dns_candidate_domains:
+      ["i.redd.it", other] })), false, other);
+  }
+});
 
 test("catalog evidence is byte weighted across all owners, including unnamed traffic", () => {
   const names = [["dns_answer", "youtu.be", 10], ["flow_host", "rr.example.googlevideo.com", 45],

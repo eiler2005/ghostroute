@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Synthetic traffic only. No router, native extensions or network required."""
+import errno
 import importlib.util
 import json
 from pathlib import Path
@@ -59,11 +60,37 @@ class LabTest(unittest.TestCase):
         for result, expected in (({"status": "incomplete"}, ("incomplete", 0, {})),
                                  ({"status": "ok", "seen": 1, "labels": {"0": "STUN", "-1": "Zoom"}},
                                   ("ok", 1, {UDP: "STUN"}))):
-            with patch.object(lab.subprocess, "run") as run:
-                run.return_value.stdout = json.dumps(result)
+            with patch.object(lab, "worker_reply", return_value=json.dumps(result)):
                 self.assertEqual(lab.native([UDP]), expected)
-        with patch.object(lab.subprocess, "run", side_effect=OSError):
+        with patch.object(lab, "worker_reply", side_effect=OSError):
             self.assertEqual(lab.native([UDP]), ("unavailable", 0, {}))
+
+    def test_worker_drains_while_waiting_and_does_not_block_on_large_pipes(self):
+        # A local fixture replaces only the native library and packet capture.
+        with tempfile.TemporaryDirectory() as root:
+            worker = Path(root) / "worker.py"
+            worker.write_text("import sys, time\n"
+                              "data = sys.stdin.buffer.read()\n"
+                              "time.sleep(0.35)\n"
+                              "sys.stdout.buffer.write(data)\n")
+            with patch.object(lab, "__file__", str(worker)):
+                waits = []
+                original = lab.select.select
+                def observe(*args):
+                    ready = original(*args)
+                    if not any(ready):
+                        waits.append(True)
+                    return ready
+                drain = Mock()
+                with patch.object(lab.select, "select", side_effect=observe):
+                    self.assertEqual(lab.worker_reply(b"x"*100000, drain), b"x"*100000)
+                self.assertTrue(waits)
+                self.assertGreater(drain.call_count, 1)
+                with self.assertRaises(ValueError):
+                    lab.worker_reply(b"x"*131073, drain)
+                with patch.object(lab, "DURATION", -6):
+                    with self.assertRaises(lab.subprocess.TimeoutExpired):
+                        lab.worker_reply(b"x", drain)
 
     def test_udp_length_protocol_and_fragments(self):
         packet = struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 29, 1, 0, 64, 17, 0,
@@ -156,13 +183,13 @@ class LabTest(unittest.TestCase):
         self.assertEqual(check({UDP_EVENT: ("open", 1, 100)})["verified"], 0)
 
     def test_new_observations_do_not_enter_the_stable_counter_population(self):
-        with patch.object(lab.subprocess, "run") as run:
-            run.return_value.stdout = json.dumps({
+        with patch.object(lab, "worker_reply") as run:
+            run.return_value = json.dumps({
                 "status": "ok", "seen": 0, "labels": {}, "openings": [(UDP, "STUN.Zoom")]})
             openings = {}
             self.assertEqual(lab.native([], [CLIENT], openings), ("ok", 0, {}))
             self.assertEqual(openings, {UDP: "STUN.Zoom"})
-            run.return_value.stdout = json.dumps({
+            run.return_value = json.dumps({
                 "status": "incomplete", "seen": 0, "labels": {}, "openings": [(UDP, "STUN.Zoom")]})
             openings = {}
             self.assertEqual(lab.native([], [CLIENT], openings), ("incomplete", 0, {}))
@@ -184,6 +211,44 @@ class LabTest(unittest.TestCase):
             sock.setblocking.assert_called_with(False)
             sock.bind.assert_called_with((0, 1))
 
+    def test_opening_budget_reuse_and_loss_span_all_drains(self):
+        fixture = runpy.run_path(str(Path(__file__).with_name("test-lan-flow-events.py")))
+        events = lab.module("lan-flow-events")
+        first = fixture["packet"](fixture["message"](udp=True))
+        client, remote, dport, proto, sport = fixture["KEY"]
+        event = client, remote, dport, "udp", sport
+        key = client, remote, str(dport), "udp", str(sport)
+        def native(keys, clients, candidates, drain):
+            drain()
+            candidates[key] = "STUN.Zoom"
+            drain()
+            return "ok", 0, {}
+        with patch.object(lab.socket, "AF_NETLINK", 16, create=True), patch.object(lab, "module", return_value=events), \
+                patch.object(lab.socket, "socket") as create, patch.object(lab, "native", side_effect=native), \
+                patch.object(events.ipaddress.IPv4Address, "is_global", True):
+            sock = create.return_value
+            for end, limit, reason in [
+                ([BlockingIOError()], 2, "ok"),
+                ([first, BlockingIOError()], 3, "ok"),
+                ([first], 2, "event_limit"),
+                ([OSError(errno.ENOBUFS, client)], 2, "overflow"),
+                ([fixture["packet"](b"bad", flags=socket.MSG_CTRUNC)], 2, "invalid_event"),
+            ]:
+                with self.subTest(reason=reason, limit=limit), patch.object(lab, "MAX_EVENT_READS", limit):
+                    sock.recvmsg.side_effect = [first, BlockingIOError(), BlockingIOError(), *end]
+                    diagnostics = {}
+                    result, candidates, starts = lab.opening_probe([], [client], diagnostics)
+                    self.assertEqual(result, ("ok", 0, {}))
+                    self.assertEqual(candidates, {key: "STUN.Zoom"})
+                    self.assertEqual(diagnostics, {"opening_reason": reason})
+                    if reason != "ok":
+                        self.assertIsNone(starts)
+                    elif limit == 3:
+                        self.assertIsNone(starts[event])
+                    else:
+                        self.assertEqual(starts[event][:2], ("open", "00000011"))
+            sock.setsockopt.assert_called_with(socket.SOL_SOCKET, socket.SO_RCVBUF, 131072)
+
     def test_first_udp_flow_and_catalog_rotation_without_stable_bytes(self):
         self.before["flows"].clear()
         observed = (("ok", 0, {}), {UDP: "QUIC.DisneyPlus"}, {UDP_EVENT: ("open", 1, 100)})
@@ -200,9 +265,10 @@ class LabTest(unittest.TestCase):
             self.assertNotIn(CLIENT, json.dumps(row))
             self.assertNotIn(REMOTE, json.dumps(row))
             self.assertNotIn("Disney", json.dumps(row))
-            lost = dict(row, opening_complete=False,
+            lost = dict(row, opening_complete=False, opening_reason="overflow",
                         ndpi_opening=dict(seen=2, verified=0, protocol=0, service=0))
             metrics = lab.metrics([row, lost], coverage, row["at"])
+            self.assertEqual(metrics["opening_reasons"], {"overflow": 1})
             self.assertIsNone(metrics["flow_protocol"]["pct"])
             self.assertEqual(metrics["ndpi_opening"], dict(windows=2, incomplete_windows=1, seen=3,
                                                             verified=1, protocol=1, service=1))

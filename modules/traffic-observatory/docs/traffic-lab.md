@@ -52,6 +52,13 @@ file identity, size and timestamps agree. The short probe reports a separate
 an unchanged owner and the matching final connection ID. `protocol` and
 `service` are overlapping counts within that group. A lost event queue or
 failed packet sample prevents confirmation. Check `incomplete_windows`.
+The parent drains the kernel queue while exchanging data with the worker
+and once more on exit. The wait between checks is capped at 200 ms. The
+1,024 receive budget applies to the whole probe. A truncated event, lost
+queue or exhausted budget invalidates the opening join for the entire probe.
+Use `opening_reason` in history and `opening_reasons` in metrics to distinguish
+an overflow, malformed event, reader limit, missing socket or worker failure.
+Older incomplete samples carry the reason `unknown`.
 The join normalizes decimal ports to the integers emitted by the kernel
 decoder. NFStream receives transport length including the UDP header and
 payload length excluding it.
@@ -178,6 +185,14 @@ Match `started` and `at` to the slot before using it. Inspect
 `tls_pending_*` counts split handshakes started, completed with a name,
 expired or limited. `proxy_candidates` can include duplicates.
 `proxy_added` counts distinct additions. `published` counts records, not bytes.
+
+The pilot publishes the whole checked wire batch in RAM before reading the
+optional proxy log. A rejected or oversized batch publishes no wire names.
+`proxy_reason=not_completed` means the independent lookup did not finish.
+A completed lookup adds all distinct observations together in one atomic
+replacement, including contradictory names so the join can reject them.
+Check the slot outcome as well as this timestamp. A deadline still makes
+the slot incomplete, even if some sources produced usable data.
 
 `unnamed_bytes` partitions the residual into gaps in event coverage, conflicting
 or expired evidence, shared addresses, name budget, older unclassified rows,

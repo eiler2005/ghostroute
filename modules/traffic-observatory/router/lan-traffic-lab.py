@@ -1,9 +1,11 @@
 #!/opt/bin/python3
 """Compare optional classifiers on the same short, stable LAN connections."""
 from collections import Counter
+import errno
 import importlib.util
 import json
 import os
+import select
 import socket
 import struct
 import subprocess
@@ -14,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = "/tmp/ghostroute-lab"
 REPORT = ROOT + "/report.json"
 DURATION = 22
+MAX_EVENT_READS = 1024
 KEEP = 24
 STEP = 300
 DAY_SLOTS = 86400 // STEP
@@ -40,15 +43,50 @@ accel.IDENTITIES = os.path.join(HERE, "lan-flow-events.py")
 asus = module("lan-asus-labels")
 
 
-def native(keys, clients=(), openings=None):
+def worker_reply(payload, drain):
+    # Multiplex the two child pipes so a full pipe or a long classification
+    # cannot stall the kernel reader. No thread or shared packet descriptor.
+    command = [sys.executable, "-I", "-S", "-B", __file__, "udp"]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as worker:
+        try:
+            deadline = time.monotonic() + DURATION + 6
+            pending = memoryview(payload)
+            reply = bytearray()
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(command, DURATION + 6)
+                ready, writable, _ = select.select([worker.stdout], [worker.stdin] if pending else [],
+                                                   [], min(left, 0.2))
+                if drain:
+                    drain()
+                if writable:
+                    sent = os.write(worker.stdin.fileno(), pending[:select.PIPE_BUF])
+                    pending = pending[sent:]
+                    if not pending:
+                        worker.stdin.close()
+                if ready:
+                    chunk = os.read(worker.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    reply.extend(chunk)
+                    if len(reply) > 131072:
+                        raise ValueError("oversized classifier result")
+            if worker.wait(timeout=max(0, deadline - time.monotonic())) or pending:
+                raise ValueError("classifier failed")
+            return reply
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+
+
+def native(keys, clients=(), openings=None, drain=None):
     # The low-privilege child never receives either device or aggregate counters.
     if not keys and not clients:
         return "idle", 0, {}
     try:
-        p = subprocess.run([sys.executable, "-I", "-S", "-B", __file__, "udp"],
-                           input=json.dumps([keys, list(clients)]).encode(), stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, check=True, timeout=DURATION + 6)
-        result = json.loads(p.stdout)
+        result = json.loads(worker_reply(json.dumps([keys, list(clients)]).encode(), drain))
         if result.get("status") == "incomplete":
             return "incomplete", 0, {}
         if result["status"] == "ok" and 0 <= result["seen"] <= len(keys):
@@ -72,10 +110,13 @@ def native(keys, clients=(), openings=None):
     return "unavailable", 0, {}
 
 
-def opening_probe(keys, clients):
-    # Keep kernel events out of the unprivileged packet classifier. The
-    # bounded NEW-only queue is drained once. Any overflow voids its proof.
+def opening_probe(keys, clients, diagnostics=None):
+    # Keep NEW events out of the unprivileged packet classifier. The budget
+    # covers the entire probe, including the final drain after child exit.
     candidates = {}
+    if diagnostics is None:
+        diagnostics = {}
+    diagnostics["opening_reason"] = "socket_unavailable"
     try:
         events = module("lan-flow-events")
         sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, events.NETLINK_NETFILTER)
@@ -88,19 +129,37 @@ def opening_probe(keys, clients):
             sock.setblocking(False)
         except OSError:
             return native(keys, clients, candidates), candidates, None
-        result = native(keys, clients, candidates)
         starts = {}
-        try:
-            for _ in range(1024):
-                data, _, flags, sender = sock.recvmsg(65536)
-                if flags & socket.MSG_TRUNC or sender[0] != 0:
-                    break
-                events.observe(data, clients, starts)
-        except BlockingIOError:
-            return result, candidates, starts
-        except (OSError, KeyError, ValueError, IndexError, struct.error):
-            pass
-        return result, candidates, None
+        remaining = MAX_EVENT_READS
+        diagnostics["opening_reason"] = "ok"
+
+        def drain():
+            nonlocal starts, remaining
+            if starts is None:
+                return
+            try:
+                while remaining:
+                    try:
+                        data, _, flags, sender = sock.recvmsg(65536)
+                    except BlockingIOError:
+                        return
+                    remaining -= 1
+                    if not data or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or sender[0] != 0:
+                        raise ValueError("incomplete kernel event")
+                    events.observe(data, clients, starts)
+                reason = "event_limit"
+            except OSError as error:
+                reason = "overflow" if error.errno == errno.ENOBUFS else "receive_error"
+            except (KeyError, ValueError, IndexError, struct.error):
+                reason = "invalid_event"
+            starts = None
+            diagnostics["opening_reason"] = reason
+
+        result = native(keys, clients, candidates, drain)
+        drain()
+        if starts is not None and result[0] != "ok":
+            diagnostics["opening_reason"] = "classifier_incomplete"
+        return result, candidates, starts
 
 
 def opening_counts(before, after, candidates, starts):
@@ -195,7 +254,8 @@ def measure():
     first = asus.labels(catalog)
     keys = [k for k in before["flows"] if k[3] == "udp" and k[2] != "53" and k[4] != "53"]
     until = time.monotonic() + DURATION
-    (status, seen, names), candidates, starts = opening_probe(keys, before["devices"])
+    diagnostics = {}
+    (status, seen, names), candidates, starts = opening_probe(keys, before["devices"], diagnostics)
     time.sleep(max(0, until - time.monotonic()))
     last = asus.labels(catalog if stamp and stamp == asus.catalog_stamp() else asus.load_catalog())
     after = accel.snapshot()
@@ -208,7 +268,7 @@ def measure():
     result.update(at=int(time.time()), ndpi_status=status, seen_udp=seen, counters=check,
                   ndpi_opening=opening_counts(before, after, candidates, starts),
                   opening_complete=starts is not None and status == "ok",
-                  asus_visible=bool(first and last), seconds=counters["seconds"])
+                  asus_visible=bool(first and last), seconds=counters["seconds"], **diagnostics)
     return result, counters
 
 
@@ -387,11 +447,14 @@ def metrics(history, coverage, now, short_samples=()):
     device_linked = candidates = 0
     rows = [r for r in history if "protocol_bytes" in r and 0 <= now - r["at"] <= 2700]
     opening = Counter(windows=0, incomplete_windows=0, seen=0, verified=0, protocol=0, service=0)
+    opening_reasons = Counter()
     for row in rows:
         if "ndpi_opening" in row:
             opening.update(row["ndpi_opening"])
             opening["windows"] += 1
             opening["incomplete_windows"] += int(not row["opening_complete"])
+            if not row["opening_complete"]:
+                opening_reasons[row.get("opening_reason", "unknown")] += 1
         stable += row["sampled_bytes"]
         protocol += row["protocol_bytes"]
         link = row["counters"].get("fcache_linkage")
@@ -417,7 +480,7 @@ def metrics(history, coverage, now, short_samples=()):
         "fc_client_link": ratio(linked, unicast, 98),
         "fc_device_candidate_link": ratio(device_linked, candidates, 98),
         "flow_protocol": ratio(protocol, stable, 90),
-        "ndpi_opening": opening,
+        "ndpi_opening": opening, "opening_reasons": opening_reasons,
         "flow_polls": coverage["polls"], "quality": coverage["status"],
         "reasons": coverage["reasons"], "dns_pct": coverage["dnsPct"],
         "domain": ratio(coverage["namedBytes"], coverage["bytes"], 80),

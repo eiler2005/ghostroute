@@ -92,7 +92,7 @@ def tproxy_lines(key=100, udp=True, sport=23456, port=8443, name="cdn.example.in
 
 
 class HostStatusTests(unittest.TestCase):
-    def slot(self, frames, *, lab=True, drops=0, pressure=False, limit=6000):
+    def slot(self, frames, *, lab=True, drops=0, pressure=False, limit=6000, interrupt=False):
         # Exercise main and the actual socket loop without root or a network.
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             root = Path(folder)
@@ -100,6 +100,8 @@ class HostStatusTests(unittest.TestCase):
             lines = tproxy_lines(udp=False, port=443) + tproxy_lines(key=101)
             (root / "log").write_text("\n".join(lines))
             def local_open(path, *args, **kwargs):
+                if interrupt and path == root / "log":
+                    raise SystemExit(3)
                 if path == "/var/lib/misc/dnsmasq.leases":
                     path = root / "leases"
                 return open(path, *args, **kwargs)
@@ -126,7 +128,11 @@ class HostStatusTests(unittest.TestCase):
             stack.enter_context(patch.dict(hosts.os.environ, GHOSTROUTE_EVIDENCE_DEADLINE=str(stamp + 290)))
             stack.enter_context(patch.multiple(hosts, STATE=folder, LOG=root / "log", LAB=lab, LIMIT=limit,
                                                flush=False, open=local_open, json=json, create=True))
-            hosts.main()
+            if interrupt:
+                with self.assertRaises(SystemExit):
+                    hosts.main()
+            else:
+                hosts.main()
             status = root / "lan-flow-hosts.status"
             if not lab:
                 self.assertFalse(status.exists())
@@ -146,6 +152,13 @@ class HostStatusTests(unittest.TestCase):
         self.assertEqual((stats["packets"], stats["wire_hosts"], stats["proxy_candidates"],
                           stats["proxy_added"], stats["published"]), (1, 1, 2, 1, 2))
         self.assertEqual((stats["wire_reason"], stats["proxy_reason"]), ("ok", "ok"))
+
+    def test_interrupted_proxy_cannot_erase_checked_wire_batch_or_revive_drops(self):
+        for drops, expected in ((0, 1), (2, 0)):
+            stats = self.slot([packet()], drops=drops, interrupt=True)
+            self.assertEqual(stats["proxy_reason"], "not_completed")
+            self.assertEqual(stats["published"], expected)
+            self.assertEqual(stats["wire_discarded"], 1 - expected)
 
     def test_drops_pressure_and_event_limit_are_distinct(self):
         stats = self.slot([packet()], drops=2)

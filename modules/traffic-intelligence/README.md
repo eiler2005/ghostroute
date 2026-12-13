@@ -14,6 +14,20 @@ Keep general hosting networks outside these rules. Review public lists offline
 and test both similar-looking names and conflicting DNS candidates before
 changing the catalog. No external list is downloaded at runtime.
 
+The [VK](https://github.com/v2fly/domain-list-community/blob/master/data/vk)
+and [group](https://github.com/v2fly/domain-list-community/blob/master/data/mailru-group)
+lists supply selected media and messenger names. The
+[Reddit list](https://github.com/v2fly/domain-list-community/blob/master/data/reddit)
+supplies the main service and dedicated delivery domains. Shared CDN aliases,
+corporate sites and payment products stay outside these additions.
+For Signal, use [documented sharing and call endpoints](https://support.signal.org/hc/en-us/articles/360007320291-Firewall-and-Internet-settings)
+and the [desktop client configuration](https://github.com/signalapp/Signal-Desktop/blob/main/config/production.json).
+Leave support and update hosts out. Exclude advertising and telemetry names,
+including [Reddit tracking endpoints](https://github.com/duckduckgo/tracker-radar/blob/main/domains/US/reddit.com.json),
+from app totals and shared-address consensus. Their verified names still
+count toward domain coverage. A hostname cannot separate tracking and
+content delivered from different paths on the same host.
+
 Inputs:
 
 - `traffic_facts` rows from Traffic Observatory / Console ingest.

@@ -61,7 +61,10 @@ The offline tests require neither native wheels nor access to the router.
   The CLI tests distinguish scheduler publications from observed duration.
   Sampler tests cover an early packet-reader flush while kernel events remain
   active. A synthetic kernel NEW packet exercises numeric port matching and
-  UDP length accounting. Host-reader fixtures verify anonymous loss counters.
+  UDP length accounting. Worker fixtures exercise concurrent event draining,
+  large pipe writes, oversized replies, timeout, overflow and late tuple reuse.
+  Host-reader fixtures verify anonymous loss counters
+  and interrupt the proxy lookup after both valid and rejected wire batches.
 - A failed optional join after a complete counter dump must retain the
   measured delta and reject partial names and legacy DNS fallback. Accounting
   and `test-traffic-evidence-v3.sh` exercise both ends of this contract.

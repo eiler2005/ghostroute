@@ -93,6 +93,25 @@ const RULES = [
     "linkedin.com",
     "licdn.com",
   ]),
+  rule("Reddit", "social_media", "client", "high", [
+    "reddit.com",
+    "redd.it",
+    "redditmedia.com",
+    "redditstatic.com",
+  ]),
+  rule("Signal", "messenger", "client", "high", [
+    "chat.signal.org",
+    "storage.signal.org",
+    "cdn.signal.org",
+    "cdn2.signal.org",
+    "cdn3.signal.org",
+    "voip.signal.org",
+    "signal.art",
+    "signal.group",
+    "signal.link",
+    "signal.me",
+    "signal.tube",
+  ]),
   rule("Telegram", "messenger", "client", "high", [
     "telegram.org",
     "telegram.com",
@@ -145,6 +164,12 @@ const RULES = [
   rule("VK / Mail.ru", "social_messenger", "client", "medium", [
     "vk.com",
     "vk.ru",
+    "vk.me",
+    "vkmessenger.app",
+    "vkmessenger.com",
+    "vkuser.net",
+    "vkusercdn.ru",
+    "vkuserlive.com",
     "vkuserlive.net",
     "vkuseraudio.com",
     "vkuseraudio.net",
@@ -154,9 +179,15 @@ const RULES = [
     "vkuservideo.net",
     "vkuservideo.ru",
     "vkvideo.ru",
+    "vkclips.app",
+    "vklive.app",
     "vkplay.ru",
     "vkcache.com",
     "userapi.com",
+    "userapi.ru",
+    "cdn-vk.net",
+    "cdn-vk.ru",
+    "vk-cdn.me",
     "vk-cdn.net",
     "mail.ru",
     "imgsmail.ru",
@@ -571,11 +602,23 @@ function hintedFamily(input, host) {
   return null;
 }
 
+// Exclude background endpoints before direct, connection-host and shared
+// evidence can be grouped under the same application.
+function backgroundEndpoint(host, family) {
+  if (family !== "VK / Mail.ru" && family !== "Reddit" && family !== "Signal") return false;
+  return /(^|[.-])(ads?|adv|adblogger|advk|analytics|events|metrics|pixel|sentry|stats|telemetry|tracker|tracking)([.-]|$)/.test(host) ||
+    /(^|\.)(ms|target)\.vk\.(com|ru)$/.test(host) ||
+    /(^|\.)(r0\.mradx\.net|radar\.imgsmail\.ru|1l-hit\.vkplay\.ru)$/.test(host) ||
+    /(^|\.)(1l-hit|ad4|an|b2|bs|r|r0|r1|reklama|relap|rs|t|top-fwz1|top-staging|whiteline|xray)\.mail\.ru$/.test(host) ||
+    /(^|\.)(alb|pi|w3-reporting)\.reddit\.com$/.test(host);
+}
+
 function catalogFamily(host) {
   if (!validName(host)) return null;
   for (let suffix = host; suffix.includes("."); suffix = suffix.slice(suffix.indexOf(".") + 1)) {
     const entry = suffixes.get(suffix);
     if (!entry) continue;
+    if (backgroundEndpoint(host, entry.family)) return unknownFamily(host);
     return {
       app_family: entry.family,
       app_category: entry.category,
