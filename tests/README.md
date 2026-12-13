@@ -76,6 +76,10 @@ cannot leave duplicate or obsolete proof for the same flow. The [history tests](
 check byte weighting and retention gaps in a read-only database.
 SQLite tests follow partial app bytes through five levels. The client tests
 check two devices sharing a display name and independent app/domain filters.
+The v3 fixtures compare deduplicated detail with overlapping counter intervals.
+The SQLite cases include an IP-only sample larger than its device total.
+The browser suite checks the three measurements, the overlap warning and
+their stability while drilling into an app and filtering its domains.
 The GUI gate runs the full seeded functional suite. CI smoke uses the smaller
 selection below. Production source freshness and browser
 delivery/performance still require the separate post-deployment gates.

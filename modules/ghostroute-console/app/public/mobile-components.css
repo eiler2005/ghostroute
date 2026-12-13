@@ -227,6 +227,11 @@ body:has(.mobile-shell){background:#101214}
 .client-usage a{color:var(--mint);display:inline-flex;align-items:center;gap:5px;text-decoration:none;min-height:40px}
 .client-usage a svg{flex:none}
 .client-usage header a{justify-content:center;min-width:42px}
+.client-usage .usage-measurements{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0;padding:12px 0;border-block:1px solid var(--usage-line);font-variant-numeric:tabular-nums}
+.client-usage .usage-measurements div{display:flex;flex-direction:column;justify-content:space-between;gap:4px}
+.client-usage .usage-measurements small{margin:0}
+.client-usage .usage-measurements strong{font-size:clamp(15px,3.8vw,19px);font-weight:600}
+@media(max-width:480px){.client-usage .usage-measurements{grid-template-columns:1fr}.client-usage .usage-measurements div{flex-direction:row;align-items:baseline}}
 .client-usage .usage-tabs{margin-top:16px;align-items:stretch}
 .client-usage .usage-tabs a{display:flex;flex:1;flex-wrap:wrap;justify-content:space-between;align-content:center;padding:11px 14px;color:var(--usage-dim);background:var(--raised);border:1px solid transparent;border-radius:10px;font-size:14px}
 .client-usage .usage-tabs a[aria-current]{background:#62e6bc12;border-color:#62e6bc70;color:var(--mint)}

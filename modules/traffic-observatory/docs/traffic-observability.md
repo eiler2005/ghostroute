@@ -798,6 +798,16 @@ REDIRECT. Selected traffic accepted locally by TPROXY can bypass those
 hooks. When a selected source appears, `traffic-facts` emits one
 `selected_client_counter_scope` warning in `collector_metrics.warnings`.
 It flags a measurement boundary without changing how intervals are counted.
+
+A separate `lan_flow_counter_scope` warning covers ordinary and selected
+clients. After deduplication, compare the sum of detail flow bytes for
+each client address with the sum of its distinct LAN counter intervals
+containing those observations. The interval includes its end and excludes
+its start. A strict excess triggers one report warning. Missing intervals
+do not represent zero traffic. Accelerated forwarding, locally intercepted
+traffic and different sampling boundaries can all cause differences.
+The warning cannot establish a cause. It preserves the measurement roles,
+route split, unknown bytes and both independent totals.
 Do not combine flow volume with device totals or infer a verified
 exit from a nonzero device counter. Compare both measurement paths over
 the same time range before drawing conclusions about a selected device.

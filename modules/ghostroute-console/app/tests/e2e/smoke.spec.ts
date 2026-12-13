@@ -233,6 +233,12 @@ test("client usage follows the selected device and drills into the same app byte
   const usage = page.getByRole("region", { name: "Client usage" });
   await expect(usage.getByRole("heading")).toContainText("Test/iPhone Heavy");
   await expect(usage).toContainText("Week");
+  const summary = usage.getByRole("group", { name: "Traffic measurements" });
+  await expect(summary).toContainText("Device counter");
+  await expect(summary).toContainText("Sampled flows");
+  await expect(summary).toContainText("Without a domain");
+  await expect(usage.getByRole("status")).toContainText("Samples exceed the device counter");
+  const totals = await summary.innerText();
   const telegram = usage.getByRole("listitem").filter({ hasText: "Telegram" });
   await expect(telegram.locator("time")).toContainText("MSK");
   const volume = await telegram.locator("progress").getAttribute("value");
@@ -248,6 +254,7 @@ test("client usage follows the selected device and drills into the same app byte
   await expect(usage.getByRole("listitem")).toHaveCount(1);
   await expect(usage.getByRole("listitem")).toContainText("fixture.instagram.com");
   await expect(usage.getByLabel("Sort usage")).toHaveValue("recent");
+  expect(await summary.innerText()).toBe(totals);
   expect(await usage.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const url = new URL(page.url());
   expect(url.searchParams.get("period")).toBe("week");

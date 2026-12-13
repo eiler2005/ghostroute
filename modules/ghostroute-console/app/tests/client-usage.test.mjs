@@ -101,13 +101,16 @@ test("the selected client's key owns its bytes even if a different device shares
   });
   const now = new Date().toISOString();
   const write = db.prepare(`insert into client_destination_by_lane
-    (bucket_granularity,bucket_key,bucket_start_utc,client_key,client_label,destination_key,bytes,route,last_seen_utc)
-    values ('5min',?,?,?,'Tablet',?,?,?,?)`);
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,client_label,destination_key,bytes,route,last_seen_utc,confidence)
+    values ('5min',?,?,?,'Tablet',?,?,?,?,'observed')`);
   write.run(now, now, "first", "static.example.invalid", 90, "Direct", now);
   write.run(now, now, "first", "media.example.invalid", 10, "VPS", now);
   write.run(now, now, "second", "private.example.invalid", 800, "Direct", now);
   const target = { client_key: "first", id: "local-alias", label: "Tablet", total_bytes: 100 };
   const usage = clientUsageForDevice(target, { period: "today" }, { view: "domains" });
+  assert.equal(usage.sampledBytes, 100);
+  assert.equal(usage.unnamedBytes, 0);
+  assert.equal(usage.conflict, false);
   assert.equal(usage.domainBytes, 100);
   assert.equal(usage.rows.length, 2);
   assert.equal(listClientDestinationsByLane(target).length, 2);
@@ -115,4 +118,72 @@ test("the selected client's key owns its bytes even if a different device shares
   const direct = clientUsageForDevice(target, { period: "today", route: "Direct" }, { view: "domains" });
   assert.equal(direct.domainBytes, 90);
   assert.deepEqual(direct.rows.map(row => row.label), ["static.example.invalid"]);
+
+  const insert = db.prepare(`insert into client_destination_by_lane
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,client_label,destination_key,bytes,
+      confidence,traffic_class,channel,route,unknown_bytes,flows,app_evidence_json)
+    values ('5min',?,?,?,'Tablet',?,?,?,?,'Home Wi-Fi/LAN','Unknown',?,2,?)`);
+  function add(key, destination, bytes, confidence = "observed", kind = "client", parts = "") {
+    insert.run(now, now, key, destination, bytes, confidence, kind, bytes, parts);
+  }
+  await t.test("IP-only traffic can exceed a device counter without creating a domain or app", () => {
+    const mib = 1024 ** 2;
+    add("ip-only", "198.51.100.70", 70 * mib);
+    const device = {id: "ip-only", total_bytes: mib};
+    const sample = clientUsageForDevice(device, {}, {});
+    assert.equal(sample.sampledBytes, 70 * mib);
+    assert.equal(sample.unnamedBytes, 70 * mib);
+    assert.equal(sample.conflict, true);
+    assert.equal(sample.domainBytes, 0);
+    assert.equal(sample.appBytes, 0);
+    assert.deepEqual(sample.rows, []);
+    for (const total_bytes of [0, undefined, 70 * mib]) {
+      const current = clientUsageForDevice({ ...device, total_bytes }, {}, {});
+      assert.equal(current.sampledBytes, 70 * mib);
+      assert.equal(current.conflict, false);
+    }
+    for (const filter of [{route:"Unknown"}, {channel:"Home Wi-Fi/LAN"}, {confidence:"observed"}, {trafficClass:"client"}]) {
+      const current = clientUsageForDevice(device, filter, {});
+      assert.equal(current.sampledBytes, 70 * mib);
+      assert.equal(current.conflict, false);
+    }
+    const empty = clientUsageForDevice(device, { route: "VPS" }, {});
+    assert.equal(empty.sampledBytes, 0);
+    assert.equal(empty.unnamedBytes, 0);
+    assert.equal(empty.conflict, false);
+  });
+
+  await t.test("sampled bytes include background transfers and app-only parts exactly once", () => {
+    const app = { app_source:"dns_consensus", app_family:"Zoom", traffic_role:"client", app_confidence:"medium" };
+    add("mixed", "198.51.100.10", 50, "observed", "client", JSON.stringify({
+      zoom: { app, bytes: 30, unknown_bytes: 30, flows: 1, latest: now },
+    }));
+    add("mixed", "edge.zoom.us", 20, "exact");
+    add("mixed", "edge.zoom.us", 10, "observed", "service_background");
+    add("mixed", "198.51.100.11", 5, "observed", "service_background");
+    add("mixed", "edge.zoom.us", 500, "estimated");
+    add("mixed", "198.51.100.12", 500, "estimated");
+    add("mixed", "dns.zoom.us", 500, "dns-interest");
+    add("mixed", "other.zoom.us", 500, "unknown");
+    add("mixed", "Other / uncategorized", 500);
+    add("mixed", "Home Reality ingress", 500);
+    add("second", "edge.zoom.us", 500);
+    const device = {id: "mixed", total_bytes: 80};
+    const usage = clientUsageForDevice(device, {}, {});
+    assert.equal(usage.sampledBytes, 85);
+    assert.equal(usage.unnamedBytes, 55);
+    assert.equal(usage.domainBytes, 30);
+    assert.equal(usage.appBytes, 50);
+    assert.equal(usage.conflict, true);
+    assert.deepEqual(usage.rows.map(row => [row.label, row.bytes, row.ambiguousBytes]), [["Zoom", 50, 30]]);
+    const filtered = clientUsageForDevice(device, {trafficClass:"client"}, {view:"domains"});
+    assert.equal(filtered.sampledBytes, 70);
+    assert.equal(filtered.domainBytes, 20);
+    assert.equal(filtered.unnamedBytes, 50);
+    assert.equal(filtered.conflict, false);
+    const search = clientUsageForDevice(device, {}, { family:"Zoom", query:"absent", page:"42" });
+    assert.equal(search.sampledBytes, usage.sampledBytes);
+    assert.equal(search.appOnlyBytes, 30);
+    assert.deepEqual(search.rows, []);
+  });
 });

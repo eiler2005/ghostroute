@@ -21,13 +21,20 @@ device counter. The warning below makes the differing scopes visible.
 
 ## Reading the numbers
 
-- **Device total** is the inventory counter for the period. Some counters
-  include estimates. It provides context for the independent destination
-  measurements. A warning appears if all attributed destination observations,
-  including coarse labels, exceed the device counter. Locally intercepted
-  traffic can bypass the ordinary LAN counters. The v3 collector warning
-  `selected_client_counter_scope` identifies this limitation for reports
-  with selected-client flow evidence. Treat the two measurements separately.
+- **Device counter** shows the inventory total for the period. It may
+  include estimates. Device hooks can miss locally intercepted traffic or
+  traffic on an accelerated forwarding path.
+- **Sampled flows** sums measured destination rows for the selected client
+  and filters. It includes transfers with only an IP address. **Without a
+  domain** is the part of this sum with no unique name, including app-only
+  matches. A dash means no eligible measurement. If the measured sample
+  exists and every byte has a name, the unnamed part is zero.
+- For an unfiltered client, the panel warns when sampled bytes exceed a
+  positive device total. The two sources can overlap. Adding them or
+  scaling app bytes to the inventory total would distort usage. For
+  example, a device counter of 1 MiB and 70 MiB of IP-only flow samples
+  show 70 MiB without a domain and no measured apps. Neither the client
+  total nor the traffic chart is silently raised to 71 MiB.
 - **Apps** ranks observed bytes mapped to client-facing app families. Select a
   family to see its domains. A shared address can support a likely app when
   all eligible names agree. The panel marks these bytes separately and keeps
@@ -63,11 +70,13 @@ with the original timestamp. Other samples keep their own evidence.
 1. `listClientInventory` resolves the selected inventory row. Its
    `client_key` owns the observations, even if a different device has the
    same display label. A selection with only an ID uses that ID as the key.
-2. `clientUsageForDevice` requests all matching site evidence before
-   pagination. `listClientSiteEvidence` reads disjoint time segments and
-   applies the selected route, channel, confidence and traffic class to lane
-   rows. The usage panel sets `includeDnsQueries` to false so the timestamp
-   comes from the transfer and the UI performs no extra DNS history lookup.
+2. `clientUsageForDevice` calls `measuredClientDestinations` once for the
+   selected key. It reads disjoint segments through `clientDestinationLaneRows`
+   and applies route, channel, confidence and traffic class filters before
+   computing totals. Only positive observed or exact addresses and domains
+   count. The panel omits estimates, raw ingress counters, synthetic
+   residuals and DNS-only activity. It needs no DNS history lookup. Search,
+   app selection and paging operate on the measured result.
 3. `src/lib/client-usage.mjs` accepts positive factual bytes only. Residuals,
    inferred amounts and provider/category guesses cannot create an app.
    App-only evidence retains the family and volume without inventing a domain.

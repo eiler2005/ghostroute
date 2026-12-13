@@ -201,7 +201,15 @@ counters separately. The report does not include every router status file.
    Preserve gaps across counter resets. Check [source policy and transport](../modules/traffic-observatory/docs/traffic-observability.md#lan-connection-events)
    when a selected client shares a destination with a split-routing client.
    Locally intercepted traffic can bypass ordinary device counters. A shared
-   IP does not establish a shared route. See the [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
+   IP does not establish a shared route. Check `lan_flow_counter_scope`
+   and the [client measurements](../modules/ghostroute-console/docs/client-traffic.md).
+   For an independent check, bracket two reads of long-lived connection
+   counters with device snapshots for the same lease. Compare directional
+   changes for unchanged tuples, discard resets and record time skew.
+   Accelerated traffic may bypass forwarding hooks. The [Linux flowtable
+   example](https://docs.kernel.org/networking/nf_flowtable.html) illustrates
+   this mechanism. Firmware-specific acceleration flags alone cannot prove
+   the cause. Never add overlapping totals or silently change forwarding. See the [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
    for the difference between collection and publication.
 
 ## Design references

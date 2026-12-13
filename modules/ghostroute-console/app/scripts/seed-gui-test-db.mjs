@@ -518,7 +518,8 @@ function seed(db) {
       duration_confidence: i % 5 === 0 ? "estimated" : "exact",
       risk: i % 19 === 0 ? "medium" : "low",
       risk_reason: i % 19 === 0 ? "synthetic review sample" : "",
-      confidence: i % 7 === 0 ? "dns-interest" : "estimated",
+      // Exercise the same measured source on named and IP-only destinations.
+      confidence: client.key === "test-iphone-heavy" ? "observed" : i % 7 === 0 ? "dns-interest" : "estimated",
       source_kind: "local-test-seed",
       evidence_json: JSON.stringify({ synthetic: true, domain }),
     };
@@ -588,7 +589,7 @@ function seed(db) {
       duration_confidence: "estimated",
       risk: "low",
       risk_reason: "",
-      confidence: "estimated",
+      confidence: client.key === "test-iphone-heavy" ? "observed" : "estimated",
       source_kind: "local-test-seed",
       evidence_json: JSON.stringify({ synthetic: true, ip_provider_case: true }),
     };
@@ -604,7 +605,10 @@ function seed(db) {
       unknown_bytes: unknownBytes,
       route_verification: route === "Mixed" ? "counter_allocated" : route === "VPS" ? "verified_vps" : "verified_direct",
       route_status: route === "Mixed" ? "counter_allocated" : "verified",
-      raw_json: JSON.stringify({ synthetic: true, ip_provider_case: true }),
+      // One IP-only transfer overlaps the client's accounting window. It
+      // belongs in the measured sample, never as additional inventory bytes.
+      raw_json: JSON.stringify({ synthetic: true, ip_provider_case: true,
+        measurement_role: idx === 0 ? "detail" : "volume" }),
     });
   }
   const homeRealityEstimatedFlows = [

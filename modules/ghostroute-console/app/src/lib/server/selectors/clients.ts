@@ -1,5 +1,5 @@
 import { clientUsage } from "../../client-usage.mjs";
-import { listClientSiteEvidence } from "../selectors";
+import { measuredClientDestinations } from "../selectors";
 import type { ConsoleFilters } from "../types";
 
 export {
@@ -48,8 +48,13 @@ export function clientUsageForDevice(
   filters: ConsoleFilters,
   options: { view: string; family: string; query: string; recent: boolean; page: string },
 ) {
-  const rows = listClientSiteEvidence({ ...client, client_key: client.client_key || client.id }, filters.period || "today", {
-    filters, allSites: true, includeService: true, includeDnsQueries: false,
-  });
-  return clientUsage(rows, options);
+  const { rows, sampledBytes, filtered } = measuredClientDestinations(client.client_key || client.id || "", filters);
+  const usage = clientUsage(rows, options);
+  const total = Number(client.total_bytes);
+  return {
+    ...usage,
+    sampledBytes,
+    unnamedBytes: sampledBytes - usage.domainBytes,
+    conflict: !filtered && Number.isSafeInteger(total) && total > 0 && sampledBytes > total,
+  };
 }

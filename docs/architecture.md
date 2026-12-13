@@ -561,6 +561,13 @@ counter deltas to a connection generation before aggregation. Its host signal
 is independent of the DNS journal and never creates a DNS query. App-only
 agreement between several domains cannot establish a unique domain.
 
+Device intervals and sampled flows have distinct measurement boundaries.
+The v3 reader compares deduplicated detail with its covering LAN intervals.
+Console compares all measured destinations, including unnamed IPs, with
+the selected device's inventory total. A scoped filter keeps only the
+sample breakdown for comparison within that scope. Neither diagnostic
+adds the two sources together or changes the release denominator.
+
 The [two coverage stages](../modules/traffic-intelligence/README.md#traffic-coverage)
 use the same measured flow population. Traffic Observatory links an answer
 to a client and address. Traffic Intelligence classifies a supported name.

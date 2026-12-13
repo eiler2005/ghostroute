@@ -51,10 +51,16 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
       <header>
         <div>
           <h2>Traffic for {client.label || client.client_label || client.id}</h2>
-          <small>{period} · {bytes(client.total_bytes || 0)} device total{scope.length ? " · Filtered by " + scope.join(" · ") : ""}</small>
+          <small>{period}{scope.length ? " · Samples filtered by " + scope.join(" · ") : ""}</small>
         </div>
         <a href={close} aria-label="Close client usage"><X size={18} aria-hidden /></a>
       </header>
+      <div className="usage-measurements" role="group" aria-label="Traffic measurements">
+        <div><small>Device counter</small><strong>{client.total_bytes == null ? "—" : bytes(client.total_bytes)}</strong></div>
+        <div><small>Sampled flows</small><strong>{usage.sampledBytes ? bytes(usage.sampledBytes) : "—"}</strong></div>
+        <div><small>Without a domain</small><strong>{usage.sampledBytes ? bytes(usage.unnamedBytes) : "—"}</strong></div>
+      </div>
+      {usage.conflict && <p role="status">Samples exceed the device counter. The two measurements can overlap.</p>}
       <nav className="usage-tabs" aria-label="Usage breakdown">
         <a href={href({ usageView: "", usageApp: "" })} aria-current={!usage.showDomains ? "page" : undefined}>
           Apps ({usage.appCount}) <strong>{bytes(usage.appBytes)}</strong>
@@ -63,8 +69,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
           Domains ({usage.domainCount}) <strong>{bytes(usage.domainBytes)}</strong>
         </a>
       </nav>
-      <p>App and domain totals overlap.</p>
-      {usage.conflict && <p role="status">All samples, including unnamed traffic, exceed the device total.</p>}
+      <p>Apps and domains can include the same bytes.</p>
       {family && (
         <div className="usage-family">
           <a href={href({ usageApp: "" })}>{family} <X size={16} aria-label="Clear app filter" /></a>

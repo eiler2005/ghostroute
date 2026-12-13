@@ -142,6 +142,38 @@ ruby -rjson -e '
   abort "event detail counted twice with device volume" unless payload.dig("coverage", "traffic_fact_bytes") == 3100600
 ' "$EVENT_DIR/facts.json"
 
+# Compare covered flow detail with the same client's counters only. A replay,
+# an uncovered flow and intervals without samples cannot change the comparison.
+SCOPE_DIR="$TMP_DIR/counter-scope"
+mkdir "$SCOPE_DIR"
+cat > "$SCOPE_DIR/lan-flow-facts.tsv" <<'EOF'
+2026-05-11T09:05:00+0300|192.0.2.4|198.51.100.10|8443|udp|Direct|0|73400320|73400320|1|conntrack_connection_delta|observed_delta|ip|ok|policy|udp_direct||||
+2026-05-11T09:05:00+0300|192.0.2.4|198.51.100.10|8443|udp|Direct|0|73400320|73400320|1|conntrack_connection_delta|observed_delta|ip|ok|policy|udp_direct||||
+2026-05-11T09:15:00+0300|192.0.2.4|198.51.100.10|8443|udp|Direct|1|0|1|1|conntrack_event_delta|observed_delta|ip|ok|policy|udp_direct||||
+2026-05-11T09:05:00+0300|192.0.2.6|198.51.100.10|8443|udp|Direct|0|73400320|73400320|1|conntrack_connection_delta|observed_delta|ip|ok|policy|udp_direct||||
+EOF
+for counter in 1048576 73400320; do
+  cat > "$SCOPE_DIR/lan-device-counters.tsv" <<EOF
+2026-05-11T09:00:00+0300|192.0.2.4|fixture|0|0|0|0|0|0
+2026-05-11T09:05:00+0300|192.0.2.4|fixture|0|0|0|$counter|0|0
+2026-05-11T09:10:00+0300|192.0.2.4|fixture|0|0|0|209715200|0|0
+2026-05-11T09:00:00+0300|192.0.2.5|other|0|0|0|0|0|0
+2026-05-11T09:05:00+0300|192.0.2.5|other|0|0|0|104857600|0|0
+EOF
+  read_event_facts "$SCOPE_DIR" > "$SCOPE_DIR/$counter.json"
+done
+ruby -rjson -e '
+  ARGV.each_with_index do |file, index|
+    report = JSON.parse(File.read(file))
+    warnings = report.dig("collector_metrics", "warnings").select { |row| row["code"] == "lan_flow_counter_scope" }
+    abort "wrong LAN comparison" unless warnings.length == (index.zero? ? 1 : 0)
+    abort "LAN diagnostic exposed client evidence" if warnings.to_json.match?(/192\.0\.2\.|198\.51\.100\.|sample_id|fact_id/)
+    detail = report["traffic_facts"].select { |row| row["measurement_role"] == "detail" }
+    abort "flow samples changed" unless detail.length == 1 && detail.first.values_at("protocol", "bytes") == ["udp", 70 * 1024**2]
+    abort "LAN diagnostic changed volume" unless report.dig("coverage", "traffic_fact_bytes") == 370 * 1024**2 + 1
+  end
+' "$SCOPE_DIR/1048576.json" "$SCOPE_DIR/73400320.json"
+
 # Compare identical measurements with and without a witnessed TCP start.
 START_DIR="$TMP_DIR/started"
 mkdir "$START_DIR"

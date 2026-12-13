@@ -450,6 +450,7 @@ dns_links = []
 gaps = []
 clients = {}
 warnings = []
+covered_lan_counters = {}
 
 if source_mode == 'report'
   report_rows(input).each_with_index do |(source_name, row), index|
@@ -529,7 +530,9 @@ else
     .transform_values { |rows| rows.map { |row| [row, (Time.parse(iso_time(row['ts'], generated_at)) rescue nil)] } }
   volume_intervals = (input['lan_device_route_deltas'] || []).select { |row| !text(row['interval_start_utc']).empty? }
     .group_by { |row| text(row['client_ip']) }.transform_values { |rows|
-      rows.map { |row| [iso_time(row['interval_start_utc'], generated_at), iso_time(row['interval_end_utc'] || row['ts'], generated_at)] }.sort_by(&:last)
+      rows.map do |row|
+        [iso_time(row['interval_start_utc'], generated_at), iso_time(row['interval_end_utc'] || row['ts'], generated_at), row['sample_id']]
+      end.sort_by { |interval| interval[1] }
     }
   sing_box_evidence = Hash.new { |hash, key| hash[key] = [] }
   (input['sing_box_route_evidence'] || []).each_with_index do |row, source_index|
@@ -561,6 +564,8 @@ else
     total, vps, direct, unknown, corrected_split = enforce_split(total, vps, direct, unknown)
     event_ts = iso_time(sample['ts'], generated_at)
     covering_interval = (volume_intervals[text(sample['client_ip'])] || []).bsearch { |interval| interval[1] >= event_ts }
+    covered = covering_interval && covering_interval[0] < event_ts
+    covered_lan_counters[covering_interval[2]] = true if covered
     key = text(sample['client_key'], text(sample['client_ip'], 'unknown-client'))
     fact = {
       'fact_id' => fact_hash('evidence', sample['sample_id'], event_ts, key, sample['remote_ip'], total),
@@ -613,7 +618,7 @@ else
       'accounting_status' => accounting_status_for(corrected_split),
       'allocation_basis' => text(sample['allocation_basis'], 'observed_delta'),
       'evidence_level' => 'flow_sample',
-      'measurement_role' => covering_interval && covering_interval[0] < event_ts ? 'detail' : 'volume',
+      'measurement_role' => covered ? 'detail' : 'volume',
       'sources' => ['traffic-evidence', text(sample['source'], 'lan-flow-facts')],
       'evidence_json' => JSON.generate({
         'sample' => sample,
@@ -698,8 +703,19 @@ end
 facts.uniq! { |fact| fact['fact_id'] }
 facts.each { |fact| TrafficMeasurements.annotate!(fact) }
 
+# Compare only matched intervals after deduplication. Neither measurement
+# replaces the other, and a missing observation is not a zero-byte counter.
+lan_detail_bytes = Hash.new(0)
+lan_counter_bytes = Hash.new(0)
 facts.each do |fact|
-  next if fact['measurement_role'] == 'detail'
+  ip = fact['client_ip']
+  if fact['measurement_role'] == 'detail'
+    lan_detail_bytes[ip] += number(fact['bytes']) if fact['evidence_level'] == 'flow_sample'
+    next
+  end
+  if fact['measurement_scope'] == 'lan_route_counter' && covered_lan_counters[fact['sample_id']]
+    lan_counter_bytes[ip] += number(fact['bytes'])
+  end
   key = fact['client_key']
   scope = [key, fact['channel']]
   clients[scope] ||= {
@@ -724,6 +740,13 @@ facts.each do |fact|
   clients[scope]['unknown_bytes'] += number(fact['unknown_bytes'])
   clients[scope]['sources'] = (clients[scope]['sources'] + (fact['sources'] || [])).uniq
   clients[scope]['route'] = route_from_split(clients[scope]['via_vps_bytes'], clients[scope]['direct_bytes'], clients[scope]['unknown_bytes'])
+end
+
+if lan_counter_bytes.any? { |ip, bytes| !ip.to_s.empty? && lan_detail_bytes[ip] > bytes }
+  warnings << {
+    'code' => 'lan_flow_counter_scope',
+    'message' => 'Sampled flow bytes exceed device counter bytes for at least one LAN client over the matched intervals.'
+  }
 end
 
 coverage = {

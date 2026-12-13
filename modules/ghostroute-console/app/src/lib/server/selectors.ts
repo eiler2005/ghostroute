@@ -7,6 +7,7 @@ import { createSynchronousVersionScope } from "../version-scope.mjs";
 import { sqliteContentVersion } from "../sqlite-content-version.mjs";
 import { channelAppEvidence, channelClientsFromSegments, channelTrafficFromSegments, channelTrafficHistory } from "../channel-traffic.mjs";
 import { execFileSync } from "node:child_process";
+import { isIP } from "node:net";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import type { ConsoleFilters, ConsoleModel, SnapshotRecord } from "./types";
@@ -63,8 +64,10 @@ import {
   decorateAttributionEligibility,
   isAggregateResidualLabel,
   isAttributableSiteRow,
+  isDomainLikeLabel,
   isInternalGhostRouteRow,
   isIpOnlyAttributionLabel,
+  isRawSourceCounter,
   isUsefulCoarseAttribution,
 } from "../attribution-eligibility.mjs";
 import { buildDashboardAnalyticsFromRows, dashboardDestinationName, rankAppFamilyEvidence } from "../dashboard-analytics.mjs";
@@ -3312,6 +3315,30 @@ function appLaneFilters(filters: ConsoleFilters = {}) {
     confidence: filters.confidence,
     traffic_class: filters.trafficClass,
   }).filter((entry): entry is [string, string] => Boolean(entry[1]) && entry[1] !== "all");
+}
+
+// Read the disjoint destination parts once, before the site view removes
+// unnamed IPs, assigns provider labels or creates a device-counter residual.
+export function measuredClientDestinations(clientKey: string, filters: ConsoleFilters) {
+  const period = filters.period || "today";
+  const scope = appLaneFilters(filters);
+  const key = JSON.stringify([clientKey, period, scope]);
+  return cacheGet(`measured-client-destinations:${dbContentVersion()}:${key}`, () => {
+    let sampledBytes = 0;
+    const rows: Array<Record<string, any>> = [];
+    for (const row of clientDestinationLaneRows(clientKey, period, "all", scope, true)) {
+      if (!["observed", "exact"].includes(row.confidence) || !Number.isSafeInteger(row.bytes) || row.bytes <= 0 ||
+          isInternalGhostRouteRow(row) || isRawSourceCounter(row)) continue;
+      const destination = String(row.destination_key || "").trim();
+      const ip = isIP(destination);
+      if (!ip && !isDomainLikeLabel(destination)) continue;
+      sampledBytes += row.bytes;
+      const consensus = row.app_source === "dns_consensus";
+      if (ip && !consensus) continue;
+      rows.push(withAppFamily({ ...row, domain: consensus ? "" : destination, factual_bytes: row.bytes }));
+    }
+    return { rows, sampledBytes, filtered: scope.length > 0 };
+  });
 }
 
 export function listClientSiteEvidence(client: Record<string, any> | string, period = "today", options: {
