@@ -323,8 +323,11 @@ the original deadline and skips elapsed slots. The first snapshot establishes a
 baseline. At each slot the readers finish before the next snapshot. An
 in-progress sample stops under memory pressure below 96 MiB or excessive load.
 Only a fresh status and three fresh publications qualify for a successful
-reader run. The controller starts a separate comparison about 12 seconds
-into a slot if capacity permits. Packet observation lasts up to 22 seconds.
+reader run. The controller reserves the first four minutes for the snapshot
+and event readers. It may start a comparison 240 seconds into the slot with
+at least 160 MiB available when readers are active, or 128 MiB if they have
+already exited. The probe timeout is 48 seconds, inside the original slot.
+Packet observation lasts up to 22 seconds.
 Use the actual elapsed time recorded with each counter pair.
 
 - `status` returns the last completed slot when present and the comparison

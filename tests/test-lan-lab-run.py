@@ -40,7 +40,7 @@ class LabRun(unittest.TestCase):
         self.load = self.root / "loadavg"
         self.load.write_text("6.00 6.00 12 1/100 1\n")
         self.memory = self.root / "meminfo"
-        self.memory.write_text("MemAvailable: 131072 kB\n")
+        self.memory.write_text("MemAvailable: 163840 kB\n")
         self.script = self.root / "lan-lab-run"
         self.source = ((ROUTER / self.script.name).read_text()
                        .replace("/tmp/ghostroute-lab", str(self.root))
@@ -99,7 +99,7 @@ open("state/measured", "w").close()
         self.launch(slots=3)
         self.assertEqual((self.state / "deadlines").read_text().splitlines(), ["10295", "10595", "10895"])
         self.assertEqual(json.loads(self.status.read_text()),
-                         dict(slot=10600, at=10612, status="ok", sample=0, measure=0,
+                         dict(slot=10600, at=10840, status="ok", sample=0, measure=0,
                               reason="ok", ledger=True, measure_reason="ok"))
         self.assertEqual(stat.S_IMODE(self.status.stat().st_mode), 0o600)
         slots = self.state / "slots.jsonl"
@@ -120,7 +120,15 @@ open("state/measured", "w").close()
         self.launch(slots=2)
         self.assertEqual((self.state / "deadlines").read_text().splitlines(), ["10295", "10595"])
         slots = [json.loads(r) for r in (self.state / "slots.jsonl").read_text().splitlines()]
-        self.assertEqual([r["at"] for r in slots], [10027, 10312])
+        self.assertEqual([r["at"] for r in slots], [10240, 10540])
+
+    def test_headroom_is_reserved_for_active_readers(self):
+        self.memory.write_text("MemAvailable: 163839 kB\n")
+        self.launch()
+        result = json.loads(self.status.read_text())
+        self.assertTrue(result["ledger"])
+        self.assertIsNone(result["measure"])
+        self.assertEqual(result["measure_reason"], "memory")
 
     def test_skip_on_load_and_missing_or_low_memory(self):
         for load, memory in (("6.01 0", "131072 kB"), ("0 6.01", "131072 kB"),
@@ -181,7 +189,7 @@ open("state/measured", "w").close()
             out.write("sys.exit(9)\n")
         self.launch()
         self.assertEqual(json.loads(self.status.read_text()),
-                         dict(slot=10000, at=10012, status="partial", sample=0, measure=9,
+                         dict(slot=10000, at=10240, status="partial", sample=0, measure=9,
                               ledger=True, reason="ok", measure_reason="failed"))
 
 

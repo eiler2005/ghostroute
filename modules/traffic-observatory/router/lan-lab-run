@@ -18,7 +18,7 @@ ROOT = "/tmp/ghostroute-lab"
 OWNER = 0
 SLOTS = 576
 STEP = 300
-DELAY = 12
+DELAY = 240
 stopping = False
 
 
@@ -42,7 +42,7 @@ def wait_until(target):
     return False
 
 
-def pressure():
+def pressure(minimum=131072):
     try:
         with open("/proc/loadavg") as source:
             one, five = map(float, source.readline().split()[:2])
@@ -52,7 +52,7 @@ def pressure():
                     _, amount, unit = line.split()
                     if unit != "kB":
                         break
-                    if int(amount) < 131072:
+                    if int(amount) < minimum:
                         return "memory"
                     if not (0 <= one <= 6 and 0 <= five <= 6):
                         return "load"
@@ -126,20 +126,21 @@ def run_slot(slot, lock):
     measure_reason = "stopped"
     timed_out = False
     try:
-        if wait_until(max(slot + DELAY, int(time.time()) + DELAY)):
-            measure_reason = pressure()
+        # Preserve the first four minutes for events and handshakes. A
+        # concurrent native probe needs extra headroom for its short-lived
+        # child. If readers flushed early, use the idle tail independently.
+        if wait_until(slot + DELAY):
+            measure_reason = pressure(163840 if sample.poll() is None else 131072)
             if not measure_reason and not os.path.isfile("lan-traffic-lab.py"):
                 measure_reason = "unavailable"
-        if not measure_reason and sample.poll() is None:
+        if not measure_reason:
             try:
                 measure = subprocess.run(
                     ["/opt/bin/python3", "-I", "-S", "-B", "./lan-traffic-lab.py", "measure"],
-                    env=env, timeout=90, **opts).returncode
+                    env=env, timeout=48, **opts).returncode
             except (OSError, subprocess.TimeoutExpired):
                 measure = 1
             measure_reason = "ok" if not measure else "failed"
-        elif not measure_reason:
-            measure_reason = "sampler_finished"
     finally:
         # The sampler owns its subprocesses and normally exits by slot + 295.
         # A file stop is also checked by the sampler. Let it reap its readers.
