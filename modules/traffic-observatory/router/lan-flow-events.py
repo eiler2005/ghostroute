@@ -158,6 +158,42 @@ def wire_revoked(previous, born, packets):
     return any(latest[domain][1] for domain in confirmed)
 
 
+def wire_owners(path, now, leases="/var/lib/misc/dnsmasq.leases"):
+    """Recheck the pilot's last publication even when a reader was skipped."""
+    import re
+    try:
+        batch = os.lstat(path)
+        marker = os.lstat(path + ".lock")
+    except FileNotFoundError:
+        return set()
+    if (not stat.S_ISREG(batch.st_mode) or not stat.S_ISREG(marker.st_mode) or
+            marker.st_nlink != 1 or marker.st_mode & 0o077 or
+            not 0 < marker.st_size <= 20000 * 32 or marker.st_size % 32):
+        return set()
+    # The lab holds its state lock across this snapshot. Match the exact
+    # generation fingerprint from lan-dns-answers.lease_tokens.
+    prefix = f"{batch.st_ino}|{batch.st_mtime_ns}|{batch.st_size}|".encode()
+    with open(path + ".lock", "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as source:
+        tokens = {source.read(32) for _ in range(marker.st_size // 32)}
+    seen, verified = set(), set()
+    with open(leases) as source:
+        for row in map(str.split, source):
+            if len(row) < 3:
+                continue
+            expiry, mac, ip = row[:3]
+            if ip in seen:
+                verified.discard(ip)
+                continue
+            seen.add(ip)
+            if (not expiry.isdecimal() or 10**9 <= int(expiry) <= int(now)
+                    or not re.fullmatch(r"(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}", mac)):
+                continue
+            digest = hashlib.sha256(prefix + ip.encode("ascii") + b"|" + bytes.fromhex(mac.replace(":", "")))
+            if digest.digest() in tokens:
+                verified.add(ip)
+    return verified
+
+
 def bindings(events, dns_path, hosts_path, now, baseline=""):
     """Resolve each witnessed start before any grouping by destination."""
     lab = "GHOSTROUTE_LAB_STATE" in os.environ and baseline == BASELINE
@@ -213,11 +249,18 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
     # Verified replies on the local LAN carry an explicit TTL. Do not let
     # a duplicate log line silently extend a known expiry.
     wire = {}
-    for row in rows(os.path.join(os.path.dirname(hosts_path), "lan-dns-answers.tsv"), 20000):
+    wire_path = os.path.join(os.path.dirname(hosts_path), "lan-dns-answers.tsv")
+    owners = wire_owners(wire_path, now) if lab else None
+    for row in rows(wire_path, 20000):
         if (len(row) != 5 or not row[0].isdigit() or len(row[0]) > 10 or
                 not row[4].isdigit() or len(row[4]) > 3 or not 0 <= int(row[4]) <= 600):
             continue
         peer = (row[1], row[2])
+        if owners is not None and row[1] not in owners:
+            # A duplicate TTL-less journal entry has no independent owner
+            # evidence. Direct handshake names remain usable.
+            dns.pop(peer, None)
+            continue
         name = hostname(row[3])
         if peer in peers and name:
             wire.setdefault(peer, []).append((int(row[0]), name, int(row[4])))

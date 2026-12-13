@@ -278,13 +278,21 @@ def main():
                 reason = issue or "deadline"
                 return 0 if stopped() else 3
             reason = "reader_failed"
-            if reader in programs:
-                children.append(TrialReader(reader, programs[reader], env))
-            else:
-                launch(sys.executable, "-I", "-S", "-B", reader)
+            try:
+                if reader in programs:
+                    children.append(TrialReader(reader, programs[reader], env))
+                else:
+                    launch(sys.executable, "-I", "-S", "-B", reader)
+            except OSError:
+                if reader == READERS[0]:
+                    raise
+                # Stop allocating readers, but keep supervising the existing
+                # event and packet sockets through their normal handoff.
+                reason = "optional_launch_failed"
+                break
         if not finished() or stopped():
             return 0 if stopped() else 3
-        if reason == "packet_memory":
+        if reason in ("packet_memory", "optional_launch_failed"):
             return 3
         if not optional:
             reason = "optional_unavailable"

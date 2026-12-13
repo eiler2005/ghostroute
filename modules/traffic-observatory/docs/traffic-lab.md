@@ -151,8 +151,11 @@ lease and the published file generation (inode, modification time and size).
 An absent marker, a different file generation or a new owner discards the
 corresponding history. Fresh replies still require a stable owner at both
 ends of the observation. The five-column wire format stays unchanged.
-This check applies to carryover only. The independent DNS text journal
-does not supply a device identifier.
+The pilot also rechecks this fingerprint against current leases when
+consuming the batch. If a reader missed a slot, an unverified wire row
+cannot identify a new owner. Matching text evidence for that address pair
+is discarded as well. A direct, connection-specific handshake can still
+qualify. The independent DNS text journal alone has no device identifier.
 
 ### Application evidence on shared addresses
 
@@ -218,6 +221,8 @@ percentages would be 99.31% and 98.61%. Neither verifies observation of
 every new connection.
 
 The byte snapshot runs first. Missing optional readers leave it intact.
+If an optional process cannot start (`optional_launch_failed`), the sampler
+finishes supervising the existing readers and reports a partial slot.
 A brief load or memory peak at slot start permits one retry after 15 seconds
 on the original schedule. Safety limits still apply. During a resource stop
 the supervisor gives active readers at most 1.5 seconds to publish a checked
@@ -489,10 +494,17 @@ Use the actual elapsed time recorded with each counter pair.
   The effective lifetime is the shortest TTL along the CNAME and address
   chain, capped at one hour. Discard history after a gap or lease change.
   Only previously unbound, individually keyed flow deltas with starts in
-  the past hour are examined. Require one name per client/address pair,
-  an answer over ten minutes old at connection start and an unexpired TTL.
-  A newer short or zero TTL takes precedence. Output consists of counts and
-  candidate bytes only. The original ten-minute journal and production
+  the past hour are examined. Require one active name per client/address
+  pair at connection start and an unexpired answer over ten minutes old.
+  Evaluate the latest pre-start reply separately for each name. A newer
+  short or zero TTL takes precedence, with the shortest TTL winning a tie.
+  Later names and already expired alternatives cannot veto a candidate.
+  `unique_peers` still describes the retained hour. `ambiguous_at_birth_bytes`
+  counts starts with several active names. `peer_limit_bytes` records peers
+  over the 32-name work limit. `retention_limited_bytes` counts starts too
+  old to have any eligible reply left in the hour. Even younger starts can
+  have incomplete history. These exclusions receive no candidate credit.
+  Output consists of counts and candidate bytes only. The original ten-minute journal and production
   thresholds are unchanged. This check cannot recover a TTL that was
   clipped before the pilot began. It supplies no catalog or DNS credit.
 - `hourly` reads an existing ASUS Traffic Analyzer file on demand. A bounded

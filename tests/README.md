@@ -72,7 +72,12 @@ The offline tests require neither native wheels nor access to the router.
   Sampler tests cover an early packet-reader flush while kernel events remain
   active. The Linux trial also checks shared interpreter pages, isolated
   environments, lock descriptor cleanup, fork failure and hung reader reaping.
-  DNS fixtures simulate address reuse between batches and stale lease markers.
+  A failed optional launch must preserve output from already active processes.
+  DNS fixtures simulate address reuse between batches, expired and duplicate
+  leases, a skipped reader and stale generation markers at publication and read.
+  The independent TTL experiment checks which names were active at connection
+  start, including zero TTL, ties, expired alternatives, subsequent lookups,
+  bounded history and the per-peer work limit. It never writes a flow label.
   TLS fixtures cover terminal key shares and PSK binders, record boundaries,
   concealed extensions and malformed lengths.
   A synthetic kernel NEW packet exercises numeric port matching and

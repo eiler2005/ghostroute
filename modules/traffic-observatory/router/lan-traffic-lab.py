@@ -325,7 +325,8 @@ def lifetime_check(answers, flows, leases, now):
     """Estimate the value of longer TTLs without granting any new labels."""
     from bisect import bisect_right
     import re
-    names, history = {}, {}
+    history = {}
+    long_answers = 0
     for i, line in enumerate(answers):
         if i >= 20000 or len(line) > 340 or not line.endswith("\n"):
             raise ValueError("invalid answer batch")
@@ -335,13 +336,16 @@ def lifetime_check(answers, flows, leases, now):
                 or not 0 <= ttl <= 3600 or not name):
             continue
         peer = client, remote
-        if names.setdefault(peer, name) != name:
-            names[peer] = None
-        # The latest reply wins. A tie uses the shortest lifetime.
-        history.setdefault(peer, []).append((stamp, -ttl))
-    for entries in history.values():
-        entries.sort()
-    candidates = checked = 0
+        long_answers += ttl > 600
+        # A refresh supersedes a previous reply only for that same name.
+        # Bound the cost of checking every name on a shared address.
+        names = history.setdefault(peer, {})
+        if len(names) <= 32:
+            names.setdefault(name, []).append((stamp, -ttl))
+    for names in history.values():
+        for entries in names.values():
+            entries.sort()
+    candidates = checked = ambiguous = limited = clipped = 0
     for i, line in enumerate(flows):
         if i >= 50000 or len(line) > 2048 or not line.endswith("\n"):
             raise ValueError("invalid flow batch")
@@ -352,18 +356,35 @@ def lifetime_check(answers, flows, leases, now):
         start = int(row[20])
         if not 0 <= now - start <= 3600 or not row[8].isdecimal():
             continue
-        checked += int(row[8])
-        peer = row[1], row[2]
-        if not names.get(peer):
+        size = int(row[8])
+        checked += size
+        # An integer reply timestamp at least 601 s before this start
+        # cannot fit in the one-hour retention window.
+        if start - 601 < now - 3600:
+            clipped += size
             continue
-        entries = history[peer]
-        idx = bisect_right(entries, (start, 0))
-        if idx:
+        names = history.get((row[1], row[2]), {})
+        if len(names) > 32:
+            limited += size
+            continue
+        active = []
+        for entries in names.values():
+            # Last pre-birth response per name. Shortest TTL wins a tie.
+            idx = bisect_right(entries, (start, 0))
+            if not idx:
+                continue
             stamp, neg_ttl = entries[idx - 1]
-            if 600 < start - stamp < -neg_ttl:
-                candidates += int(row[8])
-    return {"diagnostic_only": True, "unique_peers": sum(bool(v) for v in names.values()),
-            "long_answers": sum(t < -600 for batch in history.values() for _, t in batch),
+            if start - stamp < -neg_ttl:
+                active.append(stamp)
+                if len(active) > 1:
+                    break
+        if len(active) > 1:
+            ambiguous += size
+        elif active and start - active[0] > 600:
+            candidates += size
+    return {"diagnostic_only": True, "unique_peers": sum(len(v) == 1 for v in history.values()),
+            "long_answers": long_answers, "ambiguous_at_birth_bytes": ambiguous,
+            "peer_limit_bytes": limited, "retention_limited_bytes": clipped,
             "unbound_bytes_checked": checked, "long_ttl_candidate_bytes": candidates}
 
 

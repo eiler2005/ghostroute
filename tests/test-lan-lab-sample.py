@@ -220,6 +220,30 @@ raise SystemExit(0)
         self.assertTrue(status["ledger"])
         self.assertEqual(status["reason"], "reader_failed")
 
+    def test_optional_launch_failure_preserves_running_readers(self):
+        self.trial_fork()
+        original = self.script.read_text()
+        with self.sampler.open("a") as out:
+            out.write('echo "{}" > state/lan-client-intervals.json\n')
+        for name in READERS:
+            script = self.root / name
+            script.write_text(script.read_text().replace("import os, signal, sys, time",
+                                                         "import os, signal, sys, time\ntime.sleep(.2)"))
+        for trial, call, path, failed in (("1", "self.pid = os.fork()", "path", READERS[1]),
+                                          ("", "children.append(subprocess.Popen", "args[-1]", READERS[2])):
+            with self.subTest(trial=trial, failed=failed):
+                events = self.state / "lan-flow-facts.events"
+                events.unlink(missing_ok=True)
+                self.script.write_text(original.replace(call,
+                    f"if {path} == {failed!r}: raise OSError()\n        " + call))
+                self.assertEqual(self.start(trial=trial).wait(timeout=5), 3)
+                self.assertTrue(events.is_file())
+                self.assertEqual((self.state / "lan-flow-hosts.tsv").exists(), failed == READERS[2])
+                self.assertFalse((self.state / "lan-dns-answers.tsv").exists())
+                result = json.loads((self.state / "reader.status").read_text())
+                self.assertTrue(result["ledger"])
+                self.assertEqual(result["reason"], "optional_launch_failed")
+
     def test_missing_optional_observer_still_publishes_bytes_and_events(self):
         (self.root / READERS[1]).unlink()
         with self.sampler.open("a") as out:

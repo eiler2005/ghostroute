@@ -266,7 +266,8 @@ class Handoff(unittest.TestCase):
             source = reader.read_text()
             reader = f.root / "lab-reader.py"
             reader.write_text(source.replace("/tmp/ghostroute-lab/state", str(f.ram))
-                              .replace("/tmp/ghostroute-lab", str(f.root.resolve())))
+                              .replace("/tmp/ghostroute-lab", str(f.root.resolve()))
+                              .replace("/var/lib/misc/dnsmasq.leases", str(f.root / "leases")))
         f.stub("python", f'cd "{f.root}" && exec "{sys.executable}" "$@"')
         f.script.write_text(f.script.read_text().replace("/opt/bin/python3", str(f.root / "python")))
         (f.root / "lan-flow-events.py").write_text(
@@ -475,6 +476,54 @@ class Handoff(unittest.TestCase):
         f.sample(1000)
         self.assertEqual(f.facts.read_text().strip().split("|")[21:24], ["", "expired", ""])
 
+    def publish_lab_wire(self, born, names, ttl):
+        f = self.fixture
+        mac = "02:00:00:00:00:01"
+        (f.root / "leases").write_text(f"0 {mac} {CLIENT}\n")
+        dns = runpy.run_path(str(ROUTER / "lan-dns-answers.py"))
+        path = str(f.ram / "lan-dns-answers.tsv")
+        (f.ram / "lan-dns-answers.tsv").unlink(missing_ok=True)
+        dns["publish"](path, {(born-5, CLIENT, PEER, name, ttl) for name in names}, born-10,
+                       {CLIENT: bytes.fromhex(mac.replace(":", ""))})
+
+    def test_wire_reader_requires_the_same_file_generation_and_one_current_owner(self):
+        f = self.fixture
+        born = int(time.time()) - 8
+        self.publish_lab_wire(born, ["old.invalid"], 600)
+        wire = f.ram / "lan-dns-answers.tsv"
+        leases = f.root / "leases"
+        def verify():
+            return events["wire_owners"](str(wire), born, leases)
+        self.assertEqual(verify(), {CLIENT})
+        original = leases.read_text()
+        for invalid in ("", original + original, str(born) + original[1:], "0 bad " + CLIENT):
+            leases.write_text(invalid)
+            self.assertEqual(verify(), set())
+        leases.write_text(original)
+        new = wire.with_suffix(".new")
+        new.write_bytes(wire.read_bytes())
+        new.replace(wire)
+        self.assertEqual(verify(), set())
+        (f.ram / "lan-dns-answers.tsv.lock").unlink()
+        self.assertEqual(verify(), set())
+
+    def test_lab_skipped_wire_reader_cannot_reassign_a_previous_lease(self):
+        self.use_bindings(lab=True)
+        f = self.fixture
+        born = int(time.time()) - 8
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        f.baseline.write_text(f.baseline.read_text().replace("10001", "10002"))
+        self.publish_lab_wire(born, ["old.invalid"], 600)
+        # A previous matching log entry cannot substitute for an invalid batch.
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 5))
+        (f.ram / "dns-query-facts.tsv").write_text(
+            f"{stamp}|{CLIENT}|old.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
+        (f.root / "leases").write_text(f"0 02:00:00:00:00:02 {CLIENT}\n")
+        self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
+        f.sample(200)
+        self.assertNotIn("old.invalid", f.facts.read_text())
+        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[6:9], ["200", "900", "1100"])
+
     def test_lab_late_direct_proof_updates_only_future_increments(self):
         self.use_bindings(lab=True)
         f = self.fixture
@@ -485,8 +534,10 @@ class Handoff(unittest.TestCase):
         for state in ("expired", "shared"):
             f.baseline.write_text(initial)
             host.write_text("")
-            wire.write_text(f"{born-5}|{CLIENT}|{PEER}|old.invalid|5\n" if state == "expired" else
-                            "".join(f"{born-5}|{CLIENT}|{PEER}|{name}.invalid|10\n" for name in ("one", "two")))
+            if state == "expired":
+                self.publish_lab_wire(born, ["old.invalid"], 5)
+            else:
+                self.publish_lab_wire(born, ["one.invalid", "two.invalid"], 10)
             self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
             f.sample(200)
             first = f.facts.read_text()
@@ -569,13 +620,13 @@ class Handoff(unittest.TestCase):
         f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
         f.baseline.write_text(f.baseline.read_text().replace("10001", "10002"))
         wire = f.ram / "lan-dns-answers.tsv"
-        wire.write_text("".join(f"{born-5}|{CLIENT}|{PEER}|{name}.invalid|10\n" for name in ("one", "two")))
+        self.publish_lab_wire(born, ["one.invalid", "two.invalid"], 10)
         self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
         f.sample(200)
         first = f.facts.read_text().splitlines()[-1].split("|")
         self.assertEqual(first[22], "shared")
         (f.ram / "lan-flow-hosts.tsv").write_text(f"{born}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n")
-        wire.write_text(f"{born-5}|{CLIENT}|{PEER}|one.invalid|5\n")
+        self.publish_lab_wire(born, ["one.invalid"], 5)
         for size in (220, 230):
             self.stage({})
             f.sample(size)
@@ -593,8 +644,7 @@ class Handoff(unittest.TestCase):
         first = f.facts.read_text().splitlines()[-1].split("|")
         self.assertEqual(first[21:24], ["", "", ""])
         for size, names in [(220, ("one", "two")), (230, ("one",))]:
-            (f.ram / "lan-dns-answers.tsv").write_text("".join(
-                f"{born-5}|{CLIENT}|{PEER}|{name}.invalid|10\n" for name in names))
+            self.publish_lab_wire(born, [f"{name}.invalid" for name in names], 10)
             self.stage({})
             f.sample(size)
             self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "conflict", "", first[24]])

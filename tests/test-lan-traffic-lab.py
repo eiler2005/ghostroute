@@ -304,6 +304,32 @@ class LabTest(unittest.TestCase):
             self.assertEqual(probe(excluded)["long_ttl_candidate_bytes"], 0)
         self.assertEqual(probe([answer()], owner="020000000002")["long_ttl_candidate_bytes"], 0)
         self.assertEqual(probe([answer()], bound="expired")["unbound_bytes_checked"], 0)
+        # Only the names active at birth can make the peer ambiguous.
+        for other in (answer(-1, "later.example"), answer(500, "expired.example", 500),
+                      answer(300, "zero.example", 0)):
+            self.assertEqual(probe([other, answer()])["long_ttl_candidate_bytes"], 123)
+        active = answer(10, "second.example", 11)
+        conflict = probe([answer(), active])
+        self.assertEqual(conflict["long_ttl_candidate_bytes"], 0)
+        self.assertEqual(conflict["ambiguous_at_birth_bytes"], 123)
+        self.assertEqual(probe([answer(), active, answer(10, "second.example", 0)])["long_ttl_candidate_bytes"], 123)
+        # A newer answer to the same question supersedes that question alone.
+        self.assertEqual(probe([answer(3), answer()])["long_ttl_candidate_bytes"], 0)
+        overflow = probe([answer()] + [answer(-1, f"future{i}.example") for i in range(32)])
+        self.assertEqual(overflow["peer_limit_bytes"], 123)
+        self.assertEqual(overflow["long_ttl_candidate_bytes"], 0)
+
+    def test_long_lifetime_needs_retained_history_before_birth(self):
+        flow = [""] * 25
+        flow[1], flow[2], flow[8], flow[9] = CLIENT, REMOTE, "123", "1"
+        flow[20], flow[24] = "4000", "ab"*8
+        answer = f"3399|{CLIENT}|{REMOTE}|service.example|3600|020000000001\n"
+        def result(now):
+            return lab.lifetime_check([answer], ["|".join(flow)+"\n"], {CLIENT: bytes.fromhex("020000000001")}, now)
+        self.assertEqual(result(6999)["long_ttl_candidate_bytes"], 123)
+        self.assertEqual(result(6999)["retention_limited_bytes"], 0)
+        self.assertEqual(result(6999.1)["long_ttl_candidate_bytes"], 0)
+        self.assertEqual(result(6999.1)["retention_limited_bytes"], 123)
 
     def test_freshness_immediately_after_publication(self):
         import os
