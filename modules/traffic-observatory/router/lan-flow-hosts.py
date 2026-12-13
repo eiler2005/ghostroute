@@ -144,49 +144,72 @@ def hello_filter(sock, udp=False):
 
 
 def proxy_events(lines, leases, now):
-    """Require redirect ingress, original destination and host on one log ID."""
-    active = {}
+    """Keep names only for a unique LAN tuple and transport per log ID."""
+    redirect = "inbound/redirect[redirect-in]"
+    selected = "inbound/tproxy[channel-a-selected-lan-full-vps-in]"
+    active, candidates = {}, []
+    generation = 0
     for line in lines:
         if "sing-box started" in line:
-            active.clear()
+            generation += 1
+            continue
         if len(line) > 4096:
             continue
         match = re.search(r"\[(\d+) [^\]]+\] (.+)$", line)
         if not match:
             continue
-        key, msg = match.groups()
-        if "inbound/" in msg and "connection from " in msg:
-            active.pop(key, None)
-            if not msg.startswith("inbound/redirect["):
+        key, msg = (generation, match[1]), match[2]
+        if msg.startswith("inbound/") and ("connection from " in msg or "connection to " in msg):
+            seen, source = key in active, active.get(key)
+            active[key] = None
+            tag, _, action = msg.partition(": ")
+            info = re.fullmatch(r"inbound (packet )?connection (from|to) ([^:\s]+):([0-9]{1,5})", action)
+            if not info or tag not in (redirect, selected) or (tag == redirect and info[1]):
                 continue
-            try:
-                zone, day, clock = line.split()[:3]
-                stamp = int(datetime.strptime(day + clock + zone, "%Y-%m-%d%H:%M:%S%z").timestamp())
-                client, sport = msg.split()[-1].rsplit(":", 1)
-                if client in leases and 0 <= now - stamp <= 330 and 0 < int(sport) <= 65535:
-                    active[key] = [stamp, client, int(sport)]
-            except ValueError:
+            proto, address, port = "udp" if info[1] else "tcp", info[3], int(info[4])
+            if not 0 < port <= 65535:
                 continue
-        elif key in active and msg.startswith("inbound/redirect[") and "inbound connection to " in msg:
-            try:
-                remote, port = msg.split()[-1].rsplit(":", 1)
-                if ipaddress.IPv4Address(remote).is_global and 0 < int(port) <= 65535:
-                    active[key].extend((remote, int(port)))
-            except ValueError:
-                active.pop(key, None)
-        elif key in active and len(active[key]) == 5:
-            stamp, client, sport, remote, port = active[key]
-            if msg.startswith("outbound/") and "outbound connection to " in msg:
-                name, _, dest = msg.split()[-1].rpartition(":")
-                if dest != str(port):
+            if info[2] == "from":
+                if seen or address not in leases:
                     continue
-            elif "sniffed protocol: tls, domain: " in msg:
+                try:
+                    zone, day, clock = line.split()[:3]
+                    stamp = int(datetime.strptime(day + clock + zone, "%Y-%m-%d%H:%M:%S%z").timestamp())
+                except ValueError:
+                    continue
+                if 0 <= now - stamp <= 330:
+                    active[key] = (tag, proto, stamp, address, port)
+            else:
+                # The selected DNS rule overrides the original destination.
+                if (not source or len(source) != 5 or source[:2] != (tag, proto)
+                        or (tag == selected and port == 53)):
+                    continue
+                try:
+                    remote = ipaddress.IPv4Address(address)
+                except ValueError:
+                    continue
+                if remote.is_global and not remote.is_multicast:
+                    active[key] = (*source, address, port)
+        elif active.get(key) and len(active[key]) == 7:
+            _, proto, stamp, client, sport, remote, port = active[key]
+            if msg.startswith("outbound/") and "connection to " in msg:
+                target = re.fullmatch(r"outbound (packet )?connection to ([^:\s]+):([0-9]{1,5})",
+                                      msg.partition(": ")[2])
+                if not target or bool(target[1]) != (proto == "udp") or target[3] != str(port):
+                    active[key] = None
+                    continue
+                name = target[2]
+            elif proto == "tcp" and "sniffed protocol: tls, domain: " in msg:
                 name = msg.split()[-1]
             else:
                 continue
             name = name.lower().rstrip(".")
             if len(name) <= 253 and NAME.fullmatch(name):
-                yield stamp, client, remote, port, "tcp", sport, name
+                candidates.append((key, (stamp, client, remote, port, proto, sport, name)))
+    # A second tuple on the same ID invalidates even an earlier name.
+    for key, event in candidates:
+        if active.get(key):
+            yield event
 
 
 def observe(leases, deadline, events):

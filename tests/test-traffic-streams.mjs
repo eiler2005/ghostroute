@@ -126,6 +126,29 @@ test("trimming a conflicting DNS answer cannot create a false consensus", () => 
   assert.equal(checkTrafficQuality(report, end).coverage.applications.attributedBytes, 0);
 });
 
+test("the quality check verifies shared app evidence against the same single stream and original answers", () => {
+  const digest = createHash("sha256").update([first, "youtube.com"].sort().join("\n")).digest("hex");
+  const data = read([["shared", digest, null]], [[client, first, -5], [client, "youtube.com", -1]]);
+  for (const [validPolls, corrupt] of [
+    [8, (sample, fact) => { sample.connections = fact.connections = 2; }],
+    [8, sample => { sample.name_source = "invalid"; }],
+    [8, sample => { sample.candidate_digest = "0".repeat(64); }],
+    [8, (_, fact) => { fact.dns_candidate_domains = ["zoom.us", "media.zoom.us"]; }],
+    [0, (_, __, raw) => { raw.dns_queries[0].client_ip = "192.0.2.99"; }],
+    [0, (_, __, raw) => { raw.dns_queries[0].qtype = "AAAA"; }],
+    [0, (sample, _, raw) => { raw.dns_queries[0].ts = sample.ts; }],
+  ]) {
+    const report = structuredClone(data);
+    const sample = report.traffic_evidence.flow_samples[0];
+    const fact = report.traffic_facts.find(row => row.sample_id === sample.sample_id);
+    corrupt(sample, fact, report.traffic_evidence);
+    const { coverage } = checkTrafficQuality(report, end);
+    assert.equal(coverage.flowBytes, 9 * size);
+    assert.equal(coverage.destinations.identifiedBytes, 0);
+    assert.equal(coverage.applications.consensusBytes, validPolls * size, String(corrupt));
+  }
+});
+
 test("invalid time, conflicting evidence and cross-client attribution leave the bytes unassigned", () => {
   const data = read([["flow_host", risk, 1], ["flow_host", risk, 4], ["dns_answer", risk, 5],
     ["shared", "", null, "192.0.2.15"]], [[client, first, -1], [client, "youtube.com", -2]]);

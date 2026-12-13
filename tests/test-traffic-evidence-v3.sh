@@ -182,9 +182,28 @@ flow(14, at, (at + 1).to_i)
 flow(15, at, (at - 3601).to_i)
 flow(16, at - 34200, (at - 36001).to_i) # Before local midnight
 (11..15).each { |ip| answer(ip, start - 60) }
+# Losing an expired, malformed or cross-midnight start must not restore a
+# fresh name from a later connection. A blank start alone is still legacy.
+(13..15).each { |ip| answer(ip, at - 5) }
+answer(16, at - 34205)
 # A fresh lookup can belong to a newer connection using the same address.
 flow(17, at, start.to_i)
 answer(17, at - 5)
+flow(18, at, "", count: 2)
+answer(18, at - 5)
+flow(19, at, "", count: 2)
+answer(19, at - 5, "a.zoom.us")
+answer(19, at - 3, "b.zoom.us")
+flow(20, at, "#{start.to_i}||||bad-key")
+answer(20, at - 5)
+flow(21, at, "")
+answer(21, at - 5)
+flow(22, at, (at - 10).to_i)
+answer(22, at - 15, "a.zoom.us")
+answer(22, at - 5, "b.zoom.us")
+flow(23, at, "")
+answer(23, at - 15, "a.zoom.us")
+answer(23, at - 5, "b.zoom.us")
 File.write("sing-box-route-evidence.tsv",
   "#{at.iso8601}|1|VPS|reality-out|video.invalid:443|video.invalid|443|sing-box.log|ok|||192.0.2.4|Home Wi-Fi/LAN|tcp\n")
 RUBY
@@ -199,7 +218,7 @@ rows = ->(payload) { payload.fetch("traffic_facts").map { |fact| fact.values_at(
 abort "connection start changed accounting or route" unless rows.call(started) == rows.call(legacy)
 samples = started.fetch("traffic_evidence").fetch("flow_samples")
 abort "wrong set of accepted connection starts" unless samples.select { |s| s["connection_start_utc"] }.map { |s| s["remote_ip"] } ==
-  ((1..10).to_a + [17]).map { |i| "198.51.100.#{i}" }
+  ((1..10).to_a + [17, 22]).map { |i| "198.51.100.#{i}" }
 find = ->(ip) { started.fetch("traffic_facts").find { |f| f["destination_ip"] == "198.51.100.#{ip}" } }
 [1, 2].each do |ip|
   fact = find.call(ip)
@@ -216,10 +235,18 @@ end
   abort "conflicting name attached to stream" unless row["dns_status"] == "shared" && row["dns_link_confidence"] == "low" &&
     row["dns_qname"].empty? && row["destination_kind"] == "ip" && row["destination_confidence"] == "ip_only"
 end
-abort "ordinary fresh answer downgraded" unless find.call(6)["dns_link_confidence"] == "high" && find.call(6)["dns_qname"] == "video.invalid"
-(7..17).map(&find).each do |row|
-  abort "unsafe start link accepted" unless row["dns_status"] == "no_match" && row["dns_qname"].empty?
+refreshed = find.call(6)
+original = started.fetch("dns_links").find { |row| row["id"] == refreshed["dns_link_id"] }
+abort "post-start refresh displaced the original answer" unless refreshed["dns_qname"] == "video.invalid" &&
+  original["link_type"] == "connection_start" && original["dns_event_ts_utc"] == "2026-05-11T06:29:00.000Z" &&
+  refreshed["dns_link_confidence"] == "medium"
+(7..20).map(&find).each do |row|
+  abort "unsafe start link accepted at #{row["destination_ip"]}" unless row["dns_status"] == "no_match" &&
+    row["dns_qname"].empty? && !row["dns_candidate_domains"]
 end
+abort "missing start confused with invalid start" unless find.call(21)["dns_status"] == "exact"
+abort "post-start answer became a family hint" if find.call(22)["dns_candidate_domains"]
+abort "single legacy flow lost same-client candidates" unless find.call(23)["dns_candidate_domains"] == %w[a.zoom.us b.zoom.us]
 RUBY
 
 CURRENT_DIR="$TMP_DIR/current-home-reality"

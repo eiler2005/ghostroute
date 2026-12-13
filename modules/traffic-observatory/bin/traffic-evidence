@@ -526,6 +526,11 @@ else
           end
         end
       end
+      # An absent start is legacy. A supplied but unusable start must not
+      # let a later DNS lookup rename an old connection or a malformed row.
+      if !row['connection_start_utc'] && parts.length > 20 && parts.drop(20).any? { |part| !part.empty? }
+        row['name_source'] = 'invalid'
+      end
       row['sample_id'] = sample_id(row)
       flow_samples << row
       route_evidence << {

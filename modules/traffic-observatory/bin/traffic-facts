@@ -265,7 +265,10 @@ def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
   # Route verification must see only the ordinary sample-time DNS result.
   route_dns = fresh && domains.length <= 1 ? { 'domain' => fresh[2]['domain'] } : {}
   missing = [{}, 'no_dns_match', 'no_dns_match', '', route_dns]
-  return missing if sample['name_source'] == 'invalid' || (sample['stream_key'] && !started)
+  # A single recent answer cannot name every member of an aggregate. Keep
+  # the bytes and the independent route lookup even if naming is unsafe.
+  return missing if sample['name_source'] == 'invalid' || (sample.key?('connections') && sample['connections'] != 1)
+  return missing if (sample['stream_key'] || sample['connection_start_utc']) && !started
   if started && sample['stream_key']
     # Preserve the birth-time proof across DNS eviction and day boundaries.
     # Later answers for a reused address are not evidence about this stream.
@@ -310,8 +313,11 @@ def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
   return missing if candidates.empty? && !start_answer
   # A lookup first seen after a known start cannot identify that session.
   # Preserve the independent route-log result even when the name is rejected.
-  if started && !start_answer && candidates.all? { |_, age, _| age < sample_ts - started }
-    return [{}, 'no_dns_match', 'no_dns_match', '', route_dns]
+  if started && fresh && fresh[1] < sample_ts - started
+    # A same-name refresh must not replace the proof at connection birth.
+    # Competing names remain in the ambiguity check below.
+    return missing unless start_answer
+    fresh = start_answer[1] <= window_seconds ? start_answer : nil
   end
   domains = (domains + connection_domains).uniq.sort if start_answer
   best = fresh || start_answer
@@ -354,7 +360,8 @@ def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
     'evidence_json' => JSON.generate(evidence)
   }
   unanimous_input = link_type == 'shared_answer' && domains.length <= 32 &&
-    candidates.all? { |rank, _, entry| rank == 0 && entry['status'] == 'ok' && entry['event_type'] == 'answer' &&
+    candidates.all? { |rank, delta, entry| rank == 0 && (!started || delta >= sample_ts - started) &&
+      entry['qtype'] == 'A' && entry['status'] == 'ok' && entry['event_type'] == 'answer' &&
       %w[source_seconds source_timestamp].include?(dns_ts_source_for(entry)) } &&
     domains == candidates.map { |_, _, entry| text(entry['domain']) }.uniq.sort
   [link, link_type, confidence, ts_source, route_dns, unanimous_input ? domains : []]

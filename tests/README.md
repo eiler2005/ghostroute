@@ -59,6 +59,10 @@ transfers to one address. Check the original client, upload, download, name
 and family for every poll. Catalog tests check every suffix, nested service
 rules, weak prefixes and service-only rows. The host fixtures
 exercise the TLS filter, malformed records and proxy process boundaries.
+Replay selected TCP and UDP TPROXY entries with both matching and conflicting
+transports, repeated IDs and rewritten resolver destinations. DNS fixtures
+reject grouped connections, stale or invalid start hints and tampered app
+consensus, retaining the original flow volume.
 QUIC tests check v1 and v2 datagram selection across ports, public derivation,
 the variable QUIC bit, ACK ranges, ECN counters, invalid lengths, out-of-order
 fragments, tuple isolation, overlap and expiry. Install Python `cryptography`

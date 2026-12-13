@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { trafficCoverage } from "./traffic-coverage.mjs";
 
@@ -44,12 +45,20 @@ function streamProof(sample, source, name) {
       birth >= observed && birth - observed <= 600_000);
 }
 
+function matchesLink(row, sample, link) {
+  return sample.connections === 1 && sample.name_source !== "invalid" &&
+    (!sample.stream_key || (sample.connection_start_utc && /^[a-f0-9]{16}$/.test(sample.stream_key))) &&
+    link && row.client_ip && link.client_ip === row.client_ip && link.client_key === row.client_key &&
+    link.dns_answer_ip === row.destination_ip && link.destination_ip === row.destination_ip &&
+    link.protocol === row.protocol && String(link.destination_port) === String(row.destination_port) &&
+    link.flow_event_ts_utc === row.event_ts_utc && link.confidence === row.dns_link_confidence;
+}
+
 function qualifiedName(row, sample, link, answers) {
-  if (sample.name_source === "invalid" || !row.dns_qname || row.destination_kind !== "domain" || isIP(row.dns_qname) ||
+  if (!matchesLink(row, sample, link) || sample.name_source === "shared" ||
+      !row.dns_qname || row.destination_kind !== "domain" || isIP(row.dns_qname) ||
       (sample.connection_name && sample.connection_name !== row.dns_qname) ||
-      !link || !row.client_ip || link.client_ip !== row.client_ip || link.domain !== row.dns_qname ||
-      link.dns_answer_ip !== row.destination_ip || link.destination_ip !== row.destination_ip ||
-      link.flow_event_ts_utc !== row.event_ts_utc || link.confidence !== row.dns_link_confidence) return false;
+      link.domain !== row.dns_qname) return false;
   const proof = JSON.parse(link.evidence_json);
   let answer = answers.get(proof.dns_query?.id);
   if (answer && answer.qtype !== "A") return false;
@@ -77,6 +86,33 @@ function qualifiedName(row, sample, link, answers) {
      streamProof(sample, "flow_host", row.dns_qname));
 }
 
+// A shared address can identify an app only through the complete set of
+// answers available to this client at connection start (or a legacy poll).
+function qualifiedConsensus(row, sample, link, byPeer) {
+  const domains = row.dns_candidate_domains;
+  if (!Array.isArray(domains) || domains.length < 2 || domains.length > 32 ||
+      !matchesLink(row, sample, link) || link.link_type !== "shared_answer" || link.confidence !== "low" ||
+      row.dns_qname || row.destination_kind !== "ip" || row.destination !== row.destination_ip) return false;
+  const proof = JSON.parse(link.evidence_json);
+  if (proof.sample_id !== row.sample_id || JSON.stringify(proof.candidate_domains) !== JSON.stringify(domains)) return false;
+  const flow = timestamp(sample.ts);
+  const start = sample.connection_start_utc ? timestamp(sample.connection_start_utc) : flow;
+  if (!(start <= flow)) return false;
+  if (sample.name_source === "shared") {
+    if (!sample.stream_key ||
+        createHash("sha256").update(domains.join("\n")).digest("hex") !== sample.candidate_digest) return false;
+  } else if (sample.name_source || flow - start > 3_600_000) return false;
+  const names = new Set();
+  let linked = false;
+  for (const answer of byPeer.get(JSON.stringify([row.client_ip, row.destination_ip])) ?? []) {
+    const age = start - timestamp(answer.ts);
+    if (!(age >= 0 && age <= 600_000)) continue;
+    if (answer.id === proof.dns_query?.id && answer.ts === link.dns_event_ts_utc) linked = true;
+    names.add(answer.domain);
+  }
+  return linked && JSON.stringify([...names].sort()) === JSON.stringify(domains);
+}
+
 // Fail closed on bad arithmetic or missing evidence. The offline unit tests
 // inject a clock. The release command always takes the current wall clock.
 export function checkTrafficQuality(report, now = Date.now()) {
@@ -102,6 +138,14 @@ export function checkTrafficQuality(report, now = Date.now()) {
   const links = new Map(report.dns_links.map(l => [l.id, l]));
   const answers = new Map(raw.dns_queries.map(q => [q.id, q]));
   if (links.size !== report.dns_links.length || answers.size !== raw.dns_queries.length) return invalid;
+  const byPeer = new Map();
+  for (const answer of answers.values()) {
+    if (answer.qtype !== "A" || answer.event_type !== "answer" || answer.status !== "ok" ||
+        !["source_seconds", "source_timestamp"].includes(answer.ts_source)) continue;
+    const key = JSON.stringify([answer.client_ip, answer.answer_ip]);
+    if (!byPeer.has(key)) byPeer.set(key, []);
+    byPeer.get(key).push(answer);
+  }
   const selected = [], seen = new Set();
   const totals = times.map(() => 0), counts = times.map(() => 0);
   for (const row of flows) {
@@ -114,9 +158,11 @@ export function checkTrafficQuality(report, now = Date.now()) {
     totals[slots.get(t)] += row.bytes;
     counts[slots.get(t)]++;
     // Weak, shared and IP-only rows retain every measured byte in the base.
-    let qualified;
+    let qualified, consensus;
     try {
-      qualified = qualifiedName(row, sample, links.get(row.dns_link_id), answers);
+      const link = links.get(row.dns_link_id);
+      qualified = qualifiedName(row, sample, link, answers);
+      consensus = row.dns_status === "shared" && qualifiedConsensus(row, sample, link, byPeer);
     } catch {
       return invalid;
     }
@@ -124,7 +170,9 @@ export function checkTrafficQuality(report, now = Date.now()) {
       streamProof(sample, "flow_host", row.connection_host);
     if (qualified && row.destination !== row.dns_qname) return invalid;
     if (row.connection_host && !host) return invalid;
-    selected.push(qualified || host ? row : { ...row, dns_qname: "", destination_kind: "ip" });
+    selected.push(qualified || host || consensus ? row : {
+      ...row, dns_qname: "", destination_kind: "ip", dns_candidate_domains: undefined,
+    });
   }
   if (samples.size || !Number.isSafeInteger(totals.reduce((a,b) => a+b, 0))) return invalid;
   const coverage = trafficCoverage({ ...report, traffic_facts: selected });

@@ -852,8 +852,12 @@ resolver selection or proxy configuration.
   lease duration. Recheck client ownership at the end of each batch.
   The reader bounds the input and rejects incomplete batches.
 - `lan-flow-hosts.py` reads only a visible TLS server name in a matching
-  ClientHello prefix or a host linked by a single redirect log ID to
-  the original tuple. Skip ECH markers, ambiguous fragments and malformed
+  ClientHello prefix or a host linked by a single LAN proxy log ID to
+  the original tuple. Accept the ordinary TCP redirect and the selected
+  TCP/UDP TPROXY inlet. Require matching inlet, transport, destination
+  port and connection ID within one process lifetime. UDP requires an
+  explicit packet connection at every step. Ignore a rewritten selected DNS
+  destination and reject reused IDs. Skip ECH markers, ambiguous fragments and malformed
   names. A fully parsed name before a large, length-checked key share
   can survive segmentation only when the key share is the final extension.
   A host can describe a shared front end.
@@ -872,7 +876,7 @@ resolver selection or proxy configuration.
   external service is involved.
   Missing library support disables this branch. Packet loss or more than
   12,000 handshake packets discards the packet batch. A separate bounded
-  redirect log may still provide names.
+  LAN proxy log may still provide names.
 - `lan-flow-events.py` joins at connection creation, before grouping.
   A host requires the exact client, remote, ports, protocol and creation
   time within three seconds. DNS requires a same-client address answer

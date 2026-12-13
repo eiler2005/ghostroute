@@ -52,6 +52,16 @@ uninterrupted stream can retain the original DNS descriptor after the source
 journal rotates. Its link remains medium confidence and creates no new DNS
 query. A separate connection host must match the same single client stream
 within three seconds of its creation. These are correlation windows.
+A group of multiple connections cannot borrow one DNS answer. When a
+supplied start is invalid or an old start has expired, a later lookup
+cannot rename that flow. A refresh of the same name after connection
+start cannot replace the original proof or upgrade its confidence.
+A legacy single connection with no start field
+can still use the observation-time window. This weaker correlation can
+be wrong if the address has been reused. For app-only consensus, recheck
+all candidate A records against the same client, address and time. A
+pinned shared set must also match its original digest. Exclude an
+unverified label while retaining every byte.
 Reporting a DNS label, a connection host or a likely application does not
 establish user intent.
 
@@ -178,6 +188,11 @@ counters separately. The report does not include every router status file.
    Verify the client against the current lease and private inventory before
    attributing a spike to a device. A routing policy alone cannot identify
    the source. Never remove a busy client from the release denominator.
+   If `unidentified.udp.noClientAnswerBytes` alone exceeds 20% of all
+   measured flow bytes, joining the same DNS replies again cannot reach
+   80% domain coverage. Look for an independent connection host, missing
+   collection windows or endpoint evidence. Count direct IP use even
+   when no name is recoverable.
 2. **Applications.** Review the heaviest unmatched names privately. Add
    verified service suffixes before broad provider rules. Test both a real
    suffix boundary and a misleading lookalike. Compare the old and new
@@ -215,6 +230,12 @@ counters separately. The report does not include every router status file.
   allows alternative UDP ports. [RFC 9287](https://www.rfc-editor.org/rfc/rfc9287.html#section-3.1)
   allows the QUIC bit to vary. [ACK ranges](https://www.rfc-editor.org/rfc/rfc9000.html#section-19.3)
   can occur alongside handshake frames. Validate ranges before skipping them.
+- [ICE](https://www.rfc-editor.org/rfc/rfc8445.html#section-2) can exchange
+  IP addresses and ports directly. [STUN Binding](https://www.rfc-editor.org/rfc/rfc8489.html#section-5)
+  can check connectivity without naming a destination. [nDPI](https://github.com/ntop/nDPI/blob/dev/src/lib/protocols/stun.c)
+  distinguishes protocol detection from application classification.
+  A STUN message or a DTLS record alone identifies neither the service
+  nor its domain. Never extrapolate a short sample to an entire flow window.
 - [Suricata EVE](https://docs.suricata.io/en/latest/output/eve/eve-json-format.html)
   ties events to a flow identifier. The DNS transaction and the subsequent
   data connection are separate flows. GhostRoute checks the client, address

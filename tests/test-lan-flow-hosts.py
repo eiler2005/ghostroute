@@ -32,6 +32,15 @@ def packet(name=b"cdn.example.invalid", extra=b""):
     return ip + struct.pack("!HH", 23456, 443) + bytes(8) + b"\x50" + bytes(7) + hello
 
 
+def tproxy_lines(key=100, udp=True, sport=23456, port=8443, name="cdn.example.invalid"):
+    prefix = f"+0000 2026-03-16 08:30:25 INFO [{key} 1ms] "
+    packet_type = "packet " if udp else ""
+    ingress = prefix + "inbound/tproxy[channel-a-selected-lan-full-vps-in]: inbound " + packet_type
+    return [ingress + f"connection from {client}:{sport}",
+            ingress + f"connection to {remote}:{port}",
+            prefix + f"outbound/vless[reality-out]: outbound {packet_type}connection to {name}:{port}"]
+
+
 class HostTests(unittest.TestCase):
     def test_only_a_complete_unambiguous_name_survives(self):
         actual = hosts.host_event(packet(), {client}, stamp)
@@ -77,6 +86,49 @@ class HostTests(unittest.TestCase):
         self.assertFalse(events(lines[:2] + ["sing-box started"] + lines[2:]))
         self.assertFalse(events([lines[0].replace("redirect", "other")] + lines[1:]))
         self.assertFalse(events(lines[:2] + [lines[2].replace("443", "80")]))
+
+    def test_selected_tproxy_preserves_parallel_tcp_and_udp_tuples(self):
+        udp = tproxy_lines()
+        tcp = tproxy_lines(101, udp=False, sport=23457, name="other.example.invalid")
+        lines = [entry for pair in zip(udp, tcp) for entry in pair]
+        self.assertCountEqual(hosts.proxy_events(lines, {client}, stamp), [
+            (stamp, client, remote, 8443, "udp", 23456, "cdn.example.invalid"),
+            (stamp, client, remote, 8443, "tcp", 23457, "other.example.invalid")])
+        restarted = udp[:2] + ["sing-box started"] + tproxy_lines(100, udp=False, sport=23457, name="other.example.invalid")
+        self.assertEqual(list(hosts.proxy_events(restarted, {client}, stamp)),
+                         [(stamp, client, remote, 8443, "tcp", 23457, "other.example.invalid")])
+
+    def test_proxy_tls_name_only_applies_to_the_tcp_tuple(self):
+        sniff = "+0000 2026-03-16 08:30:25 INFO [100 1ms] router: sniffed protocol: tls, domain: cdn.example.invalid"
+        def events(udp):
+            return list(hosts.proxy_events(tproxy_lines(udp=udp)[:2] + [sniff], {client}, stamp))
+        self.assertEqual(events(False), [(stamp, client, remote, 8443, "tcp", 23456, "cdn.example.invalid")])
+        self.assertFalse(events(True))
+
+    def test_proxy_events_reject_mixed_or_reused_tuples(self):
+        src, dst, out = tproxy_lines()
+        other_src, other_dst, other_out = tproxy_lines(101, sport=23457, port=9443)
+        tcp_src, tcp_dst, tcp_out = tproxy_lines(udp=False)
+        tag = "tproxy[channel-a-selected-lan-full-vps-in]"
+        for lines in [
+                [src, tcp_dst, out], [tcp_src, dst, out], [src, dst, tcp_out], [tcp_src, tcp_dst, out],
+                [src, dst, out.replace(":8443", ":9443")],
+                [src, dst.replace(tag, "redirect[redirect-in]"), out],
+                [tcp_src, tcp_dst.replace(tag, "redirect[redirect-in]"), tcp_out],
+                [line.replace(tag, "redirect[redirect-in]") for line in (src, dst, out)],
+                [line.replace(tag, "tproxy[unrelated]") for line in (src, dst, out)],
+                [src, "sing-box started", dst, out], [src, dst, "sing-box started", out],
+                [src, other_dst, out], [other_src, dst, out], [src, dst, other_out],
+                [src.replace(client, "192.0.2.16"), dst, out],
+                [src, dst.replace(remote, "192.0.2.17"), out],
+                [src, src.replace(":23456", ":23457"), dst, out],
+                [src, dst, dst.replace(":8443", ":9443"), out],
+                [src, dst, out, dst.replace(":8443", ":9443")],
+                [src, dst, out, out.replace(":8443", ":9443")],
+                tproxy_lines(port=53), tproxy_lines(udp=False, port=53),
+                tproxy_lines(sport=0), tproxy_lines(port=65536)]:
+            with self.subTest(lines=lines):
+                self.assertFalse(list(hosts.proxy_events(lines, {client}, stamp)))
 
 
 if __name__ == "__main__":

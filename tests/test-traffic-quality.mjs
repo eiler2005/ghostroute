@@ -211,6 +211,11 @@ test("unlinked or cross-client DNS answers lose their name while preserving flow
     data => { data.traffic_evidence.dns_queries[0].client_ip = "192.0.2.99"; },
     data => { data.traffic_evidence.dns_queries[0].qtype = "AAAA"; },
     data => { data.traffic_evidence.flow_samples[0].name_source = "invalid"; },
+    data => { data.traffic_evidence.flow_samples[0].stream_key = "ba9e340f9fac0778"; },
+    data => {
+      data.traffic_evidence.flow_samples[0].connections = 2;
+      data.traffic_facts[0].connections = 2;
+    },
     data => {
       const sample = data.traffic_evidence.flow_samples[0];
       sample.connection_start_utc = iso(Date.parse(sample.ts) - 100_000);
