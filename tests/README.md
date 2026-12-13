@@ -55,6 +55,9 @@ The offline tests require neither native wheels nor access to the router.
   `test-pilot-summary.mjs` checks the allowlist of aggregate fields, revision,
   timestamp, interval bounds and byte reconciliation before journal export.
   Coverage also checks background exclusions for shared and individual names.
+  Separate fixtures verify that consensus can add app bytes only within
+  the shared residual, never increase DNS coverage or leak a candidate
+  list through the anonymous journal.
 - Lab checks the separate rolling set of short samples, including jitter,
   missed slots and the 288-slot cap. A full ring of short probes cannot
   establish a day of continuous traffic capture.

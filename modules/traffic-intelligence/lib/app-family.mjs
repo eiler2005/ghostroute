@@ -647,10 +647,13 @@ export function isClientAppMatch(name, app) {
 // traffic-facts only supplies the complete set of same-client DNS answers.
 // A family match never selects one of the competing names as the destination.
 function sharedFamily(row) {
-  const candidates = row.dns_candidate_domains;
   if (!row.client_ip || row.destination_kind !== "ip" || !isIpLiteral(row.destination_ip) ||
-      row.dns_qname || row.sni || row.connection_host || !Array.isArray(candidates) ||
-      candidates.length > 32 || !candidates.every(validName)) return null;
+      row.dns_qname || row.sni || row.connection_host) return null;
+  return consensusFamily(row.dns_candidate_domains);
+}
+
+export function consensusFamily(candidates) {
+  if (!Array.isArray(candidates) || candidates.length > 32 || !candidates.every(validName)) return null;
   const domains = new Set(candidates.map(lower));
   if (domains.size < 2) return null;
   let family;

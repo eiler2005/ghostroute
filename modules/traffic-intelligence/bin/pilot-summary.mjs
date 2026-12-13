@@ -33,6 +33,9 @@ function summary(report, at, revision) {
   for (const key of Object.keys(coverage)) {
     if (coverage[key] !== report.coverage[key]) throw new Error();
   }
+  if (coverage.shared_candidate_bytes === undefined &&
+      ["shared_candidate_bytes", "consensus_bytes", "app_with_consensus_bytes", "app_with_consensus_pct"]
+        .some(key => key in report.coverage)) throw new Error();
   const rejected = reasons(report.rejected, ["lease", "ambiguous", "unpaired", "reset", "name_limit"]);
   const unnamed = reasons(report.unnamed_bytes, ["event_gap", "expired", "conflict", "shared",
     "name_limit", "tcp", "udp_443", "udp_other", "unclassified_history"]);

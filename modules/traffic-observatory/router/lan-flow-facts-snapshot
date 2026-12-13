@@ -327,6 +327,7 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
     -v now="$start_epoch" -v event_day="$event_day" '
   BEGIN {
     OFS = "|"
+    lab = ENVIRON["GHOSTROUTE_LAB_STATE"] != "" && ENVIRON["GHOSTROUTE_LAB_STATE"] == ENVIRON["GHOSTROUTE_TRAFFIC_STATE_DIR"]
     if (ids != "") {
       while ((getline < ids) > 0) {
         if ($0 == "bindings_failed") bindings_failed = 1
@@ -394,8 +395,16 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
           late = binding[key "|" substr($10, 4) "|" $11]
           if (late != "") {
             split(late, update, "|")
+            same_stream = ("s" $16 == "s" update[4])
             if ($14 == "" || (($14 == "flow_host" || $14 == "dns_answer" || $14 == "shared") &&
-                $16 == update[4] && (update[2] == "conflict" || update[2] == "expired")))
+                same_stream && (update[2] == "conflict" || update[2] == "expired"))) {
+              prior_hint[key] = late
+              # Keep a revoked pin distinct from a start with no valid DNS
+              # in the private lab baseline. Never revive that prior pin.
+              if (lab && $14 != "" && update[2] == "expired")
+                prior_hint[key] = "|expired|revoked|" $16
+            } else if (lab && same_stream && ($14 == "shared" || ($14 == "expired" && $13 == "" && $15 == "")) &&
+                       (update[2] == "flow_host" || update[2] == "conflict"))
               prior_hint[key] = late
           }
         }
@@ -442,6 +451,7 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
   function add(group, sent, received, status, source, started, metadata, slot) {
     if (sent < 0 || received < 0 || sent + received <= 0) return
     if (bindings_failed) metadata = ""
+    if (lab) sub(/^[|]expired[|]revoked[|]/, "|expired||", metadata)
     slot = group SUBSEP source SUBSEP metadata
     out[slot] += sent
     inb[slot] += received

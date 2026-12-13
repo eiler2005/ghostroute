@@ -89,12 +89,40 @@ def events(lines, inode, start, end, timing=None):
     return result
 
 
+def shared_domains(key, identity, label):
+    """Verify the complete shared-v1 proof before discarding private flow keys."""
+    if len(label) != 5:
+        return ()
+    _, digest, born, descriptor, stream = label
+    if (not re.fullmatch("[0-9a-f]{8}", identity) or not re.fullmatch("[1-9][0-9]{9}", born)
+            or not descriptor.isascii() or not 0 < len(descriptor) <= 384):
+        return ()
+    if stream != hashlib.sha256(f"{key}|{identity}|{born}".encode()).hexdigest()[:16]:
+        return ()
+    payload = "|".join(("shared-v1", key.rsplit("|", 1)[0], stream, born, descriptor))
+    if digest != hashlib.sha256(payload.encode()).hexdigest():
+        return ()
+    entries = descriptor.split(",")
+    if not 2 <= len(entries) <= 32:
+        return ()
+    domains = []
+    for entry in entries:
+        age, _, name = entry.partition(":")
+        if (not re.fullmatch("0|[1-9][0-9]{0,2}", age) or int(age) > 600
+                or len(name) > 253 or (domains and domains[-1] >= name)
+                or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]", name)):
+            return ()
+        domains.append(name)
+    return tuple(domains)
+
+
 def pins(baseline):
     for line in baseline:
         row = line.rstrip("\n").split("|")
         if len(row) == 16 and row[6] == "1" and row[9].startswith("id-") and row[10].isdigit():
             key = "|".join([*row[:4], row[8]]), row[9][3:]
-            yield key, (row[13], row[12], row[10])
+            pin = row[13], row[12], row[10]
+            yield key, pin + (row[14], row[15]) if row[13] == "shared" else pin
 
 
 def names(baseline, evidence, previous=(), batch=None, partial=False):
@@ -102,12 +130,7 @@ def names(baseline, evidence, previous=(), batch=None, partial=False):
     # handshake still identifies the very same live connection for this
     # delta. Never extend a DNS guess across the gap or seed the next poll.
     ended = {(key, event[1]) for key, event in (batch or {}).items() if event and event[0] == "end"}
-    labels = {}
-    if batch is not None and (ended or partial):
-        for key, pin in pins(previous):
-            if key in ended or (partial and key[0] not in batch and pin[0] == "flow_host"):
-                labels[key] = pin
-    labels.update(pins(baseline))
+    labels = dict(pins(baseline))
     for line in evidence:
         row = line.rstrip("\n").split("|")
         if row == ["bindings_failed"]:
@@ -117,7 +140,33 @@ def names(baseline, evidence, previous=(), batch=None, partial=False):
         if len(row) != 12 or row[0] != "bind" or not row[7].isdigit():
             continue
         key = "|".join(row[1:6]), row[6]
-        labels[key] = row[9], row[8], row[7]
+        pin = row[9], row[8], row[7]
+        if row[9] == "shared":
+            pin += row[10], row[11]
+            old = labels.get(key)
+            if old and old[0] and old != pin:
+                # Never override a veto or select one of two candidate sets.
+                if old[0] == "shared":
+                    labels[key] = old[:3]
+                continue
+        labels[key] = pin
+    if batch is None:
+        return labels
+    # Only the original set may survive. Late DNS rows after log rotation
+    # cannot prove that the entire candidate set was present at birth.
+    pending = {key for key, pin in labels.items() if pin[0] == "shared"
+               and (key[0] not in batch or key in ended)}
+    if ended or partial or pending:
+        for key, pin in pins(previous):
+            if key in pending:
+                if pin == labels[key]:
+                    pending.remove(key)
+                elif pin[0] in ("expired", "conflict"):
+                    labels[key] = pin
+            if key in ended or (partial and key[0] not in batch and pin[0] == "flow_host"):
+                labels.setdefault(key, pin)
+    for key in pending:
+        labels[key] = labels[key][:3]
     return labels
 
 
@@ -127,6 +176,7 @@ def interval(prev, now, current, leases, batch, missing, labels=None, timing=Non
     total = collections.defaultdict(lambda: [0, 0])
     skipped = collections.Counter()
     named = collections.Counter()
+    shared = collections.Counter()
     unnamed = collections.Counter()
     partial = bool(timing and timing["partial"])
     notifications = batch or {}
@@ -166,6 +216,11 @@ def interval(prev, now, current, leases, batch, missing, labels=None, timing=Non
                     continue
             # Unknown is a coverage gap, not proof that a domain cannot exist.
             source = label[0] if label else ""
+            if source == "shared" and batch is not None and (event or not partial):
+                domains = shared_domains(key, identity, label)
+                if domains and ((old and int(label[2]) <= prev["at"]) or
+                                (not old and prev["at"] <= int(label[2]) == event[-1] <= now)):
+                    shared[ip, domains] += up + down
             if source in ("expired", "conflict", "shared"):
                 reason = source
             elif batch is None or partial:
@@ -187,6 +242,13 @@ def interval(prev, now, current, leases, batch, missing, labels=None, timing=Non
         else:
             skipped["name_limit"] += 1
             unnamed["name_limit"] += amount
+    # A set is still unnamed. Store it whole for app consensus only, using
+    # whatever space remains after all individually named destinations.
+    for (ip, domains), amount in shared.most_common():
+        cost = sum(len(name) + 3 for name in domains) + 60
+        if cost <= budget:
+            by_ip[ip].setdefault("shared", []).append([list(domains), amount])
+            budget -= cost
     clients = list(by_ip.values())
     return dict(start=prev["at"], end=now, clients=clients, events=batch is not None and not partial,
                 partial_events=partial, event_seconds=(timing or {}).get("seconds", 0), unnamed=unnamed,
@@ -224,6 +286,13 @@ def stage(path, old, new, ids, leases, handoff, now):
     data = dict(at=now, inode=os.stat(new).st_ino, flows=current, owners=clients, history=history[-288:])
     payload = json.dumps(data, separators=(",", ":"))
     if len(payload) > MAX_SIZE:
+        # Optional sets must never displace measured intervals at the RAM cap.
+        del payload
+        for interval_row in data["history"]:
+            for client in interval_row["clients"]:
+                client.pop("shared", None)
+        payload = json.dumps(data, separators=(",", ":"))
+    if len(payload) > MAX_SIZE:
         raise ValueError("ledger cap")
     with open(os.path.join(os.path.dirname(new), "clients"), "x") as out:
         out.write(payload)
@@ -233,6 +302,7 @@ def report(data, now):
     history = [r for r in data.get("history", []) if now - DAY <= r["start"] < r["end"] <= now]
     totals = collections.defaultdict(lambda: [0, 0])
     labels = collections.defaultdict(collections.Counter)
+    shared = collections.defaultdict(collections.Counter)
     rejected = collections.Counter()
     unnamed = collections.Counter()
     for r in history:
@@ -248,10 +318,14 @@ def report(data, now):
             row[1] += c["down"]
             for source, name, amount in c.get("names", []):
                 labels[c["ip"], c["owner"]][source, name] += amount
+            for domains, amount in c.get("shared", []):
+                shared[c["ip"], c["owner"]][tuple(domains)] += amount
     clients = []
     for (ip, owner), (x, y) in totals.items():
         client = dict(ip=ip, current=data["owners"].get(ip) == owner, up=x, down=y, total=x+y)
         client["names"] = [[s, name, n] for (s, name), n in labels[ip, owner].most_common()]
+        if (ip, owner) in shared:
+            client["shared"] = [[list(d), n] for d, n in shared[ip, owner].most_common()]
         clients.append(client)
     seconds = sum(r["end"] - r["start"] for r in history)
     return dict(source="conntrack", window_seconds=DAY, observed_seconds=seconds,

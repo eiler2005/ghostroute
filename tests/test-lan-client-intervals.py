@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Replay private, five-minute netlink counters through the real shell sampler."""
+import hashlib
 import io
 import json
 from pathlib import Path
 import runpy
 import shutil
 import sys
+import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 ROUTER = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router"
 fixtures = runpy.run_path(str(Path(__file__).with_name("test-lan-flow-connection-deltas.py")))
@@ -130,6 +134,145 @@ print(os.environ["DUMP"])
 class LedgerEvents(unittest.TestCase):
     key = f"{CLIENT}|198.51.100.20|443|tcp|10001"
     other = f"{CLIENT}|198.51.100.20|443|tcp|10002"
+
+    def shared_binding(self, descriptor, born=START + 20, stream=None):
+        prefix = f"{self.key}|{IDENTITY}|{born}"
+        stream = stream or hashlib.sha256(prefix.encode()).hexdigest()[:16]
+        payload = f"shared-v1|{self.key.rsplit('|', 1)[0]}|{stream}|{born}|{descriptor}"
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        return f"bind|{prefix}|{digest}|shared|{descriptor}|{stream}"
+
+    def test_complete_shared_sets_survive_open_continuation_and_close_without_naming_a_domain(self):
+        # Generate the initial set via the real DNS binder, including both age boundaries.
+        owners = {CLIENT: "owner"}
+        born = START + 20
+        expected = ["a.example", "b.example"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "events").write_text(f"{self.key}|open|{IDENTITY}|{born}\n")
+            (path / "dns").write_text("".join(
+                f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(born - age))}|{CLIENT}|{domain}"
+                "|A|198.51.100.20|answer|fixture|ok|source_seconds\n"
+                for domain, age in zip(reversed(expected), [600, 0])))
+            binding, = listener["bindings"](path / "events", path / "dns", path / "hosts", START + 300)
+        proof = "|".join(map(str, binding))
+        self.assertEqual(proof, self.shared_binding("0:a.example,600:b.example"))
+        pin = (f"{CLIENT}|198.51.100.20|443|tcp|4|8|1|direct|10001|id-{IDENTITY}|"
+               f"{born}|{START + 300}|" + "|".join(proof.split("|")[8:]))
+        prev = dict(at=START, owners=owners, flows={})
+        history = []
+        for batch, fresh, baseline, evidence, previous, amount in [
+                ({self.key: ("open", IDENTITY, born)}, {self.key: [IDENTITY, 4, 8]}, [pin], [proof], [], 12),
+                ({}, {self.key: [IDENTITY, 10, 13]}, [pin], [], [pin], 11),
+                ({self.key: ("end", IDENTITY, 11, 26, None)}, {}, [], [], [pin], 14)]:
+            labels = ledger["names"](baseline, evidence, previous, batch)
+            end = prev["at"] + 300
+            row = ledger["interval"](prev, end, fresh, owners, batch, 0, labels)
+            self.assertEqual(row["unnamed"], {"shared": amount})
+            self.assertNotIn("names", row["clients"][0])
+            self.assertEqual(row["clients"][0]["shared"], [[expected, amount]])
+            history.append(row)
+            prev.update(at=end, flows=fresh)
+        report = ledger["report"](dict(history=history, at=end, owners=owners), end + 1)
+        self.assertEqual(report["measured_bytes"], 37)
+        self.assertEqual(report["unnamed_bytes"], {"shared": 37})
+        self.assertEqual(report["clients"][0]["names"], [])
+        self.assertEqual(report["clients"][0]["shared"], [[expected, 37]])
+        self.assertNotIn(binding[-1], json.dumps(report))
+
+    def test_invalid_or_reused_shared_proof_never_promotes_bytes(self):
+        owners = {CLIENT: "owner"}
+        prev = dict(at=START, owners=owners, flows={})
+        batch = {self.key: ("close", IDENTITY, 5, 65, START + 20)}
+        desc = "0:a.example,1:b.example"
+        proof = self.shared_binding(desc)
+        veto = f"bind|{self.key}|{IDENTITY}|{START + 20}||expired||hash"
+        rejected = [[self.shared_binding(bad)] for bad in [
+            "", "0:a.example", "01:a.example,5:b.example", "601:a.example,0:b.example",
+            "1:a.example,2:a.example", "1:b.example,2:a.example", "0:A.example,5:b.example",
+            "0:a.example,5:b.x", "0:a.example,5:b.xx-", "0:a.example,5:b." + "a"*64,
+            "0:a.example,5:b.example,", "0:a.example,5:192.0.2.1", "0:a.example,5:b-.example",
+            "0:a.example,5:b..example", "0:a.example,5:é.example", "0:a.example,5:b.example:x",
+            "0:" + ("a" * 64) + ".example,5:b.example", ",".join(f"0:a{i:02}.ex" for i in range(33)),
+            ",".join(f"0:a{i:02}.example" for i in range(32))]]
+        rejected += [[proof.replace("a.example", "a.invalid")], [self.shared_binding(desc, stream="0" * 16)],
+                     [self.shared_binding(desc, START + 21)], [proof.replace(IDENTITY, "000000fe")],
+                     [proof.replace(self.key, self.other)], [proof, veto], [veto, proof],
+                     [proof, "bindings_failed"], [proof, self.shared_binding("0:a.example,1:c.example")]]
+        for evidence in rejected:
+            with self.subTest(evidence=evidence):
+                labels = ledger["names"]([], evidence, [], batch)
+                row = ledger["interval"](prev, START+300, {}, owners, batch, 0, labels)
+                self.assertEqual(sum(row["unnamed"].values()), 70)
+                self.assertNotIn("shared", row["clients"][0])
+        labels = ledger["names"]([], [proof], [], batch)
+        row = ledger["interval"](prev, START+300, {}, owners, batch, 0, labels)
+        self.assertEqual(row["clients"][0]["shared"], [[["a.example", "b.example"], 70]])
+        for bad in [None, ("close", "11111111", 5, 65, START+20)]:
+            row = ledger["interval"](prev, START+300, {}, owners, {self.key: bad}, 0, labels)
+            self.assertFalse(any(c.get("shared") for c in row["clients"]))
+
+    def test_late_shared_set_cannot_replace_a_veto_or_fill_a_blank_anchor(self):
+        owners = {CLIENT: "owner"}
+        prev = dict(at=START, owners=owners, flows={self.key: [IDENTITY, 4, 8]})
+        proof = self.shared_binding("1:a.example,2:b.example", START - 10)
+        prefix = (f"{CLIENT}|198.51.100.20|443|tcp|4|8|1|direct|10001|id-{IDENTITY}|"
+                  f"{START - 10}|{START}|")
+        for batch, current in [({}, {self.key: [IDENTITY, 11, 16]}),
+                               ({self.key: ("end", IDENTITY, 11, 16, None)}, {})]:
+            for source in ("expired", "conflict", ""):
+                pin = f"{prefix}|{source}||{proof.split('|')[-1]}"
+                labels = ledger["names"]([], [proof], [pin], batch)
+                row = ledger["interval"](prev, START+300, current, owners, batch, 0, labels)
+                self.assertEqual(row["unnamed"], {source or "shared": 15})
+                self.assertNotIn("shared", row["clients"][0])
+            # A different (even correctly signed) set cannot replace the original.
+            earlier = self.shared_binding("1:a.example,2:b.example,2:c.example", START - 10)
+            pin = prefix + "|".join(earlier.split("|")[8:])
+            labels = ledger["names"]([], [proof], [pin], batch)
+            row = ledger["interval"](prev, START+300, current, owners, batch, 0, labels)
+            self.assertNotIn("shared", row["clients"][0])
+
+    def test_shared_sets_never_displace_named_bytes_at_the_interval_budget(self):
+        owners = {CLIENT: "owner"}
+        prev = dict(at=START, owners=owners, flows={})
+        batch = {f"{self.key[:-5]}{20000+i}": ("close", IDENTITY, 1, 0, START + 20) for i in range(120)}
+        labels = {(k, IDENTITY): ("dns_answer", f"a{i:03}.example", str(START + 20))
+                  for i, k in enumerate(batch)}
+        normal = ledger["interval"](prev, START+300, {}, owners, batch, 0, labels)
+        batch[self.key] = ("close", IDENTITY, 0, 1000000, START + 20)
+        proof = self.shared_binding("1:a.example,2:b.example")
+        labels.update(ledger["names"]([], [proof], [], batch))
+        row = ledger["interval"](prev, START+300, {}, owners, batch, 0, labels)
+        self.assertEqual(row["clients"][0]["names"], normal["clients"][0]["names"])
+        self.assertNotIn("shared", row["clients"][0])
+        self.assertEqual(row["unnamed"]["shared"], 1000000)
+
+    def test_shared_sets_shed_before_ledger_size_can_drop_an_interval(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            old, new, ids, leases, event = [path / f for f in ("old", "new", "ids", "leases", "event")]
+            old.touch()
+            new.touch()
+            leases.write_text(f"0 {MAC} {CLIENT}\n")
+            owner = ledger["owners"](leases.read_text().splitlines(), START)
+            inode = old.stat().st_ino
+            state = path / "state"
+            state.write_text(json.dumps(dict(at=START, owners=owner, flows={}, inode=inode)))
+            ids.write_text("snapshot|0|0\n" + self.shared_binding("1:a.example,2:b.example") + "\n")
+            event.write_text(f"{inode}|{START + 1}|{START + 290}|2026-01-01\n"
+                             f"{self.key}|close|{IDENTITY}|{START + 20}|5|9\n")
+            target = path / "clients"
+            args = state, old, new, ids, leases, event, START + 300
+            ledger["stage"](*args)
+            cap = target.stat().st_size - 1
+            self.assertIn("shared", json.loads(target.read_text())["history"][0]["clients"][0])
+            target.unlink()
+            with patch.dict(ledger["stage"].__globals__, MAX_SIZE=cap):
+                ledger["stage"](*args)
+            row = json.loads(target.read_text())["history"][0]
+            self.assertEqual(row["unnamed"], {"shared": 14})
+            self.assertNotIn("shared", row["clients"][0])
 
     def test_partial_batch_keeps_only_witnessed_transfers_and_counts_gap(self):
         stream = io.StringIO()

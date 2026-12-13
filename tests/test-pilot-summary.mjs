@@ -42,6 +42,17 @@ test("emit only one checked aggregate record even with extra private fields", ()
   });
 });
 
+test("anonymous journal checks app-only consensus without exporting candidate names", () => {
+  const input = enrich({ ...report, clients: [{ ...report.clients[0],
+    shared: [[["youtu.be", "youtube.com"], 10]] }] });
+  const output = JSON.parse(run(input).stdout);
+  assert.equal(output.coverage.app_with_consensus_bytes, 50);
+  assert.equal(output.coverage.domain_bytes, 70);
+  assert.equal(output.coverage.app_bytes, 40);
+  reject({ ...input, coverage: { ...input.coverage, consensus_bytes: 11 } });
+  reject({ ...input, clients: report.clients });
+});
+
 test("zero bytes and no measurement stay distinct, with undefined ratios null", () => {
   for (const measured_bytes of [null, 0]) {
     const empty = enrich({ ...report, measured_bytes, clients: [], rejected: {}, unnamed_bytes: {},

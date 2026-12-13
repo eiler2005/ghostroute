@@ -69,6 +69,43 @@ test("ads and telemetry retain named bytes without direct or shared app credit",
   }
 });
 
+test("shared app evidence stays separate from DNS, domains and single-name apps", () => {
+  const shared = [
+    [["i.redd.it", "v.redd.it"], 35],
+    [["cdn2.signal.org", "i.redd.it"], 15],
+    [["events.redditmedia.com", "i.redd.it"], 10],
+    [["i.redd.it", "unknown.invalid"], 5],
+  ];
+  const row = { ...client, names: [["flow_host", "youtu.be", 20]], shared };
+  const day = read({ ...report, clients: [row, { ...client, current: false }],
+    measured_bytes: 200, unnamed_bytes: { shared: 65, tcp: 115 } });
+  assert.deepEqual(day.apps, { YouTube: 20 });
+  assert.deepEqual(day.consensus_apps, { Reddit: 35 });
+  assert.equal(day.coverage.domain_bytes, 20);
+  assert.equal(day.coverage.dns_bytes, 0);
+  assert.equal(day.coverage.app_bytes, 20);
+  assert.equal(day.coverage.shared_candidate_bytes, 65);
+  assert.equal(day.coverage.consensus_bytes, 35);
+  assert.equal(day.coverage.app_with_consensus_bytes, 55);
+  assert.equal(day.coverage.app_with_consensus_pct, 27.5);
+  assert.equal(day.clients[0].coverage.app_with_consensus_pct, 55);
+  assert.equal(day.clients[1].coverage.consensus_bytes, undefined);
+});
+
+test("shared sets must be canonical, disjoint from names and bounded by shared bytes", () => {
+  const valid = [["i.redd.it", "v.redd.it"], 15];
+  for (const shared of [null, [valid, valid], [valid[0]], [[valid[0], -2]], [[valid[0], 16]],
+      [["bad", 10]], [[["i.redd.it"], 1]], [[["i.redd.it", "i.redd.it"], 1]],
+      [[["i.redd.it", "v.redd.it."], 1]], [[["v.redd.it", "i.redd.it"], 1]],
+      [[["I.redd.it", "v.redd.it"], 1]], [[["i.redd.it", "v.redd.x"], 1]],
+      [[Array.from({ length: 32 }, (_, i) => String(i).padStart(2, "0") + ".long.invalid"), 1]]]) {
+    assert.equal(run({ ...report, clients: [{ ...client, shared }], unnamed_bytes: { shared: 15 } }).status, 1);
+  }
+  assert.equal(run({ ...report, clients: [{ ...client, shared: [valid] }] }).status, 1);
+  assert.equal(run({ ...report, clients: [{ ...client, names: [["flow_host", "youtu.be", 90]],
+    shared: [valid] }], unnamed_bytes: { shared: 15 } }).status, 1);
+});
+
 test("catalog evidence is byte weighted across all owners, including unnamed traffic", () => {
   const names = [["dns_answer", "youtu.be", 10], ["flow_host", "rr.example.googlevideo.com", 45],
     ["dns_answer", "unknown.invalid", 5], ["flow_host", "instagram.com", 20]];

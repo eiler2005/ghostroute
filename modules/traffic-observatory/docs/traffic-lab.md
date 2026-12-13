@@ -123,9 +123,42 @@ the firewall counters, Flow Cache or tunnel totals.
    The operator-side `client-day.mjs` applies the shared application catalog
    and excludes background services. The router runs no JavaScript.
    Domain and app percentages divide by **all measured client bytes**.
-   They cannot replace the separate v3 release check. In particular this
-   report gives no app credit for shared addresses and uses the JavaScript
-   background classification.
+   They cannot replace the separate v3 release check.
+
+When a handshake arrives in the following handoff, the pilot checks its
+original time against the opening (within three seconds). Only one direct
+name can qualify, on the same connection ID, tuple, birth and stream key.
+For an ambiguous start it must belong to the original validated set with no
+expiry veto or contradiction. For a start with only expired DNS it requires
+independent direct evidence. A previously revoked name stays revoked. A late
+DNS log cannot renew it. This change applies only to subsequent deltas in RAM.
+
+### Application evidence on shared addresses
+
+The RAM ledger accepts a shared candidate set only from the same connection
+and its original start time. It checks the stream key, the complete sorted
+descriptor, the recorded ages and its digest. An omitted or malformed set
+cannot identify an application. Candidate sets use only the space remaining
+after individual names. No address history is reconstructed.
+
+The private client report can include `shared` pairs of a complete domain
+list and its bytes. The operator applies the same catalog rule as v3 to
+**every** candidate. Mixed families, an unknown name or a background service
+prevent a consensus. No single destination is inferred. The report keeps
+these domains out of the list of visited names.
+
+| Field | Interpretation |
+|---|---|
+| `coverage.app_bytes`, `apps` | Existing matches with one confirmed name |
+| `coverage.shared_candidate_bytes` | Subset of `unnamed_bytes.shared` with a retained complete set |
+| `coverage.consensus_bytes`, `consensus_apps` | Of those candidates, bytes with one unanimous client-facing family |
+| `coverage.app_with_consensus_bytes` | Single-name matches plus consensus, each delta counted once |
+| `coverage.app_with_consensus_pct` | Combined matches divided by all measured client bytes |
+
+The extra fields appear only where a candidate set was retained. A value
+of zero means the retained sets yielded no match. DNS and domain coverage
+stay unchanged. The anonymous pilot journal rechecks the totals and omits
+all candidate lists, names and family labels.
 
 Check `age_seconds`, `intervals`, `observed_seconds`, `event_intervals`,
 `missing_counters` and `rejected` before using a result. The first snapshot

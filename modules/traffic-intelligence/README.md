@@ -125,8 +125,13 @@ can veto that match even under a known vendor suffix.
 
 On shared addresses v3 checks each candidate separately. A single background
 candidate vetoes the entire app match. Unanimous client matches can supply
-app-only credit in v3. The private RAM report uses only individually verified
-names and keeps shared bytes outside both its domain and app totals.
+app-only credit in v3. The private RAM report retains the original
+`app_bytes` and `app_pct` for direct comparison of single-name matches.
+Where a complete verified shared set is available, `consensus_bytes` measures
+its unanimous client matches. `app_with_consensus_pct` divides the sum of
+the two disjoint amounts by all measured client bytes. A shared address still
+contributes no domain. Older intervals with no retained set stay unchanged.
+See the [RAM report contract](../traffic-observatory/docs/traffic-lab.md#client-intervals-in-ram).
 
 `unidentified.bytes` is the difference between sampled and identified bytes.
 Its `byTransport` and `byReason` breakdowns each add up to this difference.

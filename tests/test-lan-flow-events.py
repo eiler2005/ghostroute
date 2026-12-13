@@ -256,15 +256,22 @@ class Handoff(unittest.TestCase):
         events["write_batch"](out, inode or self.fixture.baseline.stat().st_ino, end - duration, end, flows)
         self.batch.write_text(out.getvalue())
 
-    def use_bindings(self):
+    def use_bindings(self, lab=False):
         # Run the production RAM join, replacing only the kernel dump.
         f = self.fixture
         f.env["GHOSTROUTE_TRAFFIC_STATE_DIR"] = str(f.ram)
-        f.stub("python", f'exec "{sys.executable}" "$@"')
+        reader = ROUTER / "lan-flow-events.py"
+        if lab:
+            f.env["GHOSTROUTE_LAB_STATE"] = str(f.ram)
+            source = reader.read_text()
+            reader = f.root / "lab-reader.py"
+            reader.write_text(source.replace("/tmp/ghostroute-lab/state", str(f.ram))
+                              .replace("/tmp/ghostroute-lab", str(f.root.resolve())))
+        f.stub("python", f'cd "{f.root}" && exec "{sys.executable}" "$@"')
         f.script.write_text(f.script.read_text().replace("/opt/bin/python3", str(f.root / "python")))
         (f.root / "lan-flow-events.py").write_text(
             "import os,runpy,sys\n"
-            f"reader = runpy.run_path({str(ROUTER / 'lan-flow-events.py')!r})\n"
+            f"reader = runpy.run_path({str(reader)!r})\n"
             "if os.getenv('IDENTITIES'): print(os.environ['IDENTITIES'])\n"
             "for row in reader['bindings'](*sys.argv[2:]): print(*row, sep='|')\n")
 
@@ -390,6 +397,130 @@ class Handoff(unittest.TestCase):
         self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
         f.sample(1000)
         self.assertEqual(f.facts.read_text().strip().split("|")[21:24], ["", "expired", ""])
+
+    def test_lab_late_direct_proof_updates_only_future_increments(self):
+        self.use_bindings(lab=True)
+        f = self.fixture
+        initial = f.baseline.read_text().replace("10001", "10002")
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        born = int(time.time()) - 8
+        wire, host = (f.ram / path for path in ("lan-dns-answers.tsv", "lan-flow-hosts.tsv"))
+        for state in ("expired", "shared"):
+            f.baseline.write_text(initial)
+            host.write_text("")
+            wire.write_text(f"{born-5}|{CLIENT}|{PEER}|old.invalid|5\n" if state == "expired" else
+                            "".join(f"{born-5}|{CLIENT}|{PEER}|{name}.invalid|10\n" for name in ("one", "two")))
+            self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
+            f.sample(200)
+            first = f.facts.read_text()
+            proof = first.splitlines()[-1].split("|")
+            self.assertEqual(proof[22], state)
+            # A fresh-looking text lookup cannot restore expired wire evidence.
+            wire.write_text("")
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(born - 4))
+            log = f.ram / "dns-query-facts.tsv"
+            log.write_text(f"{stamp}|{CLIENT}|one.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
+            self.stage({})
+            f.sample(210)
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[20:], proof[20:])
+            log.write_text("")
+            host.write_text(f"{born+3}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n")
+            self.stage({})
+            f.sample(230)
+            host.write_text("")
+            self.stage({})
+            f.sample(250)
+            self.assertTrue(f.facts.read_text().startswith(first))
+            for row in f.facts.read_text().splitlines()[-2:]:
+                self.assertEqual(row.split("|")[8], "20")
+                self.assertEqual(row.split("|")[21:], ["one.invalid", "flow_host", str(born+3), proof[24]])
+
+    def test_late_proof_requires_complete_lab_handoff_and_intact_origin(self):
+        f = self.fixture
+        prefix = f.baseline.read_text().strip()
+        now = int(time.time())
+        born = now - 8
+        stream = hashlib.sha256(f"{CLIENT}|{PEER}|443|tcp|10001|000000aa|{born}".encode()).hexdigest()[:16]
+        host = f.ram / "lan-flow-hosts.tsv"
+        host.write_text(f"{born}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n")
+        base = str(f.baseline)
+        bindings = events["bindings"]
+        descriptor = "5:one.invalid,5:two.invalid"
+
+        def proof(value=descriptor, stream_key=stream, corrupt=False, state="shared"):
+            digest = hashlib.sha256(
+                f"shared-v1|{CLIENT}|{PEER}|443|tcp|{stream_key}|{born}|{value}".encode()).hexdigest() if value else ""
+            if corrupt:
+                digest = "0" * 64
+            f.baseline.write_text(f"{prefix}|id-000000aa|{born}|{born}|{digest}|{state}|{value}|{stream_key}\n")
+            return [row[9] for row in bindings(self.batch, "", host, int(time.time()), base)]
+
+        self.stage({})
+        self.assertEqual(proof(), [])  # Production does not promote.
+        with patch.dict(bindings.__globals__, BASELINE=base), patch.dict(
+                events["os"].environ, GHOSTROUTE_LAB_STATE=str(f.ram)):
+            self.assertEqual(proof(), ["flow_host"])
+            self.assertEqual(proof(corrupt=True), [])
+            self.assertEqual(proof(stream_key="0" * 16), [])
+            self.assertEqual(proof("", stream_key="0" * 16, state="expired"), [])
+            self.assertEqual(proof("", state="conflict"), [])
+            for value in ("", "5:one.invalid", "5:one.invalid,5:one.invalid",
+                          "05:one.invalid,5:two.invalid", "5:two.invalid,5:one.invalid",
+                          "5:one.invalid,601:two.invalid", "5:one.invalid,5:bad..invalid"):
+                self.assertEqual(proof(value), [], value)
+            self.assertEqual(proof("5:other.invalid,5:two.invalid"), ["conflict"])
+            self.stage({}, age=46)
+            self.assertEqual(proof(), [])
+            self.stage({}, inode=f.baseline.stat().st_ino + 1)
+            self.assertEqual(proof(), [])
+            self.stage({})
+            self.batch.write_text(self.batch.read_text().strip() + "|partial\n")
+            self.assertEqual(proof(), [])
+            self.stage({})
+            host.write_text(f"{born+4}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n"
+                            f"{born}|{CLIENT}|{PEER}|443|tcp|10002|one.invalid\n")
+            self.assertEqual(proof("", state="expired"), [])
+            host.write_text("".join(f"{born}|{CLIENT}|{PEER}|443|tcp|10001|{name}.invalid\n"
+                                    for name in ("one", "two")))
+            self.assertEqual(proof("", state="expired"), ["conflict"])
+            self.assertEqual(proof(), ["conflict"])
+
+    def test_lab_matching_wire_expiry_vetoes_shared_upgrade_permanently(self):
+        self.use_bindings(lab=True)
+        f = self.fixture
+        born = int(time.time()) - 8
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        f.baseline.write_text(f.baseline.read_text().replace("10001", "10002"))
+        wire = f.ram / "lan-dns-answers.tsv"
+        wire.write_text("".join(f"{born-5}|{CLIENT}|{PEER}|{name}.invalid|10\n" for name in ("one", "two")))
+        self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
+        f.sample(200)
+        first = f.facts.read_text().splitlines()[-1].split("|")
+        self.assertEqual(first[22], "shared")
+        (f.ram / "lan-flow-hosts.tsv").write_text(f"{born}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n")
+        wire.write_text(f"{born-5}|{CLIENT}|{PEER}|one.invalid|5\n")
+        for size in (220, 230):
+            self.stage({})
+            f.sample(size)
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "expired", "", first[24]])
+            wire.write_text("")
+
+    def test_lab_late_shared_set_cannot_name_an_initially_blank_stream_after_rotation(self):
+        self.use_bindings(lab=True)
+        f = self.fixture
+        born = int(time.time()) - 8
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|443|tcp|10001|000000aa"
+        f.baseline.write_text(f.baseline.read_text().replace("10001", "10002"))
+        self.stage({(*KEY[:-1], 10001): ("open", "000000aa", born)}, duration=12)
+        f.sample(200)
+        first = f.facts.read_text().splitlines()[-1].split("|")
+        self.assertEqual(first[21:24], ["", "", ""])
+        for size, names in [(220, ("one", "two")), (230, ("one",))]:
+            (f.ram / "lan-dns-answers.tsv").write_text("".join(
+                f"{born-5}|{CLIENT}|{PEER}|{name}.invalid|10\n" for name in names))
+            self.stage({})
+            f.sample(size)
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "conflict", "", first[24]])
 
     def test_conflicting_names_stay_unassigned(self):
         self.use_bindings()

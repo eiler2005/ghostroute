@@ -115,19 +115,53 @@ def hostname(value):
     return ""
 
 
+def complete_batch(events, baseline, now):
+    # The client ledger also reads raw bindings. Do not offer a promotion
+    # for a partial, stale or unrelated handoff even before the shell join.
+    header = next(rows(events, 1), ())
+    if (len(header) != 4 or header[0] != str(os.stat(baseline).st_ino) or
+            not all(value.isdigit() and len(value) <= 10 for value in header[1:3])):
+        return False
+    start, finish = map(int, header[1:3])
+    return (int(now) - 330 <= start <= finish <= int(now) <= finish + 45
+            and header[3] == time.strftime("%Y-%m-%d", time.localtime(start)))
+
+
+def valid_shared(key, born, stream, digest, descriptor, previous):
+    """Recheck the complete birth set before accepting a late direct proof."""
+    if not 2 <= len(previous) <= 32 or len(descriptor) > 384:
+        return False
+    for domain, stamp in previous.items():
+        suffix = domain.rsplit(".", 1)[-1]
+        if (not domain or hostname(domain) != domain or len(suffix) < 2 or
+                not suffix[0].isalpha() or not 0 <= born - stamp <= 600):
+            return False
+    canonical = ",".join(f"{born - previous[name]}:{name}" for name in sorted(previous))
+    payload = "|".join(("shared-v1", *key[:4], stream, str(born), canonical))
+    return canonical == descriptor and hashlib.sha256(payload.encode("ascii")).hexdigest() == digest
+
+
 def bindings(events, dns_path, hosts_path, now, baseline=""):
     """Resolve each witnessed start before any grouping by destination."""
-    starts, pinned, shared = {}, {}, {}
+    lab = "GHOSTROUTE_LAB_STATE" in os.environ and baseline == BASELINE
+    promote = lab and complete_batch(events, baseline, now)
+    starts, pinned, shared, expired_starts = {}, {}, {}, {}
+    blank = set()
     # Late evidence can name a blank stream or veto an existing attribution.
     # Never substitute a different name or rewrite earlier deltas.
     for row in rows(baseline, MAX_FLOWS):
         if (len(row) in (12, 16) and row[10].isdigit() and row[9].startswith("id-")
                 and (len(row) == 12 or row[13] in ("", "dns_answer", "flow_host")
-                     or (row[13] == "shared" and row[14]))):
+                     or (row[13] == "shared" and row[14])
+                     or (promote and row[13] == "expired" and not row[12] and not row[14]))):
             key = (*row[:4], row[8])
             starts[key] = row[9][3:], int(row[10])
-            if len(row) == 16 and row[13] == "shared":
-                shared[key] = row[14]
+            if lab and (len(row) == 12 or not row[13]):
+                blank.add(key)
+            elif len(row) == 16 and row[13] == "shared":
+                shared[key] = row[12], row[14], row[15]
+            elif len(row) == 16 and row[13] == "expired":
+                expired_starts[key] = row[15]
             elif len(row) == 16 and row[13] and row[14].isdigit():
                 pinned[key] = row[12], row[13], int(row[14])
     for row in rows(events, MAX_FLOWS + 1):
@@ -135,6 +169,8 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             key = tuple(row[:5])
             pinned.pop(key, None)
             shared.pop(key, None)
+            expired_starts.pop(key, None)
+            blank.discard(key)
             starts[key] = row[6], int(row[7])
     if not starts:
         return
@@ -214,11 +250,15 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         # without exposing the client port or conntrack ID in the history.
         stream_key = hashlib.sha256("|".join((*key, ident, str(born))).encode()).hexdigest()[:16]
         name = source = when = ""
+        if key in expired_starts and (not direct or stream_key != expired_starts[key]):
+            # A text log can never revive an expired answer. A complete
+            # host observation from this exact opening is independent.
+            continue
         if key in shared:
-            # Rotation can remove some or all answers. Never narrow a pinned
-            # set. A late contradiction or matching expiry vetoes future use.
+            # Rotation can remove answers. Never infer a name from a subset.
+            digest, descriptor, stream = shared[key]
             previous = {}
-            for part in shared[key].split(","):
+            for part in descriptor.split(","):
                 age, _, domain = part.partition(":")
                 if age.isdigit() and len(age) <= 3:
                     previous[domain] = born - int(age)
@@ -227,6 +267,10 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             elif any(domain in previous and abs(previous[domain] - ts) <= 1 and ttl <= born - ts
                      for ts, domain, ttl in wire.get(key[:2], ())):
                 source = "expired"
+            elif promote and direct and stream == stream_key and valid_shared(
+                    key, born, stream, digest, descriptor, previous):
+                name, when = next(iter(direct.items()))
+                source = "flow_host"
             else:
                 continue
         elif len(names) > 32 or len(direct) > 1 or (direct and names and direct.keys().isdisjoint(names)):
@@ -238,6 +282,10 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         elif len(names) == 1:
             name, when = next(iter(names.items()))
             source = "dns_answer"
+        elif names and key in blank:
+            # A late set may already be incomplete. Keep a veto so further
+            # eviction cannot turn it into a single-name attribution.
+            source = "conflict"
         elif names:
             # A later reader may see fewer names after DNS log rotation.
             # Only the complete set at birth can support a family consensus.
