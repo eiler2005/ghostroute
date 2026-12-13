@@ -236,6 +236,8 @@ answer(22, at - 5, "b.zoom.us")
 flow(23, at, "")
 answer(23, at - 15, "a.zoom.us")
 answer(23, at - 5, "b.zoom.us")
+flow(24, at, "||bindings_failed||")
+answer(24, at - 5)
 File.write("sing-box-route-evidence.tsv",
   "#{at.iso8601}|1|VPS|reality-out|video.invalid:443|video.invalid|443|sing-box.log|ok|||192.0.2.4|Home Wi-Fi/LAN|tcp\n")
 RUBY
@@ -279,6 +281,8 @@ end
 abort "missing start confused with invalid start" unless find.call(21)["dns_status"] == "exact"
 abort "post-start answer became a family hint" if find.call(22)["dns_candidate_domains"]
 abort "single legacy flow lost same-client candidates" unless find.call(23)["dns_candidate_domains"] == %w[a.zoom.us b.zoom.us]
+abort "failed enrichment inherited a fresh DNS answer" unless find.call(24)["dns_status"] == "no_match" &&
+  find.call(24)["dns_qname"].empty? && find.call(24)["bytes"] == 1000
 RUBY
 
 CURRENT_DIR="$TMP_DIR/current-home-reality"

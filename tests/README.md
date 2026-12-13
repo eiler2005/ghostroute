@@ -52,9 +52,19 @@ The offline tests require neither native wheels nor access to the router.
 - Coverage runs `test-client-day.mjs` against private-report fixtures.
   It checks client totals, unnamed bytes, background exclusions, malformed
   reports and the distinction between no data and zero measured bytes.
+  `test-pilot-summary.mjs` checks the allowlist of aggregate fields, revision,
+  timestamp, interval bounds and byte reconciliation before journal export.
+  Coverage also checks background exclusions for shared and individual names.
 - Lab checks the separate rolling set of short samples, including jitter,
   missed slots and the 288-slot cap. A full ring of short probes cannot
   establish a day of continuous traffic capture.
+  The CLI tests distinguish scheduler publications from observed duration.
+  Sampler tests cover an early packet-reader flush while kernel events remain
+  active. A synthetic kernel NEW packet exercises numeric port matching and
+  UDP length accounting. Host-reader fixtures verify anonymous loss counters.
+- A failed optional join after a complete counter dump must retain the
+  measured delta and reject partial names and legacy DNS fallback. Accounting
+  and `test-traffic-evidence-v3.sh` exercise both ends of this contract.
 
 The separate **live release check** is `./tests/run-traffic.sh --quality`.
 It reads current router evidence and requires exact byte accounting and at least

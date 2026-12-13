@@ -265,6 +265,15 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         yield ("bind", *key, ident, born, name, source, when, stream_key)
 
 
+def optional_bindings(context):
+    # A late read error vetoes the entire name batch, including any pins
+    # streamed so far. The complete kernel dump remains independently usable.
+    try:
+        yield from bindings(*context)
+    except (OSError, ValueError, OverflowError):
+        yield ("bindings_failed",)
+
+
 def identities(lan, context=()):
     # A private, unsubscribed socket carries just one read-only IPv4 dump.
     # Publish nothing before a complete, uninterrupted NLMSG_DONE.
@@ -316,7 +325,7 @@ def identities(lan, context=()):
         print("snapshot", len(result), len(counters), sep="|")
         for key, amounts in counters.items():
             print("counter", *key, result[key], *amounts, sep="|")
-        for row in bindings(*context):
+        for row in optional_bindings(context):
             print(*row, sep="|")
 
 

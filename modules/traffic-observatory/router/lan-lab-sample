@@ -37,7 +37,7 @@ def version(name):
         return entry.st_ino, entry.st_mtime_ns
 
 
-def pressure(minimum=98304):
+def pressure(minimum=98304, packets=False):
     if stopped():
         return "stopped"
     try:
@@ -48,7 +48,10 @@ def pressure(minimum=98304):
                 if line.startswith("MemAvailable:"):
                     if not 0 <= one <= 6 or not 0 <= five <= 6:
                         return "load"
-                    return "memory" if int(line.split()[1]) < minimum else ""
+                    available = int(line.split()[1])
+                    if available < minimum:
+                        return "memory"
+                    return "packet_memory" if packets and available < 114688 else ""
     except (OSError, ValueError, IndexError):
         pass
     return "resources"
@@ -129,9 +132,19 @@ def main():
 
     def finished():
         nonlocal reason
+        shed = False
+        # Allow the optional children to initialize their flush handlers.
+        started = time.monotonic()
         while any(child.poll() is None for child in children):
-            issue = pressure()
-            if issue:
+            issue = pressure(packets=not shed and len(children) > 2 and time.monotonic() - started >= 1)
+            # Flush packet readers first at the soft watermark. Keep NEW
+            # and DESTROY running only while the normal hard limits hold.
+            if issue == "packet_memory":
+                for child in children[2:]:
+                    if child.poll() is None:
+                        child.send_signal(signal.SIGUSR1)
+                        shed = True
+            elif issue:
                 reason = issue
                 if len(children) > 1 and issue in ("load", "memory"):
                     # Request a bounded, atomic handoff. Never signal the shell
@@ -148,7 +161,9 @@ def main():
                 reason = "deadline"
                 raise TimeoutError
             time.sleep(min(0.1 if len(children) == 1 else 1, left - 0.6))
-        return True
+        if shed:
+            reason = "packet_memory"
+        return not shed
 
     try:
         before = {name: version(name) for name in (*OUTPUTS, "lan-flow-facts.status", "lan-client-intervals.json")}
@@ -210,12 +225,14 @@ def main():
                     pass
             if running and sig == signal.SIGTERM:
                 time.sleep(0.1)
-        for child in running:
-            child.wait(timeout=0.1)
+        # A child blocked on I/O can outlive the reap timeout. Publish
+        # the snapshot outcome even then, while we still own the lock.
         with open(STATE + "/reader.tmp", "w", opener=lambda path, flags:
                   os.open(path, flags | os.O_NOFOLLOW, 0o600)) as out:
             json.dump(dict(slot=end-295, reason=reason, ledger=published), out)
         os.replace(STATE + "/reader.tmp", STATE + "/reader.status")
+        for child in running:
+            child.wait(timeout=0.1)
         os.close(lock)
 
 

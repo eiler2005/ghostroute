@@ -178,6 +178,28 @@ if not os.path.exists("skip-" + name):
         self.assertTrue(status["ledger"])
         self.assertEqual(status["reason"], "load")
 
+    def test_shed_packet_readers_before_losing_connection_lifecycle(self):
+        for name in READERS:
+            script = self.root / name
+            script.write_text(script.read_text().replace('if os.path.exists("hang"):\n    time.sleep(20)',
+                'signal.signal(signal.SIGUSR1, lambda *_: open("state/saved-" + sys.argv[0], "w").close())\n'
+                'open("state/ready-" + sys.argv[0], "w").close()\n'
+                'while not os.path.exists("state/saved-" + sys.argv[0]) and not os.path.exists("done"): time.sleep(.02)'))
+        proc = self.start()
+        limit = time.monotonic() + 4
+        while time.monotonic() < limit and not all((self.state / ("ready-" + name)).exists() for name in READERS):
+            time.sleep(.03)
+        self.memory.write_text("MemAvailable: 110000 kB\n")
+        limit = time.monotonic() + 3
+        while time.monotonic() < limit and not all((self.state / ("saved-" + name)).exists() for name in READERS[1:]):
+            time.sleep(.03)
+        (self.root / "done").touch()
+        self.assertTrue(all((self.state / ("saved-" + name)).exists() for name in READERS[1:]))
+        self.assertFalse((self.state / ("saved-" + READERS[0])).exists())
+        self.assertEqual(proc.wait(timeout=4), 3)
+        self.assertTrue((self.state / "lan-flow-facts.events").is_file())
+        self.assertEqual(json.loads((self.state / "reader.status").read_text())["reason"], "packet_memory")
+
     def test_quiet_batch_must_replace_every_output(self):
         self.assertEqual(self.start().wait(timeout=5), 0)
         self.assertEqual((self.state / "lan-flow-hosts.tsv").stat().st_size, 0)

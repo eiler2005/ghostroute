@@ -68,6 +68,49 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
       node "$root/modules/traffic-intelligence/bin/client-day.mjs"
     ;;
   continuity)
+    if [[ $# == 2 && $2 == --intervals ]]; then
+      # Use the same resource guard and private ledger as clients. Return
+      # only aggregates, without exporting any connection or lease records.
+      router_ssh "$guard$room$enter"'
+test ! -L state/slots.jsonl && test ! -L state/lan-client-intervals.json || exit 1
+test ! -e state/slots.jsonl || test -f state/slots.jsonl
+exec "$py" -I -S -B -' <<'PY'
+import json, runpy, time
+
+reader = runpy.run_path("lan-client-intervals.py")
+now = int(time.time())
+try:
+    with open("state/slots.jsonl") as stream:
+        slots = stream.readlines()
+except FileNotFoundError:
+    slots = []
+publication = reader["continuity"](slots, now)
+publication.pop("recent", None)
+ledger = reader["load"]("state/lan-client-intervals.json")
+max_age = reader["STEP"] + 30
+last_end = 0
+for row in ledger.get("history", []):
+    start, end = row["start"], row["end"]
+    if not (last_end <= start < end <= ledger["at"] and end - start <= max_age):
+        raise SystemExit("Invalid interval sequence")
+    last_end = end
+day = reader["report"](ledger, now)
+seconds, window = day["observed_seconds"], day["window_seconds"]
+# A fresh baseline after a gap does not mean that we measured a fresh delta.
+age = now - last_end if last_end else None
+status = "insufficient"
+pct = None
+if (day["age_seconds"] is not None and age is not None and 0 <= age <= max_age
+        and slots and json.loads(slots[0])["slot"] <= now - window):
+    status = "pass" if seconds * 100 > 99 * window else "fail"
+    pct = round(100 * seconds / window, 2)
+intervals = dict(status=status, observed_seconds=seconds, observed_pct=pct,
+                 window_seconds=window, intervals=day["intervals"], age_seconds=age)
+print(json.dumps(dict(diagnostic_only=True, publication=publication, intervals=intervals)))
+PY
+      exit 0
+    fi
+    [[ $# == 1 ]] || exit 2
     # The scheduler appends only timestamps, counters and fixed reason codes.
     # This read must also work during pressure without starting Entware.
     router_ssh 'set -eu
@@ -119,5 +162,5 @@ test -f slots.jsonl || exit 1
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|continuity|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac

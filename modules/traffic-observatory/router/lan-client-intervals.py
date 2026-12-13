@@ -97,14 +97,23 @@ def pins(baseline):
             yield key, (row[13], row[12], row[10])
 
 
-def names(baseline, evidence, previous=(), batch=None):
-    # Unchanged pins are absent from bind records. Only a matching terminal
-    # event may reuse an old pin. Later evidence (including a veto) wins.
+def names(baseline, evidence, previous=(), batch=None, partial=False):
+    # A partial handoff clears the ordinary baseline. A previously witnessed
+    # handshake still identifies the very same live connection for this
+    # delta. Never extend a DNS guess across the gap or seed the next poll.
     ended = {(key, event[1]) for key, event in (batch or {}).items() if event and event[0] == "end"}
-    labels = {key: pin for key, pin in pins(previous) if key in ended} if ended else {}
+    labels = {}
+    if batch is not None and (ended or partial):
+        for key, pin in pins(previous):
+            if key in ended or (partial and key[0] not in batch and pin[0] == "flow_host"):
+                labels[key] = pin
     labels.update(pins(baseline))
     for line in evidence:
         row = line.rstrip("\n").split("|")
+        if row == ["bindings_failed"]:
+            # The counter dump completed, the optional join did not. Even
+            # previously pinned names may be missing a late veto.
+            return {}
         if len(row) != 12 or row[0] != "bind" or not row[7].isdigit():
             continue
         key = "|".join(row[1:6]), row[6]
@@ -210,7 +219,7 @@ def stage(path, old, new, ids, leases, handoff, now):
             with open(handoff) as src:
                 batch = events(src, prev["inode"], prev["at"], now, timing)
         with open(new) as baseline, open(ids) as evidence, open(old) as previous:
-            labels = names(baseline, evidence, previous, batch)
+            labels = names(baseline, evidence, previous, batch, timing.get("partial", False))
         history.append(interval(prev, now, current, clients, batch, missing, labels, timing))
     data = dict(at=now, inode=os.stat(new).st_ino, flows=current, owners=clients, history=history[-288:])
     payload = json.dumps(data, separators=(",", ":"))

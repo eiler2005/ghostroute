@@ -195,6 +195,32 @@ class LedgerEvents(unittest.TestCase):
         self.assertFalse(ledger["names"]([], [], [pin], {}))
         self.assertFalse(ledger["names"]([], [], [pin.replace(IDENTITY, "11112222")], batch))
 
+    def test_partial_handoff_can_keep_direct_host_only_on_verified_continuation(self):
+        owners = {CLIENT: "owner"}
+        old = dict(at=START, owners=owners, flows={self.key: [IDENTITY, 100, 800]})
+        pin = (f"{CLIENT}|198.51.100.20|443|tcp|100|800|1|direct|10001|id-{IDENTITY}|"
+               f"{START - 10}|{START}|media.example|flow_host|{START - 10}|hash")
+        timing = dict(partial=True, seconds=100)
+        current = {self.key: [IDENTITY, 110, 850]}
+        for batch, previous, proof, expected in [
+                ({}, pin, [], 60),
+                ({}, pin.replace("flow_host", "dns_answer"), [], 0),
+                ({}, pin.replace(IDENTITY, "11112222"), [], 0),
+                ({}, pin, [f"bind|{self.key}|{IDENTITY}|{START - 10}||conflict||hash"], 0),
+                ({}, pin, ["bindings_failed"], 0),
+                (None, pin, [], 0)]:
+            labels = ledger["names"]([], proof, [previous], batch, partial=True)
+            row = ledger["interval"](old, START+300, current, owners, batch, 0, labels, timing)
+            self.assertEqual(sum(r[2] for r in row["clients"][0].get("names", [])), expected)
+            self.assertEqual(sum(row["unnamed"].values()), 60 - expected)
+            self.assertFalse(row["events"])
+        labels = ledger["names"]([], [], [pin], {}, partial=True)
+        for fresh, leases, events in [
+                ([IDENTITY, 99, 900], owners, {}), (["11112222", 110, 850], owners, {}),
+                (current[self.key], {CLIENT: "other"}, {}), (current[self.key], owners, {self.key: None})]:
+            row = ledger["interval"](old, START+300, {self.key: fresh}, leases, events, 0, labels, timing)
+            self.assertFalse(row["clients"])
+
     def interval(self, rows, current=None):
         owners = {CLIENT: "owner"}
         prev = {"at": START, "owners": owners, "flows": {self.key: [IDENTITY, 100, 800]}}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { trafficCoverage } from "../modules/traffic-intelligence/lib/traffic-coverage.mjs";
 
 const cli = fileURLToPath(new URL("../modules/traffic-intelligence/bin/client-day.mjs", import.meta.url));
 
@@ -47,6 +48,23 @@ test("background, provider and substring hints do not become app bytes", () => {
   assert.equal(data.coverage.domain_pct, 100);
   assert.equal(data.coverage.app_bytes, 0);
   assert.deepEqual(data.apps, {});
+});
+
+test("v3 and client-day agree on background names even when the row lacks a service flag", () => {
+  const names = [["dns_answer", "ads.youtube.com", 35], ["flow_host", "push.apple.com", 45],
+    ["flow_host", "video.googlevideo.com", 20]];
+  const day = read({ ...report, clients: [{ ...client, names }] });
+  const rows = names.map(([source, name, bytes], index) => ({
+    fact_id: String(index), evidence_level: "flow_sample", event_ts_utc: "2026-03-16T08:00:00Z",
+    bytes, destination_kind: "domain", destination: name, traffic_class: "client",
+    ...(source === "dns_answer" ? { dns_status: "exact", dns_qname: name }
+      : { dns_status: "no_match", connection_host: name, destination_confidence: "connection_host" }),
+  }));
+  const v3 = trafficCoverage({ schema_version: 3, traffic_facts: rows });
+  assert.equal(day.coverage.app_bytes, 20);
+  assert.equal(v3.flowBytes, day.measured_bytes);
+  assert.equal(v3.destinations.identifiedBytes, day.coverage.domain_bytes);
+  assert.equal(v3.applications.attributedBytes, day.coverage.app_bytes);
 });
 
 test("accept the same short and alphanumeric labels as the router", () => {

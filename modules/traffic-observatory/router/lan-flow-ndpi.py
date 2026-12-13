@@ -46,7 +46,8 @@ class Engine:
         packet.src_ip[0], packet.dst_ip[0] = struct.unpack_from("=II", data, 12)
         packet.src_port, packet.dst_port = struct.unpack_from("!HH", data, 20)
         packet.raw_size = packet.ip_size = packet.ip_content_len = len(data)
-        packet.payload_size = packet.transport_size = len(data) - 28
+        packet.transport_size = len(data) - 20  # Includes the UDP header.
+        packet.payload_size = len(data) - 28
         buf = ffi.from_buffer("uint8_t[]", data)
         packet.ip_content = buf
         if old is None:

@@ -1,3 +1,5 @@
+import { classifyDestination } from "./classification.mjs";
+
 function text(value, fallback = "") {
   if (value === undefined || value === null || value === "") return fallback;
   return String(value);
@@ -591,6 +593,14 @@ function validName(value) {
     /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(value);
 }
 
+// The app catalog can identify a vendor even on a background endpoint.
+// Destination classification may veto that credit, never grant it.
+export function isClientAppMatch(name, app) {
+  return isClientFacingAppFamily(app) &&
+    (app.app_source === "app_family_catalog" || app.app_source === "connection_host") &&
+    !["service_background", "service_system"].includes(classifyDestination(name).traffic_class);
+}
+
 // traffic-facts only supplies the complete set of same-client DNS answers.
 // A family match never selects one of the competing names as the destination.
 function sharedFamily(row) {
@@ -603,7 +613,7 @@ function sharedFamily(row) {
   let family;
   for (const domain of domains) {
     const app = catalogFamily(domain);
-    if (!isClientFacingAppFamily(app) || app.app_source !== "app_family_catalog" ||
+    if (!isClientAppMatch(domain, app) ||
         (family && app.app_family !== family.app_family)) return null;
     family = app;
   }

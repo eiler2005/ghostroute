@@ -186,6 +186,24 @@ class Identities(unittest.TestCase):
             self.assertEqual(self.dump([packet(body + self.done)], context=self.context), "snapshot|0|0\n")
         self.dump([packet(self.done, flags=socket.MSG_TRUNC)], error=True, context=self.context)
 
+    def test_failed_enrichment_keeps_the_dump_and_vetoes_even_earlier_bindings(self):
+        ledger = runpy.run_path(str(ROUTER / "lan-client-intervals.py"))
+        row = message(seq=1, flags=2, ident=17, extra=(
+            attr(9, attr(2, struct.pack("!Q", 110))) + attr(10, attr(2, struct.pack("!Q", 400)))))
+        key = "|".join(map(str, KEY))
+        old = f"{CLIENT}|{PEER}|443|tcp|2|3|1|ESTABLISHED|10001|id-00000022|100|200|old.invalid|dns_answer|99|{'a'*16}\n"
+        terminal = {key[:-1] + "1": ("end", "00000022", 4, 5, None)}
+        for error in (OSError("read race"), ValueError("unbounded evidence")):
+            def partial(*_):
+                yield ("bind", *KEY, "00000011", 100, "partial.invalid", "dns_answer", 99, "b"*16)
+                raise error
+            with self.subTest(error=error), patch.dict(events["identities"].__globals__, bindings=partial):
+                dump = self.dump([packet(row + self.done)], context=self.context)
+                counters, missing = ledger["counters"](io.StringIO(dump))
+                self.assertEqual((counters, missing), ({key: ["00000011", 110, 400]}, 0))
+                self.assertEqual(dump.splitlines()[-1], "bindings_failed")
+                self.assertEqual(ledger["names"]([], io.StringIO(dump), [old], terminal), {})
+
     def test_cli_dump_only_reads_leases_and_does_not_open_the_listener(self):
         source = str(ROUTER / "lan-flow-events.py")
         leases = mock_open(read_data=f"0 fixture {CLIENT} fixture *\n")
@@ -420,6 +438,25 @@ class Handoff(unittest.TestCase):
         self.stage({})
         f.sample(400)
         self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "conflict", "", first[24]])
+
+    def test_failed_bindings_discard_partial_and_carried_names_but_keep_deltas(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        f.baseline.write_text(f.baseline.read_text().rstrip() +
+            f"|id-000000aa|{born}|{born}|old.invalid|dns_answer|{born}|{'a'*16}\n")
+        # A late error occurs after one plausible binding has already streamed.
+        f.env["IDENTITIES"] = (f"{CLIENT}|{PEER}|443|tcp|10001|000000aa\n"
+            f"bind|{CLIENT}|{PEER}|443|tcp|10002|000000bb|{born}|partial.invalid|dns_answer|{born}|{'b'*16}\n"
+            "bindings_failed")
+        self.stage({KEY: ("close", "000000bb", born, 10, 990)}, duration=12)
+        f.sample(1200)
+        rows = [line.split("|") for line in f.facts.read_text().splitlines()]
+        self.assertCountEqual([row[8] for row in rows], ["200", "1000"])
+        for row in rows:
+            self.assertEqual(row[21:], ["", "bindings_failed", "", ""])
+        self.assertIn("|id-000000aa|", f.baseline.read_text())
+        self.assertNotIn(".invalid", f.baseline.read_text())
 
     def test_large_shared_set_retains_only_legacy_digest(self):
         self.use_bindings()

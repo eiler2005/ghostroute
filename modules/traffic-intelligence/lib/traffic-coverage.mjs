@@ -1,5 +1,5 @@
 import { BlockList, isIP } from "node:net";
-import { classifyAppFamily, hasConnectionHost, isClientFacingAppFamily } from "./app-family.mjs";
+import { classifyAppFamily, hasConnectionHost, isClientAppMatch } from "./app-family.mjs";
 
 function percent(part, whole) {
   return whole ? Math.round(part * 1000 / whole) / 10 : null;
@@ -82,7 +82,7 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
       if (hasConnectionHost(row)) {
         hosts += row.bytes;
         if (knownStart) namedAtStart += row.bytes;
-        if (!service && isClientFacingAppFamily(classifyAppFamily(row))) hostApps += row.bytes;
+        if (!service && isClientAppMatch(row.connection_host, classifyAppFamily(row))) hostApps += row.bytes;
       } else {
         const reason = row.dns_status === "shared" ? "shared" : !sample ? "unavailable"
           : sample.name_source === "invalid" ? "rejected" : !sample.connection_start_utc ? "noStart"
@@ -116,7 +116,7 @@ export function trafficCoverage(report, { since = -Infinity, ranges } = {}) {
     }
     if (service) continue;
     const app = classifyAppFamily({dns_qname: row.dns_qname, sni: row.sni, connection_host: row.connection_host});
-    if (app.app_source !== "app_family_catalog" || !isClientFacingAppFamily(app)) continue;
+    if (!isClientAppMatch(row.dns_qname, app)) continue;
     apps += row.bytes;
     if (ranges && strong && app.app_family === "Zoom" && row.client_ip) {
       anchors.set(key, Date.parse(row.event_ts_utc));

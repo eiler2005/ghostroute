@@ -103,7 +103,16 @@ or a gap in observation. A missing raw sample makes this breakdown unavailable.
 The release minimum always uses the combined population.
 
 Service and background facts retain their measured bytes and any qualified
-domain. They contribute no client app bytes or meeting estimates.
+domain. They contribute no client app bytes or meeting estimates. Both v3
+coverage and the private `client-day` report also check each verified name
+for background activity, even when the original row lacks a service flag.
+The catalog must independently identify a client app. A background name
+can veto that match even under a known vendor suffix.
+
+On shared addresses v3 checks each candidate separately. A single background
+candidate vetoes the entire app match. Unanimous client matches can supply
+app-only credit in v3. The private RAM report uses only individually verified
+names and keeps shared bytes outside both its domain and app totals.
 
 `unidentified.bytes` is the difference between sampled and identified bytes.
 Its `byTransport` and `byReason` breakdowns each add up to this difference.

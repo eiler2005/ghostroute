@@ -329,6 +329,7 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
     OFS = "|"
     if (ids != "") {
       while ((getline < ids) > 0) {
+        if ($0 == "bindings_failed") bindings_failed = 1
         if (NF == 6 && length($6) == 8 && $6 ~ /^[0-9a-f]+$/)
           identity[$1 "|" $2 "|" $3 "|" $4 "|" $5] = "id-" $6
         if (NF == 12 && $1 == "bind" && length($12) == 16 && $12 ~ /^[0-9a-f]+$/)
@@ -408,7 +409,7 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
     # Keep only verified continuity in the next private baseline. A missed
     # handoff, counter reset, ID change or tuple reuse drops the DNS anchor.
     birth = label = ""
-    if ($7 == 1 && !(key in reused) && !(key in closed_out)) {
+    if (!bindings_failed && $7 == 1 && !(key in reused) && !(key in closed_out)) {
       if (!(key in previous) && (key in born)) {
         birth = born[key]
         label = hint[key]
@@ -440,6 +441,7 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
   }
   function add(group, sent, received, status, source, started, metadata, slot) {
     if (sent < 0 || received < 0 || sent + received <= 0) return
+    if (bindings_failed) metadata = ""
     slot = group SUBSEP source SUBSEP metadata
     out[slot] += sent
     inb[slot] += received
@@ -462,7 +464,9 @@ awk -F'|' -v ids="$identities" -v anchored="$WORK/anchored" -v events="$event_fi
     for (pass = 0; pass <= 1; pass++) for (slot in out) {
       split(slot, parts, SUBSEP)
       if ((parts[2] != "") != pass) continue
-      printf "%s|%.0f|%.0f|%.0f|%d|%s|%s|%s\n", parts[1], out[slot], inb[slot], out[slot] + inb[slot], conn[slot], state[slot], parts[2], (conn[slot] == 1 ? anchor[slot] : "")
+      # An explicit rejected proof blocks legacy sample-time DNS fallback.
+      proof = bindings_failed ? "||bindings_failed||" : (conn[slot] == 1 ? anchor[slot] : "")
+      printf "%s|%.0f|%.0f|%.0f|%d|%s|%s|%s\n", parts[1], out[slot], inb[slot], out[slot] + inb[slot], conn[slot], state[slot], parts[2], proof
     }
   }
 ' "$previous_input" "$TMP_CURRENT" > "$TMP_DELTA" || failed delta_failed
@@ -593,7 +597,7 @@ awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" -v stamp="$timestamp" '
       basis = details[$2]
     }
     state = $9
-    if ($11 != "") for (i = 11; i <= NF; i++) state = state "|" $i
+    if ($11 != "" || $13 == "bindings_failed") for (i = 11; i <= NF; i++) state = state "|" $i
     print stamp, $1, $2, $3, $4, intent, $5, $6, $7, $8,
       ($10 != "" ? $10 : "conntrack_connection_delta"), "observed_delta", "ip", "ok",
       basis, "", "", state

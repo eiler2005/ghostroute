@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ class TrafficLabControl(unittest.TestCase):
             shutil.copy(ROOT / OBS / "bin" / file, self.command.parent)
         (self.root / OBS / "lib").symlink_to(ROOT / OBS / "lib", target_is_directory=True)
         (self.root / OBS / "router").symlink_to(ROOT / OBS / "router", target_is_directory=True)
+        shutil.copy(ROOT / OBS / "router/lan-client-intervals.py", self.root)
         (self.root / "modules/traffic-intelligence").symlink_to(
             ROOT / "modules/traffic-intelligence", target_is_directory=True)
         shared = self.root / "modules/shared/lib"
@@ -31,6 +33,7 @@ class TrafficLabControl(unittest.TestCase):
 router_ssh() {
   printf '%s\\n' "$1" >> "$TMPDIR/commands"
   case "$1" in
+    *'exec "$py" -I -S -B -') python3 -I -S -B - ;;
     *"slots.jsonl"*) sh -c "$(printf '%s' "$1" | sed 's@/tmp/ghostroute-lab/state@.@g;s@/bin/busybox tail@tail@g')" ;;
     *"cat state/lan-flow-facts.tsv"*) cat "$TMPDIR/input" ;;
     *"dns-query-facts.tsv"*) : ;;
@@ -50,6 +53,63 @@ router_ssh() {
         self.assertEqual(json.loads(result.stdout)["status"], "insufficient")
         (self.root / "slots.jsonl").symlink_to(self.root / "absent")
         self.assertNotEqual(self.invoke("continuity").returncode, 0)
+
+    def day(self, gaps=(), *, warm=False, age=0):
+        state = self.root / "state"
+        state.mkdir(exist_ok=True)
+        end = int(time.time()) - age
+        start = end - 86400
+        slots = [dict(slot=start + i*300, at=start + i*300 + 295, ledger=i not in gaps,
+                      reason="ok", status="ok", measure_reason="ok") for i in range(288)]
+        if warm:
+            slots.pop(0)
+        (state / "slots.jsonl").write_text("".join(json.dumps(s) + "\n" for s in slots))
+        history = [dict(start=s["slot"], end=s["slot"]+300, events=False, missing_counters=0,
+                        rejected={}, clients=[dict(ip="192.0.2.1", owner="fixture", up=1, down=10,
+                                                   names=[["flow_host", "private.invalid", 11]])])
+                   for i, s in enumerate(slots) if i not in gaps and i+1 not in gaps]
+        path = state / "lan-client-intervals.json"
+        path.write_text(json.dumps(dict(history=history, at=end, owners={})))
+        return path
+
+    def interval_result(self):
+        result = self.invoke("continuity", "--intervals")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotRegex(result.stdout, r"192\.0\.2|private\.invalid|fixture")
+        command = (self.root / "commands").read_text()
+        self.assertIn("MemAvailable", command)
+        return json.loads(result.stdout)
+
+    def test_isolated_publication_gaps_also_lose_the_next_delta(self):
+        self.day(gaps=(1, 120))
+        data = self.interval_result()
+        self.assertEqual(data["publication"]["status"], "pass")
+        self.assertEqual(data["publication"]["ledger_pct"], 99.31)
+        self.assertEqual(data["intervals"]["observed_seconds"], 284*300)
+        self.assertEqual(data["intervals"]["observed_pct"], 98.61)
+        self.assertEqual(data["intervals"]["status"], "fail")
+        self.day(gaps=(1,))
+        self.assertEqual(self.interval_result()["intervals"]["status"], "pass")
+
+    def test_interval_warmup_staleness_and_missing_ledger_cannot_pass(self):
+        for kwargs in (dict(warm=True), dict(age=331)):
+            self.day(**kwargs)
+            self.assertEqual(self.interval_result()["intervals"]["status"], "insufficient")
+        path = self.day()
+        path.unlink()
+        self.assertEqual(self.interval_result()["intervals"]["status"], "insufficient")
+        path.symlink_to(self.root / "state/slots.jsonl")
+        self.assertNotEqual(self.invoke("continuity", "--intervals").returncode, 0)
+
+    def test_interval_replay_and_fresh_baseline_without_a_delta(self):
+        path = self.day()
+        data = json.loads(path.read_text())
+        del data["history"][-2:]
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.interval_result()["intervals"]["status"], "insufficient")
+        data["history"].append(data["history"][-1])
+        path.write_text(json.dumps(data))
+        self.assertNotEqual(self.invoke("continuity", "--intervals").returncode, 0)
 
     def test_preflight_guards_and_rejected_install(self):
         calls = self.root / "commands"

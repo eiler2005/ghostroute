@@ -24,7 +24,7 @@ case "${1:-}" in
     ;;
   --coverage)
     echo '[traffic/coverage] Offline catalog and release threshold fixtures'
-    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs" "$ROOT/tests/test-client-day.mjs"
+    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs" "$ROOT/tests/test-client-day.mjs" "$ROOT/tests/test-pilot-summary.mjs"
     ;;
   --lab)
     echo '[traffic/lab] Volatile observers, acceleration and classifier comparisons'

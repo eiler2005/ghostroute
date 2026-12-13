@@ -103,6 +103,14 @@ Compare full, partial and missing event intervals separately. A measured
 counter pair can survive a missing event batch. New UDP protocol and service
 diagnostics count verified connections and cannot increase byte coverage.
 
+Use `traffic-lab continuity --intervals` to check measured time against the
+same daily target. Each missing snapshot can also cost the following delta.
+A fresh replacement baseline cannot validate a stale interval. Retain the
+[private aggregate and deployment revision](../modules/traffic-observatory/docs/traffic-lab.md#recording-and-comparing-pilots)
+for each trial. Compare byte-weighted results on disjoint windows and keep
+the current production revision if evidence is insufficient. Shared-address
+app consensus excludes background names even when they match the same vendor.
+
 ## Validating accuracy
 
 Coverage is the portion of bytes given a label. Precision requires a known

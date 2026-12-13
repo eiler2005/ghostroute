@@ -14,9 +14,11 @@ import struct
 import time
 
 STATE = "/tmp/ghostroute-traffic-evidence"
-if "GHOSTROUTE_LAB_STATE" in os.environ:
+LAB = "GHOSTROUTE_LAB_STATE" in os.environ
+if LAB:
     if os.environ["GHOSTROUTE_LAB_STATE"] != "/tmp/ghostroute-lab/state" or os.getcwd() != "/tmp/ghostroute-lab":
         raise SystemExit(1)
+    import json
     STATE = "/tmp/ghostroute-lab/state"
 LOG = "/opt/var/log/sing-box.log"
 LIMIT = 6000
@@ -123,7 +125,8 @@ def tcp_hello(data):
 
 class TcpHellos:
     """Only contiguous segments following a witnessed handshake prefix."""
-    def __init__(self):
+    def __init__(self, stats=None):
+        self.stats = stats
         self.pending = {}
         self.changed = False
         self.budget = 256
@@ -135,6 +138,8 @@ class TcpHellos:
             if self.pending[key].deadline <= now:
                 del self.pending[key]
                 self.changed = True
+                if self.stats is not None:
+                    self.stats["tls_pending_expired"] += 1
         return now
 
     def read(self, packet, data, stamp):
@@ -161,6 +166,8 @@ class TcpHellos:
             stamp, deadline, count = old.stamp, old.deadline, old.segments + 1
             data = old.data + data
         name, remaining = tcp_hello(data)
+        if self.stats is not None and old and name:
+            self.stats["tls_pending_completed"] += 1
         # Limit the cost of replacing socket filters, including under bursts
         # of incomplete handshakes. Whole hellos never spend this budget.
         if int(now) != self.second:
@@ -171,6 +178,10 @@ class TcpHellos:
             self.left -= 1
             self.pending[key] = Partial(deadline, stamp, following, ack, count, data, remaining)
             self.changed = True
+            if self.stats is not None and not old:
+                self.stats["tls_pending_started"] += 1
+        elif self.stats is not None and remaining:
+            self.stats["tls_pending_limited"] += 1
         return stamp, name
 
 
@@ -362,7 +373,7 @@ def request_flush(*_):
     flush = True
 
 
-def observe(leases, deadline, events):
+def observe(leases, deadline, events, stats=None):
     # No protocol is bound before installing the filter. Failure disables
     # this source, never falls back to an unfiltered socket.
     import runpy
@@ -372,7 +383,7 @@ def observe(leases, deadline, events):
     except (OSError, AttributeError, ImportError):
         quic = None
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
-        tcp = TcpHellos()
+        tcp = TcpHellos(stats)
         hello_filter(sock, quic is not None)
         sock.bind(("br0", 0x0800))
         sock.settimeout(1)
@@ -381,7 +392,11 @@ def observe(leases, deadline, events):
             try:
                 packet = sock.recv(80 + MAX_HELLO + 5 * MAX_PARTS)
                 packets += 1
+                if stats is not None:
+                    stats["packets"] = packets
                 if packets > 12000:
+                    if stats is not None:
+                        stats["wire_reason"] = "packet_limit"
                     raise OSError("handshake batch limit")
                 event = host_event(packet, leases, int(time.time()), quic, tcp)
             except socket.timeout:
@@ -398,13 +413,23 @@ def observe(leases, deadline, events):
             if event:
                 events.add(event)
         _, drops = struct.unpack("=II", sock.getsockopt(263, 6, 8))
+        if stats is not None:
+            stats["kernel_drops"] = drops
+            stats["wire_reason"] = "kernel_drops" if drops else "pressure" if flush else "ok"
         if drops:
             raise OSError("incomplete handshakes")
 
 
+def slot_stats(start):
+    return dict(started=start, packets=0, kernel_drops=None, wire_reason="reader_error",
+                proxy_reason="unavailable", wire_discarded=0, proxy_candidates=0,
+                tls_pending_started=0, tls_pending_completed=0, tls_pending_expired=0,
+                tls_pending_limited=0)
+
+
 def main():
     os.umask(0o077)
-    if "GHOSTROUTE_LAB_STATE" in os.environ:
+    if LAB:
         signal.signal(signal.SIGUSR1, request_flush)
     directory = os.lstat(STATE)
     if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
@@ -427,19 +452,31 @@ def main():
         if not 0 < duration <= 295:
             return
         deadline = time.monotonic() + duration
+        stats = slot_stats(start) if LAB else None
         try:
-            observe(leases, deadline, events)
+            observe(leases, deadline, events, stats)
         except (OSError, AttributeError, struct.error):
+            if LAB:
+                stats["wire_discarded"] = len(events)
             events.clear()
             while not flush and time.monotonic() < deadline:
                 time.sleep(min(1, max(0, deadline - time.monotonic())))
         # Do not start a log read while the router is under pressure.
+        if LAB:
+            stats["wire_hosts"] = len(events)
+            if flush:
+                stats["proxy_reason"] = "pressure"
         if not flush:
             try:
                 with open(LOG, "rb") as source:
                     source.seek(max(0, os.fstat(source.fileno()).st_size - 524288))
                     lines = source.read(524288).decode("utf-8", "replace").splitlines()
-                events.update(proxy_events(lines[-5000:], leases, int(time.time())))
+                for event in proxy_events(lines[-5000:], leases, int(time.time())):
+                    events.add(event)
+                    if LAB:
+                        stats["proxy_candidates"] += 1
+                if LAB:
+                    stats["proxy_reason"] = "ok"
             except OSError:
                 pass
         with open(path + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
@@ -447,6 +484,17 @@ def main():
             for event in sorted(events) if len(events) < LIMIT else ():
                 print(*event, sep="|", file=out)
         os.replace(path + ".tmp", path)
+        if LAB:
+            # Only aggregate counts from the latest slot. A proxy ID may
+            # confirm an existing wire event, so report distinct additions.
+            limited = len(events) >= LIMIT
+            stats.update(at=int(time.time()), event_limit=limited,
+                         proxy_added=len(events) - stats["wire_hosts"],
+                         published=0 if limited else len(events))
+            status = STATE + "/lan-flow-hosts.status"
+            with open(status + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
+                json.dump(stats, out, separators=(",", ":"))
+            os.replace(status + ".tmp", status)
 
 
 if __name__ == "__main__":

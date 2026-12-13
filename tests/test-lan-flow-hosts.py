@@ -3,12 +3,15 @@
 import ctypes
 import importlib.util
 import ipaddress
+import json
 from pathlib import Path
 import socket
 import struct
+import tempfile
 import unittest
+from contextlib import ExitStack
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 path = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router/lan-flow-hosts.py"
 spec = importlib.util.spec_from_file_location("hosts", path)
@@ -86,6 +89,91 @@ def tproxy_lines(key=100, udp=True, sport=23456, port=8443, name="cdn.example.in
     return [ingress + f"connection from {client}:{sport}",
             ingress + f"connection to {remote}:{port}",
             prefix + f"outbound/vless[reality-out]: outbound {packet_type}connection to {name}:{port}"]
+
+
+class HostStatusTests(unittest.TestCase):
+    def slot(self, frames, *, lab=True, drops=0, pressure=False, limit=6000):
+        # Exercise main and the actual socket loop without root or a network.
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            root = Path(folder)
+            (root / "leases").write_text(f"0 synthetic {client} fixture *\n")
+            lines = tproxy_lines(udp=False, port=443) + tproxy_lines(key=101)
+            (root / "log").write_text("\n".join(lines))
+            def local_open(path, *args, **kwargs):
+                if path == "/var/lib/misc/dnsmasq.leases":
+                    path = root / "leases"
+                return open(path, *args, **kwargs)
+
+            clock = stack.enter_context(patch.object(hosts.time, "monotonic", return_value=0))
+            def receive(_):
+                frame = frames.pop()
+                if not frames:
+                    clock.return_value = 301
+                    hosts.flush = pressure
+                return frame
+
+            sock = MagicMock()
+            sock.recv.side_effect = receive
+            sock.getsockopt.return_value = struct.pack("=II", len(frames), drops)
+            stack.enter_context(patch.object(hosts.socket, "AF_PACKET", 17, create=True))
+            stack.enter_context(patch.object(hosts.socket, "socket")).return_value.__enter__.return_value = sock
+            stack.enter_context(patch("runpy.run_path", side_effect=ImportError))
+            stack.enter_context(patch.object(hosts.time, "time", return_value=stamp))
+            stack.enter_context(patch.object(hosts.signal, "signal"))
+            stack.enter_context(patch.object(hosts.os, "nice"))
+            stack.enter_context(patch.object(hosts.os, "umask"))
+            stack.enter_context(patch.object(hosts.os, "lstat", return_value=MagicMock(st_uid=0, st_mode=0o40700)))
+            stack.enter_context(patch.dict(hosts.os.environ, GHOSTROUTE_EVIDENCE_DEADLINE=str(stamp + 290)))
+            stack.enter_context(patch.multiple(hosts, STATE=folder, LOG=root / "log", LAB=lab, LIMIT=limit,
+                                               flush=False, open=local_open, json=json, create=True))
+            hosts.main()
+            status = root / "lan-flow-hosts.status"
+            if not lab:
+                self.assertFalse(status.exists())
+                return
+            self.assertEqual(status.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((root / "lan-flow-hosts.status.tmp").exists())
+            text = status.read_text()
+            for private in (client, remote, "example.invalid", "23456", "8443", "fixture"):
+                self.assertNotIn(private, text)
+            counts = json.loads(text)
+            self.assertEqual(counts["published"], len((root / "lan-flow-hosts.tsv").read_text().splitlines()))
+            return counts
+
+    def test_only_lab_counts_wire_and_proxy_without_duplicates(self):
+        self.slot([packet()], lab=False)
+        stats = self.slot([packet()])
+        self.assertEqual((stats["packets"], stats["wire_hosts"], stats["proxy_candidates"],
+                          stats["proxy_added"], stats["published"]), (1, 1, 2, 1, 2))
+        self.assertEqual((stats["wire_reason"], stats["proxy_reason"]), ("ok", "ok"))
+
+    def test_drops_pressure_and_event_limit_are_distinct(self):
+        stats = self.slot([packet()], drops=2)
+        self.assertEqual((stats["wire_reason"], stats["kernel_drops"], stats["wire_discarded"],
+                          stats["wire_hosts"], stats["proxy_added"]), ("kernel_drops", 2, 1, 0, 2))
+        stats = self.slot([packet()], pressure=True)
+        self.assertEqual((stats["wire_reason"], stats["proxy_reason"], stats["published"]),
+                         ("pressure", "pressure", 1))
+        stats = self.slot([packet()], limit=2)
+        self.assertTrue(stats["event_limit"])
+        self.assertEqual(stats["published"], 0)
+        stats = self.slot([b""] * 12000 + [packet()])
+        self.assertEqual((stats["wire_reason"], stats["packets"], stats["wire_discarded"],
+                          stats["wire_hosts"], stats["kernel_drops"]), ("packet_limit", 12001, 1, 0, None))
+
+    def test_pending_tls_counters(self):
+        data = packet()[40:]
+        stats = hosts.slot_stats(stamp)
+        tcp = hosts.TcpHellos(stats)
+        with patch.object(hosts.time, "monotonic", return_value=0) as clock:
+            for port in (23456, 23457):
+                hosts.host_event(segment(data[:40], 0, sport=port), {client}, stamp, tcp=tcp)
+            hosts.host_event(segment(data[40:], 40), {client}, stamp, tcp=tcp)
+            clock.return_value = 4
+            tcp.budget = 0
+            hosts.host_event(segment(data[:40], 0), {client}, stamp, tcp=tcp)
+        self.assertEqual((stats["tls_pending_started"], stats["tls_pending_completed"],
+                          stats["tls_pending_expired"], stats["tls_pending_limited"]), (2, 1, 1, 1))
 
 
 class HostTests(unittest.TestCase):

@@ -574,6 +574,15 @@ Console. При остановке пилота штатный сбор прод
 проверяется по событию ядра, владельцу и конечному идентификатору.
 Подтверждённые события nDPI учитываются отдельно от измеренных байтов.
 
+Если после полного чтения счётчиков не удалась привязка имён, сборщик
+отбрасывает все метки этого пакета и сохраняет измеренные байты.
+При снижении запаса RAM первыми завершаются наблюдатели DNS и рукопожатий.
+Журнал публикаций и покрытие суток измеренными интервалами проверяются
+отдельно через `traffic-lab continuity --intervals`. Оператор сохраняет
+[результаты пилотов](../modules/traffic-observatory/docs/traffic-lab.md#recording-and-comparing-pilots)
+вне Git с указанием ревизии и времени замера. В журнале нет имён и адресов
+устройств. Для возврата к штатному сбору достаточно остановить пилот.
+
 The [release check](traffic-quality.md) validates byte arithmetic and live
 data sufficiency before requiring 80% coverage at each stage. The
 [client views](../modules/ghostroute-console/docs/client-traffic.md) group

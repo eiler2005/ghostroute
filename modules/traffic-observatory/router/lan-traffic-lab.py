@@ -108,9 +108,14 @@ def opening_counts(before, after, candidates, starts):
     # contributes no bytes, even when NEW and the final identity agree.
     counts = dict(seen=len(candidates), verified=0, protocol=0, service=0)
     for key, name in candidates.items():
-        event = (starts or {}).get(key)
         final = after["flows"].get(key)
-        if (not event or event[0] != "open" or not final or final[0][0] != event[1]
+        if not final:
+            continue
+        # The kernel event decoder retains integer ports. The classifier
+        # and procfs snapshot share decimal strings.
+        src, dst, dport, proto, sport = key
+        event = (starts or {}).get((src, dst, int(dport), proto, int(sport)))
+        if (not event or event[0] != "open" or final[0][0] != event[1]
                 or key in before["flows"] or key in before.get("device_wires", ())
                 or key in after.get("conflicts", ())
                 or accel._delta(before["devices"].get(key[0]), after["devices"].get(key[0])) is None):

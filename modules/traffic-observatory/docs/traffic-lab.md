@@ -52,6 +52,9 @@ file identity, size and timestamps agree. The short probe reports a separate
 an unchanged owner and the matching final connection ID. `protocol` and
 `service` are overlapping counts within that group. A lost event queue or
 failed packet sample prevents confirmation. Check `incomplete_windows`.
+The join normalizes decimal ports to the integers emitted by the kernel
+decoder. NFStream receives transport length including the UDP header and
+payload length excluding it.
 These counts carry no bytes. The socket classifier cannot inspect the kernel
 event queue. The original stable comparison remains separately reproducible.
 
@@ -76,7 +79,10 @@ the firewall counters, Flow Cache or tunnel totals.
 1. The existing read-only kernel dump supplies the connection ID and both
    64-bit counters from each IPv4 TCP or UDP record. The command that lists
    IDs alone retains its old format. Only an uninterrupted dump can contribute
-   a client baseline. Incomplete counters have their own count.
+   a client baseline. Incomplete counters have their own count. If the
+   optional name join fails after the completed dump, `bindings_failed`
+   invalidates the entire label batch and carried names. Counter deltas remain
+   available. The v3 reader also rejects legacy DNS fallback for those rows.
 2. Keep the previous tuple and ID, observation time, baseline inode and
    unique DHCP ownership in the private ledger. Support both relative lease
    durations and absolute expiry. A reused IP with another owner starts a new
@@ -101,7 +107,12 @@ the firewall counters, Flow Cache or tunnel totals.
    matching stream. A terminal counter can reuse the previous name only
    for that exact connection ID and tuple. Conflicts, shared names and
    expiry veto a single name, including on the last increment. The report
-   accepts the same normalized labels as the router, including short suffixes.
+   may keep a previously verified connection host for one partial interval
+   on the same live tuple, ID and lease with monotonic counters. A new
+   conflicting binding takes precedence. This exception cannot extend a DNS
+   label, seed the next baseline or turn partial evidence into a full poll.
+   The report accepts the same normalized labels as the router, including
+   short suffixes.
    The operator-side `client-day.mjs` applies the shared application catalog
    and excludes background services. The router runs no JavaScript.
    Domain and app percentages divide by **all measured client bytes**.
@@ -137,6 +148,14 @@ entry older than 330 seconds cannot pass. A publication may be a new baseline.
 Before the first completion the command returns `insufficient` with zero slots.
 Use actual observed seconds in the client report to assess interval coverage.
 
+Use `traffic-lab continuity --intervals` when the router has enough headroom
+for the guarded ledger read. The separate `intervals.status` requires more
+than 99% of 86,400 seconds in measured, non-overlapping deltas after warm-up.
+It checks the last actual delta for freshness. With two isolated missed
+polls, 286 publications can produce only 284 valid intervals. The two
+percentages would be 99.31% and 98.61%. Neither verifies observation of
+every new connection.
+
 The byte snapshot runs first. Missing optional readers leave it intact.
 A brief load or memory peak at slot start permits one retry after 15 seconds
 on the original schedule. Safety limits still apply. During a resource stop
@@ -145,6 +164,20 @@ prefix. The extra header field on that batch prevents the ordinary flow reader
 from accepting it as a complete interval. The client report distinguishes
 `partial_event_intervals`, `event_intervals` and `known_event_seconds`.
 Time spent waiting for resource recovery supplies no event credit.
+
+Below 112 MiB available RAM the supervisor requests an early handoff from
+the packet readers (`packet_memory`). The kernel event listener can continue
+until the usual 96 MiB or load stop. The supervisor records the ledger outcome
+before waiting for blocked children to exit. A missed status is not evidence
+of a missing byte delta. Check both continuity reports.
+
+The pilot writes a single anonymous `state/lan-flow-hosts.status` in RAM.
+Match `started` and `at` to the slot before using it. Inspect
+`wire_reason`, `kernel_drops`, `wire_discarded`, `wire_hosts` and
+`event_limit` to distinguish a quiet interval from a rejected batch.
+`tls_pending_*` counts split handshakes started, completed with a name,
+expired or limited. `proxy_candidates` can include duplicates.
+`proxy_added` counts distinct additions. `published` counts records, not bytes.
 
 `unnamed_bytes` partitions the residual into gaps in event coverage, conflicting
 or expired evidence, shared addresses, name budget, older unclassified rows,
@@ -310,6 +343,7 @@ lab=modules/traffic-observatory/bin/traffic-lab
 "$lab" coverage
 "$lab" clients
 "$lab" continuity
+"$lab" continuity --intervals
 "$lab" metrics
 # After a complete pilot DNS observation
 "$lab" lifetimes
@@ -367,6 +401,34 @@ Use the actual elapsed time recorded with each counter pair.
   The result contains aggregates only. Check poll count, missing intervals and
   volume. A pilot replay is diagnostic even when both ratios pass.
   Only `tests/run-traffic.sh --quality` checks the current production stream.
+
+## Recording and comparing pilots
+
+Keep the journal in an ignored directory on the trusted workstation.
+Use a clean checkout matching the verified router bundle. Record the full
+revision at installation. The summary validates its format but cannot attest
+the remote files. For an in-place trial record the actual changed file hashes
+and transition time separately. Treat mixed-version windows as diagnostic.
+
+```bash
+set -euo pipefail
+umask 077
+lab=modules/traffic-observatory/bin/traffic-lab
+revision=$(git rev-parse HEAD)
+mkdir -p reports/traffic-pilots
+"$lab" clients | node modules/traffic-intelligence/bin/pilot-summary.mjs \
+  --at "$(date -u +%FT%TZ)" --revision "$revision" >>reports/traffic-pilots/summary.jsonl
+"$lab" continuity --intervals >"reports/traffic-pilots/continuity-$(date -u +%Y%m%dT%H%M%SZ).json"
+```
+
+The summary validates totals, labels and residuals. It keeps only aggregate
+counters and coverage. Each line is a rolling snapshot. Never add overlapping
+lines together. Record start and end times, restrictions, skipped probes,
+resource stops and the result of the separate live quality gate in the
+private trial notes. A short interval can expose a defect but cannot prove
+daily stability. Retain the previously qualified revision until a candidate
+passes accounting, interval continuity, controlled attribution and release
+checks over comparable windows. A peak percentage alone cannot qualify it.
 
 ## Stop and rollback
 

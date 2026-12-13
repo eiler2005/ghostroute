@@ -18,7 +18,7 @@ const atTarget = [8_000_000, 2_000_000, 2_500_000];
 
 // Each poll has three independent destinations. A fresh address per poll keeps
 // the DNS correlation window from linking answers across test cases.
-function report({ bytes = () => atTarget, omit = [], lag = 0, shared = false, continued = false, domain = "fixture.googlevideo.com" } = {}) {
+function report({ bytes = () => atTarget, omit = [], lag = 0, shared, continued = false, domain = "fixture.googlevideo.com" } = {}) {
   const flow_samples = [], dns_queries = [];
   for (let poll = 0; poll < 9; poll++) {
     if (omit.includes(poll)) continue;
@@ -35,8 +35,7 @@ function report({ bytes = () => atTarget, omit = [], lag = 0, shared = false, co
       });
       if (index === 2) continue;
       if (continued) flow_samples.at(-1).connection_start_utc = iso(time - 900_000);
-      const names = index === 0 ? [domain] : ["unclassified.invalid"];
-      if (shared && index === 1) names.push("other.invalid");
+      const names = index === 0 ? [domain] : shared ?? ["unclassified.invalid"];
       for (const domain of names) {
         dns_queries.push({
           id: hash(ts, ip, domain), ts: iso(time - (continued ? 905_000 : 5000)), client_ip: client, domain,
@@ -180,12 +179,28 @@ test("one byte below either minimum fails even when the displayed percentage rou
 });
 
 test("shared answers contribute to flow volume but never increase named bytes", () => {
-  const result = checkTrafficQuality(report({ shared: true }), now);
+  const result = checkTrafficQuality(report({ shared: ["unclassified.invalid", "other.invalid"] }), now);
   assert.equal(result.status, "below_minimum");
   assert.equal(result.dnsPass, false);
   assert.equal(result.coverage.dns.namedPct, 64);
   assert.ok(result.coverage.dns.sharedBytes > 0);
   assert.equal(result.coverage.applications.ofNamedPct, 100);
+});
+
+test("a background candidate vetoes app-only consensus without changing either name ratio", () => {
+  for (const [shared, expected] of [
+    [["video.googlevideo.com", "www.youtube.com"], 18_000_000],
+    [["ads.youtube.com", "www.youtube.com"], 0],
+    [["www.apple.com", "push.apple.com"], 0],
+  ]) {
+    const result = checkTrafficQuality(report({ shared }), now);
+    assert.equal(result.coverage.flowBytes, 112_500_000);
+    assert.equal(result.coverage.dns.sharedBytes, 18_000_000);
+    assert.equal(result.coverage.destinations.identifiedBytes, 72_000_000);
+    assert.equal(result.coverage.applications.consensusBytes, expected);
+    assert.equal(result.coverage.applications.attributedBytes, 72_000_000 + expected);
+    assert.equal(result.status, "below_minimum");
+  }
 });
 
 test("app coverage uses byte totals across all nine polls, not an average of percentages", () => {

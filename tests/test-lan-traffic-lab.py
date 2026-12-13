@@ -3,11 +3,12 @@
 import importlib.util
 import json
 from pathlib import Path
+import runpy
 import socket
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router"
 spec = importlib.util.spec_from_file_location("lab", ROOT / "lan-traffic-lab.py")
@@ -17,6 +18,7 @@ dpi = lab.module("lan-flow-ndpi")
 CLIENT = "192.0.2.1"
 REMOTE = "198.51.100.1"
 UDP = CLIENT, REMOTE, "3478", "udp", "11111"
+UDP_EVENT = CLIENT, REMOTE, 3478, "udp", 11111
 TCP = CLIENT, REMOTE, "443", "tcp", "22222"
 
 
@@ -72,6 +74,32 @@ class LabTest(unittest.TestCase):
         for pos, byte in ((0, 0x46), (6, 32), (7, 1), (9, 6), (25, 10)):
             self.assertIsNone(dpi.udp_tuple(packet[:pos] + bytes([byte]) + packet[pos+1:]))
 
+    def test_native_packet_counts_the_udp_header_only_in_transport_size(self):
+        data = struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 32, 1, 0, 64, 17, 0,
+                           socket.inet_aton(CLIENT), socket.inet_aton(REMOTE),
+                           11111, 3478, 12, 0) + b"test"
+        engine = dpi.Engine.__new__(dpi.Engine)
+        engine.ffi, engine.lib, engine.ctx, engine.flows = Mock(), Mock(), object(), {}
+        packet = engine.ffi.new.return_value
+        packet.src_ip, packet.dst_ip = [0], [0]
+        engine.add(0, data, 500)
+        self.assertEqual((packet.ip_content_len, packet.transport_size, packet.payload_size), (32, 12, 4))
+        self.assertEqual((packet.src_port, packet.dst_port), (11111, 3478))
+        engine.ffi.from_buffer.assert_called_once_with("uint8_t[]", data)
+
+    def test_udp_opening_joins_real_kernel_message_to_text_counter_tuple(self):
+        fixture = runpy.run_path(str(Path(__file__).with_name("test-lan-flow-events.py")))
+        client, remote, dport, _, sport = fixture["KEY"]
+        wire = client, remote, str(dport), "udp", str(sport)
+        start = fixture["message"](udp=True)
+        devices = {client: ("owner", (1, 2))}
+        before = {"devices": devices, "flows": {}}
+        after = {"devices": devices, "flows": {wire: (("00000011", ()), (1, 2), (0, 0))}}
+        for raw, expected in [(start, 1), (start + start, 0), (fixture["message"](udp=True, ident=19), 0)]:
+            events = fixture["Listener"]().decode(raw)
+            row = lab.opening_counts(before, after, {wire: "STUN.Zoom"}, events)
+            self.assertEqual((row["verified"], row["service"]), (expected, expected))
+
     def test_opening_udp_seen_without_any_existing_flows(self):
         def packet(src, dst, sport, dport):
             return struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 29, 1, 0, 64, 17, 0,
@@ -114,18 +142,18 @@ class LabTest(unittest.TestCase):
         del self.before["flows"][UDP]
         def check(events):
             return lab.opening_counts(self.before, self.after, {UDP: "STUN.Zoom"}, events)
-        row = check({UDP: ("open", 1, 100)})
+        row = check({UDP_EVENT: ("open", 1, 100)})
         self.assertEqual(row, {"seen": 1, "verified": 1, "protocol": 1, "service": 1})
         self.assertNotIn(CLIENT, json.dumps(row))
         self.assertNotIn("Zoom", json.dumps(row))
         self.assertEqual(self.count({})["sampled_bytes"], 100)
-        for invalid in [None, {}, {UDP: None}, {UDP: ("open", 2, 100)}]:
+        for invalid in [None, {}, {UDP_EVENT: None}, {UDP_EVENT: ("open", 2, 100)}]:
             self.assertEqual(check(invalid)["verified"], 0)
         self.before["device_wires"] = {UDP}
-        self.assertEqual(check({UDP: ("open", 1, 100)})["verified"], 0)
+        self.assertEqual(check({UDP_EVENT: ("open", 1, 100)})["verified"], 0)
         self.before["device_wires"] = set()
         self.after["devices"][CLIENT] = (2, (50, 80) * 3)
-        self.assertEqual(check({UDP: ("open", 1, 100)})["verified"], 0)
+        self.assertEqual(check({UDP_EVENT: ("open", 1, 100)})["verified"], 0)
 
     def test_new_observations_do_not_enter_the_stable_counter_population(self):
         with patch.object(lab.subprocess, "run") as run:
@@ -158,7 +186,7 @@ class LabTest(unittest.TestCase):
 
     def test_first_udp_flow_and_catalog_rotation_without_stable_bytes(self):
         self.before["flows"].clear()
-        observed = (("ok", 0, {}), {UDP: "QUIC.DisneyPlus"}, {UDP: ("open", 1, 100)})
+        observed = (("ok", 0, {}), {UDP: "QUIC.DisneyPlus"}, {UDP_EVENT: ("open", 1, 100)})
         coverage = dict(status="insufficient", polls=0, reasons=[], dnsPct=None, bytes=0,
                         namedBytes=0, appBytes=0, appsOfNamedPct=None)
         for final_stamp in (1, 2):
