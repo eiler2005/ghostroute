@@ -132,12 +132,70 @@ def publish(row, counters):
     os.replace(REPORT + ".tmp", REPORT)
 
 
+def lifetime_check(answers, flows, leases, now):
+    """Estimate the value of longer TTLs without granting any new labels."""
+    from bisect import bisect_right
+    import re
+    names, history = {}, {}
+    for i, line in enumerate(answers):
+        if i >= 20000 or len(line) > 340 or not line.endswith("\n"):
+            raise ValueError("invalid answer batch")
+        stamp, client, remote, name, ttl, mac = line.rstrip("\n").split("|")
+        stamp, ttl = int(stamp), int(ttl)
+        if (client not in leases or leases[client].hex() != mac or not 0 <= now - stamp <= 3600
+                or not 0 <= ttl <= 3600 or not name):
+            continue
+        peer = client, remote
+        if names.setdefault(peer, name) != name:
+            names[peer] = None
+        # The latest reply wins. A tie uses the shortest lifetime.
+        history.setdefault(peer, []).append((stamp, -ttl))
+    for entries in history.values():
+        entries.sort()
+    candidates = checked = 0
+    for i, line in enumerate(flows):
+        if i >= 50000 or len(line) > 2048 or not line.endswith("\n"):
+            raise ValueError("invalid flow batch")
+        row = line.rstrip("\n").split("|")
+        if (len(row) != 25 or row[9] != "1" or not row[20].isdecimal()
+                or any(row[21:24]) or not re.fullmatch("[0-9a-f]{16}", row[24])):
+            continue
+        start = int(row[20])
+        if not 0 <= now - start <= 3600 or not row[8].isdecimal():
+            continue
+        checked += int(row[8])
+        peer = row[1], row[2]
+        if not names.get(peer):
+            continue
+        entries = history[peer]
+        idx = bisect_right(entries, (start, 0))
+        if idx:
+            stamp, neg_ttl = entries[idx - 1]
+            if 600 < start - stamp < -neg_ttl:
+                candidates += int(row[8])
+    return {"diagnostic_only": True, "unique_peers": sum(bool(v) for v in names.values()),
+            "long_answers": sum(t < -600 for batch in history.values() for _, t in batch),
+            "unbound_bytes_checked": checked, "long_ttl_candidate_bytes": candidates}
+
+
+def lifetimes():
+    dns = module("lan-dns-answers")
+    now = int(time.time())
+    leases = dns.read_leases(now, 0)
+    with open("state/lan-dns-lifetimes.tsv") as answers, open("state/lan-flow-facts.tsv") as flows:
+        if not 0 <= now - os.fstat(answers.fileno()).st_mtime <= 330:
+            raise ValueError("stale comparison")
+        print(json.dumps(lifetime_check(answers, flows, leases, now)))
+
+
 def main():
     if HERE != ROOT or os.getcwd() != ROOT or os.geteuid() != 0:
         return 1
     os.umask(0o077)
     if sys.argv[1:] == ["measure"]:
         publish(*measure())
+    elif sys.argv[1:] == ["lifetimes"]:
+        lifetimes()
     elif sys.argv[1:] == ["udp"]:
         sys.path.insert(0, HERE)
         ndpi = module("lan-flow-ndpi")

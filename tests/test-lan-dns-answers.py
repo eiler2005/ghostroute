@@ -2,6 +2,7 @@
 """Synthetic DNS datagrams and an offline interpreter for the narrow cBPF filter."""
 import ctypes
 import importlib.util
+import os
 from pathlib import Path
 import runpy
 import socket
@@ -66,6 +67,104 @@ class Exchange(unittest.TestCase):
         self.feed(packet())
         data = packet([rr(ttl=7200)], extra=rr(value=struct.pack("!I", 0x01010101)))
         self.assertEqual(self.feed(data, True), [(1000, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 600)])
+
+    def test_lab_lifetime_is_shortest_across_aliases_and_the_whole_address_set(self):
+        first = b"\x04edge\xc0\x10"
+        second = b"\x05media\xc0\x10"
+        with patch.object(dns, "LAB", True):
+            for alias, ttl, other, expected in ((900, 2000, 3600, 900), (5000, 7200, 8000, 3600),
+                                                 (3600, 3500, 2, 2), (3500, 0, 8000, 0)):
+                self.feed(packet())
+                reply = packet([rr(value=first, ttl=7200, kind=5),
+                                rr(first, second, alias, 5), rr(second, ttl=ttl),
+                                rr(second, struct.pack("!I", 0x01010101), other)])
+                self.assertEqual([row[-1] for row in self.feed(reply, True)], [expected, expected])
+            self.feed(packet())
+            reply = packet([rr(ttl=2400), rr(value=LOCAL, ttl=20)])
+            self.assertEqual(self.feed(reply, True), [
+                (1000, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 20)])
+
+    def test_lab_flag_requires_fixed_state_and_allows_larger_ttl_only_in_lab(self):
+        lab = "/tmp/ghostroute-lab"
+        data = packet([rr(ttl=3601)])[28:]
+        self.assertEqual(dns.parse_dns(data, True)[2][0][1], 600)
+        with patch.dict(os.environ, {"GHOSTROUTE_LAB_STATE": lab + "/state"}), \
+                patch.object(os, "getcwd", return_value=lab):
+            scope = runpy.run_path(str(path))
+            self.assertEqual(scope["parse_dns"](data, True)[2][0][1], 3600)
+            os.environ["GHOSTROUTE_LAB_STATE"] = lab
+            with self.assertRaises(SystemExit):
+                runpy.run_path(str(path))
+
+    def test_lab_only_sidecar_uses_stable_mac_and_does_not_extend_normal_feed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            normal = Path(folder) / "lan-dns-answers.tsv"
+            extended = Path(folder) / "lan-dns-lifetimes.tsv"
+            leases = {CLIENT: MAC, "192.0.2.11": MAC}
+            final = {CLIENT: MAC, "192.0.2.11": bytes(6)}
+            rows = {(stamp, ip, socket.inet_ntoa(ANSWER), "cdn.example.invalid", ttl)
+                    for ip in leases for stamp, ttl in ((1000, 0), (1010, 10), (1020, 3500))}
+            dns.publish_observations(str(normal), rows, 1000, 1200, leases, final)
+            self.assertFalse(extended.exists())
+            expected = normal.read_bytes()
+            self.assertEqual([line.split("|")[4] for line in normal.read_text().splitlines()], ["0", "10", "600"])
+            with patch.object(dns, "LAB", True):
+                dns.publish_observations(str(normal), rows, 1000, 1200, leases, final)
+            self.assertEqual(normal.read_bytes(), expected)
+            self.assertEqual(extended.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(extended.read_text().splitlines(), [
+                f"{stamp}|{CLIENT}|{socket.inet_ntoa(ANSWER)}|cdn.example.invalid|{ttl}|{MAC.hex()}"
+                for stamp, ttl in ((1000, 0), (1010, 10), (1020, 3500))])
+
+    def test_lab_history_continuity_expiry_and_reassignment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "lan-dns-lifetimes.tsv"
+            peer = socket.inet_ntoa(ANSWER)
+            for gap, mac, keep in [(0, MAC, True), (30, MAC, True), (31, MAC, False),
+                                   (-1, MAC, False), (10, bytes(6), False)]:
+                target.write_text("".join(
+                    f"{when}|{CLIENT}|{peer}|old.invalid|{ttl}|{mac.hex()}\n"
+                    for when, ttl in ((1399, 20), (1400, 1000), (1400, 0), (4650, 150))))
+                os.utime(target, (4700 - gap, 4700 - gap))
+                dns.publish_lifetimes(str(target), {(4800, CLIENT, peer, "new.invalid", 720)},
+                                      4700, 5000, {CLIENT: MAC})
+                previous = [f"1400|{CLIENT}|{peer}|old.invalid|0|{MAC.hex()}",
+                            f"4650|{CLIENT}|{peer}|old.invalid|150|{MAC.hex()}"] if keep else []
+                self.assertEqual(target.read_text().splitlines(),
+                                 previous + [f"4800|{CLIENT}|{peer}|new.invalid|720|{MAC.hex()}"])
+
+    def test_lab_history_never_reuses_malformed_or_partial_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "lan-dns-lifetimes.tsv"
+            base = f"1000|{CLIENT}|{socket.inet_ntoa(ANSWER)}|cdn.example.invalid|720|{MAC.hex()}\n"
+            for record in [base[:-1], base.replace("720", "3601"), base.replace("720", "-1"),
+                           base.replace("cdn", "a" * 300), base.replace(MAC.hex(), "bad")]:
+                target.write_text(record)
+                os.utime(target, (1010, 1010))
+                with self.assertRaises(ValueError):
+                    dns.publish_lifetimes(str(target), set(), 1020, 1300, {CLIENT: MAC})
+            target.unlink()
+            with patch.object(dns, "HISTORY", 1):
+                rows = {(stamp, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 3600)
+                        for stamp in (1060, 1100)}
+                dns.publish_lifetimes(str(target), rows, 1020, 1300, {CLIENT: MAC})
+                self.assertEqual(target.read_bytes(), b"")
+
+    def test_lab_history_at_capacity_keeps_only_the_same_lease(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "lan-dns-lifetimes.tsv"
+            peer = socket.inet_ntoa(ANSWER)
+            with target.open("w") as out:
+                for index in range(dns.HISTORY):
+                    print(1000, CLIENT, peer, f"cdn{index}.example.invalid", 3600,
+                          MAC.hex(), sep="|", file=out)
+            os.utime(target, (1010, 1010))
+            dns.publish_lifetimes(str(target), set(), 1020, 1300, {CLIENT: MAC})
+            with target.open() as actual:
+                self.assertEqual(sum(1 for _ in actual), dns.HISTORY)
+            os.utime(target, (1300, 1300))
+            dns.publish_lifetimes(str(target), set(), 1320, 1600, {CLIENT: bytes(6)})
+            self.assertEqual(target.read_bytes(), b"")
 
     def test_reject_foreign_clients_wrong_ids_ambiguous_names_and_stale_answers(self):
         other = QUESTION.replace(b"CDN", b"api")

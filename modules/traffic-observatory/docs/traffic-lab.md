@@ -83,6 +83,8 @@ lab=modules/traffic-observatory/bin/traffic-lab
 "$lab" hourly
 # After the first five-minute delta
 "$lab" coverage
+# After a complete pilot DNS observation
+"$lab" lifetimes
 ```
 
 The scheduler runs for at most 576 five-minute slots (48 hours) or until
@@ -105,6 +107,18 @@ Use the actual elapsed time recorded with each counter pair.
   The most recent anonymous client breakdown also remains in RAM.
   A skipped slot supplies no zero measurement. Check
   `ndpi_status`, `seen_udp` and `asus_visible` before interpreting a result.
+- `lifetimes` checks whether longer-lived DNS answers could account for
+  missing names. The pilot alone retains a separate private, bounded journal
+  of observed IPv4 answers and lease identities in RAM for up to one hour.
+  The effective lifetime is the shortest TTL along the CNAME and address
+  chain, capped at one hour. Discard history after a gap or lease change.
+  Only previously unbound, individually keyed flow deltas with starts in
+  the past hour are examined. Require one name per client/address pair,
+  an answer over ten minutes old at connection start and an unexpired TTL.
+  A newer short or zero TTL takes precedence. Output consists of counts and
+  candidate bytes only. The original ten-minute journal and production
+  thresholds are unchanged. This check cannot recover a TTL that was
+  clipped before the pilot began. It supplies no catalog or DNS credit.
 - `hourly` reads an existing ASUS Traffic Analyzer file on demand. A bounded
   snapshot (up to 8 MiB) is deserialized in memory. Journal sidecars, WAL,
   changed files and insufficient resources prevent the read. The last recorded

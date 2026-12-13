@@ -83,6 +83,27 @@ class LabTest(unittest.TestCase):
         self.assertIsNone(check["fcache"])
         self.assertNotIn(CLIENT, json.dumps(check))
 
+    def test_long_lifetime_is_separate_and_never_extends_a_shorter_answer(self):
+        def answer(age=700, name="service.example", ttl=900):
+            return f"{4000-age}|{CLIENT}|{REMOTE}|{name}|{ttl}|020000000001\n"
+
+        def probe(rows, bound="", owner="020000000001"):
+            flow = [""] * 25
+            flow[1], flow[2], flow[8], flow[9] = CLIENT, REMOTE, "123", "1"
+            flow[20], flow[22], flow[24] = "4000", bound, "ab"*8
+            return lab.lifetime_check(rows, ["|".join(flow)+"\n"], {CLIENT: bytes.fromhex(owner)}, 4100)
+
+        ok = probe([answer()])
+        self.assertTrue(ok["diagnostic_only"])
+        self.assertEqual(ok["long_ttl_candidate_bytes"], 123)
+        self.assertNotIn(CLIENT, json.dumps(ok))
+        for excluded in ([answer(600)], [answer(900)], [answer(-1)], [answer(ttl=600)],
+                         [answer(), answer(ttl=0)], [answer(), answer(650, ttl=649)],
+                         [answer(), answer(name="second.example")]):
+            self.assertEqual(probe(excluded)["long_ttl_candidate_bytes"], 0)
+        self.assertEqual(probe([answer()], owner="020000000002")["long_ttl_candidate_bytes"], 0)
+        self.assertEqual(probe([answer()], bound="expired")["unbound_bytes_checked"], 0)
+
     def test_ring_and_private_state(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(lab, "REPORT", tmp + "/out"):
             for n in range(lab.KEEP + 1):

@@ -85,11 +85,14 @@ if test -f report.json; then cat report.json; echo; fi'
           appsOfNamedPct: c.applications.ofIdentifiedPct, appsOfAllPct: c.applications.attributedPct }));
       ' "$root/modules/traffic-intelligence/lib/traffic-quality.mjs"
     ;;
+  lifetimes)
+    router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-traffic-lab.py lifetimes'
+    ;;
   hourly)
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-asus-hourly.py'
     ;;
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|coverage|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|coverage|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac

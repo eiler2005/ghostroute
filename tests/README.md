@@ -24,7 +24,7 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 | Accounting | `./tests/run-traffic.sh --accounting` | Tuple reuse, closing parallel connections, directional counter resets, replay, partial coverage and route sums |
 | DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
 | Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries and synthetic v3 tests of percentage thresholds and evidence quality |
-| Router lab | `./tests/run-traffic.sh --lab` | Synthetic classifier conflicts, stable hardware counters, SQLite snapshots, memory guards, isolation, slot timing and bundle validation |
+| Router lab | `./tests/run-traffic.sh --lab` | Synthetic classifier conflicts, stable hardware counters, SQLite snapshots, memory guards, isolation, slot timing, DNS lifetime limits and bundle validation |
 | Collection | `./tests/run-traffic.sh --collection` | Router cadence/read-only boundary, DNS cursor replay/rotation/incomplete lines, bounded catch-up after skipped polls, source timestamps and source JSON/counter contracts |
 | Data | `./tests/run-traffic.sh --data` | SQLite normalization, volume/detail ownership, midnight windows, channel/client reconciliation and prepared destination/application rankings |
 | GUI/API | `./tests/run-traffic.sh --gui` | Seeded desktop/mobile/iPhone rendering, API-to-card parity, filters and selected-client DNS/application separation |

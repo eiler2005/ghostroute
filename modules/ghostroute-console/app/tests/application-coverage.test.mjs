@@ -23,6 +23,22 @@ test('meeting services match their own DNS boundaries before broad suites', () =
   assert.equal(classifyAppFamily({dns_qname: 'zoom.us', sni: 'meet.google.com'}).app_confidence, 'unknown');
 });
 
+test('media delivery shares its catalog family without claiming shared networks', () => {
+  for (const host of ['media.okcdn.ru', 'apiok.ru', 'static.odkl.ru', 'odnoklassniki.ru']) {
+    const result = classifyAppFamily({dns_qname: host});
+    assert.equal(result.app_family, 'VK / Mail.ru');
+    assert.equal(result.app_confidence, 'medium');
+  }
+  for (const host of ['notokcdn.ru', 'okcdn.ru.example.invalid', 'media.example.invalid']) {
+    assert.equal(isClientFacingAppFamily(classifyAppFamily(host)), false);
+  }
+  const shared = {dns_status: 'shared', client_ip: '192.0.2.1', destination_kind: 'ip',
+    destination_ip: '198.51.100.1', dns_candidate_domains: ['ok.ru', 'media.okcdn.ru']};
+  assert.equal(classifyAppFamily(shared).app_source, 'dns_consensus');
+  assert.equal(isClientFacingAppFamily(classifyAppFamily({...shared,
+    dns_candidate_domains: ['youtube.com', 'media.okcdn.ru']})), false);
+});
+
 test('every catalog suffix has a unique owner and wins over broader products', () => {
   const seen = new Set();
   for (const { family, patterns } of appFamilyRules()) {

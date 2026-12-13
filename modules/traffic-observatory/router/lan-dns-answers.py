@@ -11,7 +11,8 @@ import struct
 import time
 
 STATE = "/tmp/ghostroute-traffic-evidence"
-if "GHOSTROUTE_LAB_STATE" in os.environ:
+LAB = "GHOSTROUTE_LAB_STATE" in os.environ
+if LAB:
     if os.environ["GHOSTROUTE_LAB_STATE"] != "/tmp/ghostroute-lab/state" or os.getcwd() != "/tmp/ghostroute-lab":
         raise SystemExit(1)
     STATE = "/tmp/ghostroute-lab/state"
@@ -63,6 +64,7 @@ def parse_dns(data, reply):
         raise ValueError("expected an IN A question")
     pos += 4
     alias, addresses = {}, {}
+    lifetime = 3600 if LAB else 600
     for index in range(answers + authority + extra):
         owner, pos = dns_name(data, pos, suffixes)
         kind, family, ttl, size = struct.unpack_from("!HHIH", data, pos)
@@ -75,7 +77,6 @@ def parse_dns(data, reply):
                 raise ValueError("invalid answer")
             # Zero is retained solely as an expiry veto for the matching
             # dnsmasq line, which does not include TTL.
-            ttl = min(ttl, 600)
             if kind == 5:
                 target, last = dns_name(data, pos, suffixes)
                 if last != end or owner in alias or not target:
@@ -83,6 +84,10 @@ def parse_dns(data, reply):
                 alias[owner] = target, ttl
             elif kind == 1 and size == 4:
                 addr = ipaddress.IPv4Address(data[pos:end])
+                if LAB:
+                    # A non-public sibling can shorten the RRset lifetime
+                    # without becoming a publishable destination.
+                    lifetime = min(lifetime, ttl)
                 if addr.is_global and not addr.is_multicast:
                     addresses.setdefault(owner, []).append((str(addr), ttl))
             elif kind != 46:  # RRSIG is never an address.
@@ -95,7 +100,7 @@ def parse_dns(data, reply):
         pos = end
     if pos != len(data):
         raise ValueError("trailing bytes")
-    owner, lifetime = question, 600
+    owner = question
     while owner in alias:
         if owner in addresses:
             raise ValueError("CNAME also owns an address")
@@ -228,6 +233,55 @@ def publish(path, events, start, stable=None):
     os.replace(path + ".tmp", path)
 
 
+def publish_lifetimes(path, events, start, end, stable):
+    """Keep complete lab observations, including expired and zero-TTL answers."""
+    rows = {}
+    if os.path.exists(path):
+        with open(path, encoding="ascii", newline="", opener=private_file) as previous:
+            if 0 <= start - os.fstat(previous.fileno()).st_mtime <= 30:
+                for index in range(HISTORY + 1):
+                    line = previous.readline(321)
+                    if not line:
+                        break
+                    if index >= HISTORY or len(line) > 320 or not line.endswith("\n"):
+                        raise ValueError("invalid DNS lifetime batch")
+                    stamp, client, remote, name, ttl, mac = line[:-1].split("|")
+                    if (not re.fullmatch(r"[0-9]{1,10}", stamp) or
+                            not re.fullmatch(r"[0-9]{1,4}", ttl) or int(ttl) > 3600 or
+                            not re.fullmatch(r"[0-9a-f]{12}", mac) or not 1 <= len(name) <= 253 or
+                            "." not in name or not name.rsplit(".", 1)[1][:1].isalpha() or
+                            not all(LABEL.fullmatch(label) for label in name.encode("ascii").split(b"."))):
+                        raise ValueError("invalid DNS lifetime")
+                    if (client not in stable or mac != stable[client].hex() or
+                            not 0 <= end - int(stamp) <= 3600 or int(stamp) > start):
+                        continue
+                    addr = ipaddress.IPv4Address(remote)
+                    if not addr.is_global or addr.is_multicast:
+                        raise ValueError("invalid DNS destination")
+                    key = (int(stamp), client, remote, name)
+                    rows[key] = min(rows.get(key, 3600), int(ttl))
+    for stamp, client, remote, name, ttl in events:
+        if client in stable and start <= stamp <= end:
+            key = (stamp, client, remote, name)
+            rows[key] = min(rows.get(key, 3600), ttl)
+            if len(rows) > HISTORY:
+                # Publishing just a prefix could hide a conflict or expiry.
+                rows.clear()
+                break
+    with open(path + ".tmp", "w", opener=private_file) as out:
+        for key in sorted(rows):
+            print(*key, rows[key], stable[key[1]].hex(), sep="|", file=out)
+    os.replace(path + ".tmp", path)
+
+
+def publish_observations(path, events, start, end, leases, final):
+    stable = {ip: mac for ip, mac in leases.items() if final.get(ip) == mac}
+    publish(path, {(*row[:4], min(row[4], 600)) for row in events if row[1] in stable}, start, stable)
+    if LAB:
+        lifetimes = os.path.join(os.path.dirname(path), "lan-dns-lifetimes.tsv")
+        publish_lifetimes(lifetimes, events, start, end, stable)
+
+
 def lease_map(lines, start, duration):
     # dnsmasq built without a real-time clock persists a duration instead of
     # Unix expiry. Check ownership again after the batch in either mode.
@@ -274,10 +328,10 @@ def main():
         if not leases:
             return
         events = observe(leases, deadline)
-        if abs(time.time() - start - duration) <= 3:
-            final = read_leases(int(time.time()), 0)
-            stable = {ip for ip, mac in leases.items() if final.get(ip) == mac}
-            publish(path, {row for row in events if row[1] in stable}, start, stable)
+        end = time.time()
+        if abs(end - start - duration) <= 3:
+            final = read_leases(int(end), 0)
+            publish_observations(path, events, start, int(end), leases, final)
 
 
 if __name__ == "__main__":

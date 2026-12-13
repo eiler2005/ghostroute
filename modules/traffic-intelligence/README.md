@@ -5,6 +5,15 @@ Traffic Intelligence is the local, deterministic interpretation layer above
 grouping, but it does not own byte accounting, route verification, blocking or
 router/VPS control-plane changes.
 
+The application catalog uses reviewed hostname suffixes on label boundaries.
+For example, dedicated media, API and legacy names in the
+[public OK domain list](https://github.com/v2fly/domain-list-community/blob/master/data/ok)
+can support the existing VK / Mail.ru family at medium confidence.
+A media host does not identify a particular product or prove video playback.
+Keep general hosting networks outside these rules. Review public lists offline
+and test both similar-looking names and conflicting DNS candidates before
+changing the catalog. No external list is downloaded at runtime.
+
 Inputs:
 
 - `traffic_facts` rows from Traffic Observatory / Console ingest.
