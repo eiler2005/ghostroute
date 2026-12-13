@@ -79,6 +79,22 @@ class CadenceTests(unittest.TestCase):
                 p=folder/name;p.write_text('#!/bin/sh\necho '+name+' >> "'+str(folder/'calls')+'"\n');p.chmod(0o755)
             subprocess.run(['sh',str(job)],check=True)
             self.assertEqual((folder/'calls').read_text().splitlines(),expected)
+    def test_optional_observers_leave_headroom_after_a_successful_poll(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            script = (R / 'cron-traffic-evidence').read_text()
+            guard = script[script.index('observer_capacity()'):script.index('# The listener')]
+            self.assertIn('[ ! -e "$state/events.disabled" ] && observer_capacity &&', script)
+            guard = guard.replace('/proc/', d + '/') + '\nobserver_capacity\n'
+            for memory, load, ok in [
+                ('131072', '6.00 6.00', True), ('131071', '0.20 0.30', False),
+                ('200000', '0.10 6.01', False), ('200000', '6.01 0.10', False),
+                ('unknown', '0.10 0.10', False), ('200000', '', False),
+            ]:
+                (folder / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
+                (folder / 'loadavg').write_text(load + '\n')
+                self.assertEqual(subprocess.run(['sh', '-c', guard]).returncode == 0, ok)
+
     def test_only_a_load_skip_may_retry_once(self):
         for reason, expected in [('load_high_900', 2), ('sampled', 1), ('lock_busy', 1), ('memory_low', 1)]:
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as d:

@@ -135,7 +135,9 @@ export function checkTrafficQuality(report, now = Date.now()) {
   if (times.length !== POLLS || gaps) reasons.push("poll_gap");
   if (generated > now + 30_000 || now - generated > 2 * INTERVAL ||
       times.at(-1) > generated + 30_000 || now - times.at(-1) > 2 * INTERVAL) reasons.push("stale_or_future");
-  if (counts.some(n => n >= 1200)) reasons.push("poll_limit");
+  // Legacy and current rows can coexist in RAM after a sampler upgrade.
+  // An exact hit on the legacy ceiling cannot prove a complete interval.
+  if (counts.some(n => n === 1200 || n >= 2400)) reasons.push("poll_limit");
   if (blocks.some(n => n < MIN_BLOCK_BYTES)) reasons.push("low_volume");
   const dnsPass = passes(coverage.dns.namedBytes, coverage.flowBytes);
   const destinationsPass = passes(coverage.destinations.identifiedBytes, coverage.flowBytes);

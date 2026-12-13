@@ -17,12 +17,13 @@ STATUS_FILE="$STATE_DIR/lan-flow-facts.status"
 LOCK_DIR="$STATE_DIR/lan-flow-facts.lock"
 PENDING="$STATE_DIR/lan-flow-facts.pending"
 ACCT_SYSCTL="/proc/sys/net/netfilter/nf_conntrack_acct"
+MAX_ROUTE_IPS=1200
 MAX_HISTORY=50000
 MAX_BYTES=12582912
 MIN_AVAILABLE_KB=65536
 
 MAX_ROWS="${GHOSTROUTE_LAN_FLOW_MAX_ROWS:-6000}"
-MAX_FACTS="${GHOSTROUTE_LAN_FLOW_MAX_FACTS:-1200}"
+MAX_FACTS="${GHOSTROUTE_LAN_FLOW_MAX_FACTS:-2400}"
 MAX_LOAD_X100="${GHOSTROUTE_LAN_FLOW_MAX_LOAD_X100:-600}"
 IPSET_BIN="$(command -v ipset 2>/dev/null || true)"
 [ -z "$IPSET_BIN" ] && [ -x /usr/sbin/ipset ] && IPSET_BIN=/usr/sbin/ipset
@@ -105,10 +106,14 @@ acquire_lock() {
 }
 
 case "$MAX_ROWS" in ''|*[!0-9]*) MAX_ROWS=6000 ;; esac
-case "$MAX_FACTS" in ''|*[!0-9]*) MAX_FACTS=1200 ;; esac
+case "$MAX_FACTS" in ''|*[!0-9]*|?????*) MAX_FACTS=1200 ;; esac
 case "$MAX_LOAD_X100" in ''|*[!0-9]*) MAX_LOAD_X100=600 ;; esac
 [ "$MAX_ROWS" -gt 0 ] || MAX_ROWS=6000
-[ "$MAX_FACTS" -gt 0 ] || MAX_FACTS=1200
+# The v3 reader recognizes both production ceilings. Keep small fixture
+# limits and the legacy fallback without creating another hidden ceiling.
+if [ "$MAX_FACTS" -le 0 ] || { [ "$MAX_FACTS" -gt 1200 ] && [ "$MAX_FACTS" -ne 2400 ]; }; then
+  MAX_FACTS=1200
+fi
 
 WORK="$LOCK_DIR/$$"
 if ! acquire_lock; then
@@ -464,9 +469,11 @@ fi
 # Rank the combined candidate set only when full. Keep every baseline row
 # regardless of the display cap so omitted bytes never replay next cycle.
 groups="$(wc -l < "$TMP_DELTA")" || failed delta_failed
-if [ "$groups" -gt "$MAX_FACTS" ]; then
+if [ "$groups" -gt "$MAX_FACTS" ] || [ "$groups" -gt "$MAX_ROUTE_IPS" ]; then
   TMPDIR="$WORK" sort -t '|' -k7,7nr "$TMP_DELTA" > "$WORK/ranked" || failed delta_failed
   mv "$WORK/ranked" "$TMP_DELTA" || failed delta_failed
+fi
+if [ "$groups" -gt "$MAX_FACTS" ]; then
   dropped_groups=$((groups - MAX_FACTS))
   dropped_bytes="$(awk -F'|' -v cap="$MAX_FACTS" 'NR > cap { dropped += $7 } END { printf "%.0f", dropped }' "$TMP_DELTA")" || failed delta_failed
 fi
@@ -489,22 +496,30 @@ route_evidence_for_ip() {
 }
 
 # Parallel connections to one address share this tick's policy lookup.
-# Resolve only the retained candidates, never cache a route across snapshots.
-awk -F'|' -v cap="$MAX_FACTS" 'NR <= cap && !seen[$2]++ { print $2 }' \
+# Keep the original bound on external ipset calls even for a larger batch.
+# Resolve the busiest groups first. Additional peers retain unknown routes.
+awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" '
+  NR <= cap && !seen[$2]++ { print $2; if (++peers == limit) exit }
+' \
   "$TMP_DELTA" > "$WORK/remotes" || failed batch_failed
 while IFS= read -r remote; do
   printf '%s|' "$remote" && route_evidence_for_ip "$remote" && printf '\n' || failed batch_failed
 done < "$WORK/remotes" > "$WORK/routes" || failed batch_failed
-awk -F'|' -v cap="$MAX_FACTS" -v stamp="$timestamp" '
+awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" -v stamp="$timestamp" '
   BEGIN { OFS = "|" }
   FILENAME == ARGV[1] {
+    checked++
     route[$1] = $2
     details[$1] = $3 "|" $4 "|" $5
     next
   }
   FNR > cap { exit }
   {
-    if (!($2 in route)) exit 1
+    if (!($2 in route)) {
+      if (checked < limit) exit 1
+      route[$2] = "Unknown"
+      details[$2] = "none|lookup_limit|"
+    }
     state = $9
     if ($11 != "") for (i = 11; i <= NF; i++) state = state "|" $i
     print stamp, $1, $2, $3, $4, route[$2], $5, $6, $7, $8,

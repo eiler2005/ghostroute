@@ -100,7 +100,11 @@ The second reads the latest nine nonempty five-minute polls from the
 current day. Three consecutive blocks of three polls must each contain
 at least 10 MiB. The checks allow 30 seconds of poll jitter and clock skew.
 Both the generated report and the latest observation must be fresh within
-ten minutes. A poll at the 1,200-row output cap may be incomplete.
+ten minutes. A poll at the legacy 1,200-row ceiling or at or above 2,400
+rows may be incomplete. The check conservatively rejects an exact hit on
+either limit because a RAM window can span two sampler versions. Smaller
+test overrides are for fixtures only. Also check each sampler status for
+clipping and overload. A missing row cannot prove that a transfer was idle.
 A quiet window or the first polls after midnight may have insufficient
 evidence. The gate never falls back to a previous, busier window.
 

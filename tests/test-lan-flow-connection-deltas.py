@@ -103,6 +103,47 @@ class SamplerWindow(unittest.TestCase):
         self.assertTrue(all(len(row) == 20 for row in rows))
         return [int(row[8]) for row in rows]
 
+    def test_busy_intervals_preserve_parallel_groups_up_to_the_bounded_limit(self):
+        fixture = self.root / 'busy'
+        def poll(count, size):
+            with fixture.open('w') as stream:
+                for port in range(10000, 10000 + count):
+                    stream.write(f'tcp 6 90 ESTABLISHED src=192.0.2.10 dst=198.51.100.20 '
+                                 f'sport=10001 dport={port} bytes={size} src=198.51.100.20 '
+                                 f'dst=192.0.2.10 sport={port} dport=10001 bytes=900\n')
+            subprocess.run(['sh', self.script], env=dict(self.env, FIXTURE=str(fixture)),
+                           check=True, timeout=15)
+
+        poll(1500, 1000)
+        poll(1500, 1030)
+        self.assertEqual(self.totals(), [30] * 1500)
+        self.assertIn('dropped_groups=0|dropped_bytes=0', self.status.read_text())
+        poll(2401, 1030)
+        poll(2401, 1040)
+        self.assertEqual(self.totals()[1500:], [10] * 2400)
+        self.assertIn('dropped_groups=1|dropped_bytes=10', self.status.read_text())
+        poll(2401, 1040)
+        self.assertIn('no_new_deltas', self.status.read_text())
+
+    def test_busy_polls_bound_policy_lookups_without_discarding_traffic(self):
+        self.script.write_text(self.script.read_text().replace('MAX_ROUTE_IPS=1200', 'MAX_ROUTE_IPS=2'))
+        self.stub('ipset', f'echo "$3" >> "{self.root}/lookups"\nexit 1')
+        fixture = self.root / 'peers'
+        for step in (0, 1):
+            with fixture.open('w') as stream:
+                for i in range(1, 4):
+                    peer = f'198.51.100.{i}'
+                    stream.write(f'tcp 6 90 ESTABLISHED src=192.0.2.10 dst={peer} '
+                                 f'sport=10001 dport=443 bytes={500 + i * step} src={peer} '
+                                 f'dst=192.0.2.10 sport=443 dport=10001 bytes=900\n')
+            subprocess.run(['sh', self.script], env=dict(self.env, FIXTURE=str(fixture)),
+                           check=True, timeout=15)
+        self.assertEqual(self.totals(), [3, 2, 1])
+        self.assertEqual((self.root / 'lookups').read_text().splitlines(),
+                         ['198.51.100.3'] * 2 + ['198.51.100.2'] * 2)
+        last = self.facts.read_text().splitlines()[-1].split('|')
+        self.assertEqual((last[5], last[14:17]), ('Unknown', ['none', 'lookup_limit', '']))
+
     def test_cold_boot_and_quiet_window(self):
         self.sample(1000)
         self.assertEqual(self.ram.stat().st_mode & 0o777, 0o700)

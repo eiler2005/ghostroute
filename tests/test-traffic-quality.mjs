@@ -211,6 +211,29 @@ test("missing, empty, stale and low-volume polls cannot pass the quality check",
   }
 });
 
+test("both current and legacy output caps block a saturated poll", () => {
+  function busy(count) {
+    const data = structuredClone(boundary);
+    const original = data.traffic_evidence.flow_samples[2];
+    const fact = data.traffic_facts.find(row => row.sample_id === original.sample_id);
+    for (let n = 3; n < count; n++) {
+      const sample_id = hash("busy", n);
+      data.traffic_evidence.flow_samples.push({...original, sample_id});
+      data.traffic_facts.push({...fact, sample_id, fact_id:hash("fact", n)});
+    }
+    const counts = data.collector_metrics.source_row_counts;
+    counts.traffic_facts = data.traffic_facts.length;
+    counts.flow_samples = data.traffic_evidence.flow_samples.length;
+    return checkTrafficQuality(data, now);
+  }
+  for (const n of [1200, 2400, 2401]) {
+    const result = busy(n);
+    assert.equal(result.status, "insufficient");
+    assert.ok(result.reasons.includes("poll_limit"));
+  }
+  for (const n of [1199, 1201, 1500, 2399]) assert.equal(busy(n).status, "below_minimum");
+});
+
 test("inconsistent byte or row counts and replayed fact IDs invalidate the report", () => {
   for (const corrupt of [
     data => data.traffic_facts[0].unknown_bytes++,

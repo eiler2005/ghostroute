@@ -24,9 +24,21 @@ if [ -x "$sampler" ] && "$@" "$sampler" >/dev/null 2>&1; then
   fi
 fi
 
+# Reserve 64 MiB above the snapshot minimum for the three optional readers.
+# Avoid a new burst of workers while the router recovers from sustained load.
+observer_capacity() {
+  LC_ALL=C awk '
+    NR == FNR { if ($1 == "MemAvailable:" && $2 ~ /^[0-9]+$/) available = $2; next }
+    NF >= 2 && $1 ~ /^[0-9]+[.][0-9]+$/ && $2 ~ /^[0-9]+[.][0-9]+$/ {
+      ready = ($1 <= 6 && $2 <= 6)
+    }
+    END { exit !(available >= 131072 && ready) }
+  ' /proc/meminfo /proc/loadavg 2>/dev/null
+}
+
 # The listener owns no history. It hands one bounded batch to the next poll.
 if [ "$sampled" = 1 ] && [ -x /opt/bin/python3 ] && [ -f "$SCRIPT_DIR/lan-flow-events.py" ] &&
-   [ ! -e "$state/events.disabled" ] &&
+   [ ! -e "$state/events.disabled" ] && observer_capacity &&
    grep -Eq '\|reason=(sampled|baseline_initialized|no_new_deltas)\|' "$state/lan-flow-facts.status" 2>/dev/null; then
   /opt/bin/python3 -I -S -B "$SCRIPT_DIR/lan-flow-events.py" </dev/null >/dev/null 2>&1 &
   for reader in lan-flow-hosts lan-dns-answers; do

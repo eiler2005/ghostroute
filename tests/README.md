@@ -44,6 +44,9 @@ expected increments, including a delta over 4 GiB. `test-traffic-quality.mjs`
 generates real v3 reports from synthetic raw evidence. It checks the exact
 boundary, a one-byte shortfall, weighting, shared names, missing links,
 cross-client evidence, duplicate identities and stale or partial windows.
+Busy-poll fixtures retain all 1,500 groups, flag a 2,401st group, check
+both saturation boundaries and preserve bytes when route lookups reach
+their own cap. Cadence tests check RAM and both load averages independently.
 The stream tests cover name retention, conflicting timestamps, shared domains,
 equal-size concurrent streams and cross-client attribution on four simultaneous
 transfers to one address. Check the original client, upload, download, name

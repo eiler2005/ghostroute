@@ -771,11 +771,25 @@ does not establish which exit delivered the bytes.
 Fields 1–20 remain compatible. Optional fields 21–25 hold the witnessed
 start, name or candidate digest, evidence source, observation time and
 stream key. Rows without a name still carry their bytes. The counter
-baseline retains idle connections. Above the output limit, the largest
-measured groups take priority. Inspect `input_capped`, `dropped_groups` and
+baseline retains idle connections. At most 2,400 measured groups per poll
+are published. Rank larger increments first when either limit is reached.
+Keep policy lookups to 1,200 distinct addresses per poll. Additional
+destinations keep their measured volume with route `Unknown` and basis
+`lookup_limit`. This avoids doubling the per-poll work for the policy sets.
+The 50,000-row and 12 MiB retention limits still apply. At the maximum
+rate the row budget covers 20 full polls, possibly fewer by byte size.
+Monitor export size, elapsed time, memory and full import cadence.
+Inspect `input_capped`, `dropped_groups` and
 `dropped_bytes`. The latter cannot measure an unread input row.
 
 #### Name evidence in private RAM
+
+After a successful poll, the scheduler starts the optional event and
+metadata readers only with at least 128 MiB available and one- and
+five-minute load averages at most six. Missing resource readings skip
+the optional batch. The regular counter sampler retains its own limits
+and continues on schedule. A skip can leave subsequent flows without
+a witnessed start.
 
 The same job can start two low-priority metadata readers. Both install a
 kernel filter **before** binding to the LAN. They do not write packets,
