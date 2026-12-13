@@ -24,7 +24,10 @@ device counter. The warning below makes the differing scopes visible.
 - **Device total** is the inventory counter for the period. Some counters
   include estimates. It provides context for the independent destination
   measurements. A warning appears if all attributed destination observations,
-  including coarse labels, exceed the device counter.
+  including coarse labels, exceed the device counter. Locally intercepted
+  traffic can bypass the ordinary LAN counters. The v3 collector warning
+  `selected_client_counter_scope` identifies this limitation for reports
+  with selected-client flow evidence. Treat the two measurements separately.
 - **Apps** ranks observed bytes mapped to client-facing app families. Select a
   family to see its domains. A shared address can support a likely app when
   all eligible names agree. The panel marks these bytes separately and keeps

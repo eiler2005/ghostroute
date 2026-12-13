@@ -50,6 +50,9 @@ their own cap. A truncated conntrack fixture verifies the gap, baseline
 reset and first subsequent delta. Cadence tests check RAM, both load
 averages and the time budget for extra DNS batches. UDP diagnostics check
 same-client answers, concentration and the unchanged flow denominator.
+Route fixtures put two LAN policies on the same destination, check the UDP
+drop and TCP fallback separately, preserve inbound direction and reject
+unscoped or portless observations as UDP exit evidence.
 The stream tests cover name retention, conflicting timestamps, shared domains,
 equal-size concurrent streams and cross-client attribution on four simultaneous
 transfers to one address. Check the original client, upload, download, name

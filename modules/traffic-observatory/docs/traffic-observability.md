@@ -773,9 +773,34 @@ cron job makes one retry after 15 seconds with the same resource limits.
 A separate bounded, read-only conntrack dump verifies continuity. A raw
 kernel ID and local port stay in private RAM. A new connection gets an opaque
 stream key before grouping. Equal parallel increments stay separate even
-when destination, time and byte count coincide. One IP-set lookup per
-distinct remote address per poll supplies policy evidence. An address match
-does not establish which exit delivered the bytes.
+when destination, time and byte count coincide.
+
+The sampler reads the selected LAN source set once per poll. It caches
+destination membership only for TCP and UDP/443. It resolves policy intent
+per flow, even for clients sharing a destination.
+
+| Observation | Intended route |
+| --- | --- |
+| Selected LAN source, public TCP or UDP | VPS under the selected-client policy |
+| Ordinary LAN TCP | VPS on a managed match, otherwise Direct |
+| Ordinary LAN UDP/443 with managed match | Unknown because the policy drops the attempt |
+| Other ordinary LAN UDP | Direct |
+| Missing source policy, inbound, DHCP or ordinary DNS capture | Unknown |
+
+Local destinations are outside this sampler. Service exceptions may still
+select another outbound. Policy alone never verifies a route. A UDP match
+requires explicit UDP evidence for that client, destination and port.
+An incoming flow or a managed UDP drop cannot acquire an exit from a nearby
+TCP fallback. These rules change no forwarding state.
+
+The independent device hooks cover forwarded traffic and ordinary TCP
+REDIRECT. Selected traffic accepted locally by TPROXY can bypass those
+hooks. When a selected source appears, `traffic-facts` emits one
+`selected_client_counter_scope` warning in `collector_metrics.warnings`.
+It flags a measurement boundary without changing how intervals are counted.
+Do not combine flow volume with device totals or infer a verified
+exit from a nonzero device counter. Compare both measurement paths over
+the same time range before drawing conclusions about a selected device.
 
 Fields 1–20 remain compatible. Optional fields 21–25 hold the witnessed
 start, name or candidate digest, evidence source, observation time and

@@ -127,7 +127,7 @@ class SamplerWindow(unittest.TestCase):
 
     def test_busy_polls_bound_policy_lookups_without_discarding_traffic(self):
         self.script.write_text(self.script.read_text().replace('MAX_ROUTE_IPS=1200', 'MAX_ROUTE_IPS=2'))
-        self.stub('ipset', f'echo "$3" >> "{self.root}/lookups"\nexit 1')
+        self.stub('ipset', f'[ "$1" != save ] || {{ echo "create GR_A_FULL_VPS hash:ip family inet"; exit 0; }}\necho "$3" >> "{self.root}/lookups"\nexit 1')
         fixture = self.root / 'peers'
         for step in (0, 1):
             with fixture.open('w') as stream:
@@ -168,6 +168,7 @@ class SamplerWindow(unittest.TestCase):
             cat "$FIXTURE"
             sed 's/dport=443/dport=80/' "$FIXTURE"''')
         self.stub('ipset', '''
+            [ "$1" != save ] || { echo "create GR_A_FULL_VPS hash:ip family inet"; exit 0; }
             echo "$2" >> "$FIXTURE.lookups"
             [ "$2" = "$MATCH" ]''')
         self.sample(1000)
@@ -178,6 +179,55 @@ class SamplerWindow(unittest.TestCase):
                          ["STEALTH_DOMAINS", "STEALTH_DOMAINS", "VPN_STATIC_NETS"])
         rows = [line.split("|") for line in self.facts.read_text().splitlines()]
         self.assertEqual([row[16] for row in rows], ["STEALTH_DOMAINS"]*2 + ["VPN_STATIC_NETS"]*2)
+
+    def test_source_policy_and_protocol_are_independent_of_cached_peer(self):
+        (self.root/'leases').write_text('0 ignored 192.0.2.10\n0 ignored 192.0.2.11\n')
+        self.stub('ipset', '''
+            if [ "$1" = save ] && [ "$2" = GR_A_FULL_VPS ]; then
+              echo "create GR_A_FULL_VPS hash:ip family inet"
+              echo "add GR_A_FULL_VPS 192.0.2.11"
+              exit "${FAIL_SET:-0}"
+            fi
+            echo "$3" >> "$FIXTURE.lookups"
+            [ "$2" = STEALTH_DOMAINS ] && [ "$3" = 198.51.100.20 ]''')
+        source = self.root/'peers'
+        for step in (0, 1, 2):
+            rows = []
+            for client in ('192.0.2.10', '192.0.2.11'):
+                for proto, port, remote in [('tcp', 443, 20), ('udp', 443, 20), ('udp', 5000, 20),
+                                            ('tcp', 80, 21), ('udp', 5000, 22), ('udp', 53, 23)]:
+                    rows.append(f'{proto} 17 90 src={client} dst=198.51.100.{remote} sport=20000 '
+                                f'dport={port} bytes={500+step} src=198.51.100.{remote} dst={client} '
+                                f'sport={port} dport=20000 bytes={800+2*step}\n')
+            source.write_text(''.join(rows))
+            subprocess.run(['sh', self.script], env=dict(self.env, FIXTURE=str(source),
+                           FAIL_SET='1' if step == 2 else '0'), check=True)
+        self.assertEqual(self.totals(), [3] * 24)
+        rows = [line.split('|') for line in self.facts.read_text().splitlines()]
+        for row in rows[:12]:
+            if row[1] == '192.0.2.11':
+                self.assertEqual([row[5], *row[14:17]], ['VPS', 'ipset', 'selected_full_vps', 'GR_A_FULL_VPS'])
+            elif row[4] == 'tcp':
+                self.assertEqual(row[5], 'VPS' if row[3] == '443' else 'Direct')
+            elif row[3] == '443':
+                self.assertEqual([row[5], *row[14:16]], ['Unknown', 'none', 'managed_udp_drop'])
+            else:
+                self.assertEqual(row[5], 'Unknown' if row[3] == '53' else 'Direct')
+        self.assertTrue(all(row[5] == 'Unknown' for row in rows[12:]))
+        self.assertNotIn('198.51.100.22', (self.root/'peers.lookups').read_text())
+
+    def test_incoming_packets_do_not_inherit_the_selected_device_egress(self):
+        self.stub('ipset', '''
+            echo "create GR_A_FULL_VPS hash:ip family inet"
+            echo "add GR_A_FULL_VPS 192.0.2.10"''')
+        self.stub('conntrack', '''
+            sed 's/192.0.2.10/peer/g;s/198.51.100.20/192.0.2.10/g;s/peer/198.51.100.20/g' "$FIXTURE"''')
+        self.sample(1000)
+        self.sample(1010)
+        row = self.facts.read_text().strip().split('|')
+        self.assertEqual(row[5:9], ['Unknown', '0', '10', '10'])
+        self.assertEqual(row[14:16], ['none', 'inbound'])
+        self.assertEqual(row[19], 'ESTABLISHED')
 
     def test_partial_reads_and_low_memory_preserve_history_and_baseline(self):
         self.sample(1000)

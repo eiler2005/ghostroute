@@ -43,7 +43,7 @@ class ByteAccounting(unittest.TestCase):
         loadavg.write_text('0.01 0.02 0.03\n')
         f.script.write_text(f.script.read_text().replace('/proc/loadavg', str(loadavg)))
         f.stub('date', 'case "$1" in +%s) echo "$EPOCH" ;; *) echo "$STAMP" ;; esac')
-        f.stub('ipset', f'[ "$2" = STEALTH_DOMAINS ] && [ "$3" = {VPS} ]')
+        f.stub('ipset', f'[ "$1" != save ] || {{ echo "create GR_A_FULL_VPS hash:ip family inet"; exit 0; }}\n[ "$2" = STEALTH_DOMAINS ] && [ "$3" = {VPS} ]')
         self.poll(0, [(10001, 100, BASE), (10002, 300, 500)], (900, 400), (500, 700))
         self.assertFalse(f.facts.exists())
         # Two short connections opened and closed between the snapshots.
@@ -101,6 +101,27 @@ class ByteAccounting(unittest.TestCase):
         for row in report['traffic_facts']:
             self.assertEqual(row['bytes'], row['via_vps_bytes'] + row['direct_bytes'] + row['unknown_bytes'])
 
+    def test_udp_never_inherits_a_nearby_tcp_or_unscoped_exit(self):
+        f = self.fixture
+        log = f.ram / 'sing-box-route-evidence.tsv'
+        for protocol, port in [('', '443'), ('tcp', '443'), ('udp', '')]:
+            log.write_text(f'{stamp(2)}|1|Direct|direct-out|{DIRECT}:443|{DIRECT}|{port}|fixture|ok|||{CLIENT}|Home Wi-Fi/LAN|{protocol}\n')
+            rows = [r for r in self.read()['traffic_facts'] if r['destination_ip'] == DIRECT and r['measurement_kind'] == 'flow_sample']
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(r['unknown_bytes'] == r['bytes'] for r in rows))
+        log.write_text(f'{stamp(2)}|2|VPS|reality-out|{DIRECT}:443|{DIRECT}|443|fixture|ok|||{CLIENT}|Home Wi-Fi/LAN|udp\n')
+        data = f.facts.read_text().splitlines()
+        for i, line in enumerate(data):
+            fields = line.split('|')
+            if fields[2] == DIRECT:
+                fields[5] = 'Unknown'
+                fields[14:17] = ['none', 'managed_udp_drop', 'STEALTH_DOMAINS']
+                data[i] = '|'.join(fields)
+        f.facts.write_text('\n'.join(data) + '\n')
+        rows = [r for r in self.read()['traffic_facts'] if r['destination_ip'] == DIRECT and r['measurement_kind'] == 'flow_sample']
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r['route_verification'] == 'unknown' and r['unknown_bytes'] == r['bytes'] for r in rows))
+
     def test_exact_direction_route_and_identity_across_replays(self):
         report = self.read()
         self.assertEqual(report['schema_version'], 3)
@@ -133,6 +154,27 @@ class ByteAccounting(unittest.TestCase):
         replay = self.read()
         self.assertCountEqual([(r['sample_id'], r['fact_id']) for r in replay['traffic_facts']], ids)
         self.assertEqual(report['coverage']['traffic_fact_bytes'], replay['coverage']['traffic_fact_bytes'])
+
+    def test_selected_policy_warns_once_and_leaves_device_interval_totals_independent(self):
+        f = self.fixture
+        (f.ram / 'lan-device-counters.tsv').write_text(
+            f'{stamp(0)}|{CLIENT}|fixture|100|500|50|300|10|20\n'
+            f'{stamp(1)}|{CLIENT}|fixture|100|500|51|301|10|20\n')
+        before = self.read()
+        data = f.facts.read_text().splitlines()
+        for i, line in enumerate(data):
+            fields = line.split('|')
+            fields[5] = 'VPS'
+            fields[14:17] = ['ipset', 'selected_full_vps', 'GR_A_FULL_VPS']
+            data[i] = '|'.join(fields)
+        f.facts.write_text('\n'.join(data) + '\n')
+        report = self.read()
+        self.assertEqual(report['coverage']['traffic_fact_bytes'], before['coverage']['traffic_fact_bytes'])
+        for source, expected in ((before, 0), (report, 1)):
+            warnings = [w for w in source['collector_metrics']['warnings']
+                        if w.get('code') == 'selected_client_counter_scope']
+            self.assertEqual(len(warnings), expected)
+            self.assertNotIn(CLIENT, json.dumps(warnings))
 
     def test_device_counters_own_only_covered_intervals(self):
         (self.fixture.ram / 'lan-device-counters.tsv').write_text(

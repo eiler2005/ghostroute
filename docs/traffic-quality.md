@@ -183,7 +183,10 @@ counters separately. The report does not include every router status file.
    suffix boundary and a misleading lookalike. Compare the old and new
    catalogs on the same report, then repeat on a different window.
 3. **Totals.** Compare the same clients, interval, route and direction.
-   Preserve gaps across counter resets. See the [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
+   Preserve gaps across counter resets. Check [source policy and transport](../modules/traffic-observatory/docs/traffic-observability.md#lan-connection-events)
+   when a selected client shares a destination with a split-routing client.
+   Locally intercepted traffic can bypass ordinary device counters. A shared
+   IP does not establish a shared route. See the [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
    for the difference between collection and publication.
 
 ## Design references

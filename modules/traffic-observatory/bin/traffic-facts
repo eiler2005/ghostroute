@@ -371,6 +371,7 @@ def route_candidates_for(sample, dns_link)
 end
 
 def sing_box_route_for(sample, dns_link, evidence_rows, generated_at, window_seconds)
+  return nil if %w[managed_udp_drop inbound].include?(sample['route_basis'])
   candidates = route_candidates_for(sample, dns_link).map(&:downcase)
   return nil if candidates.empty?
   sample_ts = Time.parse(iso_time(sample['ts'] || sample['event_ts'], generated_at)) rescue Time.parse(generated_at)
@@ -385,6 +386,8 @@ def sing_box_route_for(sample, dns_link, evidence_rows, generated_at, window_sec
     # A shared destination and nearby timestamp cannot identify a client flow.
     # Unscoped outbound logs remain diagnostics, never another client's proof.
     next if text(row['client_ip']).empty? || text(row['client_ip']) != text(sample['client_ip'])
+    # TCP fallback can reach the same peer immediately after a UDP attempt.
+    next if sample['proto'] == 'udp' && (row['protocol'] != 'udp' || text(row['destination_port']).empty?)
     next if text(row['destination_port']) != '' && text(sample['remote_port']) != '' && text(row['destination_port']) != text(sample['remote_port'])
     next if text(row['protocol']) != '' && text(sample['proto']) != '' && text(row['protocol']) != text(sample['proto'])
     destination_values = [row['destination'], row['destination_host']].map { |value| text(value).downcase }.reject(&:empty?)
@@ -618,6 +621,12 @@ else
       warnings << { 'code' => 'accounting_split_corrected', 'sample_id' => text(sample['sample_id']), 'message' => 'byte split was corrected to unknown_bytes to preserve invariant' }
     end
     facts << fact
+  end
+  if facts.any? { |fact| fact['route_basis'] == 'selected_full_vps' }
+    warnings << {
+      'code' => 'selected_client_counter_scope',
+      'message' => 'Locally intercepted traffic can bypass ordinary LAN counters. Compare flow detail separately.'
+    }
   end
   facts.concat(TrafficMeasurements.counter_facts(input, generated_at))
 end
