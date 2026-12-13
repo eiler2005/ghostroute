@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import ipaddress
 import os
+import signal
 import socket
 import stat
 import struct
@@ -192,10 +193,18 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         peer = key[:2], born
         if peer not in resolved:
             names = resolved[peer] = {}
+            # A later short or zero TTL can invalidate a previously longer
+            # answer for this name. Only wire observations have such proof.
+            revoked = {}
+            for ts, name, ttl in wire.get(key[:2], ()):
+                if ttl <= born - ts <= 600:
+                    revoked[name] = max(revoked.get(name, 0), ts)
             for ts, name, ttl in dns.get(key[:2], ()):
                 if ttl <= born - ts <= 600:
                     expired.add(peer)
-                if 0 <= born - ts < ttl:
+                # The log-only sentinel (601) belongs to a separate lookup
+                # outside the one-second duplicate window above.
+                if 0 <= born - ts < ttl and (ttl == 601 or ts > revoked.get(name, -1)):
                     names[name] = max(names.get(name, 0), int(ts))
                     if len(names) > 32:
                         break
@@ -250,7 +259,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                 name, source, when = "", "conflict", ""
             elif not (source == "expired" and old_source == "dns_answer" and
                       any(previous == old_name and abs(ts - observed) <= 1 and ttl <= born - ts <= 600
-                          for ts, previous, ttl in dns.get(key[:2], ()))):
+                          for ts, previous, ttl in wire.get(key[:2], ()))):
                 # Eviction or an unrelated expiry is not a contradiction.
                 continue
         yield ("bind", *key, ident, born, name, source, when, stream_key)
@@ -341,13 +350,21 @@ def observe(data, lan, flows, known=None):
             raise ValueError("flow limit")
 
 
+flush = False
+
+
+def request_flush(*_):
+    global flush
+    flush = True
+
+
 def listen(lan, seconds, known):
     flows = {}
     deadline = time.monotonic() + seconds
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as sock:
         sock.bind((0, GROUPS))
         sock.settimeout(1)
-        while time.monotonic() < deadline:
+        while not flush and time.monotonic() < deadline:
             try:
                 data, _, flags, sender = sock.recvmsg(65536)
             except socket.timeout:
@@ -358,8 +375,11 @@ def listen(lan, seconds, known):
     return flows
 
 
-def write_batch(out, inode, start, end, flows):
-    print(inode, int(start), int(end), time.strftime("%Y-%m-%d", time.localtime(start)), sep="|", file=out)
+def write_batch(out, inode, start, end, flows, partial=False):
+    # A fifth field prevents the normal four-column reader from accepting
+    # an early handoff as continuous evidence.
+    day = time.strftime("%Y-%m-%d", time.localtime(start))
+    print(inode, int(start), int(end), day + ("|partial" if partial else ""), sep="|", file=out)
     for key, result in flows.items():
         # Suppress the ordinary delta too if the tuple was reused.
         values = ("skip",) if result is None else result
@@ -377,6 +397,8 @@ def listen_seconds(baseline_time, now):
 
 def main():
     os.umask(0o077)
+    if "GHOSTROUTE_LAB_STATE" in os.environ:
+        signal.signal(signal.SIGUSR1, request_flush)
     directory = os.lstat(STATE)
     if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
         return
@@ -394,14 +416,17 @@ def main():
         seconds = listen_seconds(prev.st_mtime, start)
         if not seconds:
             return
+        began = time.monotonic()
         flows = listen(lan, seconds, baseline_ids(baseline))
         end = time.time()
-        if (abs(end - start - seconds) > 3 or not os.path.samestat(prev, os.lstat(BASELINE))
+        duration = time.monotonic() - began if flush else seconds
+        if (not 0 < duration <= seconds + 3 or abs(end - start - duration) > 3
+                or not os.path.samestat(prev, os.lstat(BASELINE))
                 or os.path.exists(STATE + "/events.disabled")):
             return
         stage = BATCH + ".tmp"
         with open(stage, "w", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600)) as out:
-            write_batch(out, prev.st_ino, start, end, flows)
+            write_batch(out, prev.st_ino, start, end, flows, partial=flush)
         os.replace(stage, BATCH)
 
 

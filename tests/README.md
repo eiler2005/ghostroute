@@ -30,6 +30,11 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 | GUI/API | `./tests/run-traffic.sh --gui` | Seeded desktop/mobile/iPhone rendering, API-to-card parity, filters and selected-client DNS/application separation |
 
 Run the smallest relevant layer first. Collection includes Accounting and DNS.
+Accounting exercises partial event handoffs, residual byte conservation and
+the 288-slot threshold. The lab tests cover pressure, retry and resume timing,
+loss of optional readers, new UDP identity checks, TLS continuations and
+QUIC retransmissions. Coverage checks service-specific suffixes, ambiguous
+addresses and the negative cases that must keep their bytes unassigned.
 `./tests/run-traffic.sh --all` runs Collection, Coverage, Data and GUI in that
 order. It stops on the first failure. Collection and Coverage run in
 `run-fast.sh`. The data gate is used by `run-console.sh --fast`.

@@ -126,8 +126,22 @@ class InitialReader:
         for offset, block in parts.items():
             if previous.get(offset) == block:
                 continue
-            if len(previous) >= 8 or any(offset < pos + len(value) and pos < offset + len(block)
-                                         for pos, value in previous.items()):
+            # RFC 9000 section 13.3 permits retransmission in new frames.
+            # Merge only byte-for-byte identical overlaps. A contradiction
+            # poisons the entire handshake until its original expiry.
+            for pos, value in list(previous.items()):
+                lo, hi = max(offset, pos), min(offset + len(block), pos + len(value))
+                if lo >= hi:
+                    continue
+                if block[lo-offset:hi-offset] != value[lo-pos:hi-pos]:
+                    self.pending[key] = (started, None)
+                    return
+                if pos < offset:
+                    block = value[:offset-pos] + block
+                    offset = pos
+                block += value[offset + len(block) - pos:]
+                del previous[pos]
+            if len(previous) >= 8:
                 self.pending[key] = (started, None)
                 return
             previous[offset] = block

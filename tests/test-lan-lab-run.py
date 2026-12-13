@@ -56,6 +56,7 @@ class LabRun(unittest.TestCase):
             test -z "$GHOSTROUTE_TRAFFIC_STATE_DIR"
             mkdir state/running
             echo "$GHOSTROUTE_EVIDENCE_DEADLINE" >> state/deadlines
+            echo '{"slot":'$(($GHOSTROUTE_EVIDENCE_DEADLINE - 295))',"ledger":true,"reason":"ok"}' > state/reader.status
             for tick in 1 2 3 4 5; do
                 if test -f state/measured; then
                     rm state/measured
@@ -98,9 +99,28 @@ open("state/measured", "w").close()
         self.launch(slots=3)
         self.assertEqual((self.state / "deadlines").read_text().splitlines(), ["10295", "10595", "10895"])
         self.assertEqual(json.loads(self.status.read_text()),
-                         dict(slot=10600, at=10612, status="ok", sample=0, measure=0))
+                         dict(slot=10600, at=10612, status="ok", sample=0, measure=0,
+                              reason="ok", ledger=True, measure_reason="ok"))
         self.assertEqual(stat.S_IMODE(self.status.stat().st_mode), 0o600)
-        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["deadlines", "slot.status"])
+        slots = self.state / "slots.jsonl"
+        self.assertEqual(stat.S_IMODE(slots.stat().st_mode), 0o600)
+        self.assertEqual([json.loads(r)["slot"] for r in slots.read_text().splitlines()], [10000, 10300, 10600])
+
+    def test_resume_keeps_original_deadline_and_does_not_replay(self):
+        self.source = self.source.replace('os.environ.get("GHOSTROUTE_LAB_FIRST", now)', "9590")
+        self.launch(slots=3)
+        self.assertEqual((self.state / "deadlines").read_text().splitlines(), ["10485"])
+
+    def test_transient_load_retries_once_on_original_grid(self):
+        self.load.write_text("7 1")
+        self.source = self.source.replace("cls.now += seconds", """cls.now += seconds
+        if cls.now == 10015:
+            with open(%r, 'w') as f:
+                f.write('1 1')""" % str(self.load))
+        self.launch(slots=2)
+        self.assertEqual((self.state / "deadlines").read_text().splitlines(), ["10295", "10595"])
+        slots = [json.loads(r) for r in (self.state / "slots.jsonl").read_text().splitlines()]
+        self.assertEqual([r["at"] for r in slots], [10027, 10312])
 
     def test_skip_on_load_and_missing_or_low_memory(self):
         for load, memory in (("6.01 0", "131072 kB"), ("0 6.01", "131072 kB"),
@@ -110,6 +130,7 @@ open("state/measured", "w").close()
                 self.memory.write_text("MemAvailable: " + memory)
                 self.launch()
                 self.assertEqual(json.loads(self.status.read_text())["status"], "skipped")
+                self.assertIn(json.loads(self.status.read_text())["reason"], ("memory", "load", "resources"))
         self.memory.unlink()
         self.launch(slots=None)
         self.assertEqual(json.loads(self.status.read_text())["slot"], 10000 + 575 * 300)
@@ -160,7 +181,8 @@ open("state/measured", "w").close()
             out.write("sys.exit(9)\n")
         self.launch()
         self.assertEqual(json.loads(self.status.read_text()),
-                         dict(slot=10000, at=10012, status="partial", sample=0, measure=9))
+                         dict(slot=10000, at=10012, status="partial", sample=0, measure=9,
+                              ledger=True, reason="ok", measure_reason="failed"))
 
 
 if __name__ == "__main__":

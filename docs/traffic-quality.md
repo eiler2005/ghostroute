@@ -97,6 +97,12 @@ alongside its DNS, host and app percentages. Missing intervals cannot be
 extrapolated. The compact day of short acceleration probes has a separate
 slot count. Neither report changes production release decisions.
 
+Check [publication continuity](../modules/traffic-observatory/docs/traffic-lab.md#sampling-continuity)
+independently. The daily target needs at least 286 of 288 ledger publications.
+Compare full, partial and missing event intervals separately. A measured
+counter pair can survive a missing event batch. New UDP protocol and service
+diagnostics count verified connections and cannot increase byte coverage.
+
 ## Validating accuracy
 
 Coverage is the portion of bytes given a label. Precision requires a known

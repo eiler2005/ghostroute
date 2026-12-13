@@ -3,6 +3,7 @@
 umask 077
 exec /opt/bin/python3 -I -S -B - <<'PY'
 import fcntl
+import json
 import os
 import signal
 import stat
@@ -36,19 +37,21 @@ def version(name):
         return entry.st_ino, entry.st_mtime_ns
 
 
-def capacity(minimum=98304):
+def pressure(minimum=98304):
     if stopped():
-        return False
+        return "stopped"
     try:
         with open("/proc/loadavg") as source:
             one, five = map(float, source.readline().split()[:2])
         with open("/proc/meminfo") as source:
             for line in source:
                 if line.startswith("MemAvailable:"):
-                    return 0 <= one <= 6 and 0 <= five <= 6 and int(line.split()[1]) >= minimum
+                    if not 0 <= one <= 6 or not 0 <= five <= 6:
+                        return "load"
+                    return "memory" if int(line.split()[1]) < minimum else ""
     except (OSError, ValueError, IndexError):
         pass
-    return False
+    return "resources"
 
 
 def check_inputs():
@@ -58,7 +61,9 @@ def check_inputs():
         entry = os.lstat(path)
         if entry.st_uid != OWNER or entry.st_mode != (stat.S_IFDIR | 0o700):
             raise ValueError
-    for path in (*READERS, "lan-quic-initial.py", "lan-flow-facts-snapshot"):
+    for path in (READERS[0], "lan-flow-facts-snapshot", "lan-client-intervals.py"):
+        if path == "lan-client-intervals.py" and not os.path.lexists(path):
+            continue
         entry = os.lstat(path)
         if entry.st_uid != OWNER or not stat.S_ISREG(entry.st_mode) or entry.st_mode & 0o022:
             raise ValueError
@@ -68,6 +73,21 @@ def check_inputs():
             with open(path, "rb") as source:
                 if setting not in source.read(2048):
                     raise ValueError
+
+
+def optional_readers_safe():
+    for path in (*READERS[1:], "lan-quic-initial.py"):
+        try:
+            entry = os.lstat(path)
+            if entry.st_uid != OWNER or not stat.S_ISREG(entry.st_mode) or entry.st_mode & 0o022:
+                return False
+            if path in READERS:
+                with open(path, "rb") as source:
+                    if b"GHOSTROUTE_LAB_STATE" not in source.read(2048):
+                        return False
+        except OSError:
+            return False
+    return True
 
 
 def main():
@@ -99,6 +119,8 @@ def main():
     if "TZ" in os.environ:
         env["TZ"] = os.environ["TZ"]
     children = []
+    reason = "snapshot_failed"
+    published = False
 
     def launch(*args):
         children.append(subprocess.Popen(args, env=env, start_new_session=True,
@@ -106,19 +128,34 @@ def main():
                                          stderr=subprocess.DEVNULL))
 
     def finished():
+        nonlocal reason
         while any(child.poll() is None for child in children):
-            if not capacity():
+            issue = pressure()
+            if issue:
+                reason = issue
+                if len(children) > 1 and issue in ("load", "memory"):
+                    # Request a bounded, atomic handoff. Never signal the shell
+                    # snapshot or let the grace period delay the next slot.
+                    for child in children[1:]:
+                        if child.poll() is None:
+                            child.send_signal(signal.SIGUSR1)
+                    until = min(deadline - 0.6, time.monotonic() + 1.5)
+                    while time.monotonic() < until and any(c.poll() is None for c in children[1:]):
+                        time.sleep(0.05)
                 return False
             left = min(deadline - time.monotonic(), end - time.time())
             if left <= 0.6:
+                reason = "deadline"
                 raise TimeoutError
-            time.sleep(min(0.1 if len(children) == 1 else 0.5, left - 0.6))
+            time.sleep(min(0.1 if len(children) == 1 else 1, left - 0.6))
         return True
 
     try:
-        if budget <= 3 or not capacity(131072):
+        before = {name: version(name) for name in (*OUTPUTS, "lan-flow-facts.status", "lan-client-intervals.json")}
+        reason = "deadline" if budget <= 3 else pressure(131072)
+        if reason:
             return 0 if stopped() else 3
-        before = {name: version(name) for name in (*OUTPUTS, "lan-flow-facts.status")}
+        reason = "snapshot_failed"
         os.nice(10)
         launch("/bin/sh", "./lan-flow-facts-snapshot")
         if not finished():
@@ -126,26 +163,41 @@ def main():
         if children[0].returncode:
             return 1
         current = version("lan-flow-facts.status")
+        ledger = version("lan-client-intervals.json")
+        published = bool(ledger and ledger != before["lan-client-intervals.json"])
         if not current or current == before["lan-flow-facts.status"]:
+            reason = "stale_snapshot"
             return 3
         with open(STATE + "/lan-flow-facts.status") as source:
             status = source.readline(1024)
         if not any("|reason=" + reason + "|" in status for reason in
                    ("sampled", "baseline_initialized", "no_new_deltas")):
+            reason = "incomplete_snapshot"
             return 3
-        for reader in READERS:
-            if not capacity() or min(deadline - time.monotonic(), end - time.time()) <= 3:
+        optional = optional_readers_safe()
+        for reader in READERS if optional else READERS[:1]:
+            issue = pressure()
+            if issue or min(deadline - time.monotonic(), end - time.time()) <= 3:
+                reason = issue or "deadline"
                 return 0 if stopped() else 3
+            reason = "reader_failed"
             launch(sys.executable, "-I", "-S", "-B", reader)
         if not finished() or stopped():
             return 0 if stopped() else 3
+        if not optional:
+            reason = "optional_unavailable"
+            return 3
         # A quiet batch still publishes empty TSVs and an events header.
         # A consumed handoff disappearing is not a new publication.
         for name in OUTPUTS:
             current = version(name)
             if not current or current == before[name]:
+                reason = "missing_" + name.split(".")[0]
                 return 3
-        return int(any(child.returncode for child in children))
+        if any(child.returncode for child in children):
+            return 1
+        reason = "ok" if published else "ledger_missing"
+        return 0
     finally:
         # Each unreaped child owns a separate session. Keep its PID reserved
         # until both signals have been sent, including to sampler helpers.
@@ -160,6 +212,10 @@ def main():
                 time.sleep(0.1)
         for child in running:
             child.wait(timeout=0.1)
+        with open(STATE + "/reader.tmp", "w", opener=lambda path, flags:
+                  os.open(path, flags | os.O_NOFOLLOW, 0o600)) as out:
+            json.dump(dict(slot=end-295, reason=reason, ledger=published), out)
+        os.replace(STATE + "/reader.tmp", STATE + "/reader.status")
         os.close(lock)
 
 

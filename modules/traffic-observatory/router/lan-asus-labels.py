@@ -2,6 +2,7 @@
 """Read optional ASUS application hints in memory. No traffic accounting."""
 from functools import lru_cache
 from ipaddress import IPv4Address
+import os
 import re
 
 _CATALOG = "/tmp/bwdpi/bwdpi.app.db"
@@ -19,6 +20,15 @@ def _lines(path, limit):
                 # A missing suffix could contain a duplicate or conflict.
                 raise ValueError("incomplete label source")
             yield line.strip()
+
+
+def catalog_stamp():
+    """Avoid parsing an unchanged application table twice in one probe."""
+    try:
+        info = os.stat(_CATALOG)
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    except OSError:
+        return None
 
 
 def load_catalog():
@@ -103,11 +113,13 @@ _SERVICES = {name.lower(): name for name in (
     "YouTube", "WhatsApp", "Netflix", "Telegram", "Discord", "Zoom",
     "Microsoft Teams", "Google Meet", "Webex", "Spotify", "Twitch", "TikTok",
     "TeamSpeak", "Signal", "Viber", "Snapchat", "WeChat", "Instagram", "Slack",
+    "Steam", "PlayStation", "Xbox", "Riot Games", "Disney+",
 )}
 _SERVICES.update({
     "youtube kids": "YouTube", "whatsappcall": "WhatsApp", "whatsappfiles": "WhatsApp",
     "telegramvoip": "Telegram", "signalvoip": "Signal", "snapchatcall": "Snapchat",
     "googlemeet": "Google Meet", "teams": "Microsoft Teams",
+    "riotgames": "Riot Games", "disneyplus": "Disney+", "disney plus": "Disney+",
 })
 _GENERIC = {"ssl", "tls", "ssl/tls", "http", "https", "http/2", "http/3", "quic", "tcp", "udp", "general",
             "unknown", "generic", "unassigned", "unclassified", "unidentified", "miscellaneous", "misc"}

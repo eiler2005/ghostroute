@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline RAM sampler checks. No traffic, socket or router access."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -146,6 +147,36 @@ if not os.path.exists("skip-" + name):
         self.memory.write_text("MemAvailable: 131072 kB\n")
         self.sampler.write_text(original + 'echo "MemAvailable: 98303 kB" > meminfo\n')
         self.assertEqual(self.start().wait(timeout=5), 3)
+
+    def test_missing_optional_observer_still_publishes_bytes_and_events(self):
+        (self.root / READERS[1]).unlink()
+        with self.sampler.open("a") as out:
+            out.write('echo "{}" > state/lan-client-intervals.json\n')
+        self.assertEqual(self.start().wait(timeout=5), 3)
+        self.assertTrue((self.state / "lan-flow-facts.events").is_file())
+        result = json.loads((self.state / "reader.status").read_text())
+        self.assertEqual(result["reason"], "optional_unavailable")
+        self.assertTrue(result["ledger"])
+
+    def test_load_flushes_observers_but_preserves_the_new_byte_ledger(self):
+        with self.sampler.open("a") as out:
+            out.write('echo "{}" > state/lan-client-intervals.json\n')
+        for name in READERS:
+            script = self.root / name
+            script.write_text(script.read_text().replace('if os.path.exists("hang"):\n    time.sleep(20)',
+                'signal.signal(signal.SIGUSR1, lambda *_: open("state/saved-" + sys.argv[0], "w").close())\n'
+                'open("state/ready-" + sys.argv[0], "w").close()\n'
+                'while not os.path.exists("state/saved-" + sys.argv[0]): time.sleep(.02)'))
+        proc = self.start()
+        limit = time.monotonic() + 4
+        while time.monotonic() < limit and not all((self.state / ("ready-" + name)).exists() for name in READERS):
+            time.sleep(.03)
+        self.load.write_text("8 2")
+        self.assertEqual(proc.wait(timeout=4), 3)
+        self.assertTrue(all((self.state / ("saved-" + name)).exists() for name in READERS))
+        status = json.loads((self.state / "reader.status").read_text())
+        self.assertTrue(status["ledger"])
+        self.assertEqual(status["reason"], "load")
 
     def test_quiet_batch_must_replace_every_output(self):
         self.assertEqual(self.start().wait(timeout=5), 0)

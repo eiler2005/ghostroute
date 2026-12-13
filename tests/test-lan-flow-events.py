@@ -349,6 +349,20 @@ class Handoff(unittest.TestCase):
         self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
                          ["active.invalid", "dns_answer", str(born-1)])
 
+    def test_shorter_wire_refresh_supersedes_older_ttl_before_birth(self):
+        self.use_bindings()
+        f = self.fixture
+        born = int(time.time()) - 8
+        (f.ram / "lan-dns-answers.tsv").write_text(
+            f"{born-5}|{CLIENT}|{PEER}|old.invalid|100\n"
+            f"{born-2}|{CLIENT}|{PEER}|old.invalid|2\n"
+            f"{born+1}|{CLIENT}|{PEER}|old.invalid|60\n"
+            f"{born-1}|{CLIENT}|{PEER}|current.invalid|30\n")
+        self.stage({KEY: ("close", "000000aa", born, 10, 990)}, duration=20)
+        f.sample(1000)
+        self.assertEqual(f.facts.read_text().strip().split("|")[21:24],
+                         ["current.invalid", "dns_answer", str(born-1)])
+
     def test_expired_dns_is_not_an_unbound_stream(self):
         self.use_bindings()
         f = self.fixture

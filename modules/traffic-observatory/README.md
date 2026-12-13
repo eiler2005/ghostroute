@@ -234,6 +234,9 @@ The [client interval report](docs/traffic-lab.md#client-intervals-in-ram)
 keeps a separate rolling day of per-lease connection deltas in RAM. The first
 successful dump establishes identity and counter baselines. Its operator
 command is `bin/traffic-lab clients`. It never adds firewall and flow bytes.
+Use [`bin/traffic-lab continuity`](docs/traffic-lab.md#sampling-continuity)
+to distinguish a missing ledger from an early event flush or a skipped
+classifier. Only full windows qualify for the daily publication check.
 
 A reboot clears the window in both storage modes. Look for
 `baseline_initialized` in `lan-flow-facts.status` and a new `lan-flow-facts.prev`

@@ -5,6 +5,7 @@ import fcntl
 import ipaddress
 import os
 import re
+import signal
 import socket
 import stat
 import struct
@@ -179,6 +180,14 @@ def dns_filter(sock):
     sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Filter(len(code), code)))  # SO_ATTACH_FILTER
 
 
+flush = False
+
+
+def request_flush(*_):
+    global flush
+    flush = True
+
+
 def observe(leases, deadline):
     events, pending = set(), {}
     count = 0
@@ -189,7 +198,7 @@ def observe(leases, deadline):
         dns_filter(sock)
         sock.bind(("br0", 3))
         sock.settimeout(1)
-        while time.monotonic() < deadline:
+        while not flush and time.monotonic() < deadline:
             try:
                 packet, addr = sock.recvfrom(MAX_PACKET)
             except socket.timeout:
@@ -310,6 +319,8 @@ def read_leases(start, duration):
 
 def main():
     os.umask(0o077)
+    if LAB:
+        signal.signal(signal.SIGUSR1, request_flush)
     directory = os.lstat(STATE)
     if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
         return
@@ -329,7 +340,8 @@ def main():
             return
         events = observe(leases, deadline)
         end = time.time()
-        if abs(end - start - duration) <= 3:
+        elapsed = duration + time.monotonic() - deadline if flush else duration
+        if 0 < elapsed <= duration + 3 and abs(end - start - elapsed) <= 3:
             final = read_leases(int(end), 0)
             publish_observations(path, events, start, int(end), leases, final)
 

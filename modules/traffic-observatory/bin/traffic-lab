@@ -67,6 +67,15 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-client-intervals.py report' |
       node "$root/modules/traffic-intelligence/bin/client-day.mjs"
     ;;
+  continuity)
+    # The scheduler appends only timestamps, counters and fixed reason codes.
+    # This read must also work during pressure without starting Entware.
+    router_ssh 'set -eu
+cd /tmp/ghostroute-lab/state
+test ! -L slots.jsonl && test -f slots.jsonl || exit 1
+/bin/busybox tail -n 288 slots.jsonl' |
+      python3 -I -S -B "$root/modules/traffic-observatory/router/lan-client-intervals.py" continuity
+    ;;
   fc-check)
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-fc-check.py'
     ;;
@@ -108,5 +117,5 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|continuity|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac

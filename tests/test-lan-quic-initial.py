@@ -50,6 +50,23 @@ def datagram(version=1, extensions=b"", offset=0, stop=None, sequence=2,
 
 
 class InitialTests(unittest.TestCase):
+    def test_byte_identical_retransmission_can_resegment_crypto(self):
+        reader = object.__new__(quic["InitialReader"])
+        reader.pending = {}
+        hello = helpers["packet"]()[45:]
+        def part(offset, data):
+            return b"\x06" + bytes([offset]) + struct.pack("!H", 0x4000 | len(data)) + data
+        for i, chunks in enumerate((
+                [(0, hello[:30]), (20, hello[20:])],
+                [(20, hello[20:]), (0, hello[:30])],
+                [(0, hello[:12]), (34, hello[34:]), (0, hello[:40])])):
+            for pos, block in chunks[:-1]:
+                self.assertIsNone(reader.assemble(i, part(pos, block)))
+            self.assertEqual(reader.assemble(i, part(*chunks[-1])), b"\x16\x03\x03" + helpers["vector"](hello))
+        self.assertIsNone(reader.assemble(10, part(0, hello[:30])))
+        self.assertIsNone(reader.assemble(10, part(20, b"x" + hello[21:])))
+        self.assertIsNone(reader.assemble(10, part(30, hello[30:])))
+
     def test_fragment_limits_expiry_and_ambiguity(self):
         reader = object.__new__(quic["InitialReader"])
         reader.pending = {}

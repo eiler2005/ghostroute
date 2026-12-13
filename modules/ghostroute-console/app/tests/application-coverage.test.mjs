@@ -120,6 +120,36 @@ const media = { ...named, fact_id:'b', bytes:500, destination_kind:'ip', destina
 const report = (...rows) => ({schema_version:3, traffic_facts:rows});
 const ranges = meetingRanges('198.51.100.0/24\n');
 
+test('dedicated delivery names improve app attribution without changing measured traffic', () => {
+  for (const [family, suffixes] of [
+    ['YouTube', ['youtubeembeddedplayer.googleapis.com', 'youtube-ui.l.google.com']],
+    ['VK / Mail.ru', ['vkuseraudio.com', 'vkuseraudio.ru', 'vkuserphoto.ru',
+      'vkuservideo.com', 'vkuservideo.net', 'vkuservideo.ru']],
+    ['Media / streaming', ['nflximg.com', 'nflximg.net', 'jtvnw.net', 'twitchcdn.net',
+      'spotifycdn.net', 'vimeo.com', 'vimeocdn.com']],
+    ['Games', ['steamcontent.com', 'steamstatic.com', 'steamusercontent.com']],
+  ]) {
+    for (const suffix of suffixes) {
+      assert.equal(classifyAppFamily('media.' + suffix).app_family, family, suffix);
+      assert.notEqual(classifyAppFamily('not' + suffix).app_family, family, suffix);
+      assert.equal(isClientFacingAppFamily(suffix + '.example.invalid'), false);
+    }
+  }
+  const shared = { ...media, dns_status:'shared', dns_candidate_domains:['vkvideo.ru', 'edge.vkuservideo.net'] };
+  assert.equal(classifyAppFamily(shared).app_source, 'dns_consensus');
+  for (const other of ['player.vimeo.com', 'edge.cloudfront.net', 'edge.akamaized.net']) {
+    assert.equal(isClientFacingAppFamily(classifyAppFamily({ ...shared,
+      dns_candidate_domains:['edge.vkuservideo.net', other] })), false, other);
+  }
+  const foreground = { ...named, dns_qname:'edge.steamcontent.com' };
+  const background = { ...foreground, fact_id:'system', traffic_class:'service_background' };
+  const result = trafficCoverage(report(foreground, background, shared));
+  assert.equal(result.flowBytes, 1100);
+  assert.equal(result.destinations.identifiedBytes, 600);
+  assert.equal(result.applications.catalogBytes, 300);
+  assert.equal(result.applications.consensusBytes, 500);
+});
+
 test('DNS and application coverage have independent denominators and exclude duplicate facts', () => {
   const unknown = {...named, fact_id:'c', dns_qname:'other.invalid', bytes:200, dns_status:'approximate_ts'};
   const counter = {...named, fact_id:'d', evidence_level:'lan_route_counter', bytes:10000};

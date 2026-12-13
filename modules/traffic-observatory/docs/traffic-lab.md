@@ -23,7 +23,8 @@ rule is needed. The ordinary collector keeps its own cadence and state.
    uses the [ordinary accounting definitions](../../../docs/traffic-quality.md).
 3. **Classifiers** compare existing ASUS marks and a short UDP nDPI observation
    over identical stable TCP and UDP counter deltas. The nDPI reader starts
-   with already open UDP flows, so it can miss setup packets. These short
+   with already open UDP flows and also follows the first observed outbound
+   packet of new UDP tuples inside its short window. These short
    samples exclude connections that opened or closed between endpoints.
    They cannot measure daily traffic, supply DNS proof or authorize release.
 
@@ -43,6 +44,16 @@ space at 80 MiB and processes at most 16,000 packets, 384 flows and 12 packets
 per flow. A dropped or truncated batch contributes no nDPI labels. Only
 un-guessed results with the pinned [full DPI confidence](https://github.com/ntop/nDPI/blob/5.0/src/include/ndpi_typedefs.h)
 qualify for consideration.
+
+The observer reuses the parsed ASUS catalog within a probe only while the
+file identity, size and timestamps agree. The short probe reports a separate
+`ndpi_opening` group. `seen` counts newly observed leased UDP tuples.
+`verified` also requires a unique kernel NEW event, no earlier tuple,
+an unchanged owner and the matching final connection ID. `protocol` and
+`service` are overlapping counts within that group. A lost event queue or
+failed packet sample prevents confirmation. Check `incomplete_windows`.
+These counts carry no bytes. The socket classifier cannot inspect the kernel
+event queue. The original stable comparison remains separately reproducible.
 
 Each classifier assigns every stable byte to one bucket. `service` requires
 an exact reviewed application label. `stun`, `protocol`, `generic`, `other`
@@ -76,7 +87,9 @@ the firewall counters, Flow Cache or tunnel totals.
    permits the first increment. An ID-matched DESTROY supplies the last
    increment or a complete short transfer between polls. An event batch
    must belong to this baseline and satisfy the time limits. An interrupted
-   batch still permits stable pairs. It cannot prove a short connection.
+   batch still permits stable pairs. A deliberate early flush also retains
+   individually witnessed starts and completed transfers within its verified
+   prefix. A truncated socket read or kernel overflow supplies no event proof.
    A successfully read idle baseline carries an explicit marker so the
    listener can catch the first short connection after idle.
 4. Stage `lan-client-intervals.json` with the matching baseline. The next
@@ -111,6 +124,42 @@ ledger cap includes current connection state. A failed stage leaves the
 last ledger available with its original timestamp. Readers must check its
 age. This adds no persistent writes. Restarting with an empty state starts
 a new observation window.
+
+### Sampling continuity
+
+The scheduler writes a private line per completed slot in `state/slots.jsonl`.
+Use `traffic-lab continuity` to read the last 288 lines without starting a
+Python interpreter on the router. The latest nine entries include separate
+ledger publication, sampler and measurement outcomes. The daily target
+requires **more than 99%** fresh ledger publications on the five-minute grid.
+Missing slots count against the target. An incomplete first day or a latest
+entry older than 330 seconds cannot pass. A publication may be a new baseline.
+Use actual observed seconds in the client report to assess interval coverage.
+
+The byte snapshot runs first. Missing optional readers leave it intact.
+A brief load or memory peak at slot start permits one retry after 15 seconds
+on the original schedule. Safety limits still apply. During a resource stop
+the supervisor gives active readers at most 1.5 seconds to publish a checked
+prefix. The extra header field on that batch prevents the ordinary flow reader
+from accepting it as a complete interval. The client report distinguishes
+`partial_event_intervals`, `event_intervals` and `known_event_seconds`.
+Time spent waiting for resource recovery supplies no event credit.
+
+`unnamed_bytes` partitions the residual into gaps in event coverage, conflicting
+or expired evidence, shared addresses, name budget, older unclassified rows,
+TCP, UDP on port 443 and other UDP. A missing name is not proof that a
+connection never used DNS. Labels plus residual must equal measured bytes.
+
+The handshake reader accepts an exact filtered TCP continuation with matching
+tuple, sequence and ACK. QUIC CRYPTO retransmissions may use different frame
+boundaries when all overlapping bytes agree, as described in
+[RFC 9000 section 13.3](https://www.rfc-editor.org/rfc/rfc9000#section-13.3).
+A later expired response for the same name can veto a longer-lived answer.
+Proxy evidence must match the source, destination and outbound event within
+three seconds. The application catalog uses reviewed service-specific entries
+from the [V2Fly domain lists](https://github.com/v2fly/domain-list-community/tree/master/data)
+and [service rule lists](https://github.com/blackmatrix7/ios_rule_script/tree/master/rule/Surge).
+Keep general cloud hosts outside product-specific rules.
 
 The separate `metrics.short_24h` retains up to 288 compact, anonymous short
 probes in the same RAM report. Inspect observed and missing slots, actual
@@ -259,13 +308,17 @@ lab=modules/traffic-observatory/bin/traffic-lab
 # After the first five-minute delta
 "$lab" coverage
 "$lab" clients
+"$lab" continuity
 "$lab" metrics
 # After a complete pilot DNS observation
 "$lab" lifetimes
 ```
 
 The scheduler runs for at most 576 five-minute slots (48 hours) or until
-stopped or rebooted. It skips late slots. The first snapshot establishes a
+stopped or rebooted. It skips late slots. When resuming the same pilot,
+pass the original Unix start time as `GHOSTROUTE_LAB_FIRST` to the scheduler
+only after the previous instance released its directory lock. This preserves
+the original deadline and skips elapsed slots. The first snapshot establishes a
 baseline. At each slot the readers finish before the next snapshot. An
 in-progress sample stops under memory pressure below 96 MiB or excessive load.
 Only a fresh status and three fresh publications qualify for a successful

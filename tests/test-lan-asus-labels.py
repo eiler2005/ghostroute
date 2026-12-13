@@ -131,6 +131,14 @@ class Metadata(unittest.TestCase):
                          ("Telegram", "STUN", "ndpi", "medium"))
         self.assertFalse(call["conflict"])
 
+    def test_exact_game_and_streaming_services_agree_across_readers(self):
+        for raw, family in (("DisneyPlus", "Disney+"), ("Steam", "Steam"), ("Xbox", "Xbox"),
+                            ("Playstation", "PlayStation"), ("RiotGames", "Riot Games")):
+            item = (7, (8, 77), family)
+            row = self.flow(item, item, "QUIC." + raw, "udp")
+            self.assertEqual((row["app_family"], row["confidence"]), (family, "high"))
+            self.assertEqual(self.flow(None, None, raw + "Proxy", "udp")["app_family"], "")
+
     def test_uncertain_or_changed_slots_never_supply_category_or_service(self):
         for new in (None, (11, (4, 112), "Youtube"), (10, (4, 130), "Spotify"),
                     (10, (4, 112), "other.invalid")):

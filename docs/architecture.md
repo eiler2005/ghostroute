@@ -566,6 +566,14 @@ Console. При остановке пилота штатный сбор прод
 подтверждённые имена. Короткие замеры Flow Cache и nDPI служат для сверки.
 Байты из этих замеров не прибавляются к клиентскому объёму.
 
+Сначала сборщик публикует снимок счётчиков. При нехватке ресурсов
+наблюдатели могут сохранить проверенную часть интервала. Для неё отдельная
+метка, поэтому она не увеличивает число полных интервалов. Журнал
+[`traffic-lab continuity`](../modules/traffic-observatory/docs/traffic-lab.md#sampling-continuity)
+различает пропуск снимка и сбой классификатора. Новое UDP-соединение
+проверяется по событию ядра, владельцу и конечному идентификатору.
+Подтверждённые события nDPI учитываются отдельно от измеренных байтов.
+
 The [release check](traffic-quality.md) validates byte arithmetic and live
 data sufficiency before requiring 80% coverage at each stage. The
 [client views](../modules/ghostroute-console/docs/client-traffic.md) group

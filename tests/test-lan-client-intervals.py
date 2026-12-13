@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Replay private, five-minute netlink counters through the real shell sampler."""
+import io
 import json
 from pathlib import Path
 import runpy
@@ -10,6 +11,7 @@ import unittest
 ROUTER = Path(__file__).resolve().parents[1] / "modules/traffic-observatory/router"
 fixtures = runpy.run_path(str(Path(__file__).with_name("test-lan-flow-connection-deltas.py")))
 ledger = runpy.run_path(str(ROUTER / "lan-client-intervals.py"))
+listener = runpy.run_path(str(ROUTER / "lan-flow-events.py"))
 START = 1767225600
 CLIENT = "192.0.2.10"
 MAC = "02:00:00:00:00:11"
@@ -128,6 +130,50 @@ print(os.environ["DUMP"])
 class LedgerEvents(unittest.TestCase):
     key = f"{CLIENT}|198.51.100.20|443|tcp|10001"
     other = f"{CLIENT}|198.51.100.20|443|tcp|10002"
+
+    def test_partial_batch_keeps_only_witnessed_transfers_and_counts_gap(self):
+        stream = io.StringIO()
+        listener["write_batch"](stream, 77, START + 2, START + 30,
+            {tuple(self.other.split("|")): ("close", "000000bb", START + 12, 9, 20)}, partial=True)
+        timing = {}
+        batch = ledger["events"](iter(stream.getvalue().splitlines()), 77, START, START + 300, timing)
+        self.assertEqual(timing, dict(partial=True, seconds=28))
+        leases = {CLIENT: "owner"}
+        old = dict(at=START, owners=leases, flows={self.key: [IDENTITY, 10, 30]})
+        fresh = {self.key: [IDENTITY, 20, 70]}
+        labels = {(self.other, "000000bb"): ("flow_host", "cdn.example", str(START + 12))}
+        row = ledger["interval"](old, START+300, fresh, leases, batch, 0, labels, timing)
+        report = ledger["report"](dict(history=[row], owners=leases, at=START+300), START+305)
+        self.assertEqual(report["measured_bytes"], 79)
+        self.assertEqual(report["clients"][0]["names"], [["flow_host", "cdn.example", 29]])
+        self.assertEqual(report["unnamed_bytes"], {"event_gap": 50})
+        self.assertEqual(report["event_intervals"], 0)
+        self.assertEqual(report["partial_event_intervals"], 1)
+        self.assertEqual(report["known_event_seconds"], 28)
+        for marker in ("", "|other"):
+            lines = stream.getvalue().replace("|partial", marker).splitlines()
+            self.assertIsNone(ledger["events"](iter(lines), 77, START, START + 300))
+        self.assertIsNone(ledger["events"](iter(stream.getvalue().splitlines()), 78, START, START + 300))
+
+    def test_unnamed_byte_categories_sum_without_application_guesses(self):
+        leases = {CLIENT: "owner"}
+        keys = [self.key, self.other.replace("tcp", "udp"), self.key.replace("443|tcp", "8080|udp")]
+        old = dict(at=START, owners=leases, flows={k: [IDENTITY, 0, 0] for k in keys})
+        current = {k: [IDENTITY, 1, n] for n, k in enumerate(keys)}
+        row = ledger["interval"](old, START+300, current, leases, {}, 0)
+        self.assertEqual(row["unnamed"], dict(tcp=1, udp_443=2, udp_other=3))
+
+    def test_continuity_requires_a_day_and_ignores_classifier_failures(self):
+        now = START + 86400
+        rows = [json.dumps(dict(slot=START + 300*i, at=START + 300*i + 295, ledger=i >= 2,
+                                status="partial", reason="load", measure_reason="memory")) for i in range(288)]
+        check = ledger["continuity"]
+        self.assertIsNone(check(rows[1:], now)["ledger_pct"])
+        self.assertEqual(check(rows, now+331)["status"], "insufficient")
+        self.assertEqual(check(rows + [rows[-1]], now)["status"], "pass")
+        self.assertEqual(check(rows, now)["ledger_publications"], 286)
+        self.assertEqual(check(rows[:2] + rows[3:], now)["status"], "fail")
+        self.assertEqual(check(rows, now)["full_slots"], 0)
 
     def test_crossed_duplicate_leases_are_rejected_in_any_order(self):
         rows = [f"0 {MAC} {CLIENT}", f"0 {OTHER_MAC} {CLIENT}", f"0 {OTHER_MAC} 192.0.2.11"]

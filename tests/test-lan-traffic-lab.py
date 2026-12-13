@@ -72,6 +72,113 @@ class LabTest(unittest.TestCase):
         for pos, byte in ((0, 0x46), (6, 32), (7, 1), (9, 6), (25, 10)):
             self.assertIsNone(dpi.udp_tuple(packet[:pos] + bytes([byte]) + packet[pos+1:]))
 
+    def test_opening_udp_seen_without_any_existing_flows(self):
+        def packet(src, dst, sport, dport):
+            return struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 29, 1, 0, 64, 17, 0,
+                               socket.inet_aton(src), socket.inet_aton(dst), sport, dport, 9, 0) + b"x"
+
+        outbound = packet(CLIENT, REMOTE, 11111, 3478)
+        reply = packet(REMOTE, CLIENT, 3478, 11111)
+        stream = [reply, packet(CLIENT, CLIENT, 1, 2), packet(CLIENT, REMOTE, 2, 53),
+                  packet(CLIENT, REMOTE, 53, 2), packet(CLIENT, REMOTE, 0, 2),
+                  outbound, reply, packet(CLIENT, REMOTE, 11112, 3478)]
+        class FakeEngine:
+            def __init__(self):
+                self.flows = {}
+            def add(self, slot, data, millis):
+                self.flows.setdefault(slot, []).append(data)
+            def finish(self):
+                return {0: "STUN"}
+
+        engine = FakeEngine()
+        with patch.object(dpi, "MAX_FLOWS", 1), patch.object(dpi, "IPv4Address") as address:
+            address.return_value.is_global = True
+            address.return_value.is_multicast = False
+            result = dpi.scan([], {CLIENT}, engine, stream)
+        self.assertEqual(engine.flows, {0: [outbound, reply]})
+        self.assertEqual(result["seen"], 0)
+        self.assertEqual(result["labels"], {})
+        self.assertEqual(result["openings"], [(UDP, "STUN")])
+
+        # A concurrent socket to the same endpoint cannot inherit the old
+        # slot's classification. Only the original stream contributes a label.
+        with patch.object(dpi, "IPv4Address") as address:
+            address.return_value.is_global = True
+            address.return_value.is_multicast = False
+            result = dpi.scan([UDP], {CLIENT}, FakeEngine(), stream[-3:])
+        self.assertEqual(result["seen"], 1)
+        self.assertEqual(result["labels"], {0: "STUN"})
+        self.assertEqual(result["openings"], [((*UDP[:4], "11112"), "")])
+
+    def test_new_udp_proof_requires_kernel_id_and_owner_no_reused_tuple(self):
+        del self.before["flows"][UDP]
+        def check(events):
+            return lab.opening_counts(self.before, self.after, {UDP: "STUN.Zoom"}, events)
+        row = check({UDP: ("open", 1, 100)})
+        self.assertEqual(row, {"seen": 1, "verified": 1, "protocol": 1, "service": 1})
+        self.assertNotIn(CLIENT, json.dumps(row))
+        self.assertNotIn("Zoom", json.dumps(row))
+        self.assertEqual(self.count({})["sampled_bytes"], 100)
+        for invalid in [None, {}, {UDP: None}, {UDP: ("open", 2, 100)}]:
+            self.assertEqual(check(invalid)["verified"], 0)
+        self.before["device_wires"] = {UDP}
+        self.assertEqual(check({UDP: ("open", 1, 100)})["verified"], 0)
+        self.before["device_wires"] = set()
+        self.after["devices"][CLIENT] = (2, (50, 80) * 3)
+        self.assertEqual(check({UDP: ("open", 1, 100)})["verified"], 0)
+
+    def test_new_observations_do_not_enter_the_stable_counter_population(self):
+        with patch.object(lab.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps({
+                "status": "ok", "seen": 0, "labels": {}, "openings": [(UDP, "STUN.Zoom")]})
+            openings = {}
+            self.assertEqual(lab.native([], [CLIENT], openings), ("ok", 0, {}))
+            self.assertEqual(openings, {UDP: "STUN.Zoom"})
+            run.return_value.stdout = json.dumps({
+                "status": "incomplete", "seen": 0, "labels": {}, "openings": [(UDP, "STUN.Zoom")]})
+            openings = {}
+            self.assertEqual(lab.native([], [CLIENT], openings), ("incomplete", 0, {}))
+            self.assertEqual(openings, {})
+
+    def test_incomplete_or_non_kernel_new_queue_voids_all_opening_proof(self):
+        complete = (b"data", [], 0, (0, 0))
+        bad = [(b"data", [], socket.MSG_TRUNC, (0, 0)), (b"data", [], 0, (1, 0)), OSError()]
+        with patch.object(lab.socket, "AF_NETLINK", 16, create=True), patch.object(lab, "module") as mod, \
+                patch.object(lab.socket, "socket") as create, patch.object(lab, "native") as native:
+            sock = create.return_value
+            native.return_value = ("ok", 1, {UDP: "STUN"})
+            mod.return_value.observe.side_effect = lambda data, clients, starts: starts.update({UDP: 1})
+            for end in [BlockingIOError(), *bad]:
+                sock.recvmsg.side_effect = [complete, end]
+                result, _, events = lab.opening_probe([UDP], [CLIENT])
+                self.assertEqual(result, native.return_value)
+                self.assertEqual(events, {UDP: 1} if isinstance(end, BlockingIOError) else None)
+            sock.setblocking.assert_called_with(False)
+            sock.bind.assert_called_with((0, 1))
+
+    def test_first_udp_flow_and_catalog_rotation_without_stable_bytes(self):
+        self.before["flows"].clear()
+        observed = (("ok", 0, {}), {UDP: "QUIC.DisneyPlus"}, {UDP: ("open", 1, 100)})
+        coverage = dict(status="insufficient", polls=0, reasons=[], dnsPct=None, bytes=0,
+                        namedBytes=0, appBytes=0, appsOfNamedPct=None)
+        for final_stamp in (1, 2):
+            with patch.object(lab.accel, "snapshot", side_effect=[self.before, self.after]), \
+                    patch.object(lab.asus, "catalog_stamp", side_effect=[1, final_stamp]), \
+                    patch.object(lab.asus, "load_catalog", return_value={}) as catalog, \
+                    patch.object(lab.time, "sleep"), patch.object(lab, "opening_probe", return_value=observed):
+                row, _ = lab.measure()
+            self.assertEqual(catalog.call_count, final_stamp)
+            self.assertEqual(row["sampled_bytes"], 0)
+            self.assertNotIn(CLIENT, json.dumps(row))
+            self.assertNotIn(REMOTE, json.dumps(row))
+            self.assertNotIn("Disney", json.dumps(row))
+            lost = dict(row, opening_complete=False,
+                        ndpi_opening=dict(seen=2, verified=0, protocol=0, service=0))
+            metrics = lab.metrics([row, lost], coverage, row["at"])
+            self.assertIsNone(metrics["flow_protocol"]["pct"])
+            self.assertEqual(metrics["ndpi_opening"], dict(windows=2, incomplete_windows=1, seen=3,
+                                                            verified=1, protocol=1, service=1))
+
     def test_counter_comparison_never_adds_overlapping_sources(self):
         self.after["devices"][CLIENT] = (1, (11, 22) * 3)
         check = lab.counter_check(lab.accel.compare(self.before, self.after))

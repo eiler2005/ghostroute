@@ -206,6 +206,27 @@ class HostTests(unittest.TestCase):
         hosts.hello_filter(filt, True, tcp.pending)
         self.assertEqual(filt.run(tail), 0)
 
+    def test_filter_clipped_tail_can_complete_only_its_exact_pending_hello(self):
+        data = packet()[40:]
+        first = segment(data[:40], 500)
+        # A following TLS record is present on the wire but deliberately
+        # absent from the capture returned by the handshake socket filter.
+        tail = segment(data[40:] + b"\x17\x03\x03\x00\x02xx", 540)
+        for change in (None, "short", "seq", "ack", "port", "missing"):
+            tcp, filt = hosts.TcpHellos(), Filter()
+            hosts.host_event(first, {client}, stamp, tcp=tcp)
+            hosts.hello_filter(filt, False, tcp.pending)
+            clipped = bytearray(tail[:filt.run(tail)])
+            self.assertLess(len(clipped), len(tail))
+            if change == "missing":
+                tcp = hosts.TcpHellos()
+            elif change == "short":
+                clipped.pop()
+            elif change:
+                clipped[{"seq": 24, "ack": 28, "port": 20}[change]] ^= 1
+            result = hosts.host_event(bytes(clipped), {client}, stamp + 1, tcp=tcp)
+            self.assertEqual(result, None if change else hosts.host_event(packet(), {client}, stamp))
+
     def test_proxy_events_never_cross_clients_restarts_or_destinations(self):
         prefix = "+0000 2026-03-16 08:30:25 INFO [100 1ms] "
         lines = [prefix + f"inbound/redirect[redirect-in]: inbound connection from {client}:23456",
@@ -230,6 +251,14 @@ class HostTests(unittest.TestCase):
         restarted = udp[:2] + ["sing-box started"] + tproxy_lines(100, udp=False, sport=23457, name="other.example.invalid")
         self.assertEqual(list(hosts.proxy_events(restarted, {client}, stamp)),
                          [(stamp, client, remote, 8443, "tcp", 23457, "other.example.invalid")])
+
+    def test_proxy_destination_and_outbound_must_belong_to_the_observed_start(self):
+        for udp in (False, True):
+            for index in (1, 2):
+                for second in ("24", "29", "45"):
+                    lines = tproxy_lines(udp=udp)
+                    lines[index] = lines[index].replace("08:30:25", "08:30:" + second)
+                    self.assertFalse(list(hosts.proxy_events(lines, {client}, stamp + 10)))
 
     def test_proxy_tls_name_only_applies_to_the_tcp_tuple(self):
         sniff = "+0000 2026-03-16 08:30:25 INFO [100 1ms] router: sniffed protocol: tls, domain: cdn.example.invalid"

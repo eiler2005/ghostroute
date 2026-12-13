@@ -7,6 +7,7 @@ import fcntl
 import ipaddress
 import os
 import re
+import signal
 import socket
 import stat
 import struct
@@ -143,6 +144,12 @@ class TcpHellos:
         seq, ack = struct.unpack_from("!II", packet, 24)
         following = (seq + len(data)) & 0xffffffff
         old = self.pending.get(key)
+        # A coalesced later record remains outside the socket filter. The
+        # IP length still describes both records. Require exactly the full
+        # pending allowance and check sequence and ACK below.
+        if len(packet) < int.from_bytes(packet[2:4], "big") and (
+                not old or len(data) != old.remaining):
+            return stamp, None
         count, deadline = 1, now + 3
         if old:
             if following == old.seq and ack == old.ack and old.data.endswith(data):
@@ -179,7 +186,7 @@ def host_event(packet, leases, now, quic=None, tcp=None):
     if not address.is_global or address.is_multicast or not sport or not dport:
         return
     end = int.from_bytes(packet[2:4], "big")
-    if len(packet) < end:
+    if len(packet) < end and (packet[9] != 6 or not tcp):
         return
     try:
         if packet[9] == 17:
@@ -301,6 +308,9 @@ def proxy_events(lines, leases, now):
                 if (not source or len(source) != 5 or source[:2] != (tag, proto)
                         or (tag == selected and port == 53)):
                     continue
+                observed = log_time(line)
+                if observed is None or not source[2] <= observed <= min(source[2] + 3, now):
+                    continue
                 try:
                     remote = ipaddress.IPv4Address(address)
                 except ValueError:
@@ -312,7 +322,9 @@ def proxy_events(lines, leases, now):
             if msg.startswith("outbound/") and "connection to " in msg:
                 target = re.fullmatch(r"outbound (packet )?connection to ([^:\s]+):([0-9]{1,5})",
                                       msg.partition(": ")[2])
-                if not target or bool(target[1]) != (proto == "udp") or target[3] != str(port):
+                observed = log_time(line)
+                if (not target or bool(target[1]) != (proto == "udp") or target[3] != str(port)
+                        or observed is None or not stamp <= observed <= min(stamp + 3, now)):
                     active[key] = None
                     continue
                 name = target[2]
@@ -342,6 +354,14 @@ def proxy_events(lines, leases, now):
             yield event
 
 
+flush = False
+
+
+def request_flush(*_):
+    global flush
+    flush = True
+
+
 def observe(leases, deadline, events):
     # No protocol is bound before installing the filter. Failure disables
     # this source, never falls back to an unfiltered socket.
@@ -357,7 +377,7 @@ def observe(leases, deadline, events):
         sock.bind(("br0", 0x0800))
         sock.settimeout(1)
         packets = 0
-        while time.monotonic() < deadline and len(events) < LIMIT:
+        while not flush and time.monotonic() < deadline and len(events) < LIMIT:
             try:
                 packet = sock.recv(80 + MAX_HELLO + 5 * MAX_PARTS)
                 packets += 1
@@ -384,6 +404,8 @@ def observe(leases, deadline, events):
 
 def main():
     os.umask(0o077)
+    if "GHOSTROUTE_LAB_STATE" in os.environ:
+        signal.signal(signal.SIGUSR1, request_flush)
     directory = os.lstat(STATE)
     if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
         return
@@ -409,14 +431,17 @@ def main():
             observe(leases, deadline, events)
         except (OSError, AttributeError, struct.error):
             events.clear()
-            time.sleep(max(0, deadline - time.monotonic()))
-        try:
-            with open(LOG, "rb") as source:
-                source.seek(max(0, os.fstat(source.fileno()).st_size - 524288))
-                lines = source.read(524288).decode("utf-8", "replace").splitlines()
-            events.update(proxy_events(lines[-5000:], leases, int(time.time())))
-        except OSError:
-            pass
+            while not flush and time.monotonic() < deadline:
+                time.sleep(min(1, max(0, deadline - time.monotonic())))
+        # Do not start a log read while the router is under pressure.
+        if not flush:
+            try:
+                with open(LOG, "rb") as source:
+                    source.seek(max(0, os.fstat(source.fileno()).st_size - 524288))
+                    lines = source.read(524288).decode("utf-8", "replace").splitlines()
+                events.update(proxy_events(lines[-5000:], leases, int(time.time())))
+            except OSError:
+                pass
         with open(path + ".tmp", "w", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW, 0o600)) as out:
             # Dropping part of a tuple could make conflicting names appear unique.
             for event in sorted(events) if len(events) < LIMIT else ():

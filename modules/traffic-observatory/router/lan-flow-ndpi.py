@@ -1,6 +1,7 @@
 #!/opt/bin/python3
 """Bounded NFStream/nDPI sample. No pcap, guessed apps, URLs or fingerprints."""
 import ctypes
+from ipaddress import IPv4Address
 import os
 import resource
 import socket
@@ -116,7 +117,40 @@ def attach(sock):
     sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Filter(len(code), code)))
 
 
-def collect(keys, seconds):
+def scan(keys, clients, engine, packets):
+    """Keep opening candidates separate from stable counter slots."""
+    lookup = {}
+    openings = []
+    for i, key in enumerate(keys):
+        client, remote, dport, proto, sport = key
+        lookup[key] = i
+        lookup[remote, client, sport, proto, dport] = i
+    for packet in packets:
+        key = udp_tuple(packet)
+        if not key:
+            continue
+        slot = lookup.get(key)
+        if slot is None:
+            client, remote, dport, proto, sport = key
+            if (client not in clients or remote in clients or dport in ("0", "53")
+                    or sport in ("0", "53") or len(engine.flows) >= MAX_FLOWS):
+                continue
+            address = IPv4Address(remote)
+            if not address.is_global or address.is_multicast:
+                continue
+            # Start on outbound traffic only. No later match can replay this
+            # tuple into the stable byte population or consume a second slot.
+            slot = len(keys) + len(openings)
+            lookup[key] = lookup[remote, client, sport, proto, dport] = slot
+            openings.append(key)
+        engine.add(slot, packet, int(time.monotonic() * 1000))
+    seen = len(engine.flows) - len(openings)
+    labels = engine.finish()
+    candidates = [(key, labels.pop(i, "")) for i, key in enumerate(openings, len(keys))]
+    return {"status": "ok", "seen": seen, "labels": labels, "openings": candidates}
+
+
+def collect(keys, clients, seconds):
     # Called only in the short-lived child. Keep the engine away from
     # credentials and remove privileges before processing any network input.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -131,23 +165,21 @@ def collect(keys, seconds):
         os.setgid(65534)
         os.setuid(65534)
         sock.settimeout(0.35)
-        lookup = {}
-        for i, key in enumerate(keys):
-            client, remote, dport, proto, sport = key
-            lookup[key] = i
-            lookup[remote, client, sport, proto, dport] = i
         until = time.monotonic() + seconds
         count = 0
-        while time.monotonic() < until and count < MAX_PACKETS:
-            try:
-                packet = sock.recv(MAX_LEN)
-            except socket.timeout:
-                continue
-            count += 1
-            slot = lookup.get(udp_tuple(packet))
-            if slot is not None:
-                engine.add(slot, packet, int(time.monotonic() * 1000))
+
+        def packets():
+            nonlocal count
+            while time.monotonic() < until and count < MAX_PACKETS:
+                try:
+                    packet = sock.recv(MAX_LEN)
+                except socket.timeout:
+                    continue
+                count += 1
+                yield packet
+
+        result = scan(keys, clients, engine, packets())
         _, dropped = struct.unpack("=II", sock.getsockopt(263, 6, 8))
         if dropped or count >= MAX_PACKETS:
             return {"status": "incomplete"}
-        return {"status": "ok", "seen": len(engine.flows), "labels": engine.finish()}
+        return result

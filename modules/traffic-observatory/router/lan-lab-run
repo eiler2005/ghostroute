@@ -42,7 +42,7 @@ def wait_until(target):
     return False
 
 
-def capacity():
+def pressure():
     try:
         with open("/proc/loadavg") as source:
             one, five = map(float, source.readline().split()[:2])
@@ -50,11 +50,16 @@ def capacity():
             for line in source:
                 if line.startswith("MemAvailable:"):
                     _, amount, unit = line.split()
-                    return (unit == "kB" and int(amount) >= 131072 and
-                            0 <= one <= 6 and 0 <= five <= 6)
+                    if unit != "kB":
+                        break
+                    if int(amount) < 131072:
+                        return "memory"
+                    if not (0 <= one <= 6 and 0 <= five <= 6):
+                        return "load"
+                    return ""
     except (OSError, ValueError):
         pass
-    return False
+    return "resources"
 
 
 def check_inputs():
@@ -64,8 +69,9 @@ def check_inputs():
         entry = os.lstat(path)
         if entry.st_uid != OWNER or entry.st_mode != (stat.S_IFDIR | 0o700):
             raise ValueError
-    for path in ("lan-lab-sample", "lan-traffic-lab.py", "report.json", "report.json.tmp"):
-        if path.startswith("report.") and not os.path.lexists(path):
+    for path in ("lan-lab-sample", "lan-traffic-lab.py", "report.json", "report.json.tmp",
+                 "state/slots.jsonl", "state/reader.status"):
+        if path != "lan-lab-sample" and not os.path.lexists(path):
             continue
         entry = os.lstat(path)
         if (entry.st_uid != OWNER or not stat.S_ISREG(entry.st_mode)
@@ -73,19 +79,42 @@ def check_inputs():
             raise ValueError
 
 
-def record(slot, status, sample=None, measure=None):
+def record(slot, status, sample=None, measure=None, reason="", measure_reason=""):
+    row = dict(slot=slot, at=int(time.time()), status=status, sample=sample, measure=measure,
+               reason=reason or status, measure_reason=measure_reason, ledger=False)
+    if sample is not None:
+        try:
+            with open("state/reader.status") as source:
+                details = json.loads(source.read(512))
+            if details.get("slot") == slot:
+                row["ledger"] = details["ledger"]
+                if not reason:
+                    row["reason"] = details["reason"]
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+        if status == "ok" and not row["ledger"]:
+            row.update(status="partial", reason="ledger_missing")
     name = "state/slot.status"
     tmp = name + "." + str(os.getpid())
     with open(tmp, "x") as out:
-        json.dump(dict(slot=slot, at=int(time.time()), status=status,
-                       sample=sample, measure=measure), out)
-        out.write("\n")
+        out.write(json.dumps(row) + "\n")
     os.replace(tmp, name)
+    # One short line per scheduled slot, at most 576 in the pilot.
+    with open("state/slots.jsonl", "a", opener=lambda path, flags:
+              os.open(path, flags | os.O_NOFOLLOW, 0o600)) as out:
+        out.write(json.dumps(row, separators=(",", ":")) + "\n")
 
 
 def run_slot(slot, lock):
-    if not capacity():
-        record(slot, "skipped")
+    issue = pressure()
+    # Retry a transient peak without relaxing either resource threshold.
+    # 15 s still allows adjacent snapshots to fit the 330 s bound.
+    if issue in ("memory", "load") and wait_until(slot + 15):
+        issue = pressure()
+    if stopped():
+        return
+    if issue:
+        record(slot, "skipped", reason=issue)
         return
     env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "TZ") if k in os.environ}
     opts = dict(pass_fds=(lock,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -94,15 +123,23 @@ def run_slot(slot, lock):
     sample = subprocess.Popen(["/bin/sh", "./lan-lab-sample"],
                               env=dict(env, GHOSTROUTE_EVIDENCE_DEADLINE=str(slot + 295)), **opts)
     measure = None
+    measure_reason = "stopped"
     timed_out = False
     try:
-        if wait_until(slot + DELAY) and capacity():
+        if wait_until(max(slot + DELAY, int(time.time()) + DELAY)):
+            measure_reason = pressure()
+            if not measure_reason and not os.path.isfile("lan-traffic-lab.py"):
+                measure_reason = "unavailable"
+        if not measure_reason and sample.poll() is None:
             try:
                 measure = subprocess.run(
                     ["/opt/bin/python3", "-I", "-S", "-B", "./lan-traffic-lab.py", "measure"],
                     env=env, timeout=90, **opts).returncode
             except (OSError, subprocess.TimeoutExpired):
                 measure = 1
+            measure_reason = "ok" if not measure else "failed"
+        elif not measure_reason:
+            measure_reason = "sampler_finished"
     finally:
         # The sampler owns its subprocesses and normally exits by slot + 295.
         # A file stop is also checked by the sampler. Let it reap its readers.
@@ -118,7 +155,8 @@ def run_slot(slot, lock):
     status = "ok" if sample.returncode == measure == 0 else "partial"
     if stopped() or timed_out:
         status = "timeout" if timed_out else "stopped"
-    record(slot, status, sample.returncode, measure)
+    record(slot, status, sample.returncode, measure,
+           status if status in ("timeout", "stopped") else "", measure_reason)
 
 
 def main():
@@ -129,9 +167,14 @@ def main():
     # a surviving worker exclusive even if the coordinator itself is killed.
     lock = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    first = int(time.time())
+    # An operator can resume an interrupted pilot on its original grid.
+    # Do not replay old slots or extend the original 48-hour deadline.
+    now = int(time.time())
+    first = int(os.environ.get("GHOSTROUTE_LAB_FIRST", now))
+    if not 0 <= now - first < SLOTS * STEP:
+        raise ValueError
     anchor = time.monotonic()
-    for index in range(SLOTS):
+    for index in range((now - first + STEP - 1) // STEP, SLOTS):
         slot = first + index * STEP
         if not wait_until(slot):
             break

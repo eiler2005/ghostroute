@@ -4,6 +4,8 @@ from collections import Counter
 import importlib.util
 import json
 import os
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -38,13 +40,13 @@ accel.IDENTITIES = os.path.join(HERE, "lan-flow-events.py")
 asus = module("lan-asus-labels")
 
 
-def native(keys):
+def native(keys, clients=(), openings=None):
     # The low-privilege child never receives either device or aggregate counters.
-    if not keys:
+    if not keys and not clients:
         return "idle", 0, {}
     try:
         p = subprocess.run([sys.executable, "-I", "-S", "-B", __file__, "udp"],
-                           input=json.dumps(keys).encode(), stdout=subprocess.PIPE,
+                           input=json.dumps([keys, list(clients)]).encode(), stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, check=True, timeout=DURATION + 6)
         result = json.loads(p.stdout)
         if result.get("status") == "incomplete":
@@ -52,10 +54,72 @@ def native(keys):
         if result["status"] == "ok" and 0 <= result["seen"] <= len(keys):
             names = {keys[int(i)]: value for i, value in result["labels"].items()
                      if i.isdecimal() and int(i) < len(keys) and isinstance(value, str)}
+            if openings is not None:
+                new = result.get("openings", [])
+                if len(new) + result["seen"] > 384:
+                    raise ValueError("slot limit")
+                candidates = {}
+                for raw, value in new:
+                    key = tuple(raw)
+                    if (len(key) != 5 or key[0] not in clients or key[3] != "udp"
+                            or key in candidates or not isinstance(value, str)):
+                        raise ValueError("unexpected opening")
+                    candidates[key] = value
+                openings.update(candidates)
             return "ok", result["seen"], names
-    except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
     return "unavailable", 0, {}
+
+
+def opening_probe(keys, clients):
+    # Keep kernel events out of the unprivileged packet classifier. The
+    # bounded NEW-only queue is drained once. Any overflow voids its proof.
+    candidates = {}
+    try:
+        events = module("lan-flow-events")
+        sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, events.NETLINK_NETFILTER)
+    except (OSError, AttributeError):
+        return native(keys, clients, candidates), candidates, None
+    with sock:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 131072)
+            sock.bind((0, 1))
+            sock.setblocking(False)
+        except OSError:
+            return native(keys, clients, candidates), candidates, None
+        result = native(keys, clients, candidates)
+        starts = {}
+        try:
+            for _ in range(1024):
+                data, _, flags, sender = sock.recvmsg(65536)
+                if flags & socket.MSG_TRUNC or sender[0] != 0:
+                    break
+                events.observe(data, clients, starts)
+        except BlockingIOError:
+            return result, candidates, starts
+        except (OSError, KeyError, ValueError, IndexError, struct.error):
+            pass
+        return result, candidates, None
+
+
+def opening_counts(before, after, candidates, starts):
+    # A tuple first seen by the packet socket is only a candidate. It
+    # contributes no bytes, even when NEW and the final identity agree.
+    counts = dict(seen=len(candidates), verified=0, protocol=0, service=0)
+    for key, name in candidates.items():
+        event = (starts or {}).get(key)
+        final = after["flows"].get(key)
+        if (not event or event[0] != "open" or not final or final[0][0] != event[1]
+                or key in before["flows"] or key in before.get("device_wires", ())
+                or key in after.get("conflicts", ())
+                or accel._delta(before["devices"].get(key[0]), after["devices"].get(key[0])) is None):
+            continue
+        counts["verified"] += 1
+        protocol, service = asus._ndpi_parts(name, "udp")
+        counts["protocol"] += bool(protocol)
+        counts["service"] += bool(service)
+    return counts
 
 
 def tally(before, after, first, last, names, details=None):
@@ -121,12 +185,14 @@ def counter_check(counters):
 
 def measure():
     before = accel.snapshot()
-    first = asus.labels(asus.load_catalog())
+    stamp = asus.catalog_stamp()
+    catalog = asus.load_catalog()
+    first = asus.labels(catalog)
     keys = [k for k in before["flows"] if k[3] == "udp" and k[2] != "53" and k[4] != "53"]
     until = time.monotonic() + DURATION
-    status, seen, names = native(keys)
+    (status, seen, names), candidates, starts = opening_probe(keys, before["devices"])
     time.sleep(max(0, until - time.monotonic()))
-    last = asus.labels(asus.load_catalog())
+    last = asus.labels(catalog if stamp and stamp == asus.catalog_stamp() else asus.load_catalog())
     after = accel.snapshot()
     details = {}
     result = tally(before, after, first, last, names, details)
@@ -135,6 +201,8 @@ def measure():
     if sum(check["stable"].values()) != result["sampled_bytes"]:
         raise ValueError("counter comparison mismatch")
     result.update(at=int(time.time()), ndpi_status=status, seen_udp=seen, counters=check,
+                  ndpi_opening=opening_counts(before, after, candidates, starts),
+                  opening_complete=starts is not None and status == "ok",
                   asus_visible=bool(first and last), seconds=counters["seconds"])
     return result, counters
 
@@ -313,7 +381,12 @@ def metrics(history, coverage, now, short_samples=()):
     low = high = linked = unicast = protocol = stable = pairs = 0
     device_linked = candidates = 0
     rows = [r for r in history if "protocol_bytes" in r and 0 <= now - r["at"] <= 2700]
+    opening = Counter(windows=0, incomplete_windows=0, seen=0, verified=0, protocol=0, service=0)
     for row in rows:
+        if "ndpi_opening" in row:
+            opening.update(row["ndpi_opening"])
+            opening["windows"] += 1
+            opening["incomplete_windows"] += int(not row["opening_complete"])
         stable += row["sampled_bytes"]
         protocol += row["protocol_bytes"]
         link = row["counters"].get("fcache_linkage")
@@ -339,6 +412,7 @@ def metrics(history, coverage, now, short_samples=()):
         "fc_client_link": ratio(linked, unicast, 98),
         "fc_device_candidate_link": ratio(device_linked, candidates, 98),
         "flow_protocol": ratio(protocol, stable, 90),
+        "ndpi_opening": opening,
         "flow_polls": coverage["polls"], "quality": coverage["status"],
         "reasons": coverage["reasons"], "dns_pct": coverage["dnsPct"],
         "domain": ratio(coverage["namedBytes"], coverage["bytes"], 80),
@@ -378,9 +452,9 @@ def main():
     elif sys.argv[1:] == ["udp"]:
         sys.path.insert(0, HERE)
         ndpi = module("lan-flow-ndpi")
-        keys = [tuple(k) for k in json.load(sys.stdin)]
+        keys, clients = json.load(sys.stdin)
         os.chdir("/")
-        print(json.dumps(ndpi.collect(keys, DURATION)))
+        print(json.dumps(ndpi.collect([tuple(k) for k in keys], set(clients), DURATION)))
     elif sys.argv[1:] == ["check"]:
         sys.path.insert(0, HERE)
         module("lan-flow-ndpi").self_test()

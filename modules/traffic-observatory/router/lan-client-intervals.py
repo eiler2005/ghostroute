@@ -60,13 +60,17 @@ def counters(lines):
     return values, len(ids) - len(values)
 
 
-def events(lines, inode, start, end):
+def events(lines, inode, start, end, timing=None):
     header = next(lines, "").strip().split("|")
-    if len(header) != 4 or header[0] != str(inode) or not all(s.isdecimal() for s in header[1:3]):
+    partial = len(header) == 5 and header[4] == "partial"
+    if ((len(header) != 4 and not partial) or header[0] != str(inode)
+            or not all(s.isdecimal() for s in header[1:3])):
         return None
     lo, hi = map(int, header[1:3])
-    if not start <= lo <= hi <= end or lo - start > 45 or end - hi > 45:
+    if not start <= lo < hi <= end or lo - start > 45 or (not partial and end - hi > 45):
         return None
+    if timing is not None:
+        timing.update(partial=partial, seconds=hi-lo)
     result = {}
     for line in lines:
         row = line.strip().split("|")
@@ -108,12 +112,14 @@ def names(baseline, evidence, previous=(), batch=None):
     return labels
 
 
-def interval(prev, now, current, leases, batch, missing, labels=None):
+def interval(prev, now, current, leases, batch, missing, labels=None, timing=None):
     """No lifetime credit for new tuples unless NEW was actually witnessed."""
     prior = prev["flows"]
     total = collections.defaultdict(lambda: [0, 0])
     skipped = collections.Counter()
     named = collections.Counter()
+    unnamed = collections.Counter()
+    partial = bool(timing and timing["partial"])
     notifications = batch or {}
     for key in current.keys() | prior.keys() | notifications.keys():
         ip = key.split("|", 1)[0]
@@ -148,6 +154,19 @@ def interval(prev, now, current, leases, batch, missing, labels=None):
                 if (event and event[0] in ("open", "close") and int(label[2]) == event[-1]) or (
                         old and int(label[2]) <= prev["at"]):
                     named[ip, label[0], label[1]] += up + down
+                    continue
+            # Unknown is a coverage gap, not proof that a domain cannot exist.
+            source = label[0] if label else ""
+            if source in ("expired", "conflict", "shared"):
+                reason = source
+            elif batch is None or partial:
+                reason = "event_gap"
+            else:
+                _, _, port, transport, _ = key.split("|")
+                reason = "tcp"
+                if transport == "udp":
+                    reason = "udp_other" if port != "443" else "udp_443"
+            unnamed[reason] += up + down
     by_ip = {k: dict(ip=k, owner=leases[k], up=v[0], down=v[1]) for k, v in sorted(total.items())}
     # Bound per-interval label storage. Omitted labels never reduce client totals.
     budget = 8192
@@ -158,8 +177,10 @@ def interval(prev, now, current, leases, batch, missing, labels=None):
             budget -= cost
         else:
             skipped["name_limit"] += 1
+            unnamed["name_limit"] += amount
     clients = list(by_ip.values())
-    return dict(start=prev["at"], end=now, clients=clients, events=batch is not None,
+    return dict(start=prev["at"], end=now, clients=clients, events=batch is not None and not partial,
+                partial_events=partial, event_seconds=(timing or {}).get("seconds", 0), unnamed=unnamed,
                 missing_counters=missing, rejected=skipped)
 
 
@@ -184,12 +205,13 @@ def stage(path, old, new, ids, leases, handoff, now):
     if (prev and old != "/dev/null" and os.stat(old).st_ino == prev["inode"]
             and 0 < now - prev["at"] <= STEP + 30):
         batch = None
+        timing = {}
         if handoff:
             with open(handoff) as src:
-                batch = events(src, prev["inode"], prev["at"], now)
+                batch = events(src, prev["inode"], prev["at"], now, timing)
         with open(new) as baseline, open(ids) as evidence, open(old) as previous:
             labels = names(baseline, evidence, previous, batch)
-        history.append(interval(prev, now, current, clients, batch, missing, labels))
+        history.append(interval(prev, now, current, clients, batch, missing, labels, timing))
     data = dict(at=now, inode=os.stat(new).st_ino, flows=current, owners=clients, history=history[-288:])
     payload = json.dumps(data, separators=(",", ":"))
     if len(payload) > MAX_SIZE:
@@ -203,8 +225,14 @@ def report(data, now):
     totals = collections.defaultdict(lambda: [0, 0])
     labels = collections.defaultdict(collections.Counter)
     rejected = collections.Counter()
+    unnamed = collections.Counter()
     for r in history:
         rejected.update(r["rejected"])
+        if "unnamed" in r:
+            unnamed.update(r["unnamed"])
+        else:
+            unnamed["unclassified_history"] += sum(
+                c["up"] + c["down"] - sum(n for _, _, n in c.get("names", [])) for c in r["clients"])
         for c in r["clients"]:
             row = totals[c["ip"], c["owner"]]
             row[0] += c["up"]
@@ -218,6 +246,9 @@ def report(data, now):
         clients.append(client)
     seconds = sum(r["end"] - r["start"] for r in history)
     return dict(source="conntrack", window_seconds=DAY, observed_seconds=seconds,
+                partial_event_intervals=sum(r.get("partial_events", False) for r in history),
+                known_event_seconds=sum(r.get("event_seconds", 0) for r in history),
+                unnamed_bytes=unnamed,
                 expected_intervals=288, intervals=len(history), event_intervals=sum(r["events"] for r in history),
                 missing_counters=sum(r["missing_counters"] for r in history), rejected=rejected,
                 age_seconds=now-data["at"] if 0 < data.get("at", 0) <= now else None,
@@ -225,10 +256,37 @@ def report(data, now):
                 clients=sorted(clients, key=lambda row: -row["total"]))
 
 
+def continuity(lines, now):
+    """Audit the original five-minute grid separately from classifier success."""
+    slots = {}
+    for line in lines:
+        entry = json.loads(line)
+        if 0 <= now - entry["at"] <= DAY:
+            slots[entry["slot"]] = entry
+    last = max(slots, default=None)
+    if last is None:
+        return dict(status="insufficient", slots=0, ledger_pct=None, reasons={})
+    grid = [last - i * STEP for i in range(DAY // STEP)]
+    rows = [slots[t] for t in grid if t in slots]
+    ledgers = sum(r["ledger"] is True for r in rows)
+    full = sum(r["status"] == "ok" for r in rows)
+    age = now - slots[last]["at"]
+    # Warm-up and stale samples must never pass the 99% continuity check.
+    ready = age <= STEP + 30 and grid[-1] in slots
+    return dict(status=("pass" if ledgers * 100 > 99 * len(grid) else "fail") if ready else "insufficient",
+                age_seconds=age, slots=len(rows), expected=len(grid), ledger_publications=ledgers,
+                ledger_pct=round(100 * ledgers / len(grid), 2) if ready else None,
+                full_slots=full, reasons=collections.Counter(r["reason"] for r in rows),
+                measurements=collections.Counter(r["measure_reason"] for r in rows if r["measure_reason"]),
+                recent=rows[:9])
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1:] == ["report"]:
         print(json.dumps(report(load("state/lan-client-intervals.json"), int(time.time()))))
+    elif sys.argv[1:] == ["continuity"]:
+        print(json.dumps(continuity(sys.stdin, int(time.time()))))
     elif len(sys.argv) == 8:
         stage(*sys.argv[1:7], int(sys.argv[7]))
     else:
