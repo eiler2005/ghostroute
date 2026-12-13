@@ -145,6 +145,15 @@ log entry within one second. A later independent
 lookup may qualify at birth. A log record older
 than 600 seconds is ineligible even before rounding to whole seconds.
 
+The wire observer can carry a reply into the next DNS batch only for the
+same lease. A private RAM lock file holds SHA-256 fingerprints of each
+lease and the published file generation (inode, modification time and size).
+An absent marker, a different file generation or a new owner discards the
+corresponding history. Fresh replies still require a stable owner at both
+ends of the observation. The five-column wire format stays unchanged.
+This check applies to carryover only. The independent DNS text journal
+does not supply a device identifier.
+
 ### Application evidence on shared addresses
 
 The RAM ledger accepts a shared candidate set only from the same connection
@@ -223,6 +232,16 @@ until the usual 96 MiB or load stop. The supervisor records the ledger outcome
 before waiting for blocked children to exit. A missed status is not evidence
 of a missing byte delta. Check both continuity reports.
 
+For a bounded Linux trial the single-threaded sampler compiles the three
+reader scripts after the byte snapshot, freezes the interpreter's existing
+objects and forks a separate process for each reader. Only children run
+reader code. Each clears inherited descriptors and environment, enables
+garbage collection and opens its own sockets. The ordinary pilot still
+starts separate interpreters. See [Python's copy-on-write guidance](https://docs.python.org/3/library/gc.html#gc.freeze).
+Compare summed PSS from `smaps_rollup` and system `MemAvailable` under load.
+Summing RSS counts shared pages repeatedly. Neither path lowers the memory
+or load thresholds, changes the polling grid or writes observations to disk.
+
 The pilot writes a single anonymous `state/lan-flow-hosts.status` in RAM.
 Match `started` and `at` to the slot before using it. Inspect
 `wire_reason`, `kernel_drops`, `wire_discarded`, `wire_hosts` and
@@ -250,7 +269,14 @@ TCP, UDP on port 443 and other UDP. A missing name is not proof that a
 connection never used DNS. Labels plus residual must equal measured bytes.
 
 The handshake reader accepts an exact filtered TCP continuation with matching
-tuple, sequence and ACK. QUIC CRYPTO retransmissions may use different frame
+tuple, sequence and ACK. A complete visible SNI can survive a missing tail
+inside a terminal key share or the last opaque binder of a terminal PSK.
+The [TLS 1.3 PSK extension](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.11)
+must end the extension list. Check identity and binder counts and lengths.
+At a TLS record boundary require the final key entry's declared end.
+An unseen extension, duplicate type, incomplete name or ECH precludes this
+shortcut. No larger packet filter or payload log is required.
+QUIC CRYPTO retransmissions may use different frame
 boundaries when all overlapping bytes agree, as described in
 [RFC 9000 section 13.3](https://www.rfc-editor.org/rfc/rfc9000#section-13.3).
 A later expired response for the same name can veto a longer-lived answer.

@@ -231,22 +231,77 @@ class Exchange(unittest.TestCase):
             self.assertFalse(dns.lease_map([row], now, 300))
         with tempfile.TemporaryDirectory() as folder:
             target = str(Path(folder) / "answers.tsv")
-            dns.publish(target, {(now, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 600)}, now)
-            dns.publish(target, set(), now + 300, set())
+            dns.publish(target, {(now, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 600)}, now, {CLIENT: MAC})
+            dns.publish(target, set(), now + 300, {})
             self.assertEqual(Path(target).read_bytes(), b"")
+
+    def test_wire_history_requires_the_same_lease_across_batches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "lan-dns-answers.tsv"
+            remote = socket.inet_ntoa(ANSWER)
+            other = "192.0.2.11"
+            previous = {CLIENT: MAC, other: bytes.fromhex("020000000002")}
+            current = {**previous, CLIENT: bytes.fromhex("020000000003")}
+            rows = {(990, ip, remote, "before.invalid", 600) for ip in previous}
+            dns.publish_observations(str(target), rows, 750, 1000, previous, previous)
+            dns.publish_observations(str(target), {(1050, CLIENT, remote, "after.invalid", 600)},
+                                     1010, 1300, current, current)
+            self.assertEqual(target.read_text().splitlines(), [
+                f"990|{other}|{remote}|before.invalid|600",
+                f"1050|{CLIENT}|{remote}|after.invalid|600"])
+            marker = Path(str(target) + ".lock")
+            self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(set(os.listdir(folder)), {target.name, marker.name})
+            for value in (CLIENT.encode(), MAC.hex().encode(), b"invalid"):
+                self.assertNotIn(value, marker.read_bytes())
+
+    def test_wire_history_without_matching_publication_metadata_is_not_reused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "lan-dns-answers.tsv"
+            marker = Path(str(target) + ".lock")
+            stable = {CLIENT: MAC}
+            remote = socket.inet_ntoa(ANSWER)
+            for state in ("missing", "corrupt", "replaced"):
+                dns.publish_observations(str(target), {(980, CLIENT, remote, "old.invalid", 600)},
+                                         750, 1000, stable, stable)
+                if state == "missing":
+                    marker.unlink()
+                elif state == "corrupt":
+                    marker.write_bytes(b"partial")
+                else:
+                    replacement = target.with_suffix(".new")
+                    replacement.write_bytes(target.read_bytes())
+                    os.replace(replacement, target)
+                dns.publish_observations(str(target), set(), 1010, 1300, stable, stable)
+                self.assertEqual(target.read_bytes(), b"", state)
+
+    def test_interrupted_lease_change_cannot_authorize_the_old_file(self):
+        remote = socket.inet_ntoa(ANSWER)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "lan-dns-answers.tsv"
+            original = {CLIENT: MAC}
+            new = {CLIENT: bytes.fromhex("020000000003")}
+            rows = {(990, CLIENT, remote, "before.invalid", 600)}
+            dns.publish_observations(str(target), rows, 750, 1000, original, original)
+            with patch.object(dns.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+                dns.publish_observations(str(target), {(1050, CLIENT, remote, "after.invalid", 600)},
+                                         1010, 1300, new, new)
+            self.assertIn("before.invalid", target.read_text())
+            dns.publish_observations(str(target), set(), 1310, 1600, new, new)
+            self.assertEqual(target.read_bytes(), b"")
 
     def test_expiry_and_bound_preserve_complete_sets_only(self):
         with tempfile.TemporaryDirectory() as folder:
             target = str(Path(folder) / "answers.tsv")
             def answer(when):
                 return (when, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 60)
-            dns.publish(target, {answer(399), answer(400)}, 350)
-            dns.publish(target, {answer(1010)}, 1000)
+            dns.publish(target, {answer(399), answer(400)}, 350, {CLIENT: MAC})
+            dns.publish(target, {answer(1010)}, 1000, {CLIENT: MAC})
             self.assertEqual(Path(target).stat().st_mode & 0o777, 0o600)
             self.assertEqual(Path(target).read_text().splitlines(),
                              ["|".join(map(str, answer(t))) for t in (400, 1010)])
             with patch.object(dns, "HISTORY", 2):
-                dns.publish(target, {answer(1020), answer(1021)}, 1010)
+                dns.publish(target, {answer(1020), answer(1021)}, 1010, {CLIENT: MAC})
             self.assertEqual(Path(target).read_bytes(), b"")
 
     def test_expired_answer_still_vetoes_a_duplicate_log_line_next_tick(self):
@@ -255,8 +310,8 @@ class Exchange(unittest.TestCase):
             target = str(Path(folder) / "lan-dns-answers.tsv")
             remote = socket.inet_ntoa(ANSWER)
             host = "cdn.example.invalid"
-            dns.publish(target, {(980, CLIENT, remote, host, ttl) for ttl in (20, 200)}, 750)
-            dns.publish(target, set(), 1050)
+            dns.publish(target, {(980, CLIENT, remote, host, ttl) for ttl in (20, 200)}, 750, {CLIENT: MAC})
+            dns.publish(target, set(), 1050, {CLIENT: MAC})
             log = Path(folder) / "dns-query-facts.tsv"
             stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(980))
             log.write_text(f"{stamp}|{CLIENT}|{host}|A|{remote}|answer|fixture|ok|source_seconds\n")
@@ -283,7 +338,7 @@ class Exchange(unittest.TestCase):
             hosts = str(Path(folder) / "lan-flow-hosts.tsv")
             log = Path(folder) / "dns-query-facts.tsv"
             events = Path(folder) / "events"
-            dns.publish(target, set(proof), 950)
+            dns.publish(target, set(proof), 950, {CLIENT: MAC})
 
             def result(stamp, client=CLIENT, ip=remote, domain=name, born=1010):
                 ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(stamp))

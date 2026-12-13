@@ -305,6 +305,63 @@ class HostTests(unittest.TestCase):
                       share[:4] + b"\0\0" + share[6:], b"\0\x34" + share[2:]]:
             self.assertIsNone(hosts.host_event(segment(packet(extra=extra)), {client}, stamp))
 
+    def test_only_final_opaque_key_bytes_may_be_missing(self):
+        x25519 = b"\0\x1d" + vector(bytes(32))
+        p256 = b"\0\x17" + vector(b"\4" + bytes(64))
+        def share(entries):
+            return b"\0\x33" + vector(vector(entries))
+        for entries in (x25519, p256 + x25519):
+            prefix = packet(extra=share(entries))[40:-18]
+            self.assertEqual(hosts.tcp_hello(prefix), ("cdn.example.invalid", 0))
+        for bad in (x25519[:2] + b"\0\x1f" + bytes(32),
+                    x25519[:2] + b"\0\x21" + bytes(32),
+                    p256 + p256, x25519 + b"\0\0", b"\0\x17\0\0" + x25519):
+            self.assertIsNone(hosts.tcp_hello(packet(extra=share(bad))[40:-18])[0])
+        # A further entry exists, or its key length is incomplete.
+        for cut in (33, 40):
+            self.assertIsNone(hosts.tcp_hello(packet(extra=share(p256 + x25519))[40:-cut])[0])
+
+    def test_terminal_key_share_spans_handshake_records(self):
+        share = b"\0\x33" + vector(vector(b"\x11\xec" + vector(bytes(1216))))
+        def first(extra):
+            return b"\x16\x03\x03" + vector(packet(extra=extra)[45:-300])
+        prefix = first(share)
+        self.assertEqual(hosts.tcp_hello(prefix), ("cdn.example.invalid", 0))
+        for invalid in (prefix + b"\x17\x03\x03\0\1x", prefix + b"\x16\x03",
+                        first(share + b"\xfe\x0d\0\0"), first(b"\xfe\x0d\0\0" + share),
+                        first(share[:8] + b"\0\x01" + share[10:])):
+            self.assertIsNone(hosts.tcp_hello(invalid)[0])
+
+    def test_partial_final_psk_requires_all_identity_and_binder_lengths(self):
+        identity = vector(bytes(32)) + bytes(4)
+        binder = vector(bytes(32), 1)
+        final = vector(bytes(48), 1)
+        def psk(ids, binders):
+            return b"\0\x29" + vector(vector(ids) + vector(binders))
+        single = psk(identity, binder)
+        pair = psk(identity * 2, binder + final)
+        for extra in (single, pair):
+            tcp = hosts.TcpHellos()
+            prefix = segment(packet(extra=extra)[40:-12], 100)
+            self.assertEqual(hosts.host_event(prefix, {client}, stamp, tcp=tcp)[-1], "cdn.example.invalid")
+            self.assertFalse(tcp.pending)
+            self.assertFalse(tcp.changed)
+        for malformed in (psk(bytes(6), binder), psk(identity + b"x", binder),
+                          psk(identity * 2, binder), psk(identity, binder * 2),
+                          psk(identity, vector(bytes(31), 1)), psk(identity, binder[:-1]),
+                          single[:-35] + b"\0\0" + single[-33:]):
+            self.assertIsNone(hosts.tcp_hello(packet(extra=malformed)[40:-12])[0])
+        for cut in (49, 50, 82, 92):
+            self.assertIsNone(hosts.tcp_hello(packet(extra=pair)[40:-cut])[0])
+
+    def test_partial_tail_rejects_duplicate_or_unseen_extensions(self):
+        share = b"\0\x33" + vector(vector(b"\0\x1d" + vector(bytes(32))))
+        psk = b"\0\x29" + vector(vector(vector(bytes(32)) + bytes(4)) + vector(vector(bytes(32), 1)))
+        for tail in (share, psk):
+            for other in (tail, b"\xfe\x0d\0\0", b"\0\0" + vector(vector(b"\0" + vector(b"b.invalid")))):
+                for extra in (tail + other, other + tail):
+                    self.assertIsNone(hosts.tcp_hello(packet(extra=extra)[40:-12])[0])
+
     def test_filter_admits_only_the_next_tcp_segment_and_bounds_its_length(self):
         tcp, filt = hosts.TcpHellos(), Filter()
         data = packet()[40:]

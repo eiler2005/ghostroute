@@ -2,6 +2,7 @@
 """Match IPv4 DNS exchanges on the LAN in RAM. Never export queries or packets."""
 import ctypes
 import fcntl
+import hashlib
 import ipaddress
 import os
 import re
@@ -220,26 +221,55 @@ def private_file(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW, 0o600)
 
 
-def publish(path, events, start, stable=None):
+def lease_tokens(batch, stable):
+    # Bind each lease to one atomic TSV publication without exposing MACs.
+    info = os.fstat(batch.fileno())
+    prefix = f"{info.st_ino}|{info.st_mtime_ns}|{info.st_size}|".encode()
+    return {ip: hashlib.sha256(prefix + ip.encode("ascii") + b"|" + mac).digest()
+            for ip, mac in stable.items()}
+
+
+def publish(path, events, start, stable):
+    # The existing private tmpfs lock stays held by main. A missing, old or
+    # interrupted marker can lose history but cannot name a new lease.
+    with open(path + ".lock", "a+b", opener=private_file) as marker:
+        info = os.fstat(marker.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError("unsafe DNS lease marker")
+        if stable and os.path.exists(path) and 0 < info.st_size <= HISTORY * 32 and info.st_size % 32 == 0:
+            marker.seek(0)
+            tokens = {marker.read(32) for _ in range(info.st_size // 32)}
+            with open(path, opener=private_file) as previous:
+                owners = lease_tokens(previous, stable)
+                carry(previous, events, start, {ip for ip, token in owners.items() if token in tokens})
+        with open(path + ".tmp", "w", opener=private_file) as out:
+            if len(events) <= HISTORY:
+                previous = None
+                for row in sorted(events):
+                    # Sorting puts the shortest TTL first for identical evidence.
+                    if row[:-1] != previous:
+                        print(*row, sep="|", file=out)
+                        previous = row[:-1]
+            out.flush()
+            marker.truncate(0)
+            if events and len(events) <= HISTORY:
+                active = {row[1] for row in events}
+                marker.writelines(lease_tokens(out, {ip: stable[ip] for ip in active}).values())
+            marker.flush()
+        os.replace(path + ".tmp", path)
+
+
+def carry(previous, events, start, clients):
     # Keep expiry information for the full DNS log join window. Otherwise
     # its TTL-less duplicate could revive an already expired answer.
-    if os.path.exists(path):
-        with open(path, opener=private_file) as previous:
-            for index, line in enumerate(previous):
-                if index >= HISTORY or len(line) > 320 or not line.endswith("\n"):
-                    raise ValueError("invalid prior DNS batch")
-                stamp, client, remote, name, ttl = line.rstrip("\n").split("|")
-                if 0 <= start - int(stamp) <= 600 and (stable is None or client in stable):
-                    events.add((int(stamp), client, remote, name, int(ttl)))
-    with open(path + ".tmp", "w", opener=private_file) as out:
-        if len(events) <= HISTORY:
-            previous = None
-            for row in sorted(events):
-                # Sorting puts the shortest TTL first for identical evidence.
-                if row[:-1] != previous:
-                    print(*row, sep="|", file=out)
-                    previous = row[:-1]
-    os.replace(path + ".tmp", path)
+    if not clients:
+        return
+    for index, line in enumerate(previous):
+        if index >= HISTORY or len(line) > 320 or not line.endswith("\n"):
+            raise ValueError("invalid prior DNS batch")
+        stamp, client, remote, name, ttl = line.rstrip("\n").split("|")
+        if 0 <= start - int(stamp) <= 600 and client in clients:
+            events.add((int(stamp), client, remote, name, int(ttl)))
 
 
 def publish_lifetimes(path, events, start, end, stable):

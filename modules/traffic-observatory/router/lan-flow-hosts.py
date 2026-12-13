@@ -36,7 +36,45 @@ def field(data, offset, width=2):
     return data[start:end], end
 
 
-def server_name(record):
+def final_key_bytes(data, pos, end):
+    """Only the key_exchange bytes of the last entry may still be missing."""
+    groups = set()
+    while pos + 4 <= len(data) and len(groups) < 16:
+        group, size = struct.unpack_from("!HH", data, pos)
+        if not group or group in groups or not size:
+            return False
+        groups.add(group)
+        pos += 4 + size
+        if pos > len(data):
+            return pos == end
+    return False
+
+
+def final_binder_bytes(data, pos, end):
+    # Read lengths only. Each identity includes a four-byte age and has
+    # exactly one binder. No identity or binder value is needed here.
+    stop = pos + 2 + struct.unpack_from("!H", data, pos)[0]
+    if stop + 2 > len(data):
+        return False
+    pos += 2
+    count = 0
+    while pos + 6 <= stop and count < 16:
+        size = struct.unpack_from("!H", data, pos)[0]
+        if not size:
+            return False
+        pos += 6 + size
+        count += 1
+    if not count or pos != stop or pos + 2 + struct.unpack_from("!H", data, pos)[0] != end:
+        return False
+    pos += 2
+    for _ in range(count):
+        if pos >= len(data) or data[pos] not in (32, 48):
+            return False
+        pos += 1 + data[pos]
+    return pos == end
+
+
+def server_name(record, *, boundary=False):
     """Only a complete visible SNI. Skip ECH, IP literals and ambiguous fragments."""
     if record[:2] != b"\x16\x03" or record[5:6] != b"\x01":
         return
@@ -56,25 +94,26 @@ def server_name(record):
     if pos + 2 + extent != hello_end - 9:
         return
     extensions = body[pos+2:]
-    pos = count = 0
+    pos = 0
+    seen = set()
     name = None
     while pos < len(extensions):
-        count += 1
-        if count > 128:
+        kind = bytes(extensions[pos:pos+2])
+        if kind in seen or len(seen) >= 128 or kind == b"\xfe\x0d":
             return
-        kind = extensions[pos:pos+2]
-        if kind == b"\x00\x33" and name and pos + 6 <= len(extensions):
-            # A large TLS 1.3 key_share often crosses a segment boundary.
-            # The entire name was already parsed. Only skip the remainder
-            # when the inner vector length agrees and no further
-            # extension could hide a second name or ECH.
+        seen.add(kind)
+        if name and pos + 6 <= len(extensions) < extent and kind in (b"\x00\x33", b"\x00\x29"):
+            # The extension must end exactly at the declared ClientHello
+            # boundary. No unseen extension may hide ECH or another SNI.
             length, vector = struct.unpack_from("!HH", extensions, pos + 2)
-            stop = pos + 4 + length
-            if (length >= 1024 and length == vector + 2 and stop > len(extensions)
-                    and stop == extent):
-                break
+            if pos + 4 + length == extent:
+                if kind == b"\x00\x33" and length == vector + 2:
+                    if (not boundary and length >= 1024) or final_key_bytes(extensions, pos + 6, extent):
+                        break
+                if kind == b"\x00\x29" and not boundary and final_binder_bytes(extensions, pos + 4, extent):
+                    break
         value, pos = field(extensions, pos + 2)
-        if kind == b"\xfe\x0d":
+        if kind == b"\x00\x29" and pos != extent:
             return
         if kind == b"\0\0":
             listing, last = field(value, 0)
@@ -95,7 +134,7 @@ def tcp_hello(data):
         return None, 0
     hello = bytearray()
     pos, size = 0, MAX_HELLO
-    for _ in range(MAX_PARTS):
+    for part in range(MAX_PARTS):
         if pos + 5 > len(data):
             # The next segment may contain several handshake records.
             return None, size + 5 * MAX_PARTS - len(data)
@@ -109,14 +148,16 @@ def tcp_hello(data):
             size = 4 + int.from_bytes(hello[1:4], "big")
         if not 44 <= size <= MAX_HELLO or len(hello) + missing > size:
             return None, 0
-        if len(hello) + missing == size:
-            # Keep the existing safe shortcut for a final large key_share.
-            # An incomplete SNI or preceding extension must wait for the rest.
+        final = len(hello) + missing == size
+        # Try a terminal key_share at an exact TLS record boundary only.
+        # If any of the next header is present, validate that record first.
+        if final or (end == len(data) and part + 1 < MAX_PARTS and len(hello) >= 44):
             try:
-                name = server_name(b"\x16\x03\x03" + struct.pack("!H", size) + hello)
+                name = server_name(b"\x16\x03\x03" + struct.pack("!H", size) + hello, boundary=not final)
             except ValueError:
                 name = None
-            return name, 0 if name else missing
+            if final or name:
+                return name, 0 if name else missing
         if missing:
             return None, size + 5 * MAX_PARTS - len(data)
         pos = end

@@ -70,7 +70,12 @@ The offline tests require neither native wheels nor access to the router.
   The fixed 20-minute trial checks schedule alignment, delayed snapshots,
   gaps, replay rejection and removal of private fields in the saved result.
   Sampler tests cover an early packet-reader flush while kernel events remain
-  active. A synthetic kernel NEW packet exercises numeric port matching and
+  active. The Linux trial also checks shared interpreter pages, isolated
+  environments, lock descriptor cleanup, fork failure and hung reader reaping.
+  DNS fixtures simulate address reuse between batches and stale lease markers.
+  TLS fixtures cover terminal key shares and PSK binders, record boundaries,
+  concealed extensions and malformed lengths.
+  A synthetic kernel NEW packet exercises numeric port matching and
   UDP length accounting. Worker fixtures exercise concurrent event draining,
   large pipe writes, oversized replies, timeout, overflow and late tuple reuse.
   Host-reader fixtures verify anonymous loss counters

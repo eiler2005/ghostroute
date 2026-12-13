@@ -3,6 +3,7 @@
 umask 077
 exec /opt/bin/python3 -I -S -B - <<'PY'
 import fcntl
+import gc
 import json
 import os
 import signal
@@ -91,6 +92,70 @@ def optional_readers_safe():
         except OSError:
             return False
     return True
+
+
+def prepare_readers(readers):
+    # This isolated Linux supervisor has one thread and no capture sockets.
+    # Share immutable code pages. Only the children execute observer code.
+    import ctypes, datetime, hashlib, ipaddress, socket, struct
+    programs = {}
+    for path in readers:
+        try:
+            with open(path, "rb") as source:
+                programs[path] = compile(source.read(), path, "exec")
+        except (OSError, SyntaxError, ValueError):
+            continue  # Keep the separate interpreter fallback for this reader.
+    gc.freeze()
+    return programs
+
+
+class TrialReader:
+    """Small waitpid adapter for forked trial children. No exec after fork."""
+    returncode = None
+
+    def __init__(self, path, program, env):
+        self.pid = os.fork()
+        if self.pid:
+            return
+        code = 1
+        try:
+            gc.enable()
+            os.setsid()
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, signal.SIG_DFL)
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in range(3):
+                os.dup2(null, fd)
+            os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+            os.environ.clear()
+            os.environ.update(env)
+            sys.argv = [path]
+            exec(program, {"__name__": "__main__", "__file__": path})
+            code = 0
+        except SystemExit as exc:
+            code = 0 if exc.code in (None, 0) else 1
+        finally:
+            # Never unwind into the supervisor or run its cleanup in a child.
+            os._exit(code)
+
+    def poll(self):
+        if self.returncode is None:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def send_signal(self, sig):
+        if self.poll() is None:
+            os.kill(self.pid, sig)
+
+    def wait(self, timeout):
+        until = time.monotonic() + timeout
+        while self.poll() is None:
+            if time.monotonic() >= until:
+                raise TimeoutError
+            time.sleep(.005)
+        return self.returncode
 
 
 def main():
@@ -196,7 +261,15 @@ def main():
         if trial == "1":
             env["GHOSTROUTE_LAB_TRIAL"] = trial
         optional = optional_readers_safe()
-        for reader in READERS if optional else READERS[:1]:
+        readers = READERS if optional else READERS[:1]
+        programs = {}
+        if trial == "1" and sys.platform == "linux" and not pressure(packets=True):
+            gc.disable()
+            try:
+                programs = prepare_readers(readers)
+            except ImportError:
+                gc.enable()
+        for reader in readers:
             issue = pressure(packets=reader != READERS[0])
             if issue == "packet_memory":
                 reason = issue
@@ -205,7 +278,10 @@ def main():
                 reason = issue or "deadline"
                 return 0 if stopped() else 3
             reason = "reader_failed"
-            launch(sys.executable, "-I", "-S", "-B", reader)
+            if reader in programs:
+                children.append(TrialReader(reader, programs[reader], env))
+            else:
+                launch(sys.executable, "-I", "-S", "-B", reader)
         if not finished() or stopped():
             return 0 if stopped() else 3
         if reason == "packet_memory":
@@ -225,13 +301,16 @@ def main():
         reason = "ok" if published else "ledger_missing"
         return 0
     finally:
-        # Each unreaped child owns a separate session. Keep its PID reserved
-        # until both signals have been sent, including to sampler helpers.
+        # Only the external commands can spawn helpers. Signal a forked
+        # reader directly even if it has not yet reached setsid().
         running = [child for child in children if child.poll() is None]
         for sig in (signal.SIGTERM, signal.SIGKILL):
             for child in running:
                 try:
-                    os.killpg(child.pid, sig)
+                    if isinstance(child, TrialReader):
+                        child.send_signal(sig)
+                    else:
+                        os.killpg(child.pid, sig)
                 except ProcessLookupError:
                     pass
             if running and sig == signal.SIGTERM:

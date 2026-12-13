@@ -169,6 +169,57 @@ if not os.path.exists("skip-" + name):
             out.write('assert os.environ["GHOSTROUTE_LAB_TRIAL"] == "1"\n')
         self.assertEqual(self.start(trial="1").wait(timeout=5), 0)
 
+    def trial_fork(self):
+        # The fixture runs in a fresh, isolated single-threaded interpreter.
+        original = self.script.read_text()
+        self.assertIn('sys.platform == "linux"', original)
+        self.script.write_text(original.replace('sys.platform == "linux"', 'True'))
+
+    def test_trial_shared_interpreter_isolates_readers_and_detects_failure(self):
+        self.trial_fork()
+        for name in READERS:
+            with (self.root / name).open("a") as out:
+                out.write("""
+assert __name__ == "__main__" and __file__ == sys.argv[0]
+assert os.getsid(0) == os.getpid()
+assert "GHOSTROUTE_LAN_FLOW_FACTS_FILE" not in os.environ
+assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+assert sys.modules["gc"].isenabled() and sys.modules["gc"].get_freeze_count() > 0
+assert all(not os.path.isdir("/proc/self/fd/" + str(fd)) for fd in range(3, 32))
+raise SystemExit(0)
+""")
+        self.assertEqual(self.start(trial="1").wait(timeout=5), 0)
+        script = self.root / READERS[2]
+        for failure in ("raise SystemExit(7)", "raise RuntimeError()"):
+            script.write_text(script.read_text().replace("raise SystemExit(0)", failure))
+            self.assertEqual(self.start(trial="1").wait(timeout=5), 1)
+            self.assertEqual(json.loads((self.state / "reader.status").read_text())["reason"], "reader_failed")
+            script.write_text(script.read_text().replace(failure, "raise SystemExit(0)"))
+
+    def test_trial_hung_readers_are_reaped(self):
+        self.trial_fork()
+        (self.root / "hang").touch()
+        child = self.start(trial="1")
+        end = time.monotonic() + 4
+        while time.monotonic() < end and not all((self.state / name).exists() for name in READERS):
+            time.sleep(.03)
+        pids = [int((self.state / name).read_text()) for name in READERS]
+        child.terminate()
+        self.assertEqual(child.wait(timeout=4), 0)
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_trial_cannot_fork_still_keeps_ledger(self):
+        self.trial_fork()
+        with self.sampler.open("a") as out:
+            out.write('echo "{}" > state/lan-client-intervals.json\n')
+        self.script.write_text(self.script.read_text().replace("self.pid = os.fork()", "raise OSError()"))
+        self.assertEqual(self.start(trial="1").wait(timeout=5), 1)
+        status = json.loads((self.state / "reader.status").read_text())
+        self.assertTrue(status["ledger"])
+        self.assertEqual(status["reason"], "reader_failed")
+
     def test_missing_optional_observer_still_publishes_bytes_and_events(self):
         (self.root / READERS[1]).unlink()
         with self.sampler.open("a") as out:
@@ -200,13 +251,20 @@ if not os.path.exists("skip-" + name):
         self.assertEqual(status["reason"], "load")
 
     def test_shed_packet_readers_before_losing_connection_lifecycle(self):
+        self.check_packet_shedding("")
+
+    def test_trial_sheds_only_packet_readers(self):
+        self.trial_fork()
+        self.check_packet_shedding("1")
+
+    def check_packet_shedding(self, trial):
         for name in READERS:
             script = self.root / name
             script.write_text(script.read_text().replace('if os.path.exists("hang"):\n    time.sleep(20)',
                 'signal.signal(signal.SIGUSR1, lambda *_: open("state/saved-" + sys.argv[0], "w").close())\n'
                 'open("state/ready-" + sys.argv[0], "w").close()\n'
                 'while not os.path.exists("state/saved-" + sys.argv[0]) and not os.path.exists("done"): time.sleep(.02)'))
-        proc = self.start()
+        proc = self.start(trial=trial)
         limit = time.monotonic() + 4
         while time.monotonic() < limit and not all((self.state / ("ready-" + name)).exists() for name in READERS):
             time.sleep(.03)
