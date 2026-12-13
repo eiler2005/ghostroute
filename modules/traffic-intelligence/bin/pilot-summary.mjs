@@ -42,7 +42,16 @@ function summary(report, at, revision) {
   const residual = Object.values(unnamed).reduce((a, b) => count(a + b), 0);
   if (residual + coverage.domain_bytes !== (coverage.bytes ?? 0)) throw new Error();
 
+  let trial;
+  if (report.trial !== undefined) {
+    const { first_slot, last_boundary } = report.trial;
+    if (count(first_slot) < 1_000_000_000 || last_boundary !== first_slot + 1200 ||
+        last_boundary > Date.parse(at) / 1000 || report.trial.expected_intervals !== 4 ||
+        intervals > 4 || observed_seconds > 1230) throw new Error();
+    trial = { first_slot, last_boundary, expected_intervals: 4 };
+  }
   return { diagnostic_only: true, at, revision, window_seconds, expected_intervals, intervals,
+    ...(trial && { trial }),
     observed_seconds, age_seconds, event_intervals, partial_event_intervals, known_event_seconds,
     missing_counters: count(missing_counters), rejected, coverage, unnamed_bytes: intervals ? unnamed : null };
 }

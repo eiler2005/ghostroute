@@ -53,6 +53,18 @@ test("anonymous journal checks app-only consensus without exporting candidate na
   reject({ ...input, clients: report.clients });
 });
 
+test("trial summaries admit only the fixed four-slot descriptor", () => {
+  const first_slot = Date.parse(at) / 1000 - 1500;
+  const trial = { first_slot, last_boundary: first_slot + 1200, expected_intervals: 4 };
+  const result = run({ ...report, trial: { ...trial, extras: "hidden" } });
+  assert.deepEqual(JSON.parse(result.stdout).trial, trial);
+  for (const invalid of [{ expected_intervals: 3 }, { first_slot: first_slot + 1 },
+    { first_slot: first_slot + 600, last_boundary: first_slot + 1800 }]) {
+    reject({ ...report, trial: { ...trial, ...invalid } });
+  }
+  reject({ ...report, trial, intervals: 5 });
+});
+
 test("zero bytes and no measurement stay distinct, with undefined ratios null", () => {
   for (const measured_bytes of [null, 0]) {
     const empty = enrich({ ...report, measured_bytes, clients: [], rejected: {}, unnamed_bytes: {},

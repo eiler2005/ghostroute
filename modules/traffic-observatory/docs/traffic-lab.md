@@ -452,6 +452,30 @@ Use the actual elapsed time recorded with each counter pair.
 
 ## Recording and comparing pilots
 
+For a fixed 20-minute comparison use the timestamp of a **scheduled** slot
+from `traffic-lab continuity` and the full commit hash verified on the router.
+Keep the observer and the operator catalog fixed throughout each comparison.
+Wait at least 30 seconds beyond the fourth boundary before reading.
+
+```bash
+set -euo pipefail
+umask 077
+mkdir -p reports/traffic-pilots
+modules/traffic-observatory/bin/traffic-lab trial "$first_slot" "$bundle_revision" \
+  >>reports/traffic-pilots/trials.jsonl
+```
+
+The trusted reader selects whole deltas starting on those four grid points,
+allowing up to 30 seconds of scheduling delay at either endpoint. A missed
+snapshot can remove two adjacent deltas. There is no interpolation or search
+for a better interval. A missing measurement has null coverage. Inspect
+`trial.first_slot`, `trial.last_boundary`, `trial.expected_intervals` and
+`observed_seconds`. The top-level window and expected count still describe
+the 24-hour source ledger. The router filters in RAM. The operator pipe applies
+the local catalog to private client rows and emits only the checked summary.
+No new router install is needed for this read. Retain the operator revision
+separately when comparing two catalogs against the same trial.
+
 Keep the journal in an ignored directory on the trusted workstation.
 Use a clean checkout matching the verified router bundle. Record the full
 revision at installation. The summary validates its format but cannot attest

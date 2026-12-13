@@ -62,6 +62,8 @@ The offline tests require neither native wheels nor access to the router.
   missed slots and the 288-slot cap. A full ring of short probes cannot
   establish a day of continuous traffic capture.
   The CLI tests distinguish scheduler publications from observed duration.
+  The fixed 20-minute trial checks schedule alignment, delayed snapshots,
+  gaps, replay rejection and removal of private fields in the saved result.
   Sampler tests cover an early packet-reader flush while kernel events remain
   active. A synthetic kernel NEW packet exercises numeric port matching and
   UDP length accounting. Worker fixtures exercise concurrent event draining,

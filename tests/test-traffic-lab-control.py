@@ -111,6 +111,46 @@ router_ssh() {
         path.write_text(json.dumps(data))
         self.assertNotEqual(self.invoke("continuity", "--intervals").returncode, 0)
 
+    def test_trial_uses_only_four_grid_intervals_and_never_exports_clients(self):
+        path = self.day(age=60)
+        data = json.loads(path.read_text())
+        first = data["at"] - 1500
+        # A delayed middle snapshot stretches one interval and shortens the next.
+        data["history"][-4]["end"] += 15
+        data["history"][-3]["start"] += 15
+        path.write_text(json.dumps(data))
+        def trial():
+            return self.invoke("trial", str(first), "abcd" * 10)
+        result = trial()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotRegex(result.stdout + result.stderr, r"192\.0\.2|private\.invalid|fixture|clients")
+        row = json.loads(result.stdout)
+        self.assertEqual(row["trial"], {"first_slot": first, "last_boundary": first + 1200,
+                                        "expected_intervals": 4})
+        self.assertEqual(row["intervals"], 4)
+        self.assertEqual(row["observed_seconds"], 1200)
+        self.assertEqual(row["coverage"]["bytes"], 44)
+        self.assertIn("MemAvailable", (self.root / "commands").read_text())
+        del data["history"][-4:-2]
+        path.write_text(json.dumps(data))
+        row = json.loads(trial().stdout)
+        self.assertEqual(row["intervals"], 2)
+        self.assertEqual(row["observed_seconds"], 600)
+        self.assertEqual(row["coverage"]["bytes"], 22)
+        data["history"].append(data["history"][-1])
+        path.write_text(json.dumps(data))
+        self.assertNotEqual(trial().returncode, 0)
+
+    def test_trial_rejects_input_before_ssh_and_refuses_unfinished_windows(self):
+        rev = "abcd" * 10
+        for args in [(), ("0", rev), ("1700000000;", rev), ("1700000000", "head")]:
+            self.assertNotEqual(self.invoke("trial", *args).returncode, 0)
+        self.assertFalse((self.root / "commands").exists())
+        path = self.day(age=10)
+        first = json.loads(path.read_text())["at"] - 1200
+        for start in [first, first - 601, first - 86400]:
+            self.assertNotEqual(self.invoke("trial", str(start), rev).returncode, 0)
+
     def test_preflight_guards_and_rejected_install(self):
         calls = self.root / "commands"
         self.assertNotEqual(self.invoke("install", str(self.root)).returncode, 0)

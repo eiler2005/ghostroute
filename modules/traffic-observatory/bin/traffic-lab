@@ -67,6 +67,49 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-client-intervals.py report' |
       node "$root/modules/traffic-intelligence/bin/client-day.mjs"
     ;;
+  trial)
+    # Operator supplies the verified bundle revision and the scheduled start.
+    # Only a decimal literal can enter the Python input stream.
+    [[ $# == 3 && $2 =~ ^[1-9][0-9]{9}$ && $3 =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || exit 2
+    {
+      printf 'first = %s\n' "$2"
+      cat <<'PY'
+import json, os, runpy, time
+
+reader = runpy.run_path("lan-client-intervals.py")
+now = int(time.time())
+step = reader["STEP"]
+last = first + 4 * step
+if not now - reader["DAY"] <= first or last + 30 > now:
+    raise SystemExit("Trial outside the complete observation window")
+if os.path.islink("state/slots.jsonl") or not os.path.isfile("state/slots.jsonl"):
+    raise SystemExit("Missing schedule")
+with open("state/slots.jsonl") as stream:
+    slots = {json.loads(line)["slot"] for line in stream}
+if not any(slot in slots for slot in range(first, last, step)):
+    raise SystemExit("Start must match the pilot schedule")
+ledger = reader["load"]("state/lan-client-intervals.json")
+selected = []
+prev = 0
+for row in ledger["history"]:
+    start, end = row["start"], row["end"]
+    if not prev <= start < end <= ledger["at"] <= now or end - start > step + 30:
+        raise SystemExit("Invalid interval sequence")
+    prev = end
+    if first <= start < last:
+        grid = first + (start - first) // step * step
+        if start > grid + 30 or not grid + step <= end <= grid + step + 30:
+            raise SystemExit("Interval outside the pilot schedule")
+        selected.append(row)
+ledger.update(history=selected, at=selected[-1]["end"] if selected else 0)
+report = reader["report"](ledger, now)
+report["trial"] = dict(first_slot=first, last_boundary=last, expected_intervals=4)
+print(json.dumps(report))
+PY
+    } | router_ssh "$guard$room$enter"'exec "$py" -I -S -B -' |
+      node "$root/modules/traffic-intelligence/bin/client-day.mjs" |
+      node "$root/modules/traffic-intelligence/bin/pilot-summary.mjs" --revision "$3" --at "$(date -u +%FT%TZ)"
+    ;;
   continuity)
     if [[ $# == 2 && $2 == --intervals ]]; then
       # Use the same resource guard and private ledger as clients. Return
@@ -162,5 +205,5 @@ test -f slots.jsonl || exit 1
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|status|clients|trial <first-slot> <revision>|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac
