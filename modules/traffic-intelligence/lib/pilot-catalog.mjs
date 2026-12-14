@@ -20,6 +20,10 @@ const additional = new Map([
   ["www.playvalorant.com", "Riot Games"],
 ]);
 
+export function pilotExactNames() {
+  return [...additional.keys()];
+}
+
 export function pilotFamily(name) {
   if (typeof name !== "string") return null;
   const app = classifyAppFamily(name);

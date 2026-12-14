@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Replay existing synthetic DNS, netlink and ClientHello vectors in one reader."""
+from contextlib import ExitStack
+import errno
+import io
+from pathlib import Path
+import runpy
+import socket
+import struct
+import unittest
+from unittest.mock import MagicMock, patch
+
+TESTS = Path(__file__).resolve().parent
+CT = runpy.run_path(str(TESTS / "test-lan-flow-events.py"))
+DNS = runpy.run_path(str(TESTS / "test-lan-dns-answers.py"))
+TLS = runpy.run_path(str(TESTS / "test-lan-flow-hosts.py"))
+Reader = runpy.run_path(str(CT["ROUTER"] / "lan-ram-stream.py"))["Reader"]
+leases = {DNS["CLIENT"]: DNS["MAC"], TLS["client"]: DNS["MAC"]}
+KEY = tuple(map(str, CT["KEY"]))
+HOST = ("br0", 0x800, 0, 1, DNS["MAC"])
+OUT = ("br0", 0x800, 4, 1, bytes(6))
+QUERY = DNS["packet"](), HOST
+REPLY = DNS["packet"]([DNS["rr"]()]), OUT
+
+
+class Stream(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(socket, "AF_NETLINK", 16, create=True))
+        stack.enter_context(patch.object(socket, "AF_PACKET", 17, create=True))
+        stack.enter_context(patch.object(CT["events"]["ipaddress"].IPv4Address, "is_global", True))
+        stack.enter_context(patch("fcntl.ioctl", return_value=bytes(20) + DNS["LOCAL"]))
+        self.select = stack.enter_context(patch("select.select", side_effect=lambda r, *_: (r[::-1], [], [])))
+        self.create = stack.enter_context(patch.object(socket, "socket"))
+        self.sockets = [MagicMock() for _ in range(4)]
+        for sock in self.sockets:
+            sock.__enter__.return_value = sock
+            sock.getsockopt.return_value = bytes(8)
+            sock.recvmsg.side_effect = BlockingIOError
+            sock.recvfrom.side_effect = BlockingIOError
+        self.net, self.packets, self.host, self.dump = self.sockets
+        self.host.getsockopt.side_effect = lambda level, *_: bytes(8) if level == 263 else 1048576
+        self.create.side_effect = self.sockets
+        self.callbacks = []
+
+    def drain(self, reader, owners=leases, until=0):
+        reader.drain(owners, lambda *row: self.callbacks.append(("dns", *row)),
+                     lambda *row: self.callbacks.append(row), until,
+                     lambda *row: self.callbacks.append(("host", *row)))
+
+    def test_subscribe_before_first_dump_and_close_on_exit_or_startup_failure(self):
+        with Reader(CT["events"], DNS["dns"]) as reader:
+            self.net.bind.assert_called_once_with((0, 5))
+            self.net.setblocking.assert_called_once_with(False)
+            self.packets.setblocking.assert_called_once_with(False)
+            calls = self.packets.method_calls
+            self.assertEqual(calls[-2].args[:2], (socket.SOL_SOCKET, 26))
+            self.assertEqual(calls[-1].args, (("br0", 3),))
+            self.assertFalse(reader.host_failed)
+        self.net.__exit__.assert_called_once()
+        self.packets.__exit__.assert_called_once()
+        self.dump.bind.side_effect = PermissionError
+        with self.assertRaises(PermissionError), Reader(CT["events"], DNS["dns"]):
+            self.fail()
+        self.host.__exit__.assert_called_once()
+        self.dump.__exit__.assert_called_once()
+
+    def test_snapshot_uses_complete_same_record_and_reports_missing_without_stdout(self):
+        attr = CT["attr"]
+        counts = attr(9, attr(2, struct.pack("!Q", 2**40))) + attr(10, attr(2, struct.pack("!Q", 65)))
+        row = CT["message"](seq=1, flags=2, extra=counts)
+        missing = CT["message"](seq=1, flags=2, udp=True)
+        done = CT["Identities"].done
+        self.create.side_effect = [self.dump] * 4
+        self.dump.sendto.return_value = 20
+        self.dump.recvmsg.side_effect = [CT["packet"](msg) for msg in
+                                         (row + missing + done, missing + done, done, row + row + done)]
+        reader = Reader(CT["events"], DNS["dns"])
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(reader.snapshot(leases), {KEY: ("00000011", 2**40, 65)})
+            self.assertEqual(reader.missing, 1)
+            with self.assertRaises(ValueError):
+                reader.snapshot(leases)
+            self.assertEqual(reader.missing, 1)
+            self.assertEqual(reader.snapshot(leases), {})
+            self.assertEqual(reader.missing, 0)
+            with self.assertRaises(ValueError):
+                reader.snapshot(leases)
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_events_precede_queued_answers_and_never_suppress_tuple_reuse(self):
+        data = (CT["message"]() + CT["message"](False, sent=2**42) +
+                CT["message"](ident=18) + CT["message"](False, ident=18, received=None))
+        self.net.recvmsg.side_effect = [CT["packet"](data, sender=(0, 1)), BlockingIOError]
+        self.packets.recvfrom.side_effect = [QUERY, REPLY, BlockingIOError]
+        with Reader(CT["events"], DNS["dns"]) as reader, patch("time.time", return_value=100):
+            self.drain(reader)
+        self.assertEqual(self.callbacks, [
+            ("open", KEY, "00000011", None, None), ("close", KEY, "00000011", 2**42, 300),
+            ("open", KEY, "00000012", None, None), ("close", KEY, "00000012", None, None),
+            ("dns", 100, DNS["CLIENT"], socket.inet_ntoa(DNS["ANSWER"]), "cdn.example.invalid", 20),
+        ])
+        self.assertEqual(self.select.call_count, 1)
+        self.assertEqual(self.select.call_args.args[-1], 0)
+
+    def test_missing_lease_or_changed_mac_invalidates_pending_answer(self):
+        self.packets.recvfrom.side_effect = [QUERY, BlockingIOError, REPLY, BlockingIOError]
+        with Reader(CT["events"], DNS["dns"]) as reader:
+            self.drain(reader)
+            self.assertEqual(len(reader.pending), 1)
+            self.drain(reader, {DNS["CLIENT"]: bytes(6)})
+            self.assertFalse(reader.pending)
+        self.assertFalse(self.callbacks)
+
+    def test_netlink_overflow_or_truncation_and_dns_drops_invalidate_observation(self):
+        with Reader(CT["events"], DNS["dns"]) as reader:
+            for bad in [CT["packet"](CT["message"](), socket.MSG_TRUNC),
+                        CT["packet"](CT["message"](), sender=(2, 0)),
+                        CT["packet"](CT["message"]()[:-1]), CT["packet"](struct.pack("=IHHII", 16, 4, 0, 0, 0)),
+                        OSError(errno.ENOBUFS, "queue full")]:
+                self.net.recvmsg.side_effect = [bad]
+                with self.assertRaises(ValueError):
+                    self.drain(reader)
+            self.packets.getsockopt.return_value = struct.pack("=II", 1, 1)
+            with self.assertRaises(ValueError):
+                self.drain(reader)
+
+    def test_busy_streams_share_one_bounded_pass(self):
+        self.net.recvmsg.side_effect = lambda _: CT["packet"](CT["message"]())
+        self.packets.recvfrom.side_effect = lambda _: QUERY
+        with Reader(CT["events"], DNS["dns"]) as reader:
+            self.drain(reader)
+        self.assertEqual(self.net.recvmsg.call_count, 64)
+        self.assertEqual(self.packets.recvfrom.call_count, 64)
+
+    def test_idle_deadline_blocks_without_spinning(self):
+        self.select.side_effect = lambda *_: ([], [], [])
+        with Reader(CT["events"], DNS["dns"]) as reader, \
+                patch("time.monotonic", side_effect=[2, 2, 2.2]):
+            self.drain(reader, until=2.1)
+        self.assertEqual(self.select.call_count, 1)
+        self.assertAlmostEqual(self.select.call_args.args[-1], 0.1)
+
+    def test_optional_filtered_host_with_lan_mac_and_fragment_reassembly(self):
+        payload = TLS["packet"]()[40:]
+        first, second = TLS["segment"](payload[:19], 0), TLS["segment"](payload[19:], 19)
+        self.host.recvfrom.side_effect = [(TLS["packet"](), (*HOST[:4], bytes(6))),
+                                          (first, HOST), (second, HOST), BlockingIOError]
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader, patch("time.time", return_value=777.25):
+            self.drain(reader)
+            self.assertFalse(reader.host_failed)
+            self.assertEqual(self.host.setsockopt.call_count, 3)
+            self.host.bind.assert_called_once_with(("br0", 0x800))
+        self.assertEqual(self.callbacks,
+                         [("host", 777.25, (TLS["client"], TLS["remote"], "443", "tcp", "23456"),
+                           "cdn.example.invalid")])
+
+    def test_host_drops_discard_names_only(self):
+        self.host.recvfrom.side_effect = [(TLS["packet"](), HOST), BlockingIOError]
+        self.host.getsockopt.side_effect = [1048576, struct.pack("=II", 3, 1)]
+        self.net.recvmsg.side_effect = [CT["packet"](CT["message"]()), BlockingIOError]
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
+            self.drain(reader)
+            self.assertTrue(reader.host_failed)
+            self.host.close.assert_called_once()
+        self.assertEqual(self.callbacks, [("open", KEY, "00000011", None, None)])
+
+    def test_quic_reader_handoff_and_cpu_budget(self):
+        quic = MagicMock()
+        quic.initial.return_value = TLS["packet"]()[40:]
+        packet = bytearray(TLS["packet"]()[:28] + bytes(1200))
+        struct.pack_into("!H", packet, 2, len(packet))
+        packet[9] = 17
+        struct.pack_into("!H", packet, 24, len(packet) - 20)
+        self.host.recvfrom.side_effect = [(bytes(packet), HOST), BlockingIOError, (bytes(packet), HOST)]
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
+            reader.quic_left = 1
+            self.drain(reader)
+            self.assertEqual(self.callbacks[0][2], (TLS["client"], TLS["remote"], "443", "udp", "23456"))
+            self.drain(reader)
+            self.assertTrue(reader.host_failed)
+            quic.initial.assert_called_once()
+            self.assertEqual(len(self.callbacks), 1)
+
+    def test_optional_budget_reset_and_filter_failure_do_not_disable_dns(self):
+        quic = MagicMock()
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
+            reader.renew = 0
+            reader.host_left = reader.quic_left = reader.tcp.budget = 0
+            self.drain(reader)
+            self.assertGreater(min(reader.host_left, reader.quic_left, reader.tcp.budget), 0)
+            quic.expire.assert_called_once()
+            reader.host_left = 0
+            self.host.recvfrom.side_effect = [(TLS["packet"](), HOST)]
+            self.packets.recvfrom.side_effect = [QUERY, REPLY, BlockingIOError]
+            self.drain(reader)
+            self.assertTrue(reader.host_failed)
+        self.assertEqual([x[0] for x in self.callbacks], ["dns"])
+
+    def test_optional_filter_install_failure_keeps_mandatory_queues(self):
+        self.host.setsockopt.side_effect = PermissionError
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
+            self.assertTrue(reader.host_failed)
+            self.host.bind.assert_not_called()
+            self.drain(reader)
+            self.assertEqual(len(self.select.call_args.args[0]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

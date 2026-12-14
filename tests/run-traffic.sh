@@ -57,6 +57,13 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-lan-udp-pilot.py"
     python3 "$ROOT/tests/test-udp-summary.py"
     ;;
+  --ram-pilot)
+    echo '[traffic/ram-pilot] Continuous conntrack, paired answers, host and app evidence, memory guards'
+    python3 "$ROOT/tests/test-lan-ram-stream.py"
+    python3 "$ROOT/tests/test-lan-ram-ledger.py"
+    python3 "$ROOT/tests/test-lan-ram-catalog.py"
+    python3 "$ROOT/tests/test-lan-ram-pilot.py"
+    ;;
   --quality)
     # Live observation only. Do not select a convenient fixture or period.
     unset GHOSTROUTE_TRAFFIC_STATE_DIR GHOSTROUTE_TRAFFIC_WINDOW_NOW GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE
@@ -96,8 +103,9 @@ case "${1:-}" in
     "$0" --coverage
     "$0" --attribution
     "$0" --udp-pilot
+    "$0" --ram-pilot
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--attribution|--udp-pilot|--quality|--data|--gui|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--attribution|--udp-pilot|--ram-pilot|--quality|--data|--gui|--all' >&2; exit 2 ;;
 esac

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Exercise the RAM-only operator boundary with a synthetic kernel clock."""
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1] / "modules/traffic-observatory"
+P = runpy.run_path(str(ROOT / "router/lan-ram-pilot.py"))
+C = runpy.run_path(str(ROOT / "bin/traffic-udp-pilot"))
+G = P["run"].__globals__
+K = ("192.0.2.1", "198.51.100.1", "5000", "udp", "5010")
+FLOW = ("abcd", 50, 20)
+S = dict(flows={K: FLOW}, labels={}, leases={K[0]: b"lease"})
+CAT = SimpleNamespace(family=lambda name: "Zoom" if name == "video.example" else "")
+
+
+class RamPilot(unittest.TestCase):
+    def test_denominators(self):
+        rows = [(K, "abcd", 7, 23, "video.example", "dns"),
+                ((*K[:3], "tcp", "5011"), "ef", 25, 5, "test.example", "tls"),
+                ((*K[:3], "udp", "5012"), "ab", 20, 20, "", "")]
+        signals = {"wan": dict(status="ok", paths=["wan_both"]),
+                   "ndpi": dict(status="ok", labels={"0": "STUN.Zoom"}),
+                   "stun": dict(status="ok", pairs=[3])}
+        counts, apps, keys = P["account"](rows, S, S, [K], signals, CAT)
+        self.assertEqual(keys, [K])
+        self.assertEqual(apps, {"Zoom": 30})
+        self.assertEqual(counts["measured"], counts["up"] + counts["down"])
+        self.assertEqual(counts["tcp"] + counts["udp"], 100)
+        self.assertEqual(counts["stun_pair"], 30)
+        self.assertEqual(counts["wan_both"], 30)
+        output = P["summary"](counts, apps)
+        self.assertEqual([output[k] for k in ("dns_pct", "named_pct", "app_of_named_pct",
+                                               "app_of_all_pct", "selected_of_eligible_pct")],
+                         [30, 60, 50, 30, 42.86])
+        self.assertNotIn("video.example", json.dumps(output))
+        self.assertNotIn(K[0], json.dumps(output))
+
+    def test_missing_and_conflicting_evidence(self):
+        signal = {"ndpi": dict(status="ok", labels={"0": "STUN.Discord"})}
+        for name, old, expected in [("", S, {"Discord": 10}),
+                                    ("video.example", S, {}),
+                                    ("", dict(S, flows={K: ("other", 0, 0)}), {})]:
+            c, apps, _ = P["account"]([(K, "abcd", 2, 8, name, "dns" if name else "")],
+                                      old, S, [K], signal, CAT)
+            self.assertEqual(apps, expected)
+            if not name:
+                self.assertIsNone(P["summary"](c, apps)["app_of_named_pct"])
+
+    def test_low_memory_skips_optional_child(self):
+        with patch.dict(G, available=lambda: 120000):
+            self.assertEqual(P["child"]("wan", [K], None)["status"], "memory")
+
+    def test_gate_requires_good_observation(self):
+        report = dict(windows=20, gaps=0, missing=0, dns_answers=2, openings=1,
+                      wan_windows=20, bytes=dict(measured=120), cpu_pct=1, min_available_kib=120000)
+        self.assertTrue(P["qualify"](report))
+        for key, value in dict(windows=19, gaps=1, missing=1, dns_answers=0, openings=0, wan_windows=0,
+                               bytes={}, cpu_pct=12, min_available_kib=93000).items():
+            self.assertFalse(P["qualify"](dict(report, **{key: value})), key)
+
+    def simulate(self, failure=""):
+        t = [0]
+        results = []
+        clock = SimpleNamespace(time=lambda: t[0]+100, monotonic=lambda: t[0],
+                                sleep=lambda secs: t.__setitem__(0, t[0]+secs))
+
+        class Reader:
+            host_failed = False
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                pass
+            def drain(self, leases, paired, event, until, host):
+                if failure == "loss":
+                    raise ValueError
+                if t[0] == 0:
+                    paired(100, *K[:2], "video.example", 50)
+                    event("open", K, "abcd", None, None)
+                t[0] = until
+
+        def snap(reader):
+            units = int(t[0])
+            return dict(S, flows={K: ("abcd", units, units)} if units else {},
+                        wan=("wan", (units, units)), at=clock.time(), missing=0)
+
+        guard = SimpleNamespace(pressure=Mock(), dns=Mock(), environment=Mock(return_value=()),
+                                SENSORS=P["guard"].SENSORS, eligible=P["guard"].eligible,
+                                accel=P["guard"].accel, Halt=P["guard"].Halt)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                G, time=clock, ROOT=Path(tmp), DAY=21, snapshot=snap,
+                stream=SimpleNamespace(Reader=lambda *a: Reader()), guard=guard,
+                cpu=lambda: 0.01*t[0], available=lambda: 148000,
+                module=lambda name: SimpleNamespace(InitialReader=lambda: None),
+                child=lambda *args: dict(status="memory"), Catalog=lambda path: CAT,
+                resource=SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda who: SimpleNamespace(ru_maxrss=18000)),
+                publish=lambda r: results.append(json.loads(json.dumps(r)))), \
+                patch.object(P["ledger"], "time", clock):
+            if failure == "stop":
+                (Path(tmp) / "stop").touch()
+            if failure == "storage":
+                guard.environment.side_effect = [(), ("new",)]
+            P["run"]()
+        return results
+
+    def test_real_ledger_survives_without_optional_classifiers(self):
+        results = self.simulate()
+        self.assertTrue(any(r["status"] == "day" for r in results))
+        last = results[-1]
+        self.assertEqual(last["status"], "finished")
+        self.assertEqual(last["windows"], 21)
+        self.assertEqual(last["bytes"]["app"], 2520)
+        self.assertEqual(last["wan_rx"], 1260)
+        self.assertEqual(last["sensors"]["stun_memory"], 4)
+        self.assertEqual(last["app_of_named_pct"], 100)
+
+    def test_fail_closed_and_retry_cap(self):
+        for failure, reason in [("loss", "reader"), ("storage", "storage"), ("stop", "stop")]:
+            result = self.simulate(failure)[-1]
+            self.assertEqual(result["reason"], reason)
+            self.assertEqual(result["windows"], 0)
+
+    def test_controller_isolation(self):
+        cmd = Mock(return_value=b"ready\nstarted\n")
+        install = C["install"]
+        with patch.dict(install.__globals__, remote=cmd, archive=lambda d, r: (b"payload", {"a": "ab"})), \
+                patch("builtins.print"):
+            install("ram-start", None)
+        shell, body = cmd.call_args.args
+        self.assertEqual(body, b"payload")
+        self.assertIn("root=/tmp/ghostroute-ram-pilot", shell)
+        self.assertIn("/tmp/ghostroute-udp-pilot/worker", shell)
+        self.assertIn("lan-ram-pilot.py check", shell)
+        self.assertIn("lan-ram-pilot.py start", shell)
+        subprocess.run(["sh", "-n"], input=shell, text=True, check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -396,7 +396,7 @@ def optional_bindings(context):
         yield ("bindings_failed",)
 
 
-def identities(lan, context=()):
+def connection_dump(lan, include_counters):
     # A private, unsubscribed socket carries just one read-only IPv4 dump.
     # Publish nothing before a complete, uninterrupted NLMSG_DONE.
     result = {}
@@ -433,12 +433,17 @@ def identities(lan, context=()):
                     if key in result:
                         raise ValueError("duplicate conntrack tuple")
                     result[key] = fields[ID].hex()
-                    if context and COUNTERS_ORIG in fields and COUNTERS_REPLY in fields:
+                    if include_counters and COUNTERS_ORIG in fields and COUNTERS_REPLY in fields:
                         values = [attrs(fields[i]).get(2, b"") for i in (COUNTERS_ORIG, COUNTERS_REPLY)]
                         if all(len(value) == 8 for value in values):
                             counters[key] = tuple(int.from_bytes(value, "big") for value in values)
     if time.monotonic() > deadline:
         raise ValueError("late conntrack dump")
+    return result, counters
+
+
+def identities(lan, context=()):
+    result, counters = connection_dump(lan, bool(context))
     for key, ident in result.items():
         print(*key, ident, sep="|")
     if context:
