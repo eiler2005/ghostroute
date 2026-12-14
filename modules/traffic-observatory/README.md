@@ -245,6 +245,8 @@ successful dump establishes identity and counter baselines. Its operator
 command is `bin/traffic-lab clients`. It never adds firewall and flow bytes.
 The [attribution experiment](docs/attribution-v2.md) compares name sources
 and application catalogs on identical increments in an isolated lab.
+The [selective UDP pilot](docs/udp-pilot.md) checks WAN traversal, protocol
+exchanges and independent application hints for up to three active connections.
 Use [`bin/traffic-lab continuity`](docs/traffic-lab.md#sampling-continuity)
 to distinguish a missing ledger from an early event flush or a skipped
 classifier. Only full windows qualify for the daily publication check.
