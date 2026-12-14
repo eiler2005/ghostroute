@@ -358,6 +358,12 @@ Dropbear работает из прошивки, а постоянные пра�
 [Что и где хранится](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 и [инструкция временного режима](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
+**Аварийный режим DNS до замены USB.** В оперативную память временно
+перенесён только журнал DNS. Накопитель доступен лишь для чтения, поэтому
+сохранённые итоги трафика могут отставать. До плановой замены оставьте
+роутер включённым и не извлекайте USB. При перезагрузке временное
+монтирование исчезнет. [Проверки и возврат в штатный режим](modules/recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement).
+
 В обоих режимах раз в пять минут роутер запускает [сбор данных о LAN, DNS и маршрутах](modules/traffic-observatory/README.md).
 Результаты хранятся в ограниченных буферах оперативной памяти. Console забирает
 их при полном сборе. По умолчанию после каждого полного сбора Console ждёт

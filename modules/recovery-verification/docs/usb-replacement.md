@@ -61,6 +61,71 @@ recovery copy for repairs. Check power, USB connections and device health
 before returning storage to service. Confirm writable mounts and compare EXT4
 error counters again after normal sampling resumes.
 
+## Emergency DNS mode until USB replacement
+
+**Keep the router powered and the USB connected.** This temporary measure
+lasts for the current boot. Use it when Entware still runs, ext4 has become
+read-only and the firmware resolver cannot reopen its query log. Wi-Fi clients
+can stay associated while DNS and new DHCP leases fail. A working HTTPS
+request from the router alone does not test the resolver used by clients.
+
+### Recognise the failure
+
+1. Keep a working management session and independent internet access.
+   Check for I/O errors, an aborted journal and a read-only mount. A device
+   can reject writes even when its block-level read-only flag is clear.
+   Leave the filesystem read-only and follow the offline checks above.
+2. Verify the configured log path and a successful `dnsmasq --test`. Look
+   for a failure opening the log on a read-only filesystem at service startup.
+   Check both the listener and DNS replies on loopback and the LAN address.
+3. Check the [boot recovery helper](readonly-entware-boot-recovery.md)
+   separately. Its status describes directory mounts and boot preparation.
+   A single writable log can coexist with a disabled helper.
+
+### Scope of the live workaround
+
+The operator mounts a private 12 MiB tmpfs at
+`/tmp/ghostroute-dns-rescue` and bind-mounts its regular `dnsmasq.log`
+over the existing regular file at `/opt/var/log/dnsmasq.log`. Verify the
+original owner and permissions, exclude symlinks, check memory headroom,
+and verify that the bind is writable before starting the missing resolver
+through firmware. The original file stays on USB. DNS policy, service
+configuration, USB mount flags and the other log paths stay unchanged.
+
+A temporary shell process in that private directory checks the mounts and
+file size once a minute. At 6 MiB it truncates only the RAM log in place.
+The open writer uses append mode. The size cap limits RAM use even if the
+process exits. A full RAM volume can still interrupt logging. The process,
+mounts and log disappear on reboot. This containment is operator-managed
+and has no startup hook in this mode.
+
+### Check service and data separately
+
+- Confirm the underlying ext4 mount remains read-only. Check both tmpfs
+  mounts in `/proc/mounts`, verify the same inode through both log paths,
+  and check that `rotate.pid` still identifies the expected process.
+  Verify new queries and replies without exporting client or domain details.
+- Check direct and managed DNS, HTTPS, and the protected anyT gate. Verify
+  browsing and DHCP from a home client when available. Repeat after the
+  hour changes. The hourly `DomainAutoAdd` job can request a resolver
+  restart even if renaming a mounted log fails. Running that job manually
+  can change policy.
+- Check the latest LAN and DNS sample times separately from counter history,
+  rollups, isolated-channel data and the last successful Console import.
+  A fresh RAM window can coexist with stale USB history. Treat unobserved
+  intervals as gaps and exclude the incident from release qualification.
+
+### Exit during approved maintenance
+
+Follow the [preparation](#preparation) and [migration](#migration) steps
+below. After the service owners and scheduled jobs release the volume,
+create the `stop` marker in the private rescue directory. Allow one check
+interval and verify the size guard has exited. Release the file bind before
+its tmpfs. Never detach either mount under a live writer. Preserve the old
+media. On the replacement verify normal log rotation, a new scheduled
+counter snapshot and a successful Console import in addition to the DNS,
+channel and reboot checks. Keep the missing history marked as unavailable.
+
 ## Preparation
 
 - Obtain explicit approval to erase the identified replacement device. Verify

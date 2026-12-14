@@ -160,6 +160,10 @@ but the canonical live A/B/C health owner is
   live under `/opt/var/log/router_configuration` on writable USB. In
   [temporary read-only recovery](../../docs/router-runtime-map.md#storage-ownership-and-operating-modes),
   `/opt/var/log` is a RAM bind mount. Its contents disappear on reboot.
+- In [emergency DNS mode](../recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement)
+  only the resolver log moves to RAM. Check the last successful counter
+  snapshot and Console import separately from LAN and DNS sample times.
+  Log truncation can discard unread queries. Keep gaps visible.
 - If `/opt/bin/opkg` is unavailable, counter snapshots and LAN rollups select
   `/jffs/addons/router_configuration/traffic`. The isolated-channel spool
   and RAM windows never move to JFFS.

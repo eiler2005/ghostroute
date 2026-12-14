@@ -522,6 +522,34 @@ Use the actual elapsed time recorded with each counter pair.
 
 ## Recording and comparing pilots
 
+### Interrupted overnight runs
+
+Record the first scheduled baseline and last published boundary. Count the
+expected five-minute deltas between them separately from the available
+deltas. Check unique, non-overlapping intervals, elapsed seconds and event
+coverage. A missed intermediate snapshot can cost two deltas. Keep the
+reason for stopping and the last sample time even if the operator stops
+the runner later.
+
+For a [storage or DNS incident](../../recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement),
+compare the entire run with the healthy portion and the period after the
+failure. Use only complete deltas inside each period. A delta crossing a
+failure boundary remains in the full total. Never sum overlapping reports.
+Record the router bundle and operator catalog revisions separately. Keep
+private results in the ignored journal. A degraded run cannot qualify a
+release even when its byte reconciliation passes.
+
+Report DNS bytes, all named bytes and app bytes against the same flow
+total. Also report single-name app matches divided by named bytes when
+that denominator is positive. The gap between named and matched bytes is
+the most a better single-name catalog can recover on those observations.
+For unlabelled UDP, compare counters and connection identities first, then
+use [process evidence](local-processes.md) on an authorised endpoint if
+available. Keep unresolved traffic in the total. Port numbers or one
+client's share alone cannot establish an application or a domain.
+
+### Fixed comparison windows
+
 For a fixed 20-minute comparison use the timestamp of a **scheduled** slot
 from `traffic-lab continuity` and the full commit hash verified on the router.
 Keep the observer and the operator catalog fixed throughout each comparison.

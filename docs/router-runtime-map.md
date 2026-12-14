@@ -85,6 +85,13 @@ keeps reading Entware binaries from USB. A private JFFS archive restores
 `/opt/etc` and the dnscrypt-proxy cache to RAM. The temporary log, PID and
 scratch directories start empty after reboot.
 
+**Emergency DNS mode while awaiting USB replacement** is limited to the
+current boot. Only `/opt/var/log/dnsmasq.log` is mounted from a bounded
+tmpfs. The other Entware paths stay on read-only USB. DNS and LAN samples
+can advance in RAM while saved counter histories stall. Keep the device
+connected and the router powered. See the [single-file recovery and exit
+checks](../modules/recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement).
+
 | Storage / path | Main mode | Temporary read-only recovery mode | Survives reboot |
 |---|---|---|---|
 | Firmware image: `/bin`, `/sbin`, `/usr` | Merlin system tools and built-in services | Same firmware tools bootstrap recovery | Yes; managed by firmware updates |

@@ -379,6 +379,12 @@ works with either storage layout. See the
 [storage ownership table](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 and [temporary-mode runbook](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
+**Emergency DNS mode pending USB replacement.** A single RAM-backed
+resolver log keeps DNS available while the USB filesystem is read-only.
+Saved traffic totals can be stale. Keep the router powered and the USB
+connected until planned maintenance. The temporary mount disappears at
+reboot. [Checks and return to normal storage](modules/recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement).
+
 In both modes the router runs [LAN, DNS and route samplers](modules/traffic-observatory/README.md)
 every five minutes. The samples live in bounded RAM windows. Service logs
 retain their own storage and rotation policies. Console imports the windows

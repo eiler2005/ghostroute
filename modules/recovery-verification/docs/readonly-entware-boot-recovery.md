@@ -11,6 +11,11 @@ readable but write-protected. It stores a private configuration archive in JFFS
 and recreates writable RAM directories before Entware starts. USB binaries and
 libraries must remain readable; it does not repair or replace the storage.
 
+If only the resolver log is mounted in RAM, follow the
+[emergency DNS procedure](usb-replacement.md#emergency-dns-mode-until-usb-replacement).
+The helper can report `recovery=disabled` in that state. Its directory
+preparation would cover the live file mount. Keep the two procedures separate.
+
 ## Ownership and startup
 
 The helper prepares storage only. Existing `rc.unslung` and the runtime
