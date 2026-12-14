@@ -59,6 +59,7 @@ case "${1:-}" in
     ;;
   --ram-pilot)
     echo '[traffic/ram-pilot] Continuous conntrack, paired answers, host and app evidence, memory guards'
+    python3 "$ROOT/tests/test-traffic-usb-io.py"
     python3 "$ROOT/tests/test-lan-ram-stream.py"
     python3 "$ROOT/tests/test-lan-ram-ledger.py"
     python3 "$ROOT/tests/test-lan-ram-catalog.py"

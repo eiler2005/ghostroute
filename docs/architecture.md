@@ -619,6 +619,12 @@ The comparison produces only diagnostic totals. Console receives its
 flow detail through the v3 import alone. There is no second writer to
 the traffic pyramid and no automatic promotion of a pilot.
 
+Порядок [приёмки суточного пилота](traffic-pilot-acceptance.md)
+отделяет проверку наблюдателя от выпуска сборщика. В [проекте хранения
+и расчёте записи на USB](../modules/traffic-observatory/docs/usb-write-budget.md)
+роутер публикует пятиминутные интервалы в RAM, а Console сохраняет историю
+на VPS. Локальная сводка остаётся отдельной опцией.
+
 Device intervals and sampled flows have distinct measurement boundaries.
 The v3 reader compares deduplicated detail with its covering LAN intervals.
 Console compares all measured destinations, including unnamed IPs, with

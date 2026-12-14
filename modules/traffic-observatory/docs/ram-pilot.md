@@ -7,6 +7,9 @@ hook, scheduler entry, upload job or automatic recovery loop. The running
 firmware and the Entware interpreter must stay accessible. Keeping working
 data in RAM does not make removing a mounted drive safe.
 
+Before retiring the pilot, follow the [day review and release plan](../../../docs/traffic-pilot-acceptance.md).
+Measure the [USB write budget](usb-write-budget.md) independently of RAM reports.
+
 ## Data path
 
 1. A single process subscribes to connection creation and destruction,

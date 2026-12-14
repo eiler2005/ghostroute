@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Operator-only snapshots of whole-device write counters. No router files."""
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+
+# Use the actual backing device of Entware. Do not assume a drive letter
+# or count a partition a second time. No device name or boot ID is exported.
+PROBE = b"""
+import hashlib, json, os, time
+from pathlib import Path
+s = os.stat('/opt')
+key = '%d:%d' % (os.major(s.st_dev), os.minor(s.st_dev))
+mount, = [line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()
+          if line.split()[2:4] == [key, '/']]
+if mount[mount.index('-') + 1] != 'ext4' or 'rw' not in mount[5].split(','):
+    raise ValueError()
+volume = Path('/sys/dev/block', key).resolve(strict=True)
+disk = volume.parent if (volume / 'partition').exists() else volume
+# Legacy sysfs can keep the disk under /sys/block with a separate bus link.
+if not any((p / 'subsystem').resolve().name == 'usb'
+           for p in (disk / 'device').resolve(strict=True).parents):
+    raise ValueError()
+boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+if not boot:
+    raise ValueError()
+marker = '|'.join([boot, mount[0], key, str(volume), str(volume.stat().st_ino)])
+counts = list(map(int, (disk / 'stat').read_text().split()))
+if len(counts) < 11:
+    raise ValueError()
+print(json.dumps(dict(session=hashlib.sha256(marker.encode()).hexdigest(),
+    epoch=int(time.time()), uptime=int(time.monotonic()), writes=counts[4],
+    sectors=counts[6], flushes=counts[15] if len(counts) >= 17 else None,
+    errors=int(Path('/sys/fs/ext4', volume.name, 'errors_count').read_text()),
+    swap=len(Path('/proc/swaps').read_text().splitlines()) > 1)))
+"""
+
+
+def validate(row):
+    if not isinstance(row, dict) or set(row) != {
+            "session", "epoch", "uptime", "writes", "sectors", "flushes", "errors", "swap"}:
+        raise ValueError
+    if not re.fullmatch("[0-9a-f]{64}", row["session"]) or type(row["swap"]) is not bool:
+        raise ValueError
+    for key in ("epoch", "uptime", "writes", "sectors", "errors", "flushes"):
+        if key == "flushes" and row[key] is None:
+            continue
+        if type(row[key]) is not int or not 0 <= row[key] < 2**64:
+            raise ValueError
+    return row
+
+
+def compare(first, last):
+    a, b = validate(first), validate(last)
+    elapsed = b["uptime"] - a["uptime"]
+    if (a["session"] != b["session"] or elapsed <= 0 or b["epoch"] <= a["epoch"]
+            or abs(b["epoch"] - a["epoch"] - elapsed) > 30
+            or (a["flushes"] is None) != (b["flushes"] is None)):
+        raise ValueError
+
+    def delta(key):
+        if b[key] < a[key]:
+            raise ValueError
+        return b[key] - a[key]
+
+    # Linux block stat sectors are always 512 bytes, even on a 4K device.
+    written = 512 * delta("sectors")
+    return dict(scope="whole_device", seconds=elapsed, completed_writes=delta("writes"),
+                host_bytes=written, flushes=None if a["flushes"] is None else delta("flushes"),
+                ext4_errors_added=delta("errors"), ext4_errors_total=b["errors"],
+                swap_seen=a["swap"] or b["swap"])
+
+
+def main(args):
+    if args == ["snapshot"]:
+        remote = runpy.run_path(str(Path(__file__).with_name("traffic-udp-pilot")))["remote"]
+        return validate(json.loads(remote("/opt/bin/python3 -I -S -B -", PROBE)))
+    if len(args) == 3 and args[0] == "compare":
+        return compare(*(json.loads(Path(p).read_bytes()) for p in args[1:]))
+    raise SystemExit("usage: traffic-usb-io snapshot | compare BEFORE AFTER")
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(sys.argv[1:]), sort_keys=True))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        sys.exit("USB measurement unavailable. Check access, mount, boot, timestamps and counters.")

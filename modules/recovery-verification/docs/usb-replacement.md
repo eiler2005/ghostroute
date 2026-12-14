@@ -202,3 +202,43 @@ encrypted between the Mac and the router.
 Update `docs/private/current-router-backup.local.md` and the ignored restore
 bundle after verification. Keep incident device identifiers and transcripts
 private. Tests/syntax checks do not substitute for the actual new-media boot.
+
+## Channel acceptance after storage recovery
+
+Record which channels were running and which had persistent recovery enabled
+before the interruption. Keep the two lists separate. Use the same matrix
+after restoring services and again after an authorized cold boot. Save any
+[volatile observations and USB counters](../../../docs/traffic-pilot-acceptance.md)
+before rebooting. Do not compare disk counters across boots.
+
+1. Establish firmware management independently of Entware. Verify the actual
+   writable mount, init hook, executable pins and available memory. Confirm
+   a new management session through the restored management service. Verify
+   the emergency controller remains in its intended state. Restore only
+   reviewed binaries and the original private configuration.
+2. Verify LAN address assignment, ordinary DNS, direct HTTPS and managed
+   destinations from a LAN client. Check the current domain catalog and
+   route policy plus the control checkout's authenticated egress checks.
+   Record probe origin. A router loopback success cannot establish that
+   a remote client can enter from a mobile network.
+3. Use each [channel's owner](../../../docs/channels.md) to reconcile the
+   previously enabled services. Never kill a process by executable name,
+   enable an old listener to satisfy a probe or regenerate a client profile.
+
+| Scope | Required evidence |
+|---|---|
+| A, C, D and M where enabled | Original supervised processes and entry paths, independent policy ownership and an authenticated application check over each intended route |
+| [B Strict and companion listener](../../routing-core/docs/channel-routing-operations.md#strict-b-and-snell-migration-lanes) | Check the strict controller, both enabled listeners, certificate validation, scoped admission and shared relay. A disabled legacy B listener can be correct |
+| [Snell](../../routing-core/docs/channel-snell-lab.md) | Check the original engine hard link, pinned digest, policy and actual running executable, then probe the three original slots with application authentication. Test the separate migration listener independently |
+| [Amn](../../routing-core/docs/channel-amn-research.md) | Check the authorized manual or persistent mode, isolated userspace engine and policy, current projection, expected peer inventory and diagnostic handshake followed by a transfer. Do not enable legacy WireGuard |
+| [anyT](../../routing-core/docs/channel-anytls-lab.md#maintenance-acceptance-checklist) | Verify both processes, current policy, persistent recovery, eight unchanged imports and authenticated probes before and after maintenance |
+
+4. For manually started services record the manual action separately from
+   automatic boot recovery. Restore only their previously authorized state.
+   On failure retain the independent management session and follow the
+   affected owner's rollback. Recheck DNS, route isolation and existing
+   clients. Record unresolved failures explicitly.
+5. Check fresh Console evidence through the restricted key after the first
+   baseline and subsequent delta. Record active, manual, disabled and
+   unverified paths privately. Do not infer successful reboot recovery
+   from the pre-reboot process list.

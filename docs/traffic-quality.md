@@ -8,6 +8,8 @@ It does not prove that the sampler saw every byte on the network.
 
 The [experimental attribution comparison](../modules/traffic-observatory/docs/attribution-v2.md)
 uses its own offline tests and coverage targets. Results remain diagnostic.
+The [day review and production checklist](traffic-pilot-acceptance.md)
+connects those targets to controlled transfers, storage checks and rollout.
 
 ## Measurement contract
 
