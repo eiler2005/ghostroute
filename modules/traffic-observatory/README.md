@@ -10,6 +10,11 @@ not manufacture transferred app bytes. These additive fields keep the
 Both legacy nine-field LAN counter rows and rows extended with MAC/hostname
 metadata are accepted. Optional identity metadata must not remove counter bytes.
 
+For provider usage read `network_boundary.internet` in `traffic-summary --json today`.
+For visible local IPv4 transfers read `network_boundary.local`. Their intervals
+can differ. The client split, proxy and interface counters overlap. See
+[Internet and local network counters](docs/traffic-observability.md#internet-and-local-network-counters).
+
 ## Purpose
 
 Traffic Observatory provides day-to-day usage and routing reports for WAN,

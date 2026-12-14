@@ -2,12 +2,15 @@
 """Exercise kernel-message parsing and the real one-shot BusyBox handoff."""
 import hashlib
 import io
+import os
 from pathlib import Path
 import runpy
 import socket
 import struct
 import sys
+import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import mock_open, patch
 
@@ -16,6 +19,8 @@ ROUTER = TESTS.parent / "modules/traffic-observatory/router"
 events = runpy.run_path(str(ROUTER / "lan-flow-events.py"))
 fixtures = runpy.run_path(str(TESTS / "test-lan-flow-connection-deltas.py"))
 CLIENT = "192.0.2.10"
+NEIGHBOR = "192.0.2.11"
+GATEWAY = "192.0.2.1"
 PEER = "198.51.100.20"
 KEY = CLIENT, PEER, 443, "tcp", 10002
 
@@ -23,6 +28,11 @@ KEY = CLIENT, PEER, 443, "tcp", 10002
 def attr(kind, value):
     size = 4 + len(value)
     return struct.pack("=HH", size, kind) + value + bytes(-size % 4)
+
+
+def reply_tuple(source, destination=CLIENT):
+    ips = attr(1, socket.inet_aton(source)) + attr(2, socket.inet_aton(destination))
+    return attr(0x8002, attr(0x8001, ips))
 
 
 def message(create=True, ident=17, sent=200, received=300, zone=0, flags=None, udp=False, seq=0, extra=b""):
@@ -74,6 +84,20 @@ class Listener(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.decode(bad)
 
+    def test_internal_connections_cannot_open_close_or_finish_a_baseline(self):
+        for udp in (True, False):
+            key = CLIENT, PEER, 443, "udp" if udp else "tcp", 10002
+            for other, extra in ((NEIGHBOR, reply_tuple(NEIGHBOR, GATEWAY)), (PEER, b"")):
+                opened = message(udp=udp, extra=extra)
+                closed = message(False, udp=udp, extra=extra)
+                self.assertEqual(self.decode(opened + closed, (CLIENT, other)), {})
+                self.assertEqual(self.decode(closed, (CLIENT, other), {key: "00000011"}), {})
+            # A router REDIRECT, ordinary return to a client and missing
+            # reply tuple are not evidence of a second LAN endpoint.
+            for extra in (reply_tuple(GATEWAY), reply_tuple(PEER), b""):
+                pair = message(udp=udp, extra=extra) + message(False, udp=udp, extra=extra)
+                self.assertEqual(self.decode(pair, (CLIENT, NEIGHBOR))[key][0], "close")
+
     def test_existing_flow_destroy_requires_the_baseline_id(self):
         baseline = f"{CLIENT}|{PEER}|443|tcp|100|100|1|ESTABLISHED|10002|id-00000011||1700000000\n"
         known = events["baseline_ids"]([baseline.encode()])
@@ -100,6 +124,57 @@ class Listener(unittest.TestCase):
             self.assertEqual(events["listen_seconds"](640, 645), 0)
             self.assertEqual(events["listen_seconds"](954, 955), 0)
 
+    def test_listener_counts_only_subscribed_seconds_after_slow_setup(self):
+        # A slow baseline and socket setup consume the slot's budget.
+        epoch = 1700000000
+        for delay in (4, 29, 30):
+            with self.subTest(delay=delay), tempfile.TemporaryDirectory() as root:
+                baseline, batch = Path(root) / "baseline", Path(root) / "batch"
+                baseline.write_bytes(b"#empty-v1\n")
+                os.utime(baseline, (epoch, epoch))
+                now = epoch
+                clock = SimpleNamespace(time=lambda: now, monotonic=lambda: now,
+                                        strftime=time.strftime, localtime=time.localtime)
+                lstat = os.lstat
+
+                def slow_ids(lines):
+                    nonlocal now
+                    now += delay
+                    return events["baseline_ids"](lines)
+
+                def bind(_):
+                    nonlocal now
+                    now += 1
+
+                def receive(_):
+                    nonlocal now
+                    if sock.recvmsg.call_count == 1:
+                        now += .25
+                        return packet(message())
+                    now += sock.settimeout.call_args[0][0]
+                    raise socket.timeout
+
+                deadline = epoch + 32
+                with patch.dict(events["main"].__globals__, STATE=root, BASELINE=str(baseline),
+                                BATCH=str(batch), time=clock, lan_clients=lambda: {CLIENT},
+                                baseline_ids=slow_ids), patch.object(os, "nice"), patch.object(os, "umask"), \
+                        patch.object(os, "lstat", side_effect=lambda p:
+                                     SimpleNamespace(st_uid=0, st_mode=0o40700) if p == root else lstat(p)), \
+                        patch.dict(os.environ, GHOSTROUTE_EVIDENCE_DEADLINE=str(deadline)), \
+                        patch.object(socket, "AF_NETLINK", 16, create=True), patch.object(socket, "socket") as create, \
+                        patch.object(events["ipaddress"].IPv4Address, "is_global", True):
+                    sock = create.return_value.__enter__.return_value
+                    sock.bind.side_effect = bind
+                    sock.recvmsg.side_effect = receive
+                    events["main"]()
+                if delay + 1 > 30:
+                    self.assertFalse(batch.exists())
+                    continue
+                self.assertEqual(now, deadline)
+                header, opened = batch.read_text().splitlines()
+                self.assertEqual(header.split("|")[1:3], [str(epoch + delay + 1), str(deadline)])
+                self.assertTrue(opened.endswith(f"|open|00000011|{epoch + delay + 1}"))
+
     def test_volatile_io_only_and_no_new_disk_job(self):
         self.assertEqual(events["STATE"], "/tmp/ghostroute-lan-flow")
         self.assertEqual(Path(events["BATCH"]).parent, Path(events["STATE"]))
@@ -118,7 +193,7 @@ class Identities(unittest.TestCase):
     done = struct.pack("=IHHIIi", 20, 3, 2, 1, 0, 0)
     context = ("", "", "", "1700000000", "")
 
-    def dump(self, replies, error=False, sent=20, context=()):
+    def dump(self, replies, error=False, sent=20, context=(), lan=(CLIENT,)):
         with patch.object(socket, "AF_NETLINK", 16, create=True), patch.object(socket, "socket") as create, \
                 patch.object(events["ipaddress"].IPv4Address, "is_global", True), patch("sys.stdout", new_callable=io.StringIO) as out:
             sock = create.return_value.__enter__.return_value
@@ -126,10 +201,10 @@ class Identities(unittest.TestCase):
             sock.sendto.return_value = sent
             if error:
                 with self.assertRaises((ValueError, OSError, struct.error)):
-                    events["identities"]({CLIENT}, context)
+                    events["identities"](set(lan), context)
                 self.assertEqual(out.getvalue(), "")
             else:
-                events["identities"]({CLIENT}, context)
+                events["identities"](set(lan), context)
             sock.bind.assert_called_once_with((0, 0))
             request = struct.pack("=IHHII", 20, 0x101, 0x301, 1, 0) + bytes([socket.AF_INET, 0, 0, 0])
             sock.sendto.assert_called_once_with(request, (0, 0))
@@ -145,6 +220,16 @@ class Identities(unittest.TestCase):
             f"{CLIENT}|{PEER}|443|udp|10002|ffaa2233",
         ])
         self.assertEqual(self.dump([packet(self.done)]), "")
+
+    def test_device_ledger_receives_only_external_candidates(self):
+        counters = attr(9, attr(2, struct.pack("!Q", 11))) + attr(10, attr(2, struct.pack("!Q", 22)))
+        internal = message(seq=1, flags=2, udp=True, extra=counters + reply_tuple(NEIGHBOR, GATEWAY))
+        proxy = message(seq=1, flags=2, extra=counters + reply_tuple(GATEWAY))
+        rows = self.dump([packet(internal + proxy + self.done)], context=self.context, lan=(CLIENT, NEIGHBOR))
+        retained = f"{CLIENT}|{PEER}|443|tcp|10002|00000011"
+        self.assertEqual(rows.splitlines(), [retained, "snapshot|1|1", f"counter|{retained}|11|22"])
+        local = self.dump([packet(proxy + self.done)], context=self.context, lan=(CLIENT, PEER))
+        self.assertEqual(local.splitlines(), ["snapshot|0|0"])
 
     def test_snapshot_matches_64_bit_directions_to_each_record_only_in_context(self):
         def counters(up, down):
@@ -255,6 +340,23 @@ class Handoff(unittest.TestCase):
         end = time.time() - age
         events["write_batch"](out, inode or self.fixture.baseline.stat().st_ino, end - duration, end, flows)
         self.batch.write_text(out.getvalue())
+
+    def test_text_snapshot_excludes_known_lan_pairs_and_hairpin_only(self):
+        f = self.fixture
+        (f.root / "leases").write_text(f"0 ignored {CLIENT}\n0 ignored {NEIGHBOR}\n")
+
+        def row(port, remote, reply):
+            second = f"src={reply} dst={CLIENT} sport=443 dport={port} " if reply else ""
+            return (f"ipv4 2 udp 17 20 src={CLIENT} dst={remote} sport={port} dport=443 "
+                    f"bytes=10 {second}bytes=90")
+
+        records = [row(10010, NEIGHBOR, NEIGHBOR), row(10011, PEER, NEIGHBOR),
+                   row(10012, PEER, ""), row(10013, PEER, GATEWAY), row(10014, PEER, PEER)]
+        f.stub("conntrack", "cat <<'EOF'\n" + "\n".join(records) + "\nEOF")
+        f.sample(0)
+        # A missing reply must not reuse the preceding record's LAN address.
+        self.assertEqual(sorted(line.split("|")[8] for line in f.baseline.read_text().splitlines()),
+                         ["10012", "10013", "10014"])
 
     def use_bindings(self, lab=False):
         # Run the production RAM join, replacing only the kernel dump.

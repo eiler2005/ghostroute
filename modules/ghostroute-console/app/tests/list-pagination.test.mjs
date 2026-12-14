@@ -184,6 +184,27 @@ test("Apps filter lane evidence before merging domains and keep the client total
   assert.equal(read(strict).totalBytes, 102);
 });
 
+test("Apps keep unassigned bytes outside named families even when a vendor or product is known", () => {
+  const client = "fixture-shared-delivery";
+  const write = db.prepare(`insert into client_destination_by_lane
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,confidence,traffic_class,destination_key,bytes)
+    values ('5min','test',?,?,'observed',?,?,?)`);
+  const now = new Date().toISOString();
+  write.run(now, client, "client", "my.konami.net.edgekey.net", 20);
+  write.run(now, client, "client", "child.my.konami.net.edgekey.net", 30);
+  write.run(now, client, "client", "other.cloudfront.net", 40);
+  write.run(now, client, "client", "ads.youtube.com", 10);
+  write.run(now, client, "service_background", "maps.googleapis.com", 15);
+  const clientTarget = { client_key: client, id: client };
+  const apps = selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client, trafficClass: "client" } });
+  assert.equal(apps.totalBytes, 100);
+  assert.equal(apps.namedBytes, 20);
+  assert.equal(apps.rows.find(row => row.app_family === "Games").bytes, 20);
+  const system = selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client, trafficClass: "service_background" } });
+  assert.equal(system.totalBytes, 15);
+  assert.equal(system.namedBytes, 0);
+});
+
 test("Apps group every destination of the selected device before ranking and paging", () => {
   const client = "fixture-many-sites";
   db.prepare(`with recursive seq(n) as (values(1) union all select n+1 from seq where n < 505)

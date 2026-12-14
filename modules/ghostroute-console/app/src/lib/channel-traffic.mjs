@@ -1,4 +1,4 @@
-import { classifyAppFamily, isClientFacingAppFamily } from './app-family.mjs';
+import { classifyAppFamily, isObservedClientApp } from './app-family.mjs';
 import { splitAppEvidence } from './app-evidence.mjs';
 import { observedClientLabel } from './device-attribution.mjs';
 
@@ -77,7 +77,8 @@ export function channelAppEvidence(db, segments, clients, options = {}) {
            json_group_array(json(app_evidence_json)) filter (where app_evidence_json <> '') as app_groups
       from client_destination_by_lane
      where client_key = ? and bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?
-       and channel = ? and traffic_lane != 'all' and bytes > 0
+       and channel = ? and traffic_lane not in ('all', 'service_system') and bytes > 0
+       and coalesce(traffic_class, '') not in ('service_background', 'service_system')
      group by destination_key, destination_label, category, provider
   `);
   const selectedClients = clients.filter(row => (!options.channel || options.channel === 'all' || row.channel === options.channel) && (!options.client || options.client === 'all' || row.client === options.client));
@@ -89,7 +90,7 @@ export function channelAppEvidence(db, segments, clients, options = {}) {
       const domain = String(row.destination_key || row.destination_label || '').trim().toLowerCase();
       if (!row.app_evidence && (!domain.includes('.') || /[\s:/]/.test(domain))) continue;
       const app = row.app_evidence || classifyAppFamily(domain);
-      if (!isClientFacingAppFamily(app)) continue;
+      if (!isObservedClientApp(domain, app)) continue;
       const key = JSON.stringify([client.channel, client.client, app.app_family]);
       const entry = groups.get(key) || { channel: client.channel, client: client.client, label: client.label || client.client, app: app.app_family, bytes: 0, last_seen: '' };
       entry.bytes += Number(row.bytes || 0);

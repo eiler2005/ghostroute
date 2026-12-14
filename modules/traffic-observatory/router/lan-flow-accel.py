@@ -44,7 +44,8 @@ def _devices(lines):
     devices, seen, owners = {}, set(), {}
     for line in _rows(lines):
         fields = line.split("|")
-        if len(fields) != 10:
+        # Optional last field is LAN-to-LAN forwarding, outside the WAN comparison.
+        if len(fields) not in (10, 11):
             continue
         ip, mac = fields[0], fields[8].lower()
         if ip in seen:

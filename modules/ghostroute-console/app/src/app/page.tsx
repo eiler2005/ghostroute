@@ -2,6 +2,8 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { channelColors } from "@/lib/channel-colors";
 import { ConsoleShell } from "@/components/ConsoleShell";
+import { NetworkTraffic } from "@/components/NetworkTraffic";
+import { networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
 import { bytes, compactBytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
 import { dashboardView } from "@/lib/server/selectors/dashboard-view";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
@@ -56,7 +58,7 @@ function TrafficTodayChart({ points }: { points: Array<Record<string, any>> }) {
   return (
     <section className="card dashboard-traffic-card">
       <div className="dashboard-card-head">
-        <h2>Traffic today</h2>
+        <h2>Client traffic today</h2>
         <span className="dashboard-caption">{cumulative ? "Cumulative observations" : "Observed intervals"}</span>
       </div>
       <div className="chart-legend">
@@ -72,7 +74,7 @@ function TrafficTodayChart({ points }: { points: Array<Record<string, any>> }) {
           {[0, 4, 8, 12, 16, 20, 23].map(hour => (
             <span className="traffic-tick" key={hour} style={{ left: `${hour / 23 * 100}%` }}>{String(hour).padStart(2, "0")}:00</span>
           ))}
-          <svg className="traffic-traces" viewBox="0 0 100 54" role="img" aria-label="Traffic today chart" preserveAspectRatio="none">
+          <svg className="traffic-traces" viewBox="0 0 100 54" role="img" aria-label="Client traffic today chart" preserveAspectRatio="none">
             <defs>
               <linearGradient id="total-wash" x1="0" x2="0" y1="0" y2="1">
                 <stop offset="0" stopColor="currentColor" stopOpacity=".16" />
@@ -128,7 +130,7 @@ function RouteSplit({ observed, viaVps, direct, windowLabel }: {
         <h2>Route split</h2>
         <span className="dashboard-caption">{windowLabel}</span>
       </div>
-      <div className="split-total"><strong>{bytes(observed)}</strong><span>Observed traffic</span></div>
+      <div className="split-total"><strong>{bytes(observed)}</strong><span>Client traffic</span></div>
       <div className="split-layout">
         <div className="split-graphic">
           {observed > 0 ? (
@@ -312,6 +314,7 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
   return (
     <ConsoleShell active="/" model={model} filters={filters}>
       <div className="dashboard-analytics">
+        <NetworkTraffic boundary={networkBoundaryForPeriod(filters.period || "today")} />
         <div className="dashboard-hero">
           <TrafficTodayChart points={todayPoints} />
           <RouteSplit observed={total} viaVps={model.totals.viaVpsBytes} direct={model.totals.directBytes} windowLabel={trafficWindowText} />

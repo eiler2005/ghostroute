@@ -7,6 +7,102 @@ REALITY_IN_CHAIN="RC_LAN_REALITY_IN"
 STEALTH_SET="STEALTH_DOMAINS"
 STATIC_SET="VPN_STATIC_NETS"
 REALITY_CONNMARK="0x5200/0x5200"
+
+# Only the accounting chains change here. A br0 -> br0 FORWARD hits both
+# chains. Record it at the source, then skip the destination catch-all.
+lan_forward_rule() {
+  key="$1"
+  shift
+  if [ "$key" = guard ]; then
+    iptables -t mangle "$@" -i br0 -j RETURN
+  else
+    iptables -t mangle "$@" -s "$key" -o br0 -j RETURN
+  fi
+}
+
+lan_forward_rules() {
+  action="$1"
+  dump="$(iptables-save -t mangle)" || return 1
+  # Include addresses retained after DHCP expiry. Only accept the leading
+  # source block and leading inbound guard that this owner creates. Never
+  # reorder, flush or reset an existing counter to repair a malformed table.
+  keys="$(printf '%s\n' "$dump" | awk -v action="$action" -v up="$LAN_OUT_CHAIN" -v down="$LAN_IN_CHAIN" '
+    $1 != "-A" { next }
+    {
+      if ($2 == "FORWARD") {
+        pos++
+        if (pos <= 2 && NF == 6 && $4 == "br0" && $5 == "-j") {
+          if ($3 == "-i" && $6 == up) up_hook++
+          if ($3 == "-o" && $6 == down) down_hook++
+        }
+      }
+      for (i=3; i<NF; i++)
+        if (($i == "-j" || $i == "-g") && ($(i+1) == up || $(i+1) == down)) jumps++
+    }
+    $2 == down {
+      if (NF == 6 && $3 == "-i" && $4 == "br0" && $5 == "-j" && $6 == "RETURN") {
+        guards++
+        if (other_in || guards > 1) invalid=1
+      } else other_in=1
+    }
+    $2 == up {
+      addr=""
+      if (NF == 8 && $7 == "-j" && $8 == "RETURN") {
+        if ($3 == "-s" && $5 == "-o" && $6 == "br0") addr=$4
+        if ($3 == "-o" && $4 == "br0" && $5 == "-s") addr=$6
+      }
+      sub(/\/32$/, "", addr)
+      if (addr ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+        if (action == "remove") print addr
+        if (other_out || sources[addr]++) invalid=1
+        any=1
+      } else {
+        other_out=1
+        if (NF == 6 && $3 == "-s" && $5 == "-j" && $6 == "RETURN") {
+          addr=$4
+          sub(/\/32$/, "", addr)
+          if (addr ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) needed[addr]=1
+        }
+      }
+    }
+    END {
+      if (action == "remove") {
+        for (i=0; i<guards; i++) print "guard"
+        exit
+      }
+      if (invalid || up_hook != 1 || down_hook != 1 || jumps != 2) exit 1
+      for (addr in needed) {
+        if (!sources[addr]) print addr
+        any=1
+      }
+      if (any && !guards) print "guard"
+    }')" || return 1
+  added=""
+  for item in $keys; do
+    chain="$LAN_OUT_CHAIN"
+    [ "$item" = guard ] && chain="$LAN_IN_CHAIN"
+    if [ "$action" = remove ]; then
+      lan_forward_rule "$item" -D "$chain" || return 1
+      continue
+    fi
+    lan_forward_rule "$item" -C "$chain" 2>/dev/null && continue
+    if [ "$?" -eq 1 ] && lan_forward_rule "$item" -I "$chain" 1; then
+      added="$item $added"
+    else
+      # The guard is installed last. Roll back only our new source rules.
+      for addr in $added; do
+        lan_forward_rule "$addr" -D "$LAN_OUT_CHAIN" || return 1
+      done
+      return 1
+    fi
+  done
+}
+
+if [ "${1:-}" = --rollback-lan-forward ]; then
+  lan_forward_rules remove
+  exit $?
+fi
+
 GHOSTROUTE_RUNTIME_ENV="${GHOSTROUTE_RUNTIME_ENV:-/jffs/scripts/ghostroute-runtime.env}"
 [ -r "$GHOSTROUTE_RUNTIME_ENV" ] && . "$GHOSTROUTE_RUNTIME_ENV"
 REDIRECT_PORT="${SINGBOX_REDIRECT_PORT:-${GHOSTROUTE_REDIRECT_PORT:-}}"
@@ -35,8 +131,8 @@ ensure_forward_hook() {
   direction_flag="$1"
   iface="$2"
   chain="$3"
-  iptables -t mangle -C FORWARD "$direction_flag" "$iface" -j "$chain" 2>/dev/null || \
-    iptables -t mangle -I FORWARD 1 "$direction_flag" "$iface" -j "$chain"
+  iptables -t mangle -C FORWARD "$direction_flag" "$iface" -j "$chain" 2>/dev/null && return 0
+  [ "$?" -eq 1 ] && iptables -t mangle -I FORWARD 1 "$direction_flag" "$iface" -j "$chain"
 }
 
 legacy_reality_jump() {
@@ -115,22 +211,24 @@ ensure_reality_output_hook() {
   # REDIRECT replies leave the router as local TCP responses from the sing-box
   # redirect listener before conntrack restores the original peer tuple.
   iptables -t mangle -D OUTPUT -o br0 -p tcp -m connmark --mark "$REALITY_CONNMARK" -j "$REALITY_IN_CHAIN" 2>/dev/null || true
-  iptables -t mangle -C OUTPUT -o br0 -p tcp --sport "$REDIRECT_PORT" -j "$REALITY_IN_CHAIN" 2>/dev/null || \
-    iptables -t mangle -I OUTPUT 1 -o br0 -p tcp --sport "$REDIRECT_PORT" -j "$REALITY_IN_CHAIN"
+  iptables -t mangle -C OUTPUT -o br0 -p tcp --sport "$REDIRECT_PORT" -j "$REALITY_IN_CHAIN" 2>/dev/null && return 0
+  [ "$?" -eq 1 ] && iptables -t mangle -I OUTPUT 1 -o br0 -p tcp --sport "$REDIRECT_PORT" -j "$REALITY_IN_CHAIN"
 }
 
 ensure_rule() {
   chain="$1"
   shift
-  iptables -t mangle -C "$chain" "$@" 2>/dev/null || iptables -t mangle -A "$chain" "$@"
+  iptables -t mangle -C "$chain" "$@" 2>/dev/null && return 0
+  [ "$?" -eq 1 ] && iptables -t mangle -A "$chain" "$@"
 }
 
 ensure_chain "$LAN_OUT_CHAIN"
 ensure_chain "$LAN_IN_CHAIN"
 ensure_chain "$REALITY_OUT_CHAIN"
 ensure_chain "$REALITY_IN_CHAIN"
-ensure_forward_hook -i br0 "$LAN_OUT_CHAIN"
-ensure_forward_hook -o br0 "$LAN_IN_CHAIN"
+forward_ready=1
+ensure_forward_hook -i br0 "$LAN_OUT_CHAIN" || forward_ready=0
+ensure_forward_hook -o br0 "$LAN_IN_CHAIN" || forward_ready=0
 ensure_reality_out_hook "${1:-}"
 ensure_reality_output_hook
 
@@ -142,9 +240,15 @@ awk 'NF >= 3 { print $3 }' "$LEASES_FILE" | while IFS= read -r ip; do
   ensure_rule "$REALITY_OUT_CHAIN" -s "$ip" -j RETURN
   ensure_rule "$REALITY_IN_CHAIN" -d "$ip" -j RETURN
 
-  ensure_rule "$LAN_OUT_CHAIN" -s "$ip" -o wan0 -j RETURN
-  ensure_rule "$LAN_OUT_CHAIN" -s "$ip" -j RETURN
-
-  ensure_rule "$LAN_IN_CHAIN" -d "$ip" -i wan0 -j RETURN
-  ensure_rule "$LAN_IN_CHAIN" -d "$ip" -j RETURN
+  # A catch-all installed ahead of a missing WAN rule would hide its bytes.
+  if ensure_rule "$LAN_OUT_CHAIN" -s "$ip" -o wan0 -j RETURN; then
+    ensure_rule "$LAN_OUT_CHAIN" -s "$ip" -j RETURN
+  fi
+  if ensure_rule "$LAN_IN_CHAIN" -d "$ip" -i wan0 -j RETURN; then
+    ensure_rule "$LAN_IN_CHAIN" -d "$ip" -j RETURN
+  fi
 done
+
+if [ "$forward_ready" = 1 ] && [ "${1:-}" != --legacy-out ]; then
+  lan_forward_rules install || logger -t lan-traffic-accounting-refresh "LAN forwarding counters incomplete"
+fi

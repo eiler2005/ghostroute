@@ -266,3 +266,43 @@ body:has(.mobile-shell){background:#101214}
   .client-usage .usage-tabs a{padding:10px;display:grid;gap:4px}
   .client-usage form input[type=text]{font-size:16px}
 }
+
+/* Router counters on both home screens, including the inline mobile path. */
+.network-traffic{container:network / inline-size;--net-line:#30353b;--net-dim:#a1a9b2;--net-up:#ad9bff}
+.network-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.network-columns section+section{padding-left:22px;border-left:1px solid var(--net-line)}
+.network-heading,.network-traffic footer{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px}
+.network-heading{justify-content:space-between;margin-bottom:12px}
+.network-heading h2,.network-traffic dt,.network-observation span:first-child{display:flex;align-items:center;gap:8px;margin:0}
+.network-heading svg,.network-transfers svg{color:var(--mint);flex:none}
+.network-observation{display:grid;justify-items:end;gap:1px;font-size:13px;color:var(--net-dim)}
+.network-observation [data-status=partial]{color:#f5bb62}
+.network-observation [data-status=observed]{color:var(--mint)}
+.network-observation [data-status]::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.network-traffic dl{margin:0}
+.network-traffic dt,.network-traffic .network-local p,.network-traffic footer{font-size:14px;line-height:1.45;color:var(--net-dim)}
+.network-traffic dt{gap:4px}
+.network-traffic dd{margin:3px 0 0;font-weight:600;letter-spacing:-.03em;line-height:1.25;font-size:24px}
+.network-transfers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.network-transfers>div:last-child svg{color:var(--net-up)}
+.network-split,.network-split i{display:block;height:5px;border-radius:6px;background:var(--net-up)}
+.network-split{margin-top:12px;overflow:hidden}
+.network-split i{background:var(--mint);border-radius:0}
+.network-local{display:flex;align-items:center;flex-wrap:wrap;gap:8px 24px}
+.network-traffic .network-local p{margin:0;flex:1 1 200px;max-width:42ch}
+.network-traffic footer{margin-top:16px;border-top:1px solid var(--net-line);padding-top:12px}
+.network-traffic footer strong{color:var(--text);font-weight:550}
+@container network (max-width:890px){
+  .network-columns{grid-template-columns:minmax(0,1fr);gap:16px}
+  .network-columns section+section{border:0;border-top:1px solid var(--net-line);padding:16px 0 0}
+}
+@container network (max-width:430px){
+  .network-observation{display:flex;gap:10px;flex-wrap:wrap;flex-basis:100%}
+  .network-traffic dd{font-size:clamp(16px,5.6cqw,22px)}
+  .network-transfers{grid-template-columns:repeat(3,auto);justify-content:space-between;gap:6px}
+}
+@container network (max-width:310px){
+  .network-transfers{display:flex;flex-direction:column;gap:7px}
+  .network-transfers>div{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+  .network-transfers dd{margin:0}
+}

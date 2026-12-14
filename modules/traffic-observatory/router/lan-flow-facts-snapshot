@@ -250,6 +250,9 @@ awk -v max_rows="$MAX_ROWS" '
     client = remote = port = local_port = ""
     out_bytes = in_bytes = 0
     if (src[1] in lan) {
+      # Require a known peer for hairpin DNAT. REDIRECT to the router
+      # and an absent reply tuple are not evidence of LAN-to-LAN traffic.
+      if ((dst[1] in lan) || (src_count >= 2 && src[2] != src[1] && (src[2] in lan))) next
       client = src[1]
       remote = dst[1]
       port = dport[1]

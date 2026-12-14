@@ -63,6 +63,8 @@ class ResetTest(unittest.TestCase):
                 create table traffic_facts(id integer primary key, bytes integer, raw_json text);
                 create index traffic_bytes on traffic_facts(bytes);
                 create table client_traffic_hourly(id integer primary key, bytes integer);
+                create table network_boundary_daily(day_start_utc text, total_bytes integer);
+                insert into network_boundary_daily values('2026-06-01', 900);
                 create table console_settings(key text primary key, value text);
                 create table audit_log(id integer primary key, action text);
                 create table custom_operator_state(id integer primary key, payload blob);
@@ -80,6 +82,7 @@ class ResetTest(unittest.TestCase):
             db = sqlite3.connect(path)
             self.assertEqual(db.execute('select count(*) from traffic_facts').fetchone()[0], 0)
             self.assertEqual(db.execute('select count(*) from client_traffic_hourly').fetchone()[0], 0)
+            self.assertEqual(db.execute('select count(*) from network_boundary_daily').fetchone()[0], 0)
             self.assertEqual(db.execute('select type from snapshots order by id').fetchall(), [('health',), ('channel_health',)])
             self.assertEqual(db.execute('select value from console_settings').fetchone()[0], 'keep')
             self.assertEqual(db.execute('select action from audit_log').fetchone()[0], 'review')

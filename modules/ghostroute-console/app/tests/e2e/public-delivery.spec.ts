@@ -34,6 +34,7 @@ test('public mobile channel design survives unavailable external CSS', async ({ 
   await page.route('**/_next/static/**/*.css', route => route.abort());
   await page.goto('/m');
   await expect(page.locator('.mobile-card .detail-row').first()).toHaveCSS('display','grid');
+  await expect(page.locator('.network-traffic .network-columns')).toHaveCSS('display','grid');
   await page.goto('/m/channels');
   await expect(page.locator('.channel-filters')).toHaveCSS('display','grid');
   await expect(page.locator('.channel-filters select').first()).toHaveCSS('background-color','rgb(34, 38, 43)');

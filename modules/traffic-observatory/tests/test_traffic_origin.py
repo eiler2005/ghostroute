@@ -73,6 +73,34 @@ class TrafficOriginTest(unittest.TestCase):
         self.assertEqual(self.report("traffic-summary")["totals"]["home_reality_ingress_bytes"], 0)
         self.assertEqual(self.report("traffic-evidence")["home_reality_samples"], [])
 
+    def test_internet_and_local_do_not_add_client_or_radio_counters(self):
+        iface = 'interface-counters.tsv'
+        (self.state / iface).write_text(
+            FIRST + '|wan0|520|7\n' + LAST + '|wan0|530|10\n' +
+            FIRST + '|br0|100|100\n' + LAST + '|br0|900000|800000\n')
+        name = 'lan-device-counters.tsv'
+        fmt = COUNTERS[name]
+        (self.origin / name).write_text(BASE + '|' + fmt.format(500) + '|4000000000\n')
+        (self.state / name).write_text(
+            FIRST + '|' + fmt.format(520) + '|4000004000\n' +
+            LAST + '|' + fmt.format(530) + '|4000006000\n')
+        payload = self.report("traffic-summary")
+        wan, local = [payload["network_boundary"][key] for key in ("internet", "local")]
+        self.assertEqual((wan["rx_bytes"], wan["tx_bytes"], wan["total_bytes"]), (30, 10, 40))
+        self.assertEqual(local["total_bytes"], 6000)
+        self.assertEqual(payload["totals"]["client_observed_bytes"], 60)
+        self.assertEqual(payload["totals"]["wan_bytes"], 40)
+        self.assertEqual(sum(r["total_bytes"] for r in self.report("traffic-evidence")["lan_device_route_deltas"]), 30)
+        (self.origin / name).write_text(BASE + '|' + fmt.format(500) + '|-1\n')
+        self.report("traffic-summary", invalid=True)
+
+    def test_legacy_sample_and_only_one_new_local_counter_are_unavailable(self):
+        name = 'lan-device-counters.tsv'
+        (self.state / name).write_text(LAST + '|' + COUNTERS[name].format(530) + '|9999999\n')
+        local = self.report("traffic-summary")["network_boundary"]["local"]
+        self.assertEqual(local["status"], "unavailable")
+        self.assertIsNone(local["total_bytes"])
+
     def test_only_deltas_after_the_baseline(self):
         summary = self.report("traffic-summary")
         self.assertEqual(summary["window"]["from"], "2026-05-17T10:00:00+00:00")

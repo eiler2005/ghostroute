@@ -52,6 +52,22 @@ For a UI release, follow [Console UI release and Git rollback](#console-ui-relea
 The container and the proxy load separate copies of the shared CSS. Verify the
 public first paint even when the local app already looks correct.
 
+## Internet and local network review
+
+Read the network panel above the client charts on Dashboard or mobile Home.
+Check the observation window under each status. For a provider comparison use
+WAN download plus upload over the same time range. Compare raw bytes when
+possible. Console displays powers of 1024 while some providers use 1000.
+LAN covers only router-visible home-bridge IPv4 forwarding. A local copy
+can bypass the router. A working DNS resolver cannot establish WAN volume.
+
+An unavailable local reading can indicate older rules, an ambiguous hook,
+or no earlier sample. The live summary pairs a current read with saved
+baselines. If storage is read-only, check that the current day has a
+baseline before interpreting the panel. Keep missing days visible and
+follow [the measurement and rollback runbook](../../traffic-observatory/docs/traffic-observability.md#internet-and-local-network-counters).
+Never run a mutating refresh to troubleshoot a failed storage device.
+
 ## Client traffic review
 
 Open [Clients](client-traffic.md) on either layout. Select a client by its

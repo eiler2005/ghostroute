@@ -9,7 +9,7 @@ class TrafficOrigin
 
   COUNTERS = {
     'interface-counters.tsv' => [[4], 2..3],
-    'lan-device-counters.tsv' => [[9, 11], 3..8],
+    'lan-device-counters.tsv' => [[9, 11, 12], 3..8],
     'mobile-reality-counters.tsv' => [[5], 3..4]
   }.freeze
   MAX_BYTES = 4 * 1024 * 1024
@@ -31,6 +31,7 @@ class TrafficOrigin
       read_file(name).each_line(chomp: true) do |line|
         parts = line.split('|', -1)
         invalid unless widths.include?(parts.size) && !parts[1].strip.empty?
+        invalid if parts.size == 12 && !parts[11].match?(/\A\d+\z/)
         invalid if rows.key?(parts[1]) || !parts[counters].all? { |s| s.match?(/\A\d+\z/) }
         raw = parts[0]
         invalid unless raw.match?(/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)\z/)

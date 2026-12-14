@@ -98,6 +98,22 @@ can still compare those outputs when their scopes match.
 | [API handlers](../app/src/app/api) | Request parameters and server results | JSON contracts, field selection, redaction and pagination metadata |
 | [Browser delivery](../vps/buffer-proxy.py) | Server HTML, shared styles and proxy settings | Public mobile first paint, compression and a usable document when external assets are unavailable |
 
+### Network measurement checks
+
+- `tests/run-traffic.sh --accounting` tests both forwarding directions,
+  duplicate rules, busy tables, rollback, hairpin DNAT, proxy redirects,
+  empty leases, counter resets and event continuity.
+- `tests/run-traffic.sh --collection` adds legacy and extended rows, cutoff
+  handling, separate interface totals and local forwarding. Unavailable
+  counters must survive the boundary as null.
+- [SQLite boundary tests](../app/tests/network-boundary.test.mjs) replay
+  same-day readings and exercise period rollover, missing scopes and pruning.
+- [Browser tests](../app/tests/e2e/dashboard-volume.spec.ts) verify download,
+  upload and local values independently of client filters on desktop, mobile
+  and WebKit. [Public delivery](../app/tests/e2e/public-delivery.spec.ts)
+  checks layout with external styles blocked. A local pass cannot establish
+  which switched packets reach the real router.
+
 ### Dependency boundaries
 
 A page can call a server selector or view builder. A view builder can consume
@@ -254,7 +270,7 @@ reached Safari with those rules applied.
 ## Locating a regression
 
 1. **Write down the scope.** Record the synthetic case, route, period, traffic
-   class, client, filters, page size and selected row. Dashboard Traffic today
+   class, client, filters, page size and selected row. Dashboard Client traffic today
    and the Flow Explorer, DNS and Live lists use the current day. The Dashboard
    route split can be historical. Its channel comparison uses the period only.
 2. **Trace the first wrong value.** If the prepared payload is wrong, inspect

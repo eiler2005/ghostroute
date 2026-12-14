@@ -30,7 +30,7 @@ CREATE = 0x400
 REQUEST_DUMP = 0x301  # NLM_F_REQUEST | NLM_F_ROOT | NLM_F_MATCH
 DUMP_INTR = 0x10
 DONE = 3
-TUPLE_ORIG, COUNTERS_ORIG, COUNTERS_REPLY, ID, ZONE = 1, 9, 10, 12, 18
+TUPLE_ORIG, TUPLE_REPLY, COUNTERS_ORIG, COUNTERS_REPLY, ID, ZONE = 1, 2, 9, 10, 12, 18
 
 
 def records(data, header):
@@ -70,11 +70,21 @@ def lan_flow(fields, lan):
     remote = ipaddress.IPv4Address(addresses[2])
     if not remote.is_global or remote.is_multicast:
         return None
+    destination = str(remote)
+    if destination in lan:
+        return None
+    # After DNAT the reply source is the translated destination. Require
+    # another known client, since REDIRECT also rewrites it to the router.
+    if TUPLE_REPLY in fields:
+        reply = attrs(fields[TUPLE_REPLY])
+        source = attrs(reply.get(1, b"")).get(1)
+        if source is not None and source != addresses[1] and socket.inet_ntoa(source) in lan:
+            return None
     if len(fields.get(ID, b"")) != 4:
         raise ValueError("missing conntrack identity")
     sport, = struct.unpack("!H", proto[2])
     dport, = struct.unpack("!H", proto[3])
-    return client, str(remote), dport, transport, sport
+    return client, destination, dport, transport, sport
 
 
 def baseline_ids(lines):
@@ -479,13 +489,25 @@ def request_flush(*_):
     flush = True
 
 
-def listen(lan, seconds, known):
+def listen(lan, baseline_time, known):
     flows = {}
-    deadline = time.monotonic() + seconds
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as sock:
         sock.bind((0, GROUPS))
+        # Lease lookup, baseline parsing and subscription consume part of
+        # the slot. Only the bound socket can witness connection starts.
+        start = time.time()
+        began = time.monotonic()
+        seconds = listen_seconds(baseline_time, start)
+        if not seconds or not 0 <= start - baseline_time <= 30:
+            return None
+        deadline = began + seconds
         sock.settimeout(1)
-        while not flush and time.monotonic() < deadline:
+        while not flush:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            if left < 1:
+                sock.settimeout(left)
             try:
                 data, _, flags, sender = sock.recvmsg(65536)
             except socket.timeout:
@@ -493,7 +515,11 @@ def listen(lan, seconds, known):
             if flags & socket.MSG_TRUNC or sender[0] != 0:
                 raise ValueError("incomplete or non-kernel message")
             observe(data, lan, flows, known)
-    return flows
+        end = time.time()
+        duration = time.monotonic() - began if flush else seconds
+        if not 0 < duration <= seconds + 3 or abs(end - start - duration) > 3:
+            return None
+    return start, end, flows
 
 
 def write_batch(out, inode, start, end, flows, partial=False):
@@ -527,22 +553,16 @@ def main():
     with open(BASELINE, "rb") as baseline:
         fcntl.flock(baseline, fcntl.LOCK_EX | fcntl.LOCK_NB)
         prev = os.fstat(baseline.fileno())
-        start = time.time()
-        if not prev.st_size or not 0 <= start - prev.st_mtime <= 30:
+        if not prev.st_size or not 0 <= time.time() - prev.st_mtime <= 30:
             return
         lan = lan_clients()
         if not lan:
             return
-        # Leave time for handoff before the next five-minute cron slot.
-        seconds = listen_seconds(prev.st_mtime, start)
-        if not seconds:
+        batch = listen(lan, prev.st_mtime, baseline_ids(baseline))
+        if not batch:
             return
-        began = time.monotonic()
-        flows = listen(lan, seconds, baseline_ids(baseline))
-        end = time.time()
-        duration = time.monotonic() - began if flush else seconds
-        if (not 0 < duration <= seconds + 3 or abs(end - start - duration) > 3
-                or not os.path.samestat(prev, os.lstat(BASELINE))
+        start, end, flows = batch
+        if (not os.path.samestat(prev, os.lstat(BASELINE))
                 or os.path.exists(STATE + "/events.disabled")):
             return
         stage = BATCH + ".tmp"

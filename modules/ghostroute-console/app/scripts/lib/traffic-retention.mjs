@@ -74,6 +74,7 @@ const historyColumns = {
   filter_decisions: 'observed_at_utc',
 };
 const aggregateColumns = {
+  network_boundary_daily: 'day_start_utc',
   client_traffic_by_lane: 'bucket_start_utc',
   client_destination_by_lane: 'bucket_start_utc',
   client_route_evidence_defects: 'bucket_start_utc',
@@ -129,7 +130,7 @@ export function pruneTrafficHistory(db, now, { aggregatesOnly = false } = {}) {
       }
       let limit = cutoff;
       if (compact && table.endsWith('_5min')) limit = before(table === 'dns_log_5min' ? 1 : fineDays);
-      if (compact && table === 'client_traffic_daily') limit = before(dailyDays);
+      if (compact && ['client_traffic_daily', 'network_boundary_daily'].includes(table)) limit = before(dailyDays);
       deleted[table] = db.prepare(`delete from ${table} where ${column} < ?`).run(limit).changes;
     }
     if (compact) {

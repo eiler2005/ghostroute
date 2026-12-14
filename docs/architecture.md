@@ -553,6 +553,20 @@ never mutate dnsmasq, ipset, sing-box, iptables or route rules.
 
 ![Traffic evidence and the two release thresholds](assets/diagrams/ghostroute-traffic-coverage-en.png)
 
+### Внешний и локальный трафик
+
+![Три независимых измерения трафика](assets/diagrams/ghostroute-network-boundary-en.png)
+
+Счётчик WAN показывает объём на внешнем интерфейсе в обоих направлениях.
+Локальный счётчик учитывает видимую пересылку IPv4 между устройствами
+домашнего моста один раз на стороне отправителя. Обмен внутри коммутатора
+или точки доступа может обходить этот счётчик. Для внешнего и локального
+трафика Console получает отдельные значения и границы интервалов через
+`traffic-summary`. У приложений, доменов и клиентов остаётся свой источник
+`traffic-facts` v3. Суммировать эти представления нельзя.
+
+[Источники, ограничения и откат](../modules/traffic-observatory/docs/traffic-observability.md#internet-and-local-network-counters).
+
 [Диагностика на роутере](../modules/traffic-observatory/docs/traffic-lab.md)
 сравнивает счётчики соединений и метки ASUS и nDPI в оперативной памяти.
 Пятиминутные наблюдения DNS и начала соединений хранятся отдельно от

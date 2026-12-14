@@ -105,6 +105,12 @@ the firewall counters, Flow Cache or tunnel totals.
    prefix. A truncated socket read or kernel overflow supplies no event proof.
    A successfully read idle baseline carries an explicit marker so the
    listener can catch the first short connection after idle.
+   Subscription time starts after lease and baseline loading. Startup work
+   consumes the same absolute slot budget. During a partial batch only a
+   witnessed NEW and matching DESTROY can establish that the entire lifetime
+   was observed. Unfinished connections retain the event-gap reason.
+   Both dump and event processing exclude confirmed local hairpins. For
+   physical link usage use the separate [WAN and LAN counters](traffic-observability.md#internet-and-local-network-counters).
 4. Stage `lan-client-intervals.json` with the matching baseline. The next
    poll completes interrupted publication before calculating more deltas.
    On a gap over 330 seconds, a missing baseline or an inode mismatch, start

@@ -249,7 +249,9 @@ def interval(prev, now, current, leases, batch, missing, labels=None, timing=Non
                     shared[ip, domains] += up + down
             if source in ("expired", "conflict", "shared"):
                 reason = source
-            elif batch is None or partial:
+            elif batch is None or (partial and (not event or event[0] != "close")):
+                # Only a matched NEW and DESTROY prove the whole lifetime
+                # fell inside the observed prefix of a partial interval.
                 reason = "event_gap"
             else:
                 _, _, port, transport, _ = key.split("|")

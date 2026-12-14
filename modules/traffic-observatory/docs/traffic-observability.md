@@ -349,8 +349,8 @@ Important accounting rule:
   become byte attribution unless a byte source proves the client/device total.
 - `WAN total` is the physical ISP-interface volume. It includes everything that
   crossed `wan0`.
-- `LAN/Wi-Fi observed + Home Reality ingress + WAN remainder/unattributed`
-  should add up to `WAN total` within rounding. This is the physical WAN view.
+- WAN usage and client activity have different measurement points. Their
+  difference cannot identify local traffic or missing application bytes.
 - `Client observed total` is the user-facing base for the report: LAN/Wi-Fi
   device traffic plus Home Reality ingress traffic.
 - `Via VPS + Via home RU direct + Other/unresolved` should add up to
@@ -925,6 +925,66 @@ then retire the new readers after their bounded observation finishes.
 Keep counters and stored history intact. Follow the separate accounting
 owner rollback above if that owner also changed.
 
+### Internet and local network counters
+
+![WAN, local forwarding and client activity](../../../docs/assets/diagrams/ghostroute-network-boundary-en.png)
+
+Use `traffic-summary --json today` for current measurements and
+`TRAFFIC_REPORT_SKIP_REFRESH=1 traffic-daily-report --json yesterday`
+for a saved day. The additive `network_boundary` object has two independent
+readings. Each gives `status`, `from`, `to` and `total_bytes`.
+
+| Reading | Observation | Interpretation |
+| --- | --- | --- |
+| `internet` | `wan0` receive and transmit deltas | `rx_bytes` + `tx_bytes` on the configured provider link. Includes router services, tunnels and each actual crossing. The provider may meter a different layer. |
+| `local` | IPv4 FORWARD from `br0` back to `br0` | Count each forwarded packet once under its source rule. A reply is a separate packet. |
+| Client route split | Device and profile volumes in `traffic-facts` v3 | Shows client activity. Redirected payload can overlap the WAN tunnel. Unresolved routes stay unknown. |
+
+Wi-Fi and bridge totals also include Internet transfers. Never subtract
+those counters from WAN or assign a difference to applications. A direct
+transfer inside an access point or switch, hardware bypass, IPv6 LAN traffic,
+an untracked sender or a connection terminating on the router can escape the
+local measurement. See [Linux bridge forwarding](https://docs.kernel.org/networking/bridge.html)
+and [interface statistics](https://docs.kernel.org/networking/statistics.html).
+A zero means no increment at that measurement point. The current implementation
+assumes a single provider link and one home bridge. Revalidate those roles
+before using these labels on a different topology.
+
+Only `lan-traffic-accounting-refresh` installs the two local matches.
+The source-side RETURN rules precede the general device rules in
+`RC_LAN_BYTES_OUT`. A leading inbound RETURN in `RC_LAN_BYTES_IN` prevents
+the receiver from counting the same packet as other traffic. RETURN resumes
+the calling chain and makes no routing decision. A busy table is not proof
+of a missing rule. The read-only snapshot checks hook identity, order and
+uniqueness before appending the cumulative source bytes as field 11
+(field 12 after timestamping). Older rows and unverified rules lack this
+field. The first six device counters still feed the same machine facts.
+No new sampler, disk file or write schedule is required.
+
+Compare adjacent readings by source in the selected window. A missing
+baseline gives `unavailable` and null bytes. The old numeric `totals.wan_bytes`
+retains its zero fallback for compatibility. A reset, conflicting reading or
+partial time window invalidates the affected span. Other usable spans give
+`partial`. `observed` refers only to the monitored counters. On roll-out
+wait for a saved baseline and a later sample. No past LAN totals are inferred.
+DNS, a public address and a UDP port alone cannot establish WAN traversal.
+The connection readers exclude known LAN pairs and hairpin DNAT where
+the reply source is another known client. A redirect to a router proxy
+remains eligible for client detail.
+
+**Acceptance and rollback.** Run `tests/run-traffic.sh --collection` with
+the offline fixtures first. During an authorized rollout verify both
+accounting hooks, the first source rules and the inbound guard. Use separate
+controlled transfers between two local clients and from a client to the
+Internet. Compare with idle background and check directional deltas. A local
+copy should not drive WAN usage. If hardware switches the copy directly,
+record limited visibility and leave acceleration enabled. Check a proxy
+transfer separately. Do not equate its client bytes with encrypted wire bytes.
+For rollback, run the new owner with `--rollback-lan-forward` and restore the
+previous Git revision of the owner before the next refresh. Check that the
+previous counters survived. The independent `--legacy-out` switch controls
+redirect accounting only.
+
 ### `cron-traffic-snapshot`
 
 The six-hour job refreshes accounting rules and starts the router rollup in
@@ -1101,7 +1161,6 @@ Typical summary:
 WAN total:               13.78 GiB  (physical router/ISP traffic)
 LAN/Wi-Fi observed:      4.22 GiB   (reference: 30.6% of WAN)
 Home Reality ingress:    5.32 GiB   (reference: 38.6% of WAN)
-WAN remainder/unattributed: 4.24 GiB (reference: 30.8% of WAN)
 Client observed total:   9.54 GiB   (reference: 69.2% of WAN)
 Via VPS:         8.07 GiB   (reference: 88.4% of observed)
 Via home RU direct:      1.05 GiB   (reference: 11.5% of observed)
@@ -1116,10 +1175,8 @@ How to read this:
 - The GiB/MiB values are the main story. Percentages are only reference context.
 - `Client observed total` is the correct base for “how much user traffic did
   the GhostRoute accounting observe?”.
-- `WAN remainder/unattributed` explains the gap between physical WAN and
-  observed client ingress. It includes second WAN legs such as
-  `router -> VPS/site`, router/background traffic, and any per-device counter
-  coverage gaps in the selected window.
+- The client and WAN views have independent time coverage. Inspect
+  `network_boundary.local` separately for observed local forwarding.
 - `Via VPS` combines exact LAN/Wi-Fi managed bytes plus estimated Home
   Reality ingress bytes that went through `reality-out`.
 - `Via home RU direct` combines exact LAN/Wi-Fi direct bytes plus estimated Home
@@ -1320,7 +1377,7 @@ Home Reality samples:      2026-04-25T14:56:58+0300 -> 2026-04-25T23:55:00+0300
 WAN total:                 73.02 GiB
 LAN/Wi-Fi observed:        11.73 GiB
 Home Reality ingress:      1.93 GiB
-WAN remainder/unattributed:59.36 GiB
+Local forwarded IPv4:     unavailable
 Client observed total:     13.66 GiB
 LAN/Wi-Fi via VPS:      11.38 GiB
 LAN/Wi-Fi RU direct:       365.4 MiB

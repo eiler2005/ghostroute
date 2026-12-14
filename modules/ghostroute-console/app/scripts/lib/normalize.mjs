@@ -1,4 +1,5 @@
 import { explicitAccessChannel } from "../../src/lib/channels.mjs";
+import { NETWORK_BOUNDARY_TABLE, recordNetworkBoundary } from "../../src/lib/network-boundary.mjs";
 import { trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./traffic-retention.mjs";
 import { pruneSnapshotPayloads } from "./snapshot-retention.mjs";
 import crypto from "node:crypto";
@@ -1186,6 +1187,7 @@ export function ensureConsoleSchema(db) {
         value_json text not null,
         updated_at text not null
       );
+      ${NETWORK_BOUNDARY_TABLE}
       create table if not exists console_page_summaries (
         page text primary key,
         source_version text not null default '',
@@ -5156,6 +5158,7 @@ function evaluateFilterDecisionsForSnapshot(db, snapshotId, observedAtUtc) {
 }
 
 function normalizeTraffic(db, snapshotId, type, collectedAt, payload) {
+  if (type === "traffic_summary") recordNetworkBoundary(db, collectedAt, payload);
   const deviceInsert = db.prepare(`
     insert into normalized_devices(snapshot_id, snapshot_type, collected_at, device_id, label, ip, hostname, mac, channel, route, confidence, total_bytes, via_vps_bytes, direct_bytes, raw_json)
     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

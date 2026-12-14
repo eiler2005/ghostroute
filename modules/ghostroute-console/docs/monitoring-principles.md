@@ -1,9 +1,28 @@
 # GhostRoute Console Monitoring Principles
 
-GhostRoute Console is client-first by default. Main traffic views prioritize
-human/client activity by observed traffic volume, formatted as MB/GB/TB.
+The Dashboard and mobile Home show Internet and local counters first.
+Client rankings and route charts use their own observed traffic volume.
 Service/background and unattributed traffic remain visible, but they are shown
 separately so they do not hide the client picture.
+
+## Internet and local traffic
+
+The [network panel](../app/src/components/NetworkTraffic.tsx) reads a
+[server selector](../app/src/lib/server/selectors/dashboard.ts). The
+[shared data model](../app/src/lib/network-boundary.mjs) accepts only
+`traffic-summary` observations for today. It replaces the latest cumulative
+reading per Moscow day and scope in `network_boundary_daily`. Replaying
+a summary cannot add volume. A later partial reading can replace a full
+reading, and older samples cannot overwrite a later endpoint. Daily retention
+and the explicit traffic reset cover this table. It contains no client keys.
+
+The panel covers the whole network. Today, calendar week and calendar month
+select the relevant days. Mobile Home uses today. A missing day, truncated
+interval or current reading older than fifteen minutes marks the period
+partial. Missing measurements show a dash. An observed zero is a value.
+Neither the route nor client filter can isolate part of an interface counter.
+The [accounting contract](../../traffic-observatory/docs/traffic-observability.md#internet-and-local-network-counters)
+explains WAN, visible IPv4 forwarding and traffic switched outside the router.
 
 ## Traffic Classes
 
@@ -41,8 +60,8 @@ available from this contract.
 - Dashboard traffic KPI, its current-day graph and the full client list use the
   same prepared client-volume sources and Moscow-day window. The graph retains
   real bucket/interval timing; destination observations never allocate unknown
-  volume. The narrower `traffic-summary` remains diagnostic and a fallback when
-  client volume is absent.
+  volume. The network panel reads independent `traffic-summary` measurements.
+  The client chart can also use its client totals as a fallback.
 - Detailed traffic views use saved `traffic-facts` schema-v3 snapshots and the
   aggregate pyramid. Full collection defaults to 15 minutes, day and night;
   collection duration and source failures can increase the actual data age.

@@ -93,6 +93,7 @@ export function isServiceEvidenceRow(row = {}) {
   const trafficLane = normalized(row.traffic_lane || row.trafficLane);
   const role = normalized(row.traffic_role || row.app_role);
   return trafficClass === "service_background"
+    || trafficClass === "service_system"
     || trafficLane === "service_system"
     || role === "service_system"
     || normalized(row.app_category) === "service_system";

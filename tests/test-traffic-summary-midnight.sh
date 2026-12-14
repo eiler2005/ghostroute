@@ -123,6 +123,10 @@ ruby -rjson -e '
   payload = JSON.parse(File.read(ARGV[0]))
   total = payload.fetch("totals").fetch("home_reality_ingress_bytes").to_i
   abort "daily report single mobile sample leaked into totals" unless total == 0
+  boundary = payload.fetch("network_boundary")
+  abort "wrong WAN directions" unless boundary.fetch("internet").values_at("rx_bytes","tx_bytes","total_bytes") == [1000,2000,3000]
+  abort "legacy LAN was reported as zero" unless boundary.fetch("local").fetch("total_bytes").nil?
+  abort "WAN remainder manufactured client bytes" unless payload.fetch("totals").fetch("unknown_bytes") == 1100
 ' "$TMP_DIR/daily-single.json"
 
 TRAFFIC_REPORT_SKIP_REFRESH=1 \

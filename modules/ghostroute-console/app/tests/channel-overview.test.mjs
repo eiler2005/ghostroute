@@ -33,10 +33,15 @@ test('channel app evidence excludes counters, IP-only rows and other channels', 
   const db = new Database(':memory:');
   db.exec(`create table client_destination_by_lane (client_key text, bucket_granularity text, bucket_start_utc text, channel text, traffic_lane text,
     destination_label text, category text, provider text, bytes integer, last_seen_utc text, destination_key text, via_vps_bytes integer,
-    direct_bytes integer, unknown_bytes integer, flows integer, app_evidence_json text default '')`);
+    direct_bytes integer, unknown_bytes integer, flows integer, app_evidence_json text default '', traffic_class text)`);
   const add = db.prepare(`insert into client_destination_by_lane(client_key,bucket_granularity,bucket_start_utc,channel,traffic_lane,
     destination_label,category,provider,bytes,last_seen_utc) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   add.run('p1','5min','2026-01-01','Channel anyT','client_observed','youtube.com','','',40,'2026-01-01T10:00Z');
+  add.run('p1','5min','2026-01-01','Channel anyT','client_observed','ads.youtube.com','','',50,'2026-01-01T10:00Z');
+  add.run('p1','5min','2026-01-01','Channel anyT','service_system','youtube.com','','',50,'2026-01-01T10:00Z');
+  add.run('p1','5min','2026-01-01','Channel anyT','client_observed','other.maps.googleapis.com','','',50,'2026-01-01T10:00Z');
+  add.run('p1','5min','2026-01-01','Channel anyT','client_observed','www.youtube.com','','',60,'2026-01-01T10:00Z');
+  db.exec("update client_destination_by_lane set traffic_class='service_background' where destination_label='www.youtube.com'");
   add.run('p1','5min','2026-01-01','Channel anyT','all','youtube.com','','',40,'2026-01-01T10:00Z');
   add.run('p1','5min','2026-01-01','Channel anyT','client_observed','192.0.2.1','','',100,'2026-01-01T10:00Z');
   add.run('p1','5min','2026-01-01','Channel D','client_observed','youtube.com','','',300,'2026-01-01T10:00Z');

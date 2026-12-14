@@ -639,9 +639,15 @@ function validName(value) {
 // The app catalog can identify a vendor even on a background endpoint.
 // Destination classification may veto that credit, never grant it.
 export function isClientAppMatch(name, app) {
-  return isClientFacingAppFamily(app) &&
-    (app.app_source === "app_family_catalog" || app.app_source === "connection_host") &&
-    !["service_background", "service_system"].includes(classifyDestination(name).traffic_class);
+  if (!validName(name) || !isClientFacingAppFamily(app) ||
+      !["app_family_catalog", "connection_host", "dns_exact", "dns_linked"].includes(app.app_source)) return false;
+  const host = lower(name);
+  const destination = classifyDestination(host);
+  // A product keyword in a child label must not bypass the exact host rule.
+  if (host.endsWith(".edgekey.net") || host.endsWith(".maps.googleapis.com")) {
+    return destination.reason_code === "dedicated_service_host";
+  }
+  return !["service_background", "service_system"].includes(destination.traffic_class);
 }
 
 // traffic-facts only supplies the complete set of same-client DNS answers.

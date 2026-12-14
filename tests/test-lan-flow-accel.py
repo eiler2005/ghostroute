@@ -29,6 +29,12 @@ def device(step=0, ip=CLIENT, mac=MAC):
     return f"{ip}|private-label|{counters}|{mac}|private-label\n"
 
 
+class DeviceScopeTests(unittest.TestCase):
+    def test_local_forwarding_is_excluded_from_comparison(self):
+        new = device().rstrip() + "|9000000000\n"
+        self.assertEqual(accel._devices([new]), accel._devices([device()]))
+
+
 def flow(step=0, hw=1, sw=0, key=KEY):
     client, peer, port, proto, sport = key
     head = "udp 17 20" if proto == "udp" else "tcp 6 55 ESTABLISHED"

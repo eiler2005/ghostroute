@@ -1,10 +1,11 @@
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
+import { NetworkTraffic } from "@/components/NetworkTraffic";
 import { bytes, compactBytes } from "@/components/Widgets";
 import { dashboardChannels } from "@/lib/dashboard-view.mjs";
 import { channelColors } from "@/lib/channel-colors";
 import { buildLightweightShellModel, getConsolePageSummary } from "@/lib/server/selectors/shell";
-import { channelTrafficForPeriod } from "@/lib/server/selectors/dashboard";
+import { channelTrafficForPeriod, networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
 import { mobileDestinations } from "@/lib/server/selectors/mobile-destinations";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { MobileAlarmList, MobileClientList, MobileDnsList, MobileFlowList, MobileLiveList, MobileSection } from "./mobile-ui";
@@ -93,6 +94,7 @@ export default async function MobileHomePage({ searchParams }: { searchParams?: 
   const channelTraffic = channelTrafficForPeriod("today");
   return (
     <MobileShell active="/m" model={model} filters={filters} desktopPath="/">
+      <NetworkTraffic boundary={networkBoundaryForPeriod("today")} />
       <DailyTraffic rows={channelTraffic} />
       <MobileSection title="Top clients" detail="Today · measured client traffic" href="/m/clients"><MobileClientList rows={clients} /></MobileSection>
       <TopDestinations />

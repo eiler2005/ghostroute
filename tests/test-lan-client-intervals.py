@@ -407,6 +407,26 @@ class LedgerEvents(unittest.TestCase):
         row = ledger["interval"](old, START+300, current, leases, {}, 0)
         self.assertEqual(row["unnamed"], dict(tcp=1, udp_443=2, udp_other=3))
 
+    def test_partial_prefix_distinguishes_complete_lifetimes_from_gaps(self):
+        leases = {CLIENT: "owner"}
+        udp = self.key.replace("443|tcp", "8080|udp")
+        previous = dict(at=START, owners=leases, flows={self.key: [IDENTITY, 10, 20]})
+        current = {self.other: [IDENTITY, 2, 5]}
+        stream = io.StringIO()
+        listener["write_batch"](stream, 77, START + 2, START + 30, {
+            tuple(udp.split("|")): ("close", "000000bb", START + 12, 9, 20),
+            tuple(self.other.split("|")): ("open", IDENTITY, START + 13),
+            tuple(self.key.split("|")): ("end", IDENTITY, 13, 30),
+        }, partial=True)
+        timing = {}
+        batch = ledger["events"](iter(stream.getvalue().splitlines()), 77, START, START + 300, timing)
+        row = ledger["interval"](previous, START + 300, current, leases, batch, 0, timing=timing)
+        self.assertEqual(row["unnamed"], {"udp_other": 29, "event_gap": 20})
+        self.assertEqual(row["clients"], [dict(ip=CLIENT, owner="owner", up=14, down=35)])
+        self.assertTrue(row["partial_events"])
+        self.assertFalse(row["events"])
+        self.assertEqual(row["event_seconds"], 28)
+
     def test_continuity_requires_a_day_and_ignores_classifier_failures(self):
         now = START + 86400
         rows = [json.dumps(dict(slot=START + 300*i, at=START + 300*i + 295, ledger=i >= 2,

@@ -1,7 +1,5 @@
-import { isClientFacingAppFamily } from "./app-family.mjs";
+import { isObservedClientApp } from "./app-family.mjs";
 import { isDomainLikeLabel, isServiceEvidenceRow } from "./attribution-eligibility.mjs";
-
-const supportedSources = new Set(["app_family_catalog", "dns_exact", "dns_linked", "dns_consensus", "connection_host"]);
 
 // Every input row is one destination and source of the selected client, merged
 // across matching lanes and non-overlapping buckets by listClientSiteEvidence.
@@ -20,10 +18,9 @@ export function clientUsage(evidence, options = {}) {
     if (!Number.isSafeInteger(bytes) || bytes <= 0 ||
         ["aggregate_residual", "dns_inferred"].includes(row.attribution_source)) continue;
     const background = isServiceEvidenceRow(row);
-    const family = !background && supportedSources.has(row.app_source) && isClientFacingAppFamily(row)
-      ? row.app_family || "" : "";
     const domain = row.app_source !== "dns_consensus" && isDomainLikeLabel(row.domain)
       ? row.domain.toLowerCase() : "";
+    const family = !background && isObservedClientApp(domain, row) ? row.app_family || "" : "";
     const latest = row.latest || row.last_seen_utc || "";
     if (domain) {
       allDomains.add(domain);

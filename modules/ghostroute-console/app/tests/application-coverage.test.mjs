@@ -1,4 +1,6 @@
 import { trafficCoverage, meetingRanges } from '../../../traffic-intelligence/lib/traffic-coverage.mjs';
+import { enrich } from '../../../traffic-intelligence/lib/client-day.mjs';
+import { clientUsage } from '../src/lib/client-usage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appFamilyRules, classifyAppFamily, isClientFacingAppFamily } from '../src/lib/app-family.mjs';
@@ -119,6 +121,51 @@ const media = { ...named, fact_id:'b', bytes:500, destination_kind:'ip', destina
   dns_qname:'', dns_status:'no_match', dns_link_confidence:'', protocol:'udp', destination_port:'8801' };
 const report = (...rows) => ({schema_version:3, traffic_facts:rows});
 const ranges = meetingRanges('198.51.100.0/24\n');
+
+test('named app bytes agree in client-day, flow coverage, client usage and dashboard', () => {
+  for (const [domain, family] of [
+    ['my.konami.net.edgekey.net', 'Games'], ['MY1.KONAMI.NET.EDGEKEY.NET', 'Games'],
+    ['maps.googleapis.com', 'Travel / maps'], ['front.my.konami.net.edgekey.net', ''],
+    ['edgekey.net', ''], ['my2.konami.net.edgekey.net', ''], ['front.maps.googleapis.com', ''],
+    ['youtube.my1.konami.net.edgekey.net', ''], ['youtube.maps.googleapis.com', ''],
+    ['other.googleapis.com', ''], ['maps.googleapis.com.example.invalid', ''],
+    ['ads.youtube.com', ''], ['push.apple.com', ''], ['tenant.cloudfront.net', ''],
+  ]) {
+    const dns = { ...named, dns_qname:domain };
+    const host = { ...media, destination_kind:'domain', destination_confidence:'connection_host',
+      connection_host:domain, destination:domain };
+    const day = enrich({ source:'conntrack', measured_bytes:800, clients:[
+      { ip:named.client_ip, current:true, up:0, down:800, total:800,
+        names:[['dns_answer', domain, 300], ['flow_host', domain, 500]] },
+    ] });
+    const flow = trafficCoverage(report(dns, host));
+    const dashboard = preparedEvidenceRankings([dns, host], 800);
+    const client = clientUsage([
+      { ...classifyAppFamily(dns), domain, factual_bytes:300, app_source:'dns_exact' },
+      { ...classifyAppFamily(host), domain, factual_bytes:500 },
+    ]);
+    const credited = family ? 800 : 0;
+    assert.deepEqual(day.apps, family ? { [family]:credited } : {}, domain);
+    assert.deepEqual([day.coverage.domain_bytes, flow.destinations.identifiedBytes,
+      dashboard.detailCoverage.destinationBytes, client.domainBytes], [800, 800, 800, 800], domain);
+    assert.deepEqual([flow.applications.attributedBytes, dashboard.detailCoverage.appBytes,
+      client.appBytes], [credited, credited, credited], domain);
+  }
+});
+
+test('shared delivery requires all candidates to be eligible and service evidence always wins', () => {
+  const first = 'my.konami.net.edgekey.net', second = 'my1.konami.net.edgekey.net';
+  const shared = { ...media, dns_status:'shared', dns_candidate_domains:[first, second.toUpperCase() + '.'] };
+  assert.equal(trafficCoverage(report(shared)).applications.consensusBytes, 500);
+  assert.equal(trafficCoverage(report({ ...shared, dns_candidate_domains:[first, 'cdn.' + second] }))
+    .applications.consensusBytes, 0);
+  for (const traffic_class of ['service_background', 'service_system']) {
+    const rows = [{ ...named, dns_qname:first, traffic_class }, { ...shared, traffic_class }];
+    assert.equal(trafficCoverage(report(...rows)).applications.attributedBytes, 0);
+    assert.deepEqual(preparedEvidenceRankings(rows, 800).detailCoverage,
+      { detailBytes:800, destinationBytes:300, appBytes:0 });
+  }
+});
 
 test('dedicated delivery names improve app attribution without changing measured traffic', () => {
   for (const [family, suffixes] of [

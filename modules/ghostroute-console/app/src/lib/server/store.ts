@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { recordSchemaVersions } from "../schema-versions.mjs";
 import { APP_EVIDENCE_TABLES } from "../app-evidence.mjs";
+import { NETWORK_BOUNDARY_TABLE } from "../network-boundary.mjs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { dataDir, dbPath, snapshotsDir } from "./paths";
@@ -552,6 +553,7 @@ export function getDb() {
         value_json text not null,
         updated_at text not null
       );
+      ${NETWORK_BOUNDARY_TABLE}
       create table if not exists console_page_summaries (
         page text primary key,
         source_version text not null default '',

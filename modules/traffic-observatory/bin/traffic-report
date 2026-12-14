@@ -652,22 +652,45 @@ iface_base_pair() {
 }
 
 REPORT_START="$(awk -F'|' -v today="$TODAY" '$1 ~ ("^" today) { print $1; exit }' "$HISTORY_COUNTERS")"
-[ -n "$REPORT_START" ] || REPORT_START="${TODAY} (no samples yet; using current totals)"
+[ -n "$REPORT_START" ] || REPORT_START="${TODAY} (no saved interface baseline)"
 LAN_BYTES_START="$(awk -F'|' -v today="$TODAY" '$1 ~ ("^" today) { print $1; exit }' "$LAN_BYTES_HISTORY")"
 MOBILE_BYTES_START="$(awk -F'|' -v today="$TODAY" '$1 ~ ("^" today) { print $1; exit }' "$MOBILE_BYTES_HISTORY")"
 
-WAN_RX_NOW="$(iface_current wan0 2)"; WAN_TX_NOW="$(iface_current wan0 3)"
 BR0_RX_NOW="$(iface_current br0 2)"; BR0_TX_NOW="$(iface_current br0 3)"
 WIFI24_RX_NOW="$(iface_current eth6 2)"; WIFI24_TX_NOW="$(iface_current eth6 3)"
 WIFI5_RX_NOW="$(iface_current eth7 2)"; WIFI5_TX_NOW="$(iface_current eth7 3)"
 
-base_pair="$(iface_base_pair wan0)"; WAN_RX_BASE="${base_pair%%|*}"; WAN_TX_BASE="${base_pair##*|}"; [ "$base_pair" = "$WAN_RX_BASE" ] && WAN_RX_BASE=0 WAN_TX_BASE=0
 base_pair="$(iface_base_pair br0)"; BR0_RX_BASE="${base_pair%%|*}"; BR0_TX_BASE="${base_pair##*|}"; [ "$base_pair" = "$BR0_RX_BASE" ] && BR0_RX_BASE=0 BR0_TX_BASE=0
 base_pair="$(iface_base_pair eth6)"; WIFI24_RX_BASE="${base_pair%%|*}"; WIFI24_TX_BASE="${base_pair##*|}"; [ "$base_pair" = "$WIFI24_RX_BASE" ] && WIFI24_RX_BASE=0 WIFI24_TX_BASE=0
 base_pair="$(iface_base_pair eth7)"; WIFI5_RX_BASE="${base_pair%%|*}"; WIFI5_TX_BASE="${base_pair##*|}"; [ "$base_pair" = "$WIFI5_RX_BASE" ] && WIFI5_RX_BASE=0 WIFI5_TX_BASE=0
 
-WAN_RX="$(delta_or_current "${WAN_RX_NOW:-0}" "${WAN_RX_BASE:-0}")"
-WAN_TX="$(delta_or_current "${WAN_TX_NOW:-0}" "${WAN_TX_BASE:-0}")"
+# Use the same adjacent deltas as traffic-summary. The current lifetime
+# reading alone cannot tell us how much has crossed the WAN today.
+wan_pair="$(ruby -r "$PROJECT_ROOT/modules/traffic-observatory/lib/traffic_counters.rb" - "$TODAY" "$HISTORY_COUNTERS" "$CURRENT_COUNTERS" <<'RUBY'
+day, history, current = ARGV
+rows = []
+File.foreach(history) do |line|
+  parts = line.chomp.split('|')
+  ts = parse_time(parts[0])
+  rows << [ts, parts] if ts && parts[1] == 'wan0' && ts.strftime('%Y-%m-%d') == day
+end
+if rows.empty?
+  puts 'unavailable|0|0'
+else
+  now = Time.now.getlocal(rows.first[0].utc_offset)
+  if now.strftime('%Y-%m-%d') == day
+    File.foreach(current) do |line|
+      parts = line.chomp.split('|')
+      rows << [now, [now.iso8601] + parts] if parts.first == 'wan0'
+    end
+  end
+  start = Time.new(*day.split('-').map(&:to_i), 0, 0, 0, now.utc_offset)
+  wan = boundary_increments(rows, [2, 3], start, now)
+  puts [wan[:status], wan[:rx_bytes].to_i, wan[:tx_bytes].to_i].join('|')
+end
+RUBY
+)"
+IFS='|' read -r WAN_STATUS WAN_RX WAN_TX <<< "$wan_pair"
 BR0_RX="$(delta_or_current "${BR0_RX_NOW:-0}" "${BR0_RX_BASE:-0}")"
 BR0_TX="$(delta_or_current "${BR0_TX_NOW:-0}" "${BR0_TX_BASE:-0}")"
 WIFI24_RX="$(delta_or_current "${WIFI24_RX_NOW:-0}" "${WIFI24_RX_BASE:-0}")"
@@ -1491,7 +1514,6 @@ TOTAL_VPS_EST=$(( DEVICE_REALITY_BYTES + MOBILE_EST_REALITY_BYTES ))
 TOTAL_HOME_DIRECT_EST=$(( DEVICE_WAN_BYTES + MOBILE_EST_DIRECT_BYTES ))
 TOTAL_OTHER_EST=$(( DEVICE_OTHER_BYTES + MOBILE_EST_UNRESOLVED_BYTES ))
 CLIENT_OBSERVED_TOTAL=$(( DEVICE_TOTAL_BYTES + MOBILE_BYTE_TOTAL ))
-WAN_REMAINDER=$(( WAN_TOTAL > CLIENT_OBSERVED_TOTAL ? WAN_TOTAL - CLIENT_OBSERVED_TOTAL : 0 ))
 
 ruby - "$REPORT_REDACT_NAMES" "$DEVICE_METADATA_FILE" "$MOBILE_ALIAS_MAP" \
   "$LAN_BYTES_PARSED" "$DNS_FORENSICS_TODAY" "$CHANNEL_COMBINED_LOG" "$CHANNEL_B_HOME_LOG" \
@@ -1768,6 +1790,7 @@ if [ "$JSON_MODE" = "1" ]; then
   TRAFFIC_DEVICE_WINDOW="$DEVICE_WINDOW_LINE" \
   TRAFFIC_HOME_REALITY_WINDOW="$MOBILE_WINDOW_LINE" \
   TRAFFIC_WAN_BYTES="$WAN_TOTAL" \
+  TRAFFIC_WAN_STATUS="$WAN_STATUS" \
   TRAFFIC_LAN_BYTES="$DEVICE_TOTAL_BYTES" \
   TRAFFIC_HOME_REALITY_BYTES="$MOBILE_BYTE_TOTAL" \
   TRAFFIC_LAN_VPS_BYTES="$DEVICE_REALITY_BYTES" \
@@ -2507,6 +2530,7 @@ puts JSON.pretty_generate({
   },
   totals: {
     wan_bytes: int_env('TRAFFIC_WAN_BYTES'),
+    wan_status: ENV.fetch('TRAFFIC_WAN_STATUS'),
     lan_wifi_bytes: int_env('TRAFFIC_LAN_BYTES'),
     home_reality_ingress_bytes: int_env('TRAFFIC_HOME_REALITY_BYTES'),
     client_observed_bytes: int_env('TRAFFIC_CLIENT_OBSERVED_BYTES'),
@@ -2552,13 +2576,16 @@ fi
 echo
 
 echo "=== 1. EXIT SUMMARY ==="
-echo "WAN total:               $(human_gib "$WAN_TOTAL")  (physical router/ISP traffic; RX $(human_gib "$WAN_RX") / TX $(human_gib "$WAN_TX"))"
+if [ "$WAN_STATUS" = unavailable ]; then
+  echo "WAN total:               unavailable"
+else
+  echo "WAN total:               $(human_gib "$WAN_TOTAL")  ($WAN_STATUS, RX $(human_gib "$WAN_RX") / TX $(human_gib "$WAN_TX"))"
+fi
 echo "LAN/Wi-Fi observed:      $(human_bytes "$DEVICE_TOTAL_BYTES")  (reference: $(human_pct "$DEVICE_TOTAL_BYTES" "$WAN_TOTAL") of WAN)"
 echo "Home Reality ingress:    $(human_bytes "$MOBILE_BYTE_TOTAL")  (reference: $(human_pct "$MOBILE_BYTE_TOTAL" "$WAN_TOTAL") of WAN; client -> home RU IP ${HOME_REALITY_PORT_LABEL})"
 echo "Home Reality profile split: A $(human_bytes "$MOBILE_CHANNEL_A_BYTE_TOTAL") + B $(human_bytes "$MOBILE_CHANNEL_B_BYTE_TOTAL") + C1 $(human_bytes "$MOBILE_CHANNEL_C_BYTE_TOTAL")  (estimated, Home Reality profile-derived)"
 echo "Channel B ingress:       $(human_bytes "$BHOME_IN_BYTES") observed on ${CHANNEL_B_ACTIVE_NOTE} (${BHOME_PACKETS} accepted packets; router INPUT counter)"
 echo "Channel B relay split:   VPS ${CHANNEL_B_RELAY_REALITY}/${CHANNEL_B_RELAY_CONN} conn + direct ${CHANNEL_B_RELAY_DIRECT}/${CHANNEL_B_RELAY_CONN} + unresolved ${CHANNEL_B_RELAY_UNRESOLVED}/${CHANNEL_B_RELAY_CONN}  (sing-box channel-b-relay-socks log)"
-echo "WAN remainder/unattributed: $(human_bytes "$WAN_REMAINDER")  (reference: $(human_pct "$WAN_REMAINDER" "$WAN_TOTAL") of WAN; second WAN legs + router/background/counter gaps)"
 echo "Client observed total:   $(human_bytes "$CLIENT_OBSERVED_TOTAL")  (reference: $(human_pct "$CLIENT_OBSERVED_TOTAL" "$WAN_TOTAL") of WAN; LAN/Wi-Fi exact + Home Reality ingress exact)"
 echo "Via VPS:         $(human_bytes "$TOTAL_VPS_EST")  (reference: $(human_pct "$TOTAL_VPS_EST" "$CLIENT_OBSERVED_TOTAL") of observed / $(human_pct "$TOTAL_VPS_EST" "$WAN_TOTAL") of WAN; LAN exact + ingress estimated)"
 echo "Via home RU direct:      $(human_bytes "$TOTAL_HOME_DIRECT_EST")  (reference: $(human_pct "$TOTAL_HOME_DIRECT_EST" "$CLIENT_OBSERVED_TOTAL") of observed / $(human_pct "$TOTAL_HOME_DIRECT_EST" "$WAN_TOTAL") of WAN; LAN exact + ingress estimated)"
@@ -2572,7 +2599,7 @@ echo "Direct WAN:              $(human_bytes "$DEVICE_WAN_BYTES")  ($(human_pct 
 echo "Other:                   $(human_bytes "$DEVICE_OTHER_BYTES")  ($(human_pct "$DEVICE_OTHER_BYTES" "$DEVICE_TOTAL_BYTES"))"
 echo "Tailscale total:         $(human_gib "$TAILSCALE_TOTAL")  (RX $(human_gib "$TAILSCALE_RX_TOTAL") / TX $(human_gib "$TAILSCALE_TX_TOTAL"))"
 echo "Traffic note:            bytes/GiB are primary; percentages are reference context only."
-echo "Accounting note:         LAN/Wi-Fi + Home Reality ingress + WAN remainder ~= WAN total; observed split is the user-flow view."
+echo "WAN and client counters overlap. Use traffic-summary for the separate local forwarding measurement."
 echo
 
 echo "=== 2. PATH MATRIX ==="

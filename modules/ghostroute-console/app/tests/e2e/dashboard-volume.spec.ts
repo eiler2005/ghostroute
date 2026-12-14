@@ -1,5 +1,31 @@
 import {test,expect} from '@playwright/test';
 
+test('network totals stay separate from client filters on both home screens', async ({page, isMobile}, info) => {
+  await page.goto(isMobile ? '/m' : '/?route=Direct&trafficClass=service_background');
+  const panel = page.getByRole('region', {name:'Network traffic', exact:true});
+  const wan = panel.getByRole('region', {name:'Internet (WAN)'});
+  const lan = panel.getByRole('region', {name:'Local network (LAN)'});
+  await expect(panel).toContainText('Today · Whole network');
+  await expect(panel).toContainText('Only the period filter applies');
+  await expect(wan.locator('dt')).toHaveText(['Total', 'Download', 'Upload']);
+  await expect(wan.locator('dd')).toHaveText(['15.00 GB', '12.00 GB', '3.00 GB']);
+  await expect(wan.locator('.network-split i')).toHaveAttribute('style', /width:\s*80%/);
+  await expect(lan.locator('dd')).toHaveText('768.0 MB');
+  await expect(lan).toContainText('Only transfers seen by the router');
+  await expect(panel.locator('[data-status="observed"]')).toHaveCount(2);
+  await expect(panel.locator('.network-columns')).toHaveCSS('display', 'grid');
+  expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await panel.screenshot({path:info.outputPath('network-traffic.png')});
+  if (!isMobile) {
+    await page.goto('/?period=month');
+    await expect(panel).toContainText('This month · Whole network');
+    const mskDay = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Moscow',day:'numeric'}).format(new Date());
+    if (Number(mskDay) > 1) await expect(panel.locator('[data-status="partial"]')).toHaveCount(2);
+    await expect(wan.locator('dd').first()).toHaveText('15.00 GB');
+    await expect(lan.locator('dd')).toHaveText('768.0 MB');
+  }
+});
+
 test('dashboard total, chart and complete paginated client list reconcile',async({page,isMobile})=>{
  const response=await page.request.get('/api/dashboard?period=today&trafficClass=all&fresh=1');
  expect(response.ok()).toBeTruthy();
@@ -17,7 +43,7 @@ test('dashboard total, chart and complete paginated client list reconcile',async
  expect(dashboard.dashboard_analytics.trafficReconciliation.clientEvidenceBytes).toBe(sum);
  expect(dashboard.dashboard_analytics.channelTraffic.reduce((n:number,row:any)=>n+row.bytes,0)).toBe(sum);
  await page.goto(isMobile?'/?desktop=1':'/');
- const chart=page.locator('svg[aria-label="Traffic today chart"]');
+ const chart=page.locator('svg[aria-label="Client traffic today chart"]');
  await expect(chart).toBeVisible();
  const line=(await chart.locator('.line-total').getAttribute('d'))!;
  const area=(await chart.locator('.area-total').getAttribute('d'))!;

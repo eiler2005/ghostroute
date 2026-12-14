@@ -12,7 +12,7 @@ test("cold live API stays within its response budget", async ({ request }) => {
 });
 
 const pages = [
-  { path: "/", nav: "Dashboard", markers: ["Observed traffic"] },
+  { path: "/", nav: "Dashboard", markers: ["Internet (WAN)", "Local network (LAN)", "Client traffic today"] },
   { path: "/traffic", nav: "Flow Explorer", markers: ["Flow Explorer", "No traffic rows"] },
   { path: "/dns", nav: "DNS Query Log", markers: ["DNS Query Log", "No DNS query rows"] },
   { path: "/clients", nav: "Clients", markers: ["Device Inventory"] },

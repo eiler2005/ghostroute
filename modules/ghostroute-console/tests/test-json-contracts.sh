@@ -94,6 +94,7 @@ assert_common_contract "$TRAFFIC_OUT"
 ruby -rjson -e '
   j=JSON.parse(File.read(ARGV[0]))
   coverage=j.fetch("destination_attribution_coverage")
+  abort("WAN total diverged from measured deltas") unless j.fetch("totals").fetch("wan_bytes") == 3000
   abort("missing coverage observed") unless coverage["observed_bytes"].to_i > 0
   abort("missing coverage sources") unless coverage.fetch("sources").key?("lan_wifi")
   lan_source=coverage.fetch("sources").fetch("lan_wifi")
@@ -116,6 +117,18 @@ ruby -rjson -e '
     abort("bad LAN bucket evidence") unless lan["destination_evidence"] == "none"
   end
 ' "$TRAFFIC_OUT"
+
+# A missing WAN baseline must not promote the current lifetime reading.
+mv "$TMPDIR/interface.tsv" "$TMPDIR/fixture-interfaces"
+touch "$TMPDIR/interface.tsv"
+TRAFFIC_LAN_FLOW_FACTS_FILE="$TMPDIR/lan-flow-facts.tsv" \
+  TRAFFIC_LAN_FLOW_FACTS_STATUS_FILE="$TMPDIR/lan-flow-facts.status" \
+  "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-report" --json today > "$TMPDIR/no-baseline.json"
+mv "$TMPDIR/fixture-interfaces" "$TMPDIR/interface.tsv"
+ruby -rjson -e '
+  t = JSON.parse(File.read(ARGV[0])).fetch("totals")
+  abort("WAN lifetime replay") unless t["wan_status"] == "unavailable" && t["wan_bytes"] == 0
+' "$TMPDIR/no-baseline.json"
 
 # Keep the legacy sample above for the operator report. Machine facts must
 # include only per-connection deltas and signal the excluded grouped sample.

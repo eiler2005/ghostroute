@@ -56,7 +56,7 @@ import {
   trafficPresentationBytes,
   trafficDisplayDestination,
 } from "../traffic-window.mjs";
-import { classifyAppFamily, isClientFacingAppFamily } from "../app-family.mjs";
+import { classifyAppFamily, isObservedClientApp } from "../app-family.mjs";
 import { addAppEvidence, splitAppEvidence } from "../app-evidence.mjs";
 import { normalizeRoutingPolicySnapshot } from "../routing-policy-snapshot.mjs";
 import {
@@ -68,6 +68,7 @@ import {
   isInternalGhostRouteRow,
   isIpOnlyAttributionLabel,
   isRawSourceCounter,
+  isServiceEvidenceRow,
   isUsefulCoarseAttribution,
 } from "../attribution-eligibility.mjs";
 import { buildDashboardAnalyticsFromRows, dashboardDestinationName, rankAppFamilyEvidence } from "../dashboard-analytics.mjs";
@@ -5625,14 +5626,18 @@ function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>
     if (bytes <= 0) continue;
     const app = withAppFamily(row);
     const residual = row.attribution_source === "aggregate_residual";
-    const family = app.app_family || row.app_family || "Other / uncategorized";
+    // Keep ineligible evidence in the denominator, separate from a named
+    // family even when its vendor matches a confirmed row in the same window.
+    const matched = !residual && !isServiceEvidenceRow(row) && isObservedClientApp(row.domain, app);
+    const family = matched ? app.app_family : "Other / uncategorized";
     const key = residual ? `${family}:residual` : family;
     const current = grouped.get(key) || {
       ...app,
       app_family: family,
       label: family,
       destinationLabel: family,
-      app_category: app.app_category || row.category || "uncategorized",
+      app_category: matched ? app.app_category : "uncategorized",
+      traffic_role: matched ? app.traffic_role : "unknown",
       bytes: 0,
       total_bytes: 0,
       effective_bytes: 0,
@@ -5650,8 +5655,8 @@ function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>
       attributionSources: new Set<string>(),
       confidence: "estimated",
       app_source: row.attribution_source || app.app_source || "dns_inferred",
-       app_confidence: app.app_confidence || "unknown",
-      matched_pattern: row.matched_pattern || row.attribution_source || "",
+      app_confidence: matched ? app.app_confidence : "unknown",
+      matched_pattern: matched ? app.matched_pattern : "",
       provider: row.provider || "",
       category: row.category || row.dns_category || "",
     };
@@ -5669,7 +5674,7 @@ function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>
     if (row.client_key || row.client_label || row.client) current.clients.add(String(row.client_key || row.client_label || row.client));
     if (row.route) current.routes.add(String(row.route));
     if (!residual && row.app_source !== "dns_consensus" && (row.domain || row.url_label || row.label)) current.sample_domains.add(String(row.domain || row.url_label || row.label));
-    if (row.app_evidence && row.app_confidence === "medium") current.app_confidence = "medium";
+    if (matched && row.app_evidence && row.app_confidence === "medium") current.app_confidence = "medium";
     if (row.attribution_source) current.attributionSources.add(String(row.attribution_source));
     if (!current.provider && row.provider) current.provider = row.provider;
     if (!current.category && (row.category || row.dns_category)) current.category = row.category || row.dns_category;

@@ -71,6 +71,8 @@ async function capture(mobile) {
     await page.goto(origin, { waitUntil: "networkidle" });
     assert.equal(new URL(page.url()).pathname, mobile ? "/m" : "/");
     await page.getByRole("heading", { name: "Top destinations", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Internet (WAN)", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Local network (LAN)", exact: true }).waitFor();
     await page.evaluate(() => document.fonts.ready);
     if (!mobile) assert.equal(await page.locator(".workspace-source").innerText(), "Local test data");
 
@@ -90,7 +92,9 @@ async function capture(mobile) {
         el.textContent = names[i];
       });
       destinations.forEach((el, i) => {
-        if (!el.textContent.endsWith(".test.invalid")) throw Error("Expected fixture domains");
+        // The catalog tests also seed two exact, synthetic product names.
+        if (!el.textContent.endsWith(".test.invalid") &&
+            !["fixture.telegram.org", "fixture.instagram.com"].includes(el.textContent)) throw Error("Expected fixture domains");
         el.textContent = domains[i] + ".example";
       });
       const bottom = destinations[0].closest("section").getBoundingClientRect().bottom;

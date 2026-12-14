@@ -3,6 +3,7 @@
 LEASES_FILE="/var/lib/misc/dnsmasq.leases"
 TMP_RULES="/tmp/lan-device-counters.$$"
 
+[ -r "$LEASES_FILE" ] || LEASES_FILE=/dev/null
 
 iptables-save -t mangle -c > "$TMP_RULES" 2>/dev/null || {
   rm -f "$TMP_RULES"
@@ -10,18 +11,60 @@ iptables-save -t mangle -c > "$TMP_RULES" 2>/dev/null || {
 }
 
 awk '
-  NR == FNR {
-    if (NF >= 4) {
+  # An empty first file leaves NR == FNR true throughout the rules dump.
+  FILENAME == ARGV[1] {
+    if (NF >= 4 && $3 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
       host = $4
-      if (host == "" || host == "*") host = "?"
+      if (host == "" || host == "*" || host ~ /[|]/) host = "?"
       hosts[$3] = host
-      macs[$3] = $2
+      macs[$3] = tolower($2)
+      leases[$3]++
+      owners[macs[$3]]++
       ips[$3] = 1
     }
     next
   }
+  # Only publish the optional LAN source counter when the entire path is
+  # proven in this single dump. The owner inserts both hooks, the inbound
+  # guard and the outbound source block at the heads of their chains.
+  $2 == "-A" {
+    if ($3 == "FORWARD") {
+      pos++
+      if (pos <= 2 && NF == 7 && $5 == "br0" && $6 == "-j") {
+        if ($4 == "-i" && $7 == "RC_LAN_BYTES_OUT") up_hook++
+        if ($4 == "-o" && $7 == "RC_LAN_BYTES_IN") down_hook++
+      }
+    }
+    for (i=4; i<NF; i++)
+      if (($i == "-j" || $i == "-g") && ($(i+1) == "RC_LAN_BYTES_OUT" || $(i+1) == "RC_LAN_BYTES_IN")) jumps++
+    if ($3 == "RC_LAN_BYTES_IN") {
+      in_pos++
+      if (NF == 7 && $4 == "-i" && $5 == "br0" && $6 == "-j" && $7 == "RETURN") {
+        guards++
+        if (in_pos == 1) guard_first=1
+      }
+    }
+    if ($3 == "RC_LAN_BYTES_OUT") {
+      src=""
+      if (NF == 9 && $8 == "-j" && $9 == "RETURN" && $1 ~ /^\[[0-9]+:[0-9]+\]$/) {
+        if ($4 == "-s" && $6 == "-o" && $7 == "br0") src=$5
+        if ($4 == "-o" && $5 == "br0" && $6 == "-s") src=$7
+      }
+      sub(/\/32$/, "", src)
+      if (src ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+        sources[src]++
+        if (!other_out) {
+          value=$1
+          sub(/^\[[0-9]+:/, "", value)
+          sub(/\]$/, "", value)
+          lan_bytes[src]=value
+        }
+      } else other_out=1
+    }
+  }
   {
-    if (NF < 3 || $2 != "-A") next
+    if ((NF != 7 && NF != 9) || $1 !~ /^\[[0-9]+:[0-9]+\]$/ ||
+        $2 != "-A" || $(NF-1) != "-j" || $NF != "RETURN") next
     if ($3 == "RC_LAN_BYTES_OUT") {
       direction = "up"
       forced_channel = ""
@@ -40,22 +83,24 @@ awk '
     sub(/^\[[0-9]+:/, "", bytes_field)
     sub(/\]$/, "", bytes_field)
 
-    ip = ""
-    iface = ""
-    for (i = 4; i <= NF; i++) {
-      if (($i == "-s" || $i == "-d") && (i + 1) <= NF) {
-        ip = $(i + 1)
-        sub(/\/32$/, "", ip)
-      }
-      if (($i == "-i" || $i == "-o") && (i + 1) <= NF) {
-        iface = $(i + 1)
-      }
-    }
-    if (ip == "") next
+    # Only the rule shapes installed by lan-traffic-accounting-refresh.
+    # iptables-save can put the interface before or after the address.
+    addr = direction == "up" ? "-s" : "-d"
+    iface = direction == "up" ? "-o" : "-i"
+    channel = forced_channel != "" ? forced_channel : "other"
+    if (NF == 7 && $4 == addr) ip = $5
+    else if (NF == 9 && forced_channel == "") {
+      if ($4 == addr && $6 == iface && $7 == "wan0") ip = $5
+      else if ($4 == iface && $5 == "wan0" && $6 == addr) ip = $7
+      else next
+      channel = "wan"
+    } else next
+    sub(/\/32$/, "", ip)
+    if (ip !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) next
 
-    if (forced_channel != "") channel = forced_channel
-    else if (iface == "wan0") channel = "wan"
-    else channel = "other"
+    # RETURN makes later identical rules unreachable, even if they have
+    # stale nonzero counters. Never sum them or overwrite the first reading.
+    if (counters[ip, direction, channel] != "") next
 
     ips[ip] = 1
     # Keep raw byte counters as strings here. BusyBox awk can clamp large
@@ -63,6 +108,8 @@ awk '
     counters[ip, direction, channel] = bytes_field
   }
   END {
+    verified = up_hook == 1 && down_hook == 1 && jumps == 2 && guards == 1 && guard_first
+    if (verified) for (ip in lan_bytes) if (sources[ip] == 1) ips[ip] = 1
     for (ip in ips) {
       host = hosts[ip]
       if (host == "") host = "?"
@@ -73,8 +120,9 @@ awk '
       other_up = counters[ip, "up", "other"]; if (other_up == "") other_up = "0"
       other_down = counters[ip, "down", "other"]; if (other_down == "") other_down = "0"
       mac = macs[ip]
-      if (mac == "") mac = "?"
-      printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n",
+      if (leases[ip] != 1 || owners[mac] != 1 || mac == "" || mac ~ /[|]/) mac = host = "?"
+      extra = verified && (ip in lan_bytes) && sources[ip] == 1 ? "|" lan_bytes[ip] : ""
+      printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s%s\n",
         ip,
         host,
         vpn_up,
@@ -84,7 +132,7 @@ awk '
         other_up,
         other_down,
         mac,
-        host
+        host, extra
     }
   }
 ' "$LEASES_FILE" "$TMP_RULES" | sort -t'|' -k1,1

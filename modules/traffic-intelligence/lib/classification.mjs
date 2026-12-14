@@ -262,6 +262,22 @@ export function classifyDestination(input) {
       traffic_purpose: "telemetry",
     });
   }
+  // Only these full catalog names identify a specific service on shared
+  // infrastructure. Do not assign their parent zones or aliases to the app.
+  const host = value.replace(/\.$/, "");
+  const maps = host === "maps.googleapis.com";
+  if (maps || host === "my.konami.net.edgekey.net" || host === "my1.konami.net.edgekey.net") {
+    return result(input, {
+      value,
+      category: maps ? "client.maps.google" : "client.game.konami",
+      provider: maps ? "google" : "konami",
+      decision_hint: "monitor",
+      confidence: "medium",
+      reason_code: "dedicated_service_host",
+      traffic_role: "client_interactive",
+      traffic_purpose: maps ? "maps" : "game",
+    });
+  }
   if (value.includes("icloud")) {
     return result(input, {
       value,

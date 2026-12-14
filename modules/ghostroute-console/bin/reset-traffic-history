@@ -16,7 +16,7 @@ TRAFFIC_TABLES = {
     'traffic_attribution_gaps', 'hourly_traffic', 'dns_query_log', 'flow_sessions',
     'route_decisions', 'events', 'live_cursors', 'filter_decisions',
     'device_inventory', 'destination_enrichment',
-    'client_route_evidence_defects', 'traffic_window_snapshots',
+    'client_route_evidence_defects', 'traffic_window_snapshots', 'network_boundary_daily',
     'top_clients_window', 'top_destinations_window', 'read_model_state',
     'aggregate_state', 'console_page_summaries',
 }

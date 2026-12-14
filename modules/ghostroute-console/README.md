@@ -99,6 +99,10 @@ Operational details live in
 | --- | --- |
 | [![Desktop dashboard with daily volumes, routes, clients and destinations](docs/images/console-desktop.png)](docs/images/console-desktop.png) | [![Mobile Home with channel totals, clients and destinations](docs/images/console-mobile.png)](docs/images/console-mobile.png) |
 
+The first panel separates Internet download and upload from observed local
+forwarding. The client chart and route split below it use independent counters.
+See [measurement scope](docs/monitoring-principles.md#internet-and-local-traffic).
+
 These [local captures](docs/testing.md#refresh-the-console-preview) use synthetic
 traffic and neutral display names. Select a destination on Mobile Home to
 search for it in Flow Explorer. The desktop rankings show how much measured
@@ -568,7 +572,8 @@ local JSON file.
 
 LAN/Wi-Fi attribution is registry-first end to end. Router
 `lan-device-counters-snapshot` emits the historical eight counter columns plus
-optional MAC/hostname columns, while `traffic-evidence` / `traffic-facts` carry
+optional MAC/hostname columns and an optional trailing LAN forwarding
+counter. The `traffic-evidence` / `traffic-facts` client pipeline carries
 flow/DNS identity hints such as `client_ip`, DNS qname/answer and route
 evidence. Console prepared windows use those hints only to resolve rows to
 explicit registry clients. Pseudo channels, DNS-interest rows, accounting

@@ -1,5 +1,6 @@
 import { concreteTrafficDestination, isPrimaryTrafficDestinationLabel } from "./traffic-window.mjs";
-import { classifyAppFamily, isClientFacingAppFamily } from "./app-family.mjs";
+import { classifyAppFamily, isObservedClientApp } from "./app-family.mjs";
+import { isServiceEvidenceRow } from "./attribution-eligibility.mjs";
 
 // Provider estimates remain available in the IP detail view. Only a name
 // observed on this flow can contribute to the dashboard's named coverage.
@@ -24,7 +25,8 @@ export function rankAppFamilyEvidence(rows, limit = 5) {
     const app=row.app_evidence || classifyAppFamily(row);
     if(!label && (app.app_source !== "dns_consensus" || !hasObservedDetail(row)))continue;
     const bytes=rowBytes(row);
-    if(bytes<=0 || !["app_family_catalog","dns_linked","connection_host","dns_consensus"].includes(app.app_source) || !isClientFacingAppFamily(app))continue;
+    if(bytes<=0 || isServiceEvidenceRow(row) || (row.raw && isServiceEvidenceRow(row.raw)) ||
+        !isObservedClientApp(label, app))continue;
     const current=grouped.get(app.app_family)||{...app,app_family:app.app_family,bytes:0,total_bytes:0,
       viaVpsBytes:0,directBytes:0,unknownBytes:0,dns_queries:0,samples:new Set(),routes:new Set()};
     const split=routeByteSplit(row);

@@ -28,6 +28,15 @@ from app totals and shared-address consensus. Their verified names still
 count toward domain coverage. A hostname cannot separate tracking and
 content delivered from different paths on the same host.
 
+The client report, Dashboard, Clients, Channels and Apps share the same
+eligibility checks. A small set of dedicated service hosts on shared
+infrastructure requires an exact name. A parent zone, a subdomain containing
+a brand keyword or a provider hint cannot transfer those bytes to the
+product. Background and advertising observations stay in the sampled total.
+A verified consensus can name a family while the individual domain stays
+unknown. Measure app bytes against both all samples and named samples,
+keeping the denominators explicit. Neither ratio measures WAN coverage.
+
 Inputs:
 
 - `traffic_facts` rows from Traffic Observatory / Console ingest.

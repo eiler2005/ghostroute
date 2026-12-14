@@ -113,6 +113,65 @@ def window_for(rows)
   "#{sorted.first[0].strftime('%Y-%m-%dT%H:%M:%S%z')} -> #{sorted.last[0].strftime('%Y-%m-%dT%H:%M:%S%z')}"
 end
 
+# Independent measurement points. The bridge and radio counters also carry
+# Internet traffic. Only the source-side LAN -> LAN RETURN counts a local packet.
+def network_boundary(interface_rows, lan_rows, start_time, end_time)
+  wan_rows = interface_rows.select { |_, parts| parts[1] == 'wan0' }
+  {
+    internet: boundary_increments(wan_rows, [2, 3], start_time, end_time),
+    local: boundary_increments(lan_rows, [11], start_time, end_time)
+  }
+end
+
+def boundary_increments(rows, columns, start_time, end_time)
+  totals = Array.new(columns.length, 0)
+  first = last = nil
+  gap = false
+  previous = {}
+  previous_ts = nil
+  rows.group_by(&:first).sort_by(&:first).each do |ts, samples|
+    current = {}
+    samples.each do |_, parts|
+      key = parts[1]
+      values = parts.values_at(*columns)
+      # A conflicting same-time reading, old row without a local counter,
+      # or malformed row breaks this key's chain. Never use a zero baseline.
+      if key.to_s.empty? || values.any? { |s| !s.to_s.match?(/\A\d+\z/) } ||
+         (current.key?(key) && current[key] != values.map(&:to_i))
+        current[key] = nil
+        gap = true
+      else
+        current[key] = values.map(&:to_i)
+      end
+    end
+    if previous_ts
+      gap = true unless previous.keys.sort == current.keys.sort
+      current.each do |key, values|
+        next unless values && previous[key]
+
+        diff = values.zip(previous[key]).map { |right, left| right - left }
+        if diff.any?(&:negative?)
+          gap = true
+          # Older firmware scripts could store 0 when a sysfs read failed.
+          # Do not let the next valid lifetime reading follow a fake reset.
+          current[key] = nil if columns.length == 2 && values.include?(0)
+          next
+        end
+        first ||= previous_ts
+        last = ts
+        diff.each_with_index { |amount, index| totals[index] += amount }
+      end
+    end
+    previous, previous_ts = current, ts
+  end
+  # Allow the router's snapshot job a little scheduling jitter at midnight.
+  gap = true if first && (first - start_time > 120 || end_time - last > 120)
+  status = first ? (gap ? 'partial' : 'observed') : 'unavailable'
+  result = { status: status, from: first&.iso8601, to: last&.iso8601, total_bytes: first && totals.sum }
+  result.merge!(rx_bytes: first && totals[0], tx_bytes: first && totals[1]) if columns.length == 2
+  result
+end
+
 def load_device_metadata_map(path)
   metadata = {}
   return metadata if path.nil? || path.empty? || !File.exist?(path)

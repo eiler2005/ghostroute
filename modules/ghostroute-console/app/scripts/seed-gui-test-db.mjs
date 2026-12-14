@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { mskWindowBounds } from "../src/lib/time/window.mjs";
+import { recordNetworkBoundary } from "../src/lib/network-boundary.mjs";
 import { buildPreparedMobileHomeSummary, ensureConsoleSchema, rebuildPreparedWindows } from "./lib/normalize.mjs";
 
 const appDir = path.resolve(import.meta.dirname, "..");
@@ -453,14 +454,22 @@ function seed(db) {
     dns_links: [],
     attribution_gaps: [],
   });
-  const summarySnapshotId = insertSnapshot(db, now, "traffic_summary", 500, {
+  const measurement = { status: "observed", from: mskWindowBounds("today", now).startUtc, to: iso(now, 500) };
+  const summary = {
+    source: { command: "traffic-summary", period: "today", confidence: "synthetic" },
+    network_boundary: {
+      internet: { ...measurement, rx_bytes: 12 * 1024 ** 3, tx_bytes: 3 * 1024 ** 3, total_bytes: 15 * 1024 ** 3 },
+      local: { ...measurement, total_bytes: 768 * 1024 ** 2 },
+    },
     totals: {
       client_observed_bytes: seededObservedBytes,
       via_vps_bytes: seededViaVpsBytes,
       direct_bytes: seededDirectBytes,
       unknown_bytes: seededUnknownBytes,
     },
-  });
+  };
+  const summarySnapshotId = insertSnapshot(db, now, "traffic_summary", 500, summary);
+  recordNetworkBoundary(db, measurement.to, summary);
   const dnsSnapshotId = insertSnapshot(db, now, "dns", 700, { queries: [] });
   const liveSnapshotId = insertSnapshot(db, now, "live", 900, { events: [] });
 

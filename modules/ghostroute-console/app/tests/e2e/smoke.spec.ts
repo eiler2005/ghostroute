@@ -85,7 +85,7 @@ test("today-only pages ignore stale month period filters", async ({ page, isMobi
 
 test("dashboard shows traffic analytics in English", async ({ page, isMobile }) => {
   await page.goto(isMobile ? "/?desktop=1" : "/");
-  await expect(page.getByRole("heading", { name: "Traffic today" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Client traffic today" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Top clients" }).first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Top destinations" }).first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "VPS traffic this month" })).toHaveCount(0);
