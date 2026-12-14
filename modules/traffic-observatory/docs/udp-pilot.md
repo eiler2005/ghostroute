@@ -69,6 +69,10 @@ surviving, identity-checked client connections in those windows. The
 Flow Cache agreement ratio compares paired counters only. A perfect ratio
 on a small overlap cannot establish complete accounting. The supplemental
 readers annotate only `selected.bytes`. Their subsets can overlap.
+`eligible_udp_bytes` applies the port and transport filter to all stable
+increments in the sample. `selected_of_eligible_pct` shows how much the
+initial ranking retained, including the effect of bursts that started
+after selection. Earlier samples without this field leave the ratio unset.
 
 ## Interpreting a selected connection
 
@@ -98,6 +102,9 @@ insufficient resources invalidate the observation.
 
 A 30-second check can catch periodic [consent checks](https://www.rfc-editor.org/rfc/rfc7675.html#section-5.1)
 on an already active WebRTC connection. Other applications can use STUN too.
+The observer starts in its own interpreter without loading the snapshot
+readers. It checks for 128 MiB available after startup and at least 112 MiB
+during observation. A `memory` result invalidates its evidence for the slot.
 [Multiple protocols](https://www.rfc-editor.org/rfc/rfc9443.html) can share
 one tuple, including DTLS, media and TURN data. Even repeated Binding
 exchanges cannot assign all bytes to STUN, identify an application or

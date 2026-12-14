@@ -105,7 +105,7 @@ def _selected(rows):
 
 def summarize(lines, worker=None):
     size = previous = seconds = stable = udp = low = high = samples = missing = picked = 0
-    wan_samples = tx = rx = 0
+    wan_samples = tx = rx = eligible = eligible_samples = 0
     rows, skipped = [], Counter()
     sensors = {k: Counter() for k in ("stun", "wan", "ndpi")}
     first = last = latest = reason = span = None
@@ -155,7 +155,12 @@ def summarize(lines, worker=None):
         latest.update(anchors=row["anchors"], sensors=health, end=end)
         targets = row["targets"]
         _require(isinstance(targets, list) and len(targets) <= _count(row["selected"]) <= 3)
-        _require(sum(_count(t["bytes"]) for t in targets) <= row["udp_bytes"])
+        target_bytes = sum(_count(t["bytes"]) for t in targets)
+        _require(target_bytes <= row["udp_bytes"])
+        if "eligible_bytes" in row:
+            _require(target_bytes <= _count(row["eligible_bytes"]) <= row["udp_bytes"])
+            eligible_samples += 1
+            eligible += row["eligible_bytes"]
         picked += row["selected"]
         for t in targets:
             name = t["name"] if row["anchors"] else None
@@ -173,11 +178,15 @@ def summarize(lines, worker=None):
             rows.append((dict(t, path=path, pairs=pairs, via=via, ndpi_label=seen), name))
     if worker == "ended" and status in ("running", "warmup"):
         status, reason = "stopped", "interrupted"
+    selection = _selected(rows)
+    if not samples or eligible_samples != samples:
+        eligible = None
     return dict(diagnostic_only=True, status=status, reason=reason, latest=latest,
                 first=first, last=last, observed_seconds=seconds, samples=samples,
                 skipped=skipped, missing_slots=missing, sensors=sensors, picked=picked,
                 stable_bytes=stable, udp_bytes=udp, paired_min=low, paired_max=high,
-                fc_agreement_pct=_pct(low, high), selected=_selected(rows), wan_span=span,
+                fc_agreement_pct=_pct(low, high), selected=selection, wan_span=span,
+                eligible_udp_bytes=eligible, selected_of_eligible_pct=_pct(selection["bytes"], eligible),
                 wan=dict(samples=wan_samples, tx_bytes=tx if wan_samples else None,
                          rx_bytes=rx if wan_samples else None))
 

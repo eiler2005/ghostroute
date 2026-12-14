@@ -136,11 +136,14 @@ def increments(before, after):
             yield key, sum(diff)
 
 
+def eligible(key):
+    return key[3] == "udp" and key[2] not in ("0", "53", "443") and key[4] not in ("0", "53")
+
+
 def select(first, second):
     # Rank by recent increments, never by the age of an open connection.
-    eligible = [(n, k) for k, n in increments(first, second)
-                if k[3] == "udp" and k[2] not in ("0", "53", "443") and k[4] not in ("0", "53")]
-    return [k for n, k in sorted(eligible, reverse=True)[:3]]
+    ranked = [(n, k) for k, n in increments(first, second) if eligible(k)]
+    return [k for n, k in sorted(ranked, reverse=True)[:3]]
 
 
 def child(sensor, keys):
@@ -158,7 +161,8 @@ def observe(sensor, keys, check):
         return {"status": "idle"}
     check(131072)
     # Run sensors sequentially. The child receives only the selected keys.
-    with subprocess.Popen([sys.executable, "-I", "-S", "-B", __file__, sensor],
+    command = [ROOT / "lan-udp-observer.py"] if sensor == "stun" else [__file__, sensor]
+    with subprocess.Popen([sys.executable, "-I", "-S", "-B", *command],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as task:
         try:
@@ -213,6 +217,7 @@ def summarize(i, first, last, keys, results):
                 wan=accel._delta(first["wan"], last["wan"]),
                 paired_min=link.get("paired_min_bytes", 0), paired_max=link.get("paired_max_bytes", 0),
                 stable_bytes=sum(active.values()), udp_bytes=sum(v for k, v in active.items() if k[3] == "udp"),
+                eligible_bytes=sum(v for k, v in active.items() if eligible(k)),
                 selected=len(keys), targets=targets, sensors={s: v["status"] for s, v in results.items()},
                 anchors=bool(first["names"] and last["names"]))
 
@@ -279,7 +284,7 @@ def main(action):
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.nice(10)
-    if action in SENSORS:
+    if action in ("wan", "ndpi"):
         resource.setrlimit(resource.RLIMIT_CPU, (6, 7))
         keys = [tuple(k) for k in json.load(sys.stdin)]
         print(json.dumps(child(action, keys)))

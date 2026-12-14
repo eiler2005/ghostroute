@@ -66,6 +66,12 @@ class Pilot(unittest.TestCase):
         self.assertNotIn(IP, json.dumps(sample))
         summary = REPORT([json.dumps(sample)])
         self.assertEqual(summary["stable_bytes"], 30)
+        self.assertEqual(summary["selected_of_eligible_pct"], 100)
+        self.assertEqual(summary["eligible_udp_bytes"], 30)
+        with self.assertRaises(ValueError):
+            REPORT([json.dumps(dict(sample, eligible_bytes=29))])
+        del sample["eligible_bytes"]
+        self.assertIsNone(REPORT([json.dumps(sample)])["selected_of_eligible_pct"])
         self.assertEqual(summary["wan"]["rx_bytes"], 20)
         selected = summary["selected"]
         for field in ("firmware_label_bytes", "ndpi_label_bytes", "stun_pair_bytes", "bytes"):
@@ -90,6 +96,18 @@ class Pilot(unittest.TestCase):
     def test_interrupted_and_idle(self):
         self.assertEqual(REPORT([], "ended")["reason"], "interrupted")
         self.assertEqual(P["observe"]("wan", [], None)["status"], "idle")
+
+    def test_stun_child_avoids_loading_the_snapshot_readers(self):
+        with patch.object(P["subprocess"], "Popen") as launch:
+            proc = launch.return_value.__enter__.return_value
+            proc.poll.return_value = proc.returncode = 0
+            proc.stdout.read.return_value = b'{"status":"ok","pairs":[0]}'
+            check = Mock()
+            self.assertEqual(P["observe"]("stun", [KEY], check)["status"], "ok")
+            check.assert_called_once_with(131072)
+            self.assertEqual(launch.call_args.args[0][1:],
+                             ["-I", "-S", "-B", P["ROOT"] / "lan-udp-observer.py"])
+            self.assertEqual(json.loads(proc.stdin.write.call_args.args[0]), [list(KEY)])
 
     def test_four_samples_and_span(self):
         t = [0]

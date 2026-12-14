@@ -173,3 +173,17 @@ def collect(keys, seconds):
     except (OSError, ValueError, AttributeError, MemoryError, struct.error):
         reason = "unavailable"
     return {"status": reason, "pairs": pairs if reason == "ok" else [0] * n}
+
+
+if __name__ == "__main__":
+    # Keep this child independent of the snapshot readers and native engine.
+    # The parent validates its private directory and passes at most three keys.
+    import json
+    import sys
+
+    if (os.geteuid() != 0 or os.getcwd() != "/tmp/ghostroute-udp-pilot" or
+            os.stat(".").st_uid or os.stat(".").st_mode & 0o077):
+        sys.exit(1)
+    os.chdir("/")
+    keys = json.loads(sys.stdin.buffer.read(1024))
+    print(json.dumps(collect(keys, 30)))
