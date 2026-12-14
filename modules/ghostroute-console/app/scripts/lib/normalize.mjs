@@ -3249,11 +3249,12 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
   // count the volume buckets again or distribute them over named sites.
   const detailBytes = modelRows.reduce((total, row) =>
     total + (row.measurement_role === "detail" ? aggregateTotalBytes(row) : 0), 0);
-  const { detailCoverage, topDestinations, topAppFamilies } = preparedEvidenceRankings(destinationRows, detailBytes);
+  const { detailCoverage, flowAttribution, topDestinations, topAppFamilies } = preparedEvidenceRankings(destinationRows, detailBytes);
   dashboardAnalytics.topDestinations = topDestinations;
   dashboardAnalytics.topAppFamilies = topAppFamilies;
   return {
     detailCoverage,
+    flowAttribution,
     generatedAt: now,
     prepared: true,
     window,

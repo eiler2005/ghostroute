@@ -9,5 +9,8 @@ export function mobileDestinations() {
   const evidence = Array.isArray(topDestinations) && topDestinations.length
     ? { dashboardAnalytics: { topDestinations } }
     : { flows: snapshot?.flows };
-  return dashboardRankings(evidence).topDestinations.slice(0, 5);
+  return {
+    rows: dashboardRankings(evidence, snapshot?.detailCoverage?.detailBytes).topDestinations.slice(0, 5),
+    flowAttribution: snapshot?.flowAttribution,
+  };
 }

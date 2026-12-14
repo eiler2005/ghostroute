@@ -17,6 +17,7 @@ export function dashboardView(filters: ConsoleFilters) {
   return {
     model,
     detailCoverage,
+    flowAttribution: prepared?.flowAttribution,
     appsHref: appParams.size ? "/apps?" + appParams.toString() : "/apps",
     analytics: model.dashboardAnalytics || {},
     trafficWindowText: trafficWindow || "Window not observed",

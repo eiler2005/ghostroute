@@ -165,6 +165,31 @@ class Ledger(unittest.TestCase):
         self.book.on_host(131, KEY, NAME.upper() + ".")
         self.assertEqual(self.snapshot(160, 9, 24), [(KEY, A, 1, 4, NAME, "tls")])
 
+    def test_quic_initial_before_netlink_in_one_batch_only(self):
+        for key, stamp, batch, expected in (
+                (UDP, 101.98, 101.95, NAME), (UDP, 101.98, 101.99, ""),
+                (UDP, 101.98, None, ""), (UDP, 101.8, 101.79, ""),
+                (KEY, 101.98, 101.95, "")):
+            self.setUp()
+            self.start(key=key)
+            self.book.on_host(stamp, key, NAME, batch_start=batch)
+            rows = self.snapshot(key=key)
+            self.assertEqual(rows[0][2:], (8, 20, expected, "quic" if expected else ""))
+
+    def test_early_quic_rejects_reuse_and_conflict(self):
+        # A long-lived generation can outlast the short opening guard.
+        self.snapshot(key=UDP)
+        self.end(key=UDP)
+        self.start(150, B, UDP)
+        self.book.on_host(149.99, UDP, NAME, batch_start=149.95)
+        self.assertTrue(all(not row[4] for row in self.snapshot(160, ident=B, key=UDP)))
+        self.setUp()
+        self.dns()
+        self.start(key=UDP)
+        self.book.on_host(101.98, UDP, ALIAS, batch_start=101.95)
+        self.book.on_host(102.01, UDP, NAME)
+        self.assertEqual(self.snapshot(key=UDP), [(UDP, A, 8, 20, "", "")])
+
     def test_ambiguous_dns_requires_agreement_for_host_resolution(self):
         self.dns()
         self.dns(name=ALIAS)

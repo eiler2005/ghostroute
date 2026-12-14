@@ -1,5 +1,6 @@
 import { ArrowUpRight, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { bytes, shortDateTime } from "./Widgets";
+import { FlowAttribution } from "./FlowAttribution";
 import { clientUsageForDevice, selectedClientValue } from "@/lib/server/selectors/clients";
 import type { ConsoleFilters } from "@/lib/server/types";
 import type { SearchParams } from "@/lib/server/page";
@@ -61,6 +62,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
         <div><small>Without a domain</small><strong>{usage.sampledBytes ? bytes(usage.unnamedBytes) : "—"}</strong></div>
       </div>
       {usage.conflict && <p role="status">Samples exceed the device counter. The two measurements can overlap.</p>}
+      <FlowAttribution coverage={usage.flowAttribution} client />
       <nav className="usage-tabs" aria-label="Usage breakdown">
         <a href={href({ usageView: "", usageApp: "" })} aria-current={!usage.showDomains ? "page" : undefined}>
           Apps ({usage.appCount}) <strong>{bytes(usage.appBytes)}</strong>

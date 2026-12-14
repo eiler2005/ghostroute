@@ -3,6 +3,7 @@ import { isClientAppMatch, isClientFacingAppFamily } from "../../../../traffic-i
 export {
   appFamilyRules,
   classifyAppFamily,
+  hasConnectionHost,
   isClientFacingAppFamily,
 } from "../../../../traffic-intelligence/lib/app-family.mjs";
 

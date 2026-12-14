@@ -57,14 +57,26 @@ node ../tests/capture-console.mjs
 The script seeds a temporary database with a fixed clock, verifies the
 fixture markers, starts a loopback server and blocks off-origin requests.
 It uses Chromium for the desktop view and a WebKit phone profile for Mobile
-Home. The browser replaces fixture captions with neutral examples. Review
-both PNGs for labels, clipping and layout before committing them. Never use a
+Home. The browser replaces dashboard fixture captions with neutral examples.
+The two client panels retain their synthetic names and show the Apps
+and Domains tabs for the same client. Review all four PNGs for labels,
+clipping and layout before committing them. Never use a
 live session for documentation images. When responsibilities change, update
 the [architecture diagram](../../../docs/ghostroute-console-architecture.md#architecture-at-a-glance),
 its [Russian edition](../../../docs/assets/diagrams/ghostroute-console-ru.png)
 and the detailed flow below together.
 
 ## From facts to a rendered page
+
+The [coverage tests](../app/tests/flow-attribution.test.mjs) exercise
+empty samples, shared names, stale labels, invalid byte partitions,
+duplicate client labels and rankings longer than the display limit.
+[SQLite replay](../app/tests/app-evidence.test.mjs) checks the source
+split across aggregation levels. `verify:data` compares the stored
+coverage with full totals across all fifteen period and class pairs.
+The browser suite checks the rendered numerators and denominators on
+the dashboard and device panel, including mobile. Live thresholds
+belong to the [traffic quality gate](../../../docs/traffic-quality.md).
 
 ```mermaid
 flowchart TD

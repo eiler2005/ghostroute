@@ -88,6 +88,11 @@ test("a shared IP has disjoint app-only, host and unknown bytes in every rollup 
     const payload = JSON.parse(db.prepare("select payload_json from traffic_window_snapshots where kind='dashboard' and window=? and traffic_class='all'").pluck().get(window));
     assert.equal(payload.totals.observedBytes, 2800, window);
     assert.deepEqual(payload.detailCoverage, {detailBytes:2800, destinationBytes:1100, appBytes:2100}, window);
+    const coverage = payload.flowAttribution;
+    assert.equal(coverage.namedAppShare, 1, window);
+    assert.equal(coverage.appOnlyBytes, 1000, window);
+    assert.equal(coverage.neitherBytes, 700, window);
+    assert.equal(coverage.hostBytes, 500, window);
     assert.deepEqual(payload.dashboardAnalytics.topDestinations.map(d => [d.label,d.bytes]), [[host,1100]]);
     assert.deepEqual(payload.dashboardAnalytics.topAppFamilies.map(a => [a.app_family,a.bytes,a.sample_domains]), [["YouTube",1900,[host]],["Zoom",200,[]]]);
     const target = {client_key:client,id:client,total_bytes:2800};

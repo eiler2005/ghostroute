@@ -306,3 +306,30 @@ body:has(.mobile-shell){background:#101214}
   .network-transfers>div{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
   .network-transfers dd{margin:0}
 }
+
+/* Measured samples on the dashboard and in a selected client's panel. */
+.flow-attribution{container:coverage / inline-size;font-variant-numeric:tabular-nums;--flow-line:#30353b;--flow-dim:#a1a9b2}
+.flow-attribution .flow-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;margin-bottom:16px}
+.flow-attribution h2{margin:0}
+.flow-attribution dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin:0}
+.flow-attribution dl>div{--track:var(--mint)}
+.flow-attribution dl>div:nth-child(2){--track:#ad9bff}
+.flow-attribution dl>div:last-child{--track:#81caff}
+.flow-attribution dt,.flow-attribution dd,.flow-attribution .flow-heading span,.flow-attribution details{font-size:14px;line-height:1.45;color:var(--flow-dim);margin:0}
+.flow-attribution dd:first-of-type{font-size:23px;font-weight:600;letter-spacing:-.03em;color:var(--text);margin:2px 0 7px}
+.flow-track,.flow-track i{display:block;height:5px;border-radius:6px;background:var(--flow-line)}
+.flow-track{margin-top:7px;overflow:hidden}
+.flow-track i{background:var(--track)}
+.flow-attribution details{margin-top:12px;border-top:1px solid var(--flow-line)}
+.flow-attribution summary{padding:10px 0 0;cursor:pointer;color:var(--text)}
+.flow-attribution summary::marker{color:var(--flow-dim)}
+.flow-attribution details p{margin:6px 0 0;font-size:14px;line-height:1.5}
+.client-usage .flow-attribution{margin-top:14px}
+@container coverage (max-width:680px){
+  .flow-attribution dl{grid-template-columns:minmax(0,1fr);gap:14px}
+  .flow-attribution dl>div{display:grid;grid-template-columns:1fr auto;column-gap:8px;align-items:center;position:relative;padding-bottom:10px}
+  .flow-attribution dd:first-of-type{grid-column:2;grid-row:1/3;margin:0;font-size:20px}
+  .flow-attribution dt{color:var(--text);font-weight:550}
+  .flow-attribution dd:last-child{font-size:13px}
+  .flow-attribution .flow-track{position:absolute;inset:auto 0 0}
+}

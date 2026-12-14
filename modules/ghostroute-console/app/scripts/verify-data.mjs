@@ -37,8 +37,15 @@ for (const trafficClass of ["all", "client", "personal_cloud", "service_backgrou
   for (const period of ["today", "week", "month"]) {
     const filters = { period, trafficClass };
     const scope = period + "/" + trafficClass;
-    const { model, todayPoints, detailCoverage, topDestinations, topApps } = dashboardView(filters);
+    const { model, todayPoints, detailCoverage, flowAttribution, topDestinations, topApps } = dashboardView(filters);
     const { detailBytes, destinationBytes, appBytes } = detailCoverage;
+    if (detailBytes > 0) {
+      assert.equal(flowAttribution.sampledBytes, detailBytes, scope);
+      assert.equal(flowAttribution.appOnlyBytes + flowAttribution.namedAppBytes, appBytes, scope);
+      assert.equal(flowAttribution.unnamedBytes + destinationBytes, detailBytes, scope);
+      assert.equal(flowAttribution.neitherBytes + flowAttribution.appOnlyBytes, flowAttribution.unnamedBytes, scope);
+      assert.equal(flowAttribution.namedAppShare, destinationBytes ? flowAttribution.namedAppBytes / destinationBytes : null, scope);
+    } else assert.equal(flowAttribution, null, scope);
     for (const [rows, matched] of [[topDestinations, destinationBytes], [topApps, appBytes]]) {
       const shown = rows.reduce((sum, row) => sum + row.bytes, 0);
       assert.ok(shown <= matched && matched <= detailBytes, scope + " full-window attribution");

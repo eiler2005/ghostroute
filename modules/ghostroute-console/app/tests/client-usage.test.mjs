@@ -131,6 +131,8 @@ test("the selected client's key owns its bytes even if a different device shares
     add("ip-only", "198.51.100.70", 70 * mib);
     const device = {id: "ip-only", total_bytes: mib};
     const sample = clientUsageForDevice(device, {}, {});
+    assert.equal(sample.flowAttribution.namedAppShare, null);
+    assert.equal(sample.flowAttribution.neitherBytes, 70 * mib);
     assert.equal(sample.sampledBytes, 70 * mib);
     assert.equal(sample.unnamedBytes, 70 * mib);
     assert.equal(sample.conflict, true);
@@ -148,6 +150,7 @@ test("the selected client's key owns its bytes even if a different device shares
       assert.equal(current.conflict, false);
     }
     const empty = clientUsageForDevice(device, { route: "VPS" }, {});
+    assert.equal(empty.flowAttribution, null);
     assert.equal(empty.sampledBytes, 0);
     assert.equal(empty.unnamedBytes, 0);
     assert.equal(empty.conflict, false);
@@ -170,6 +173,9 @@ test("the selected client's key owns its bytes even if a different device shares
     add("second", "edge.zoom.us", 500);
     const device = {id: "mixed", total_bytes: 80};
     const usage = clientUsageForDevice(device, {}, {});
+    assert.equal(usage.flowAttribution.namedAppBytes, 20);
+    assert.equal(usage.flowAttribution.appOnlyBytes, 30);
+    assert.equal(usage.flowAttribution.namedAppShare, 20/30);
     assert.equal(usage.sampledBytes, 85);
     assert.equal(usage.unnamedBytes, 55);
     assert.equal(usage.domainBytes, 30);
@@ -182,6 +188,7 @@ test("the selected client's key owns its bytes even if a different device shares
     assert.equal(filtered.unnamedBytes, 50);
     assert.equal(filtered.conflict, false);
     const search = clientUsageForDevice(device, {}, { family:"Zoom", query:"absent", page:"42" });
+    assert.deepEqual(search.flowAttribution, usage.flowAttribution);
     assert.equal(search.sampledBytes, usage.sampledBytes);
     assert.equal(search.appOnlyBytes, 30);
     assert.deepEqual(search.rows, []);

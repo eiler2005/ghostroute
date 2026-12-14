@@ -809,6 +809,32 @@ test("live API uses the same flow list as the flows API", async ({ request }) =>
   expect(liveBody.flows.map((row: { id: string }) => row.id)).toEqual(flowsBody.flows.map((row: { id: string }) => row.id));
 });
 
+test("flow coverage uses all samples and a separate named denominator on both screens", async ({ page, isMobile }) => {
+  for (const path of ["/", "/clients?client=test-iphone-heavy&usageView=domains"]) {
+    await page.goto((isMobile ? "/m" : "") + path);
+    const coverage = page.getByRole("region", { name: "Flow coverage" });
+    await expect(coverage).toBeVisible();
+    const metrics = coverage.locator("dl > div");
+    await expect(metrics).toHaveCount(3);
+    const values = await metrics.evaluateAll(nodes => nodes.map(node => {
+      const {part, total} = (node as HTMLElement).dataset;
+      return { part: Number(part), total: Number(total) };
+    }));
+    expect(values[0].total).toBeGreaterThan(0);
+    expect(values[1].total).toBe(values[0].part);
+    expect(values[2].total).toBe(values[0].total);
+    expect(values[1].part).toBeLessThanOrEqual(values[2].part);
+    for (const [i, {part, total}] of values.entries()) {
+      const pct = 100 * part / total;
+      await expect(metrics.nth(i).locator("dd").first()).toHaveText(!total ? "—"
+        : pct > 0 && pct < 0.1 ? "<0.1%" : pct.toFixed(1) + "%");
+    }
+    await coverage.locator("summary").click();
+    await expect(coverage.getByText(/Connection hosts supplied/)).toBeVisible();
+    expect(await coverage.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+});
+
 test("dashboard shares include unnamed traffic and preserve the scope in Apps", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop ranking percentages");
   await page.goto("/");

@@ -9,6 +9,7 @@ MAX_ANSWERS = 16000
 MAX_NAMES = 32
 MAX_EVIDENCE = 60000
 HOST_WINDOW = 3
+READ_BATCH = 0.1
 CONFLICT = object()
 
 
@@ -97,14 +98,24 @@ class Ledger:
             ambiguous = prior and born - prior[1] <= HOST_WINDOW
             self.recent[key] = (None if ambiguous else generation, born, choices)
 
-    def on_host(self, stamp, key, name):
+    def on_host(self, stamp, key, name, *, batch_start=None):
         """An opening TLS/QUIC host can disambiguate a live set, never override it."""
         self._observe()
         if not self.hosts or key not in self.recent:
             return
         generation, born, choices = self.recent[key]
-        if (generation is None or generation in self.closed or not 0 <= stamp - born <= HOST_WINDOW
+        if (generation is None or generation in self.closed or not math.isfinite(stamp)
+                or stamp - born > HOST_WINDOW
                 or key[3] not in ("tcp", "udp") or not 0 < len(name) <= 253):
+            return
+        # A QUIC Initial can itself trigger NEW. The packet socket can be
+        # ready before netlink in the same drain. Do not retain orphan names
+        # across drains or bind one to a reused tuple, even after a slow close.
+        early = stamp < born
+        if early and (key[3] != "udp" or batch_start is None or
+                      not self.at <= batch_start <= stamp or born - batch_start > READ_BATCH or
+                      any(k == key and (k, ident) != generation
+                          for group in (self.flows, self.closed, self.retired) for k, ident in group)):
             return
         name = name.lower().removesuffix(".")
         up, down, pin, source = self.flows[generation]
@@ -113,6 +124,7 @@ class Ledger:
             self.recent[key] = None, born, ()
         elif not pin:
             self.flows[generation] = up, down, name, "tls" if key[3] == "tcp" else "quic"
+            return early
 
     def disable_hosts(self):
         if not self.hosts:

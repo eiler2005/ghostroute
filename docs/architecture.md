@@ -612,6 +612,13 @@ counter deltas to a connection generation before aggregation. Its host signal
 is independent of the DNS journal and never creates a DNS query. App-only
 agreement between several domains cannot establish a unique domain.
 
+The [RAM comparison](traffic-quality.md#compare-a-ram-pilot-with-v3)
+reads two snapshots of the same observer and a separate v3 report. It
+removes the starting counters and aligns the remaining deltas by time.
+The comparison produces only diagnostic totals. Console receives its
+flow detail through the v3 import alone. There is no second writer to
+the traffic pyramid and no automatic promotion of a pilot.
+
 Device intervals and sampled flows have distinct measurement boundaries.
 The v3 reader compares deduplicated detail with its covering LAN intervals.
 Console compares all measured destinations, including unnamed IPs, with

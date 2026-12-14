@@ -11,6 +11,8 @@ export function clientUsage(evidence, options = {}) {
   const selectedFamily = options.family || "";
   let domainBytes = 0;
   let appBytes = 0;
+  let namedAppBytes = 0;
+  let hostBytes = 0;
   let conflict = false;
   for (const row of evidence) {
     conflict ||= Boolean(row.accounting_conflict);
@@ -25,6 +27,8 @@ export function clientUsage(evidence, options = {}) {
     if (domain) {
       allDomains.add(domain);
       domainBytes += bytes;
+      if (row.app_source === "connection_host") hostBytes += bytes;
+      if (family) namedAppBytes += bytes;
       if (!selectedFamily || family === selectedFamily) {
         // A DNS match and a connection host can name the same destination.
         // Group their disjoint byte portions only after applying the app filter.
@@ -73,7 +77,7 @@ export function clientUsage(evidence, options = {}) {
   const pages = Math.max(1, Math.ceil(result.length / pageSize));
   const page = Math.min(pages, Math.max(1, Number.parseInt(options.page, 10) || 1));
   return {
-    showDomains, appCount: apps.size, domainCount: allDomains.size, appBytes, domainBytes,
+    showDomains, appCount: apps.size, domainCount: allDomains.size, appBytes, domainBytes, namedAppBytes, hostBytes,
     appOnlyBytes: apps.get(selectedFamily)?.ambiguousBytes || 0, conflict,
     rows: result.slice((page - 1) * pageSize, page * pageSize),
     total: result.length, page, pages,

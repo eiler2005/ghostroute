@@ -1,4 +1,5 @@
 import { clientUsage } from "../../client-usage.mjs";
+import { flowAttribution } from "../../flow-attribution.mjs";
 import { measuredClientDestinations } from "../selectors";
 import type { ConsoleFilters } from "../types";
 
@@ -54,6 +55,7 @@ export function clientUsageForDevice(
   return {
     ...usage,
     sampledBytes,
+    flowAttribution: flowAttribution({ ...usage, sampledBytes }),
     unnamedBytes: sampledBytes - usage.domainBytes,
     conflict: !filtered && Number.isSafeInteger(total) && total > 0 && sampledBytes > total,
   };

@@ -36,6 +36,13 @@ data in RAM does not make removing a mounted drive safe.
    seconds of creation. An incompatible name invalidates the association.
    Encrypted names, incomplete observations and shared addresses can remain
    unknown. When a handshake source fails, stop using its bindings.
+   The [first QUIC datagram](https://www.rfc-editor.org/rfc/rfc9000.html#section-7)
+   can carry the ClientHello. Linux can queue it on the
+   [packet socket](https://man7.org/linux/man-pages/man7/packet.7.html)
+   before conntrack announces creation. Accept this order only for a
+   validated QUIC name and a single new generation in the same 100 ms
+   read batch. Reject earlier batches, closed or reused tuples, lease
+   changes and contradictory names. TCP still requires a prior opening.
 5. The local operator CLI generates a bounded domain table from the JS
    pilot catalog. The router classifies names in memory. A stable ASUS
    label alone is a hint. An independent recognized nDPI service can
@@ -173,6 +180,11 @@ separate validation.
   by UDP without a name. `udp_named_pct` is the share of **UDP bytes only**
   with a name. Both include ordinary HTTPS over UDP. The `unknown` path
   counter concerns WAN visibility and gives no information about names.
+  New reports split `bytes.unnamed_udp` into `unnamed_udp_443` and
+  `unnamed_udp_other`. These are subsets. A port alone proves neither
+  a protocol nor an application. `early_quic_matches` counts opening
+  matches before later conflict checks, never bytes or distinct apps.
+  Older summaries cannot reconstruct this split. Zero counters can be absent.
 - `app_of_named_pct` divides recognized named bytes by named bytes.
   `app_of_all_pct` includes independently confirmed app-only bytes and
   divides by measured client bytes. An empty denominator returns null.
@@ -182,3 +194,14 @@ separate validation.
 - Evaluate the 50–60% name and 80% application-among-named goals only on
   comparable windows. Verify attribution accuracy on known transfers.
   The healthy-operation threshold and classification goals are independent.
+
+## Compare a pilot with Console collection
+
+Use the [time-aligned comparison](../../../docs/traffic-quality.md#compare-a-ram-pilot-with-v3)
+from the control checkout. Save two reports from the same run in an
+ignored private directory. Choose boundaries near actual production
+polls, a multiple of five minutes apart. The first report establishes
+the baseline. Keep the pilot running through the second reading.
+Use the original manifest and Git revision in the private journal.
+Starting a new build discards the connection registry, so never splice
+different runs. The unmodified production sampler continues independently.

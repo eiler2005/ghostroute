@@ -68,6 +68,55 @@ unverified label while retaining every byte.
 Reporting a DNS label, a connection host or a likely application does not
 establish user intent.
 
+## Compare a RAM pilot with v3
+
+![Independent RAM, v3 and WAN readings over one period](assets/diagrams/ghostroute-ram-comparison-en.png)
+
+The [continuous pilot](../modules/traffic-observatory/docs/ram-pilot.md)
+counts verified increments every minute. Production exports separate
+five-minute samples. Compare the same clock interval without assuming
+the two collectors saw the same connections.
+
+Run from the control checkout. Both reports and any saved output belong
+in ignored operator storage. Keep the raw v3 report in the pipe.
+
+```sh
+export GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE=1 GHOSTROUTE_TRAFFIC_FACTS_SOURCE=evidence
+export GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE=1
+export GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN=0
+export GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE=0
+modules/traffic-observatory/bin/traffic-facts --json today --with-evidence |
+  node modules/traffic-intelligence/bin/ram-compare.mjs "$BEFORE" "$AFTER"
+```
+
+The command subtracts cumulative pilot counters once and checks v3
+evidence from the first poll **exclusive** to the last poll **inclusive**.
+Both v3 endpoints must exist within 30 seconds of their RAM reports.
+Every five-minute interval must be present. Gaps, missing counters,
+host loss, unavailable QUIC, counter regressions, duplicate samples,
+invalid sums and known row ceilings invalidate the comparison.
+The output contains aggregate counts and timestamps only.
+
+Compare upload and download separately. `namedPct` includes DNS and
+connection hosts. `appsOfNamedPct` excludes app-only matches.
+`appsOfAllPct` includes such matches. The pilot can use an independent
+classifier and v3 can use same-family DNS consensus. Neither observer
+assigns a missing domain from a port number. A difference in observed
+totals requires investigation before claiming a classification gain.
+The live release check always chooses its own latest nine polls.
+
+For an independent check, use one authenticated HTTPS connection per
+direction with synthetic content, for example the
+[Cloudflare measurement endpoints](https://github.com/cloudflare/speedtest).
+Read the client socket and original/reply conntrack counters on either
+side of the transfer. Require the same tuple and connection ID throughout.
+Record the smaller delta divided by the larger in each test direction.
+TCP payload and network-layer counts can differ due to headers and retries.
+Repeat with a LAN-only transfer and check that its tuple is absent from
+external samples. Background WAN activity can continue during this check.
+Then trace the test into the next production poll. A matching byte count
+alone cannot prove the correct name or application.
+
 ## Comparing candidate evidence
 
 A connection can retain a set of two to 32 distinct DNS names and their ages

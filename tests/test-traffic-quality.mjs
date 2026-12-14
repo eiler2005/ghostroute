@@ -67,6 +67,59 @@ function report({ bytes = () => atTarget, omit = [], lag = 0, shared, continued 
 
 const boundary = report();
 
+test("RAM comparison checks both boundaries and byte deltas, with no release decision or identifiers", () => {
+  const command = fileURLToPath(new URL("../modules/traffic-intelligence/bin/ram-compare.mjs", import.meta.url));
+  const directory = mkdtempSync(join(tmpdir(), "ram-window-"));
+  const files = ["before", "after"].map(f => join(directory, f));
+  // The ninth production poll ends one minute before now. Align to polls 6–8.
+  const start = now / 1000 - 60 - 4 * 300 + 12;
+  const a = { start, status: "trial", updated: start + 300, observed_s: 300, windows: 5, wan_windows: 5,
+    gaps: 0, missing: 0, host_losses: 0, quic_enabled: true, wan_rx: 800, wan_tx: 100,
+    bytes: { measured: 70, up: 20, down: 50, tcp: 70, dns: 40, named: 40, unnamed_tcp: 30 } };
+  const b = { ...a, updated: start + 900, observed_s: 900, windows: 15, wan_windows: 15,
+    wan_rx: 1500, wan_tx: 300, apps: { private: 55 },
+    bytes: { measured: 170, up: 30, down: 140, tcp: 130, udp: 40, dns: 50, tls: 50,
+      named: 100, unnamed_tcp: 30, unnamed_udp: 40, app: 55, app_named: 45, app_without_name: 10 } };
+  function run(last, data = boundary) {
+    [a, last].forEach((value,i) => writeFileSync(files[i], JSON.stringify(value)));
+    const input = join(directory, "facts");
+    writeFileSync(input, JSON.stringify(data));
+    const fd = openSync(input, "r");
+    try {
+      return spawnSync(process.execPath, [command, ...files],
+        { stdio: [fd, "pipe", "pipe"], encoding: "utf8", timeout: 10_000 });
+    } finally {
+      closeSync(fd);
+    }
+  }
+  try {
+    const result = run(b);
+    assert.equal(result.status, 0);
+    const pair = JSON.parse(result.stdout);
+    assert.equal(pair.diagnosticOnly, true);
+    assert.equal(pair.sameFlowPopulation, false);
+    assert.equal(pair.facts.total, 25_000_000);
+    assert.equal(pair.facts.namedPct, 80);
+    assert.equal(pair.pilot.namedPct, 60);
+    assert.equal(pair.pilot.appsOfNamedPct, 75);
+    assert.equal(pair.pilot.appsOfAllPct, 55);
+    assert.deepEqual(pair.wan, {rx:700, tx:200});
+    assert.doesNotMatch(result.stdout, /private|googlevideo|192\.0\.2\.|pass/i);
+    for (const change of [{start:start+1}, {gaps:1}, {missing:1}, {host_losses:1}, {wan_tx:0},
+      {wan_windows:14}, {updated:b.updated+31}, {status:"stale"}, {quic_enabled:false},
+      {bytes:{...b.bytes,down:142}}, {bytes:{...b.bytes,app_named:60}}]) {
+      assert.equal(run({...b,...change}).status, 1);
+    }
+    for (const omit of [[5],[6],[7]]) assert.equal(run(b, report({omit})).status, 1);
+    const duplicate = structuredClone(boundary);
+    duplicate.traffic_evidence.flow_samples.push(duplicate.traffic_evidence.flow_samples[18]);
+    duplicate.collector_metrics.source_row_counts.flow_samples++;
+    assert.equal(run(b, duplicate).status, 1);
+  } finally {
+    rmSync(directory, { recursive:true, force:true });
+  }
+});
+
 test("host evidence is exclusive to a matching stream and never boosts DNS", () => {
   const data = structuredClone(boundary);
   const sample = data.traffic_evidence.flow_samples[0];

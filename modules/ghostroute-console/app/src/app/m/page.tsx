@@ -1,6 +1,7 @@
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
 import { NetworkTraffic } from "@/components/NetworkTraffic";
+import { FlowAttribution } from "@/components/FlowAttribution";
 import { bytes, compactBytes } from "@/components/Widgets";
 import { dashboardChannels } from "@/lib/dashboard-view.mjs";
 import { channelColors } from "@/lib/channel-colors";
@@ -49,8 +50,7 @@ function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }
   );
 }
 
-function TopDestinations() {
-  const rows = mobileDestinations();
+function TopDestinations({ rows }: Pick<ReturnType<typeof mobileDestinations>, "rows">) {
   return (
     <MobileSection title="Top destinations" detail="Today · Only traffic with a known destination" href="/m/traffic">
       {rows.length ? (
@@ -92,12 +92,14 @@ export default async function MobileHomePage({ searchParams }: { searchParams?: 
   const live = Array.isArray(mobileHome.live) ? mobileHome.live : [];
   const alarms = summaryAlarms.slice(0, 5);
   const channelTraffic = channelTrafficForPeriod("today");
+  const destinations = mobileDestinations();
   return (
     <MobileShell active="/m" model={model} filters={filters} desktopPath="/">
       <NetworkTraffic boundary={networkBoundaryForPeriod("today")} />
       <DailyTraffic rows={channelTraffic} />
       <MobileSection title="Top clients" detail="Today · measured client traffic" href="/m/clients"><MobileClientList rows={clients} /></MobileSection>
-      <TopDestinations />
+      <FlowAttribution coverage={destinations.flowAttribution} />
+      <TopDestinations rows={destinations.rows} />
       <MobileSection title="Recent flows" href="/m/traffic"><MobileFlowList rows={flows} /></MobileSection>
       <MobileSection title="DNS interest" href="/m/dns"><MobileDnsList rows={dnsRows} /></MobileSection>
       <MobileSection title="Health Center" href="/m/health"><MobileAlarmList rows={alarms} /></MobileSection>

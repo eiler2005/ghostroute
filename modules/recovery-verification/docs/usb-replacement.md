@@ -179,6 +179,13 @@ channel and reboot checks. Keep the missing history marked as unavailable.
 8. Verify that `/opt` resolves to the new writable device, selected `/opt`
    directories are no longer RAM binds, and a write/readback succeeds. Compare
    critical custom binaries/configurations with the verified archives.
+   Check tar hard links as well as regular members. A selective restore
+   can omit a pinned executable when its archive entry contains only a
+   link target. Verify the archive target, engine digest and executable
+   mode before restoring that link on the same filesystem. Retain all
+   pins and issued profiles. Check the actual volume label against the
+   firmware mount hook and verify the exact init path called by the hook.
+   A working temporary mount alone cannot prove a successful cold boot.
 9. Set `ENABLED=0` in the private read-only recovery config after writable
    startup is proven. Preserve its previous config and seed for rollback.
 10. Check DNS, managed/sensitive egress, client ingress, collector and SSH source

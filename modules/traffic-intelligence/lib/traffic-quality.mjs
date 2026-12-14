@@ -139,9 +139,8 @@ function qualifiedConsensus(row, sample, link, byPeer) {
   return linked && JSON.stringify([...names].sort()) === JSON.stringify(domains);
 }
 
-// Fail closed on bad arithmetic or missing evidence. The offline unit tests
-// inject a clock. The release command always takes the current wall clock.
-export function checkTrafficQuality(report, now = Date.now()) {
+// Share the evidence checks, never the release decision, with diagnostics.
+function checkedSamples(report, now, period) {
   const invalid = { status: "invalid", dnsPass: false, appsPass: false };
   const raw = report?.traffic_evidence;
   if (report?.schema_version !== 3 || report.source?.source_report !== "traffic-evidence" ||
@@ -152,7 +151,17 @@ export function checkTrafficQuality(report, now = Date.now()) {
       countsReported.flow_samples !== raw.flow_samples.length || countsReported.dns_queries !== raw.dns_queries.length ||
       countsReported.dns_links !== report.dns_links.length) return invalid;
   const flows = report.traffic_facts.filter(row => row?.evidence_level === "flow_sample");
-  const times = [...new Set(raw.flow_samples.map(s => timestamp(s.ts)))].sort((a,b) => a-b).slice(-POLLS);
+  const all = [...new Set(raw.flow_samples.map(s => timestamp(s.ts)))].sort((a,b) => a-b);
+  let times = all.slice(-POLLS);
+  if (period) {
+    // Both endpoints must have an actual poll. The first is a baseline.
+    const { start, end } = period;
+    const aligned = all.filter(t => t >= start - 30_000 && t <= end + 30_000);
+    if (aligned.length < 2 || Math.abs(aligned[0] - start) > 30_000 ||
+        Math.abs(aligned.at(-1) - end) > 30_000 ||
+        aligned.some((t,i) => i && Math.abs(t - aligned[i-1] - INTERVAL) > 30_000)) return invalid;
+    times = aligned.slice(1);
+  }
   if ((!times.length && flows.length) || times.some(t => !Number.isFinite(t)) || flows.some(f => !Number.isFinite(timestamp(f.event_ts_utc)))) return invalid;
   const slots = new Map(times.map((time,i) => [time,i]));
   const samples = new Map();
@@ -176,7 +185,7 @@ export function checkTrafficQuality(report, now = Date.now()) {
   const totals = times.map(() => 0), counts = times.map(() => 0);
   for (const row of flows) {
     const t = timestamp(row.event_ts_utc);
-    if (t < times[0]) continue;
+    if (t < times[0] || (period && t > times.at(-1))) continue;
     const sample = samples.get(row.sample_id);
     if (!row.fact_id || seen.has(row.fact_id) || !consistent(row, sample)) return invalid;
     samples.delete(row.sample_id);
@@ -202,6 +211,23 @@ export function checkTrafficQuality(report, now = Date.now()) {
   }
   if (samples.size || !Number.isSafeInteger(totals.reduce((a,b) => a+b, 0))) return invalid;
   const coverage = trafficCoverage({ ...report, traffic_facts: selected });
+  return { coverage, totals, counts, times, selected };
+}
+
+export function observedInterval(report, start, end) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) throw new Error();
+  const { coverage, counts, times, selected } = checkedSamples(report, end, { start, end });
+  if (!coverage || counts.some(n => !n || n === 1200 || n >= 2400)) throw new Error();
+  const up = selected.reduce((sum, row) => sum + row.bytes_up, 0);
+  return { coverage, polls: times.length, up, down: coverage.flowBytes - up };
+}
+
+// Fail closed on bad arithmetic or missing evidence. The offline unit tests
+// inject a clock. The release command always takes the current wall clock.
+export function checkTrafficQuality(report, now = Date.now()) {
+  const result = checkedSamples(report, now);
+  if (!result.coverage) return result;
+  const { coverage, totals, counts, times } = result;
   const blocks = [0,3,6].map(i => totals.slice(i,i+3).reduce((a,b) => a+b, 0));
   const generated = timestamp(report.generated_at);
   const gaps = times.some((t,i) => i > 0 && Math.abs(t - times[i-1] - INTERVAL) > 30_000);

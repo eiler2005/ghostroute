@@ -37,6 +37,23 @@ Dashboard fallback share the app-ranking function. These enrichments never chang
 volumes, assign residual bytes to popular apps, or turn unknown route evidence into
 known zeroes. Mobile Apps' DNS list reads DNS evidence, not the application byte list.
 
+The optional `flowAttribution` field travels with the prepared Dashboard
+window. The data layer computes it over all eligible detail before
+ranking, preserving separate byte counts for domains, verified connection
+hosts, app matches and the intersection of named and app-matched traffic.
+An app-only consensus contributes once to app coverage. Domain and app
+percentages never use the sum of the displayed leaders as their base.
+The client selector applies the same arithmetic to its scoped rows before
+pagination. Desktop and mobile render these results without querying the
+router or performing a second aggregation.
+
+The [shared calculation](../app/src/lib/flow-attribution.mjs) rejects
+unsafe integers, impossible intersections and empty samples. With a
+positive sample and zero named bytes, only the among-named ratio is
+undefined. Older cached windows keep their rankings until the next
+rebuild fills the new field. Returning to the previous reader ignores
+the extra JSON field. No table migration or history reset is needed.
+
 Facts may declare `measurement_role` (`volume` or `detail`), measurement scope,
 and UTC interval bounds. Volume counter facts with
 `destination_kind=unattributed_counter` contribute to totals without becoming

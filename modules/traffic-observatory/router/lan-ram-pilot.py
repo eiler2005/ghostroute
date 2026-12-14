@@ -150,6 +150,8 @@ def account(rows, before, after, targets, evidence, catalog):
             counts["named"] += size
         else:
             counts["unnamed_" + key[3]] += size
+            if key[3] == "udp":
+                counts["unnamed_udp_443" if key[2] == "443" else "unnamed_udp_other"] += size
         current = after["flows"].get(key)
         survives = current and current[0] == ident
         if guard.eligible(key):
@@ -285,10 +287,15 @@ def run():
             report["openings"] += 1
 
     def pump(until, idle=False):
+        def host(stamp, key, name):
+            if book.on_host(stamp, key, name, batch_start=batch_start):
+                report["early_quic_matches"] = report.get("early_quic_matches", 0) + 1
+
         while time.monotonic() < until:
             check(idle=idle and time.monotonic() + 3 < until)
+            batch_start = time.time()
             reader.drain(previous["leases"], paired, event,
-                         min(until, time.monotonic() + 0.1), book.on_host)
+                         min(until, time.monotonic() + ledger.READ_BATCH), host)
             if reader.host_failed and book.hosts:
                 book.disable_hosts()
                 report["host_losses"] += 1

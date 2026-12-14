@@ -55,6 +55,16 @@ class RamPilot(unittest.TestCase):
             if not name:
                 self.assertIsNone(P["summary"](c, apps)["app_of_named_pct"])
 
+    def test_udp_port_split_never_grants_a_name_or_application(self):
+        https = (*K[:2], "443", *K[3:])
+        rows = [(K, "abcd", 3, 5, "", ""), (https, "ef", 7, 85, "", "")]
+        counts, apps, _ = P["account"](rows, S, S, [], {}, CAT)
+        self.assertEqual(counts["unnamed_udp_443"], 92)
+        self.assertEqual(counts["unnamed_udp_other"], 8)
+        self.assertEqual(counts["unnamed_udp"], counts["measured"])
+        self.assertEqual(counts["named"], 0)
+        self.assertFalse(apps)
+
     def test_low_memory_skips_optional_child(self):
         with patch.dict(G, available=lambda: 120000):
             self.assertEqual(P["child"]("wan", [K], None)["status"], "memory")
@@ -101,8 +111,14 @@ class RamPilot(unittest.TestCase):
                 if failure == "loss" or (failure == "pause_loss" and t[0] > 4):
                     raise ValueError
                 if t[0] == 0:
-                    paired(100, *K[:2], "video.example", 50)
+                    if failure == "early":
+                        t[0] += 0.02
+                    else:
+                        paired(100, *K[:2], "video.example", 50)
                     event("open", K, "abcd", None, None)
+                    if failure == "early":
+                        host(100.01, K, "video.example")
+                        paired(100.04, *K[:2], "late.example", 10)
                 t[0] = until
 
         def snap(reader):
@@ -148,6 +164,13 @@ class RamPilot(unittest.TestCase):
         self.assertEqual(last["wan_rx"], 1260)
         self.assertEqual(last["sensors"]["stun_memory"], 4)
         self.assertEqual(last["app_of_named_pct"], 100)
+
+    def test_first_udp_message_in_one_batch_keeps_only_the_confirmed_name(self):
+        last = self.simulate("early")[-1]
+        self.assertEqual(last["early_quic_matches"], 1)
+        self.assertEqual(last["bytes"]["quic"], last["bytes"]["measured"])
+        self.assertEqual(last["bytes"]["app"], last["bytes"]["measured"])
+        self.assertNotIn("dns", last["bytes"])
 
     def test_fail_closed_and_retry_cap(self):
         for failure, reason in [("loss", "reader"), ("storage", "storage"), ("stop", "stop")]:

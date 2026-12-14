@@ -110,8 +110,18 @@ async function capture(mobile) {
       return !/Test\/|\.invalid|\b(?:\d+\.){3}\d+\b|https?:\/\//i.test(visible)
         && document.documentElement.scrollWidth <= innerWidth;
     }), "Unexpected content or layout overflow");
+    await page.goto(origin + (mobile ? "/m/clients" : "/clients") +
+      "?period=week&client=test-iphone-heavy" + (mobile ? "&usageView=domains" : ""),
+      { waitUntil: "networkidle" });
+    const usage = page.locator("#client-usage");
+    await usage.getByRole("region", { name: "Flow coverage" }).waitFor();
+    assert.match(await usage.locator("h2").innerText(), /^Traffic for Test\//);
+    await usage.getByRole("list", { name: mobile ? "Domains" : "Applications" }).waitFor();
+    assert(!/\b(?:\d+\.){3}\d+\b|https?:\/\//i.test(await usage.innerText()));
+    assert(await usage.evaluate(el => el.scrollWidth <= el.clientWidth));
+    const client = await usage.screenshot({ animations: "disabled" });
     assert(running());
-    return png;
+    return { png, client };
   } finally {
     await browser.close();
   }
@@ -129,8 +139,10 @@ try {
   const desktop = await capture(false);
   const mobile = await capture(true);
   mkdirSync(images, { recursive: true });
-  writeFileSync(resolve(images, "console-desktop.png"), desktop);
-  writeFileSync(resolve(images, "console-mobile.png"), mobile);
+  writeFileSync(resolve(images, "console-desktop.png"), desktop.png);
+  writeFileSync(resolve(images, "console-mobile.png"), mobile.png);
+  writeFileSync(resolve(images, "client-apps.png"), desktop.client);
+  writeFileSync(resolve(images, "client-domains.png"), mobile.client);
 } finally {
   if (running()) {
     server.kill("SIGTERM");

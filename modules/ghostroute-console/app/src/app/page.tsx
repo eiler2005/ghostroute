@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 import { channelColors } from "@/lib/channel-colors";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { NetworkTraffic } from "@/components/NetworkTraffic";
+import { FlowAttribution } from "@/components/FlowAttribution";
 import { networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
 import { bytes, compactBytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
 import { dashboardView } from "@/lib/server/selectors/dashboard-view";
@@ -305,7 +306,7 @@ function UsageChart({ points, note }: { points: Array<Record<string, any>>; note
 export default async function Dashboard({ searchParams }: { searchParams?: SearchParams }) {
   const filters = await filtersFromSearchParams(searchParams);
   const {
-    model, analytics, channelTraffic, channelHistory, trafficWindowText, todayPoints, detailCoverage, appsHref,
+    model, analytics, channelTraffic, channelHistory, trafficWindowText, todayPoints, detailCoverage, flowAttribution, appsHref,
     inventoryTopClients, topDestinations, topApps, serviceTraffic, needsAttribution,
     latestDecisions, intelligenceSummary,
   } = dashboardView(filters);
@@ -345,6 +346,7 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
             ))}</div> : <p>No channel history observed</p>}
           </details>
         </section>
+        <FlowAttribution coverage={flowAttribution} />
         <div className={topDestinations.length > 6 ? "dashboard-rank-grid" : "dashboard-rank-grid short-rankings"}>
           <RankedClients rows={inventoryTopClients} />
           <RankedDestinations rows={topDestinations} coverage={detailCoverage} />

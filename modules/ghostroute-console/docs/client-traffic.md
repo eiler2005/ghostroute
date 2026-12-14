@@ -21,6 +21,25 @@ device counter. The warning below makes the differing scopes visible.
 
 ## Reading the numbers
 
+**Flow coverage** uses the same measured population for the three
+percentages on both dashboards and in the selected device panel.
+The device panel follows the period and traffic filters. Searching
+the list, opening an app or moving to the next page keeps the base fixed.
+
+| Metric | Numerator | Denominator |
+|---|---|---|
+| With a domain | Bytes with one observed name | All sampled bytes |
+| Apps among named traffic | Named bytes with a client app match | Bytes with one observed name |
+| Apps across all samples | Named matches plus app-only matches | All sampled bytes |
+
+Expand **without a domain** to see how much of that traffic has only
+an app and how much is still unknown. A connection host is one source
+of a domain. A shared DNS address can match an app without naming the
+destination. For 100 sampled bytes, 50 named, 40 matched among those
+50 and 35 app-only, the three values are 50%, 80% and 75%. Fifteen
+bytes remain entirely unknown. A dash means no denominator.
+The panel describes coverage. It cannot certify which program ran.
+
 - **Device counter** shows the inventory total for the period. It may
   include estimates. Device hooks can miss locally intercepted traffic or
   traffic on an accelerated forwarding path.

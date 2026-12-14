@@ -1,6 +1,7 @@
 import { concreteTrafficDestination, isPrimaryTrafficDestinationLabel } from "./traffic-window.mjs";
-import { classifyAppFamily, isObservedClientApp } from "./app-family.mjs";
+import { classifyAppFamily, hasConnectionHost, isObservedClientApp } from "./app-family.mjs";
 import { isServiceEvidenceRow } from "./attribution-eligibility.mjs";
+import { flowAttribution } from "./flow-attribution.mjs";
 
 // Provider estimates remain available in the IP detail view. Only a name
 // observed on this flow can contribute to the dashboard's named coverage.
@@ -13,7 +14,17 @@ function hasObservedDetail(row) {
 }
 
 export function dashboardDestinationName(row) {
-  if (!hasObservedDetail(row) || row.dns_status === "shared" || row.raw?.dns_status === "shared") return "";
+  if (!hasObservedDetail(row) || row.dns_status === "shared" || row.raw?.dns_status === "shared" ||
+      row.app_evidence?.app_source === "dns_consensus" || row.app_source === "dns_consensus") return "";
+  // Split rollups retain the verified source, while raw facts must still
+  // carry the original host proof. Reject an unrelated display label.
+  if (row.connection_host || row.raw?.connection_host) {
+    if (row.app_evidence?.app_source === "connection_host") {
+      return row.connection_host === row.destination ? row.connection_host : "";
+    }
+    const fact = row.raw?.connection_host ? row.raw : row;
+    return hasConnectionHost(fact) ? fact.connection_host : "";
+  }
   const domain = row.domain || row.raw?.domain;
   return concreteTrafficDestination(row) || (domain ? concreteTrafficDestination({ destination: domain }) : "");
 }
@@ -27,14 +38,17 @@ export function rankAppFamilyEvidence(rows, limit = 5) {
     const bytes=rowBytes(row);
     if(bytes<=0 || isServiceEvidenceRow(row) || (row.raw && isServiceEvidenceRow(row.raw)) ||
         !isObservedClientApp(label, app))continue;
-    const current=grouped.get(app.app_family)||{...app,app_family:app.app_family,bytes:0,total_bytes:0,
+    const current=grouped.get(app.app_family)||{...app,app_family:app.app_family,bytes:0,total_bytes:0,namedBytes:0,
       viaVpsBytes:0,directBytes:0,unknownBytes:0,dns_queries:0,samples:new Set(),routes:new Set()};
     const split=routeByteSplit(row);
     current.bytes+=bytes;current.total_bytes+=bytes;
     if(app.app_confidence==="medium")current.app_confidence="medium";
     current.viaVpsBytes+=split.viaVpsBytes;current.directBytes+=split.directBytes;current.unknownBytes+=split.unknownBytes;
     current.dns_queries+=number(row.dns_queries||row.query_count);
-    if(isPrimaryTrafficDestinationLabel(label))current.samples.add(label);
+    if(isPrimaryTrafficDestinationLabel(label)){
+      current.samples.add(label);
+      current.namedBytes+=bytes;
+    }
     if(row.route)current.routes.add(row.route);
     grouped.set(app.app_family,current);
   }
@@ -356,6 +370,7 @@ function topDestinations(rows, limit = 5) {
       unknownBytes: 0,
       routes: new Set(),
       clients: new Set(),
+      hostBytes: 0,
     };
     const split = routeByteSplit(row);
     current.bytes += split.totalBytes;
@@ -363,7 +378,8 @@ function topDestinations(rows, limit = 5) {
     current.directBytes += split.directBytes;
     current.unknownBytes += split.unknownBytes;
     current.routes.add(routeFromSplit(row));
-    if (row.client) current.clients.add(text(row.client));
+    if (row.connection_host || row.raw?.connection_host) current.hostBytes += split.totalBytes;
+    if (row.client_key || row.client) current.clients.add(text(row.client_key || row.client));
     grouped.set(key, current);
   }
   const total = Array.from(grouped.values()).reduce((sum, row) => sum + row.bytes, 0) || 1;
@@ -381,6 +397,7 @@ function topDestinations(rows, limit = 5) {
       unknownBytes: row.unknownBytes,
       sharePct: Math.round((row.bytes / total) * 100),
       detail: `${row.clients.size} client${row.clients.size === 1 ? "" : "s"}`,
+      hostBytes: row.hostBytes,
     }));
 }
 
@@ -390,9 +407,14 @@ function topDestinations(rows, limit = 5) {
 export function preparedEvidenceRankings(rows, detailBytes) {
   const destinations = topDestinations(rows, Infinity);
   const apps = rankAppFamilyEvidence(rows, Infinity);
-  const sum = list => list.reduce((total, row) => total + row.bytes, 0);
+  const sum = (list, field = "bytes") => list.reduce((total, row) => total + row[field], 0);
+  const destinationBytes = sum(destinations), appBytes = sum(apps);
   return {
-    detailCoverage: { detailBytes, destinationBytes: sum(destinations), appBytes: sum(apps) },
+    detailCoverage: { detailBytes, destinationBytes, appBytes },
+    flowAttribution: flowAttribution({
+      sampledBytes: detailBytes, domainBytes: destinationBytes, appBytes,
+      namedAppBytes: sum(apps, "namedBytes"), hostBytes: sum(destinations, "hostBytes"),
+    }),
     topDestinations: destinations.slice(0, 5),
     topAppFamilies: apps.slice(0, 10),
   };

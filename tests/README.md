@@ -23,7 +23,7 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 |---|---|---|
 | Accounting | `./tests/run-traffic.sh --accounting` | WAN and local forwarding separation, hairpins, observer startup, tuple reuse, directional resets, replay, gaps and route sums |
 | DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
-| Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries and synthetic v3 tests of percentage thresholds and evidence quality |
+| Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries, v3 proof and thresholds, [RAM comparison](../docs/traffic-quality.md#compare-a-ram-pilot-with-v3) baseline exclusion, resets, missing polls and disclosure checks |
 | Attribution | `./tests/run-traffic.sh --attribution` | [Isolated comparison](../modules/traffic-observatory/docs/attribution-v2.md), paired DNS transactions, proxy replays, EVE, ASUS counter resets, catalog boundaries and daily coverage |
 | Selective UDP | `./tests/run-traffic.sh --udp-pilot` | [RAM diagnostic](../modules/traffic-observatory/docs/udp-pilot.md), NAT identity, kernel filters, delayed STUN, classifier overlap, four-slot lifecycle, pressure and storage guards, interrupted reports |
 | Continuous RAM pilot | `./tests/run-traffic.sh --ram-pilot` | [Independent RAM accounting](../modules/traffic-observatory/docs/ram-pilot.md), netlink losses, owner changes, DNS expiry, host conflict, JavaScript catalog parity, byte conservation, time and memory gates |
@@ -114,8 +114,10 @@ drop and TCP fallback separately, preserve inbound direction and reject
 unscoped or portless observations as UDP exit evidence.
 The stream tests cover name retention, conflicting timestamps, shared domains,
 equal-size concurrent streams and cross-client attribution on four simultaneous
-transfers to one address. Check the original client, upload, download, name
-and family for every poll. Catalog tests check every suffix, nested service
+transfers to one address. A mixed-format replay keeps the upload and
+download of 20- and 21-field records while a parallel 25-field stream
+retains its own verified name. Check the original client, upload, download,
+name and family for every poll. Catalog tests check every suffix, nested service
 rules, weak prefixes and service-only rows. The host fixtures
 exercise the TLS filter, malformed records and proxy process boundaries.
 Replay selected TCP and UDP TPROXY entries with both matching and conflicting
