@@ -43,10 +43,20 @@ case "${1:-}" in
   preflight)
     router_ssh "$guard$room"'test ! -e "$lab" && test ! -L "$lab" && echo ready'
     ;;
-  install|install-trial)
+  install|install-trial|install-comparison|install-comparison-day)
     test "$#" -eq 2 || exit 2
-    if [[ $1 == install-trial ]]; then
-      start='export GHOSTROUTE_LAB_TRIAL=1
+    if [[ $1 != install ]]; then
+      mode=1
+      if [[ $1 == install-comparison-day ]]; then mode=day; fi
+      start="export GHOSTROUTE_LAB_TRIAL=$mode
+$start"
+    fi
+    if [[ $1 == install-comparison* ]]; then
+      guard="$guard"'
+test ! -e /tmp/ghostroute-dns-rescue/rotate.pid
+awk '\''$3=="ext4" && $4 ~ /^ro,/ {exit 1}'\'' /proc/mounts
+'
+      start=': > state/comparison.enabled
 '"$start"
     fi
     # Validate the local inputs before creating the remote directory.
@@ -70,6 +80,22 @@ if test -f report.json; then "$py" -I -S -B ./lan-traffic-lab.py status; fi'
   clients)
     router_ssh "$guard$room$enter"'exec "$py" -I -S -B ./lan-client-intervals.py report' |
       node "$root/modules/traffic-intelligence/bin/client-day.mjs"
+    ;;
+  compare)
+    # Keep private tuple detail inside the operator pipe. No raw terminal mode.
+    shift
+    router_ssh "$guard$room$enter"'exec "$py" -I -S -B -' <<'PY' |
+import json, os, runpy, time
+
+reader = runpy.run_path("lan-client-intervals.py")
+data = reader["load"]("state/lan-client-intervals.json")
+try:
+    sample = reader["comparison"](data, int(time.time()))
+except (IndexError, KeyError, ValueError):
+    raise SystemExit("No complete fresh comparison. Check the isolated pilot and memory limits.")
+print(json.dumps(sample, separators=(",", ":")))
+PY
+      python3 -B "$root/modules/traffic-observatory/tools/attribution/compare.py" "$@"
     ;;
   trial)
     # Operator supplies the verified bundle revision and the scheduled start.
@@ -215,5 +241,5 @@ test -f slots.jsonl || exit 1
   stop)
     router_ssh "$guard$enter"': > stop'
     ;;
-  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|install-trial <wheel-directory>|status|clients|trial <first-slot> <revision>|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
+  *) echo 'Usage: traffic-lab preflight|install <wheel-directory>|install-trial <wheel-directory>|install-comparison[-day] <wheel-directory>|compare [--sing-box FILE] [--eve FILE]|status|clients|trial <first-slot> <revision>|continuity [--intervals]|coverage|metrics|observations|fc-check|lifetimes|hourly|stop' >&2; exit 2 ;;
 esac

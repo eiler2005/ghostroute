@@ -184,14 +184,17 @@ router_ssh() {
     def test_trial_install_explicitly_opts_in_after_bundle_validation(self):
         pack = self.command.parent / "traffic-lab-bundle"
         pack.write_text("#!/bin/sh\nexit 0\n")
-        for action in ("install", "install-trial"):
+        for action in ("install", "install-trial", "install-comparison", "install-comparison-day"):
             result = self.invoke(action, str(self.root))
             self.assertEqual(result.returncode, 0, result.stderr)
             calls = self.root / "commands"
             command = calls.read_text()
             self.assertIn("lan-lab-run", command)
             self.assertIn("SwapTotal", command)
-            self.assertEqual("export GHOSTROUTE_LAB_TRIAL=1" in command, action == "install-trial")
+            self.assertEqual("export GHOSTROUTE_LAB_TRIAL=1" in command, action in ("install-trial","install-comparison"))
+            self.assertEqual("export GHOSTROUTE_LAB_TRIAL=day" in command, action.endswith("-day"))
+            self.assertEqual("comparison.enabled" in command, "comparison" in action)
+            self.assertEqual("ghostroute-dns-rescue" in command, "comparison" in action)
             calls.unlink()
 
     def test_coverage_is_diagnostic_and_cleans_scratch(self):

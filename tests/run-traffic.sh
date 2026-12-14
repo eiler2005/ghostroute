@@ -40,6 +40,15 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-traffic-lab-bundle.py"
     python3 "$ROOT/tests/test-traffic-lab-control.py"
     ;;
+  --attribution)
+    echo '[traffic/attribution] Offline, identical byte populations. No live gate.'
+    bash "$ROOT/tests/test-attribution-dns.sh"
+    python3 "$ROOT/tests/test-attribution-singbox.py"
+    python3 "$ROOT/tests/test-attribution-suricata.py"
+    python3 "$ROOT/tests/test-attribution-asus.py"
+    node --test "$ROOT/tests/test-pilot-catalog.mjs"
+    python3 "$ROOT/tests/test-attribution-compare.py"
+    ;;
   --quality)
     # Live observation only. Do not select a convenient fixture or period.
     unset GHOSTROUTE_TRAFFIC_STATE_DIR GHOSTROUTE_TRAFFIC_WINDOW_NOW GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE
@@ -77,8 +86,9 @@ case "${1:-}" in
   --all)
     "$0" --collection
     "$0" --coverage
+    "$0" --attribution
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--quality|--data|--gui|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--attribution|--quality|--data|--gui|--all' >&2; exit 2 ;;
 esac

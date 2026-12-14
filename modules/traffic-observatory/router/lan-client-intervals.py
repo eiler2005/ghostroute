@@ -129,7 +129,7 @@ def pins(baseline):
             yield key, pin + (row[14], row[15]) if row[13] in ("shared", "flow_host") else pin
 
 
-def names(baseline, evidence, previous=(), batch=None, partial=False):
+def names(baseline, evidence, previous=(), batch=None, partial=False, comparison_status=None):
     # A partial handoff clears the ordinary baseline. A previously witnessed
     # handshake still identifies the very same live connection for this
     # delta. Never extend a DNS guess across the gap.
@@ -140,6 +140,8 @@ def names(baseline, evidence, previous=(), batch=None, partial=False):
         if row == ["bindings_failed"]:
             # The counter dump completed, the optional join did not. Even
             # previously pinned names may be missing a late veto.
+            if comparison_status is not None:
+                comparison_status["invalid"] = True
             return {}
         if len(row) != 12 or row[0] != "bind" or not row[7].isdigit():
             continue
@@ -190,7 +192,7 @@ def verified_host(key, ident, pin, until):
             and stream == hashlib.sha256(f"{key}|{ident}|{born}".encode()).hexdigest()[:16])
 
 
-def interval(prev, now, current, leases, batch, missing, labels=None, timing=None, keep=None):
+def interval(prev, now, current, leases, batch, missing, labels=None, timing=None, keep=None, detail=None):
     """No lifetime credit for new tuples unless NEW was actually witnessed."""
     prior = prev["flows"]
     total = collections.defaultdict(lambda: [0, 0])
@@ -235,6 +237,16 @@ def interval(prev, now, current, leases, batch, missing, labels=None, timing=Non
         if up or down:
             total[ip][0] += up
             total[ip][1] += down
+            # One opt-in RAM interval for side-by-side replay. Preserve only a
+            # witnessed birth, never substitute first sight for a NEW event.
+            if detail is not None and len(detail) <= 2048:
+                born = event[-1] if event and not old else None
+                if old and label and int(label[2]) <= prev["at"]:
+                    born = int(label[2])
+                kind = label[0] if label else ""
+                name = label[1] if (kind in ("dns_answer", "flow_host") and label[1]
+                                    and born == int(label[2])) else ""
+                detail.append([key, identity, leases[ip], born, up, down, kind, name])
             if label and label[0] in ("dns_answer", "flow_host") and label[1]:
                 if (event and event[0] in ("open", "close") and int(label[2]) == event[-1]) or (
                         old and int(label[2]) <= prev["at"]):
@@ -290,6 +302,44 @@ def load(path):
         raise ValueError("unsafe ledger")
     with open(path) as src:
         return json.load(src)
+
+
+def comparison(data, now):
+    """Return one private, reconciled lab slice for the operator's in-memory join."""
+    at = data["at"]
+    row = data["history"][-1]
+    flows = data["comparison"]
+    if not 0 <= now - at <= STEP + 30 or row["end"] != at or len(flows) > 2048:
+        raise ValueError("unavailable comparison")
+    clients = {(c["ip"], c["owner"]): [c["up"], c["down"]] for c in row["clients"]}
+    if len(clients) != len(row["clients"]):
+        raise ValueError("duplicate client")
+    for key, _, owner, _, up, down, _, _ in flows:
+        pair = clients[key.split("|", 1)[0], owner]
+        pair[0] -= up
+        pair[1] -= down
+    if any(x or y for x, y in clients.values()):
+        raise ValueError("incomplete comparison")
+    return dict(start=row["start"], end=at, flows=flows, missing=row["missing_counters"],
+                event_seconds=row["event_seconds"], complete=row["events"],
+                up=sum(c["up"] for c in row["clients"]), down=sum(c["down"] for c in row["clients"]))
+
+
+def anchored_details(rows, path, at):
+    # Keep an unlabeled start only when the sampler carried the very same
+    # kernel identity across a complete, monotone handoff.
+    pending = {(r[0], r[1]): r for r in rows if r[3] is None and not r[6]}
+    if not pending:
+        return
+    with open(path) as src:
+        for line in src:
+            parts = line.rstrip("\n").split("|")
+            if (len(parts) not in (12, 16) or parts[6] != "1" or not parts[9].startswith("id-")
+                    or not parts[10].isdecimal() or parts[11] != str(at)):
+                continue
+            key = "|".join([*parts[:4], parts[8]]), parts[9][3:]
+            if key in pending and 0 < int(parts[10]) <= at:
+                pending[key][3] = int(parts[10])
 
 
 def retain_hosts(old, new, ids, handoff, keep, batch, then, now):
@@ -355,6 +405,7 @@ def stage(path, old, new, ids, leases, handoff, now):
     if now < prev.get("at", 0):
         raise ValueError("clock moved backwards")
     history = [r for r in prev.get("history", []) if now - DAY <= r["start"] < r["end"] <= now]
+    detail = None
     if (prev and old != "/dev/null" and os.stat(old).st_ino == prev["inode"]
             and 0 < now - prev["at"] <= STEP + 30):
         batch = None
@@ -362,10 +413,21 @@ def stage(path, old, new, ids, leases, handoff, now):
         if handoff:
             with open(handoff) as src:
                 batch = events(src, prev["inode"], prev["at"], now, timing)
+        status = {}
         with open(new) as baseline, open(ids) as evidence, open(old) as previous:
-            labels = names(baseline, evidence, previous, batch, timing.get("partial", False))
+            labels = names(baseline, evidence, previous, batch, timing.get("partial", False), status)
         keep = {} if timing.get("partial") and path == LAB_STATE + "/lan-client-intervals.json" else None
-        history.append(interval(prev, now, current, clients, batch, missing, labels, timing, keep))
+        if (not status and path == LAB_STATE + "/lan-client-intervals.json"
+                and os.environ.get("GHOSTROUTE_LAB_STATE") == LAB_STATE
+                and os.environ.get("GHOSTROUTE_TRAFFIC_STATE_DIR") == LAB_STATE
+                and os.path.isfile(LAB_STATE + "/comparison.enabled")):
+            detail = []
+        history.append(interval(prev, now, current, clients, batch, missing, labels, timing, keep, detail))
+        if detail is not None and len(detail) <= 2048:
+            try:
+                anchored_details(detail, new, now)
+            except (OSError, ValueError):
+                detail = None
         if keep:
             try:
                 retain_hosts(old, new, ids, handoff, keep, batch, prev["at"], now)
@@ -382,6 +444,11 @@ def stage(path, old, new, ids, leases, handoff, now):
         payload = json.dumps(data, separators=(",", ":"))
     if len(payload) > MAX_SIZE:
         raise ValueError("ledger cap")
+    # Never displace the ledger, retain multiple private slices or credit a prefix.
+    if detail is not None and len(detail) <= 2048:
+        extra = ',"comparison":' + json.dumps(detail, separators=(",", ":"))
+        if len(extra) <= 512 * 1024 and len(payload) + len(extra) <= MAX_SIZE:
+            payload = payload[:-1] + extra + "}"
     with open(os.path.join(os.path.dirname(new), "clients"), "x") as out:
         out.write(payload)
 

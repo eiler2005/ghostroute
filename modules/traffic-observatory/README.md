@@ -243,6 +243,8 @@ The [client interval report](docs/traffic-lab.md#client-intervals-in-ram)
 keeps a separate rolling day of per-lease connection deltas in RAM. The first
 successful dump establishes identity and counter baselines. Its operator
 command is `bin/traffic-lab clients`. It never adds firewall and flow bytes.
+The [attribution experiment](docs/attribution-v2.md) compares name sources
+and application catalogs on identical increments in an isolated lab.
 Use [`bin/traffic-lab continuity`](docs/traffic-lab.md#sampling-continuity)
 to distinguish a missing ledger from an early event flush or a skipped
 classifier. Only full windows qualify for the daily publication check.

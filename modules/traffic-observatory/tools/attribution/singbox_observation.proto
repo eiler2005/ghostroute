@@ -1,0 +1,41 @@
+// Minimal wire-compatible projection of sing-box v1.14.4 daemon/started_service.proto.
+// Keep the subscription only. Unknown fields (e.g. user and process data) stay private.
+syntax = "proto3";
+package daemon;
+
+service StartedService {
+  rpc SubscribeConnections(Observation) returns (stream Batch);
+}
+
+message Observation {
+  int64 interval = 1;
+}
+
+message Batch {
+  repeated Event events = 1;
+  bool reset = 2;
+}
+
+message Event {
+  int32 type = 1;
+  string id = 2;
+  Connection connection = 3;
+  int64 uplinkDelta = 4;
+  int64 downlinkDelta = 5;
+  int64 closedAt = 6;
+}
+
+message Connection {
+  string id = 1;
+  string inboundType = 3;
+  int32 ipVersion = 4;
+  string network = 5;
+  string source = 6;
+  string destination = 7;
+  string domain = 8;
+  string protocol = 9;
+  int64 createdAt = 12;
+  int64 closedAt = 13;
+  int64 uplinkTotal = 16;
+  int64 downlinkTotal = 17;
+}

@@ -181,21 +181,32 @@ def main():
     anchor = time.monotonic()
     start = (now - first + STEP - 1) // STEP
     trial = os.environ.get("GHOSTROUTE_LAB_TRIAL", "")
-    if trial not in ("", "1") or (trial and start + 5 > SLOTS):
+    duration = 288 if trial == "day" else 4
+    if trial not in ("", "1", "day") or (trial and start + duration + 1 > SLOTS):
         raise ValueError
-    # Four observation periods require five snapshots. The last one
-    # consumes the final handoff without starting a fifth set of readers.
-    for index in range(start, start + 5 if trial else SLOTS):
+    comparison = os.path.isfile("state/comparison.enabled")
+    if trial == "day" and not comparison:
+        raise ValueError
+    # One extra boundary consumes the final handoff without new readers.
+    for index in range(start, start + duration + 1 if trial else SLOTS):
         slot = first + index * STEP
         if not wait_until(slot):
             break
         check_inputs()
+        if comparison:
+            with open("/proc/mounts") as mounts:
+                degraded = any(fields[2] == "ext4" and "ro" in fields[3].split(",")
+                               for fields in map(str.split, mounts) if len(fields) >= 4)
+            if degraded or os.path.exists("/tmp/ghostroute-dns-rescue/rotate.pid"):
+                record(slot, "skipped", reason="storage")
+                break
         if time.monotonic() - anchor >= SLOTS * STEP:
             break
         if time.time() > slot + 2:
             record(slot, "late")
             continue
-        run_slot(slot, lock, "boundary" if index == start + 4 and trial else trial)
+        mode = ("boundary" if index == start + duration else "1") if trial else ""
+        run_slot(slot, lock, mode)
 
 
 try:

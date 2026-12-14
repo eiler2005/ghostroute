@@ -24,6 +24,7 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 | Accounting | `./tests/run-traffic.sh --accounting` | WAN and local forwarding separation, hairpins, observer startup, tuple reuse, directional resets, replay, gaps and route sums |
 | DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
 | Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries and synthetic v3 tests of percentage thresholds and evidence quality |
+| Attribution | `./tests/run-traffic.sh --attribution` | [Isolated comparison](../modules/traffic-observatory/docs/attribution-v2.md), paired DNS transactions, proxy replays, EVE, ASUS counter resets, catalog boundaries and daily coverage |
 | Router lab | `./tests/run-traffic.sh --lab` | Synthetic classifier conflicts, stable hardware counters, SQLite snapshots, memory guards, isolation, slot timing, DNS lifetime limits, FC pairing, classifier provenance, process joins, five quality ratios and bundle validation |
 | Collection | `./tests/run-traffic.sh --collection` | Router cadence/read-only boundary, DNS cursor replay/rotation/incomplete lines, bounded catch-up after skipped polls, source timestamps and source JSON/counter contracts |
 | Data | `./tests/run-traffic.sh --data` | SQLite normalization, daily WAN/LAN readings, volume/detail ownership, midnight windows, channel/client reconciliation and prepared destination/application rankings |
@@ -40,7 +41,7 @@ DNS tests exercise renewal, tied TTLs, stale logs and fractional timestamps. Acc
 follows verified hosts across early stops and rejects identity changes,
 counter resets and missing handoffs. Coverage checks service-specific suffixes, ambiguous
 addresses and the negative cases that must keep their bytes unassigned.
-`./tests/run-traffic.sh --all` runs Collection, Coverage, Data and GUI in that
+`./tests/run-traffic.sh --all` runs Collection, Coverage, Attribution, Data and GUI in that
 order. It stops on the first failure. Collection and Coverage run in
 `run-fast.sh`. The data gate is used by `run-console.sh --fast`.
 

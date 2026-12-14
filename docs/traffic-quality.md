@@ -6,6 +6,9 @@ It does not prove that the sampler saw every byte on the network.
 
 ![Flow bytes, DNS coverage, application coverage and release decisions](assets/diagrams/ghostroute-traffic-coverage-en.png)
 
+The [experimental attribution comparison](../modules/traffic-observatory/docs/attribution-v2.md)
+uses its own offline tests and coverage targets. Results remain diagnostic.
+
 ## Measurement contract
 
 The [reader](../modules/traffic-observatory/docs/traffic-observability.md#cron-traffic-evidence)

@@ -124,6 +124,20 @@ open("state/measured", "w").close()
         self.assertFalse((self.state / "probed").exists())
         self.assertEqual((self.state / "modes").read_text().splitlines(), ["1"] * 4 + ["boundary"])
 
+    def test_day_comparison_needs_opt_in_and_stops_on_storage_failure(self):
+        mounts = self.root / "mounts"
+        mounts.write_text("test /volume ext4 rw,relatime 0 0\n")
+        self.source = self.source.replace("/proc/mounts", str(mounts)).replace(
+            "/tmp/ghostroute-dns-rescue", str(self.state / "rescue"))
+        self.launch(slots=289, trial="day", success=False)
+        (self.state / "comparison.enabled").touch()
+        self.launch(slots=288, trial="day", success=False)
+        self.sample.write_text('echo "$GHOSTROUTE_LAB_TRIAL" >> state/modes\n'
+                               'echo "test /volume ext4 ro,relatime 0 0" > mounts\n')
+        self.launch(slots=289, trial="day")
+        self.assertEqual((self.state / "modes").read_text().splitlines(), ["1"])
+        self.assertEqual(json.loads(self.status.read_text())["reason"], "storage")
+
     def test_transient_load_retries_once_on_original_grid(self):
         self.load.write_text("7 1")
         self.source = self.source.replace("cls.now += seconds", """cls.now += seconds
