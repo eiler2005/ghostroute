@@ -1,5 +1,6 @@
 #!/opt/bin/python3
 """Private RAM pilot. One process, bounded passive queues, no output or files."""
+from collections import Counter
 from contextlib import ExitStack
 import fcntl
 import math
@@ -13,6 +14,7 @@ BURST = 64
 HOST_BURST = 8
 HOST_LIMIT = 1200  # Per 30 seconds. Bound unauthenticated QUIC work separately.
 QUIC_LIMIT = 256
+QUIC_BATCH = 64  # Stage at most 64 filtered datagrams in the current read batch.
 HOST_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
                OverflowError, RuntimeError, struct.error)
 
@@ -21,15 +23,155 @@ class PacketLoss(ValueError):
     pass
 
 
+class HandshakeSocket:
+    """One filtered socket and budget per transport, with no shared fragments."""
+    def __init__(self, hosts, packet_host, quic=None):
+        self.hosts = hosts
+        self.packet_host = packet_host
+        self.quic = quic
+        self.sock = self.tcp = None
+        self.reason = self.queue_bytes = None
+        self.stats = Counter()
+
+    def open(self):
+        if self.sock is not None:
+            raise RuntimeError("observer already open")
+        stage = "open"
+        try:
+            self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
+            self.sock.setblocking(False)
+            self.queue_bytes = self.hosts.receive_queue(self.sock)
+            if self.quic is None:
+                self.tcp = self.hosts.TcpHellos()
+            self.reset_budget()
+            stage = "filter"
+            if self.quic is None:
+                self.hosts.hello_filter(self.sock)
+            else:
+                self.hosts.hello_filter(self.sock, True, quic_only=True)
+            stage = "bind"
+            self.sock.bind(("br0", 0x800))
+        except HOST_ERRORS:
+            self.close(stage)
+            return
+        self.reason = None
+
+    def close(self, reason=None):
+        self.reason = reason
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = self.tcp = None
+        if self.quic is not None:
+            self.quic.pending.clear()
+
+    def reset_budget(self):
+        self.renew = time.monotonic() + 30
+        self.left = HOST_LIMIT
+        if self.quic is not None:
+            self.decode_left = QUIC_LIMIT
+        else:
+            self.tcp.budget = 32
+            self.tcp.second, self.tcp.left = -1, 0
+
+    def refresh_filter(self):
+        if self.tcp is not None and self.tcp.changed:
+            try:
+                self.hosts.hello_filter(self.sock, False, self.tcp.pending)
+            except HOST_ERRORS:
+                self.close("filter")
+                return
+            self.tcp.changed = False
+
+    def maintain(self):
+        if self.sock is None:
+            return
+        try:
+            if time.monotonic() >= self.renew:
+                self.reset_budget()
+            if self.quic is None:
+                self.tcp.expire()
+                self.refresh_filter()
+            else:
+                self.quic.expire()
+        except HOST_ERRORS:
+            self.close("maintenance")
+
+    def burst(self, leases, until, once, batch):
+        udp = self.quic is not None
+        size = 4124 if udp else 80 + self.hosts.MAX_HELLO + 5 * self.hosts.MAX_PARTS
+        for _ in range(HOST_BURST):
+            if not once and time.monotonic() >= until:
+                break
+            try:
+                packet, addr = self.sock.recvfrom(size)
+            except BlockingIOError:
+                break
+            except OSError:
+                self.close("receive")
+                return
+            self.left -= 1
+            if self.left < 0:
+                self.close("packet_limit")
+                return
+            if (len(packet) < 28 or addr[:3] != ("br0", 0x800, self.packet_host)
+                    or packet[9] != (17 if udp else 6)
+                    or leases.get(socket.inet_ntoa(packet[12:16])) != addr[4]):
+                continue
+            stamp = time.time()
+            if udp:
+                if len(batch) >= QUIC_BATCH:
+                    self.close("batch_limit")
+                    return
+                # The first Initial can arrive just before its NEW event.
+                # Defer the eligibility decision until this same drain ends.
+                batch.append((stamp, packet))
+            else:
+                event = self.hosts.host_event(packet, leases, stamp, tcp=self.tcp)
+                self.refresh_filter()
+                if self.sock is None:
+                    return
+                if event:
+                    batch.append(event)
+
+    def deliver(self, leases, batch, on_host, eligible):
+        if self.quic is None:
+            events = batch
+        else:
+            events = []
+            for stamp, packet in batch:
+                self.stats["candidates"] += 1
+                src, dst = struct.unpack_from("!HH", packet, 20)
+                key = (socket.inet_ntoa(packet[12:16]), socket.inet_ntoa(packet[16:20]),
+                       str(dst), "udp", str(src))
+                if eligible is not None and not eligible(stamp, key):
+                    self.stats["outside_opening"] += 1
+                    continue
+                if not self.decode_left:
+                    self.close("limit")
+                    return
+                self.decode_left -= 1
+                self.stats["attempted"] += 1
+                event = self.hosts.host_event(packet, leases, stamp, quic=self.quic)
+                if event:
+                    self.stats["visible_name"] += 1
+                    events.append(event)
+        for event in events:
+            on_host(event[0], tuple(map(str, event[1:6])), event[6])
+
+
 class Reader:
     def __init__(self, ct, dns, hosts=None, quic=None):
         self.ct = SimpleNamespace(**ct) if isinstance(ct, dict) else ct
         self.dns = SimpleNamespace(**dns) if isinstance(dns, dict) else dns
         self.hosts = SimpleNamespace(**hosts) if isinstance(hosts, dict) else hosts
-        self.quic = quic
-        self.hello = self.tcp = None
-        self.host_failed = False
-        self.host_reason = self.host_queue_bytes = None
+        self.observers = {}
+        if self.hosts is not None:
+            self.observers["tcp"] = HandshakeSocket(self.hosts, self.dns.HOST)
+            if quic is not None:
+                self.observers["udp"] = HandshakeSocket(self.hosts, self.dns.HOST, quic)
         self.missing = 0
         self.pending = {}
         self.owners = {}
@@ -49,9 +191,9 @@ class Reader:
             self.local = fcntl.ioctl(self.packets.fileno(), 0x8915, b"br0" + bytes(253))[20:24]
             self.dns.dns_filter(self.packets)
             self.packets.bind(("br0", 3))  # ETH_P_ALL also sees outgoing answers.
-            if self.hosts is not None:
-                self.stack.callback(self._close_host)
-                self.open_hosts()
+            for observer in self.observers.values():
+                self.stack.callback(observer.close)
+                observer.open()
         except BaseException:
             self.stack.close()
             raise
@@ -62,72 +204,21 @@ class Reader:
         self.pending.clear()
         self.owners.clear()
 
-    def open_hosts(self):
-        """Caller retries only at a boundary after the old budget expired."""
-        if self.hello is not None or self.hosts is None:
-            raise RuntimeError("invalid observer state")
-        stage = "open"
-        try:
-            self.hello = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
-            self.hello.setblocking(False)
-            self.host_queue_bytes = self.hosts.receive_queue(self.hello)
-            self.tcp = self.hosts.TcpHellos()
-            self._reset_budget()
-            stage = "filter"
-            self.hosts.hello_filter(self.hello, self.quic is not None)
-            stage = "bind"
-            self.hello.bind(("br0", 0x800))
-        except HOST_ERRORS:
-            self._disable_host(stage)
-            return
-        self.host_failed = False
-        self.host_reason = None
-
-    def _disable_host(self, reason):
-        self.host_failed = True
-        self.host_reason = reason
-        self._close_host()
-
-    def _close_host(self):
-        if self.hello is not None:
-            try:
-                self.hello.close()
-            except OSError:
-                pass
-        self.hello = self.tcp = None
-        if self.quic is not None:
-            self.quic.pending.clear()
-
-    def _reset_budget(self):
-        self.renew = time.monotonic() + 30
-        self.tcp.budget = 32
-        # TcpHellos.read replenishes its per-second allowance on a new tick.
-        self.tcp.second, self.tcp.left = -1, 0
-        self.host_left, self.quic_left = HOST_LIMIT, QUIC_LIMIT
-
-    def _refresh_filter(self):
-        if self.tcp.changed:
-            try:
-                self.hosts.hello_filter(self.hello, self.quic is not None, self.tcp.pending)
-            except HOST_ERRORS:
-                self._disable_host("filter")
-                return
-            self.tcp.changed = False
-
     def _leases(self, leases):
         if len(leases) > self.ct.MAX_FLOWS:
             raise ValueError("lease limit")
         if leases != self.owners:
             self.pending = {key: pair for key, pair in self.pending.items()
                             if key[0] in leases and leases[key[0]] == self.owners.get(key[0])}
-            if self.hello is not None and self.owners:
-                # Never assemble a handshake across a change of ownership.
-                if self.quic is not None:
-                    self.quic.pending.clear()
-                if self.tcp.pending:
-                    self.tcp.pending.clear()
-                    self.tcp.changed = True
-                    self._refresh_filter()
+            # Never assemble a handshake across a change of ownership.
+            if self.owners:
+                for observer in self.observers.values():
+                    if observer.quic is not None:
+                        observer.quic.pending.clear()
+                    if observer.tcp is not None and observer.tcp.pending:
+                        observer.tcp.pending.clear()
+                        observer.tcp.changed = True
+                        observer.refresh_filter()
             self.owners = dict(leases)
 
     def snapshot(self, leases):
@@ -184,56 +275,7 @@ class Reader:
         if drops:
             raise PacketLoss("packet loss")
 
-    def _hello_burst(self, leases, until, once):
-        hosts = self.hosts
-        events = []
-        size = 80 + hosts.MAX_HELLO + 5 * hosts.MAX_PARTS
-        for _ in range(HOST_BURST):
-            if not once and time.monotonic() >= until:
-                break
-            try:
-                packet, addr = self.hello.recvfrom(size)
-            except BlockingIOError:
-                break
-            except OSError:
-                self._disable_host("receive")
-                return []
-            self.host_left -= 1
-            if self.host_left < 0:
-                self._disable_host("packet_limit")
-                return []
-            if len(packet) < 20 or addr[:3] != ("br0", 0x800, self.dns.HOST):
-                continue
-            if leases.get(socket.inet_ntoa(packet[12:16])) != addr[4]:
-                continue
-            # RFC 9001 section 5.2. Only the authenticated QUIC Initial
-            # reader can supply CRYPTO bytes for the ClientHello parser.
-            if packet[9] == 17:
-                self.quic_left -= 1
-                if self.quic_left < 0:
-                    self._disable_host("quic_limit")
-                    return []
-            event = hosts.host_event(packet, leases, time.time(), self.quic, self.tcp)
-            self._refresh_filter()
-            if self.host_failed:
-                return []
-            if event:
-                events.append((event[0], tuple(map(str, event[1:6])), event[6]))
-        return events
-
-    def _maintain_hosts(self):
-        if self.hello is not None:
-            try:
-                if time.monotonic() >= self.renew:
-                    self._reset_budget()
-                self.tcp.expire()
-                self._refresh_filter()
-                if self.quic is not None:
-                    self.quic.expire()
-            except HOST_ERRORS:
-                self._disable_host("maintenance")
-
-    def drain(self, leases, on_dns, on_event, until, on_host=None):
+    def drain(self, leases, on_dns, on_event, until, on_host=None, eligible=None):
         """Invalidate the interval on loss. Callers must stage both callbacks."""
         self._leases(leases)
         if not math.isfinite(until):
@@ -243,25 +285,30 @@ class Reader:
         if now >= getattr(self, "prune_at", 0):
             self.pending = {key: pair for key, pair in self.pending.items() if 0 <= now - pair[0] <= 10}
             self.prune_at = now + 1
-        names = []
+        batches = {observer: [] for observer in self.observers.values()}
         try:
             self._check_drops(self.packets)
-            self._maintain_hosts()
+            for observer in batches:
+                observer.maintain()
             while True:
                 remaining = max(0, until - time.monotonic())
                 if not once and not remaining:
                     break
                 sources = [self.events, self.packets]
-                if self.hello is not None:
-                    sources.append(self.hello)
+                sources.extend(o.sock for o in batches if o.sock is not None)
                 try:
                     ready, _, _ = select.select(sources, [], [], min(1, remaining))
                 except (OSError, ValueError):
-                    if self.hello is None:
-                        raise
                     # A required descriptor failure must still invalidate the interval.
                     ready, _, _ = select.select(sources[:2], [], [], 0)
-                    self._disable_host("select")
+                    for observer in batches:
+                        if observer.sock is not None:
+                            try:
+                                select.select([observer.sock], [], [], 0)
+                            except (OSError, ValueError):
+                                observer.close("select")
+                    if len(sources) == 2 + sum(o.sock is not None for o in batches):
+                        raise
                 # When both queues are ready, process births before DNS.
                 # Never let one busy source monopolize the deadline.
                 for source, read, callback in ((self.events, self._event, on_event),
@@ -274,28 +321,29 @@ class Reader:
                                 read(leases, callback)
                             except BlockingIOError:
                                 break
-                if self.hello is not None and self.hello in ready:
-                    try:
-                        names.extend(self._hello_burst(leases, until, once))
-                    except HOST_ERRORS:
-                        self._disable_host("decode")
+                for observer, batch in batches.items():
+                    if observer.sock is not None and observer.sock in ready:
+                        try:
+                            observer.burst(leases, until, once, batch)
+                        except HOST_ERRORS:
+                            observer.close("decode")
                 if once:
                     break
             self._check_drops(self.packets)
-            if self.hello is not None:
+            for observer, batch in batches.items():
+                if observer.sock is None:
+                    continue
                 try:
-                    self._check_drops(self.hello)
+                    self._check_drops(observer.sock)
                 except PacketLoss:
-                    self._disable_host("drops")
+                    observer.close("drops")
                 except HOST_ERRORS:
-                    self._disable_host("statistics")
-                if not self.host_failed and on_host is not None:
-                    for event in names:
-                        try:
-                            on_host(*event)
-                        except HOST_ERRORS:
-                            self._disable_host("association")
-                            break
+                    observer.close("statistics")
+                if observer.sock is not None and on_host is not None:
+                    try:
+                        observer.deliver(leases, batch, on_host, eligible)
+                    except HOST_ERRORS:
+                        observer.close("association")
         except (OSError, ValueError, KeyError, IndexError, OverflowError, struct.error) as error:
             self.pending.clear()
             raise ValueError("incomplete observation") from error

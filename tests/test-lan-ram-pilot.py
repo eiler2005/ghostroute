@@ -97,28 +97,32 @@ class RamPilot(unittest.TestCase):
                                host_active=False, quic_enabled=False).items():
             self.assertFalse(P["qualify"](dict(report, **{key: value})), key)
 
-    def simulate(self, failure=""):
+    def simulate(self, failure="", day=21):
         t = [0]
         results = []
         clock = SimpleNamespace(time=lambda: t[0]+100, monotonic=lambda: t[0],
                                 sleep=lambda secs: t.__setitem__(0, t[0]+secs))
 
+        class Observer:
+            sock = object()
+            queue_bytes = 1048576
+            def open(self):
+                self.sock = None if failure == "persistent" else object()
+                self.reason = "filter" if self.sock is None else None
+
         class Reader:
-            host_failed = False
-            host_queue_bytes = 1048576
-            def open_hosts(self):
-                self.host_failed = failure == "persistent"
-                self.host_reason = "filter" if self.host_failed else None
+            def __init__(self):
+                self.observers = dict(tcp=Observer(), udp=Observer())
             def __enter__(self):
                 return self
             def __exit__(self, *_):
                 pass
-            def drain(self, leases, paired, event, until, host):
+            def drain(self, leases, paired, event, until, host, eligible):
                 if failure == "loss" or (failure == "pause_loss" and t[0] > 4):
                     raise ValueError
                 if failure in ("recover", "persistent", "defer") and t[0] < 10 <= until:
-                    self.host_failed = True
-                    self.host_reason = "drops"
+                    self.observers["udp"].sock = None
+                    self.observers["udp"].reason = "drops"
                 if t[0] == 0:
                     if failure == "early":
                         t[0] += 0.02
@@ -126,6 +130,7 @@ class RamPilot(unittest.TestCase):
                         paired(100, *K[:2], "video.example", 50)
                     event("open", K, "abcd", None, None)
                     if failure == "early":
+                        assert eligible(100.01, K)
                         host(100.01, K, "video.example")
                         paired(100.04, *K[:2], "late.example", 10)
                 t[0] = until
@@ -138,14 +143,15 @@ class RamPilot(unittest.TestCase):
 
         guard = SimpleNamespace(pressure=Mock(), dns=Mock(), environment=Mock(return_value=()),
                                 SENSORS=P["guard"].SENSORS, eligible=P["guard"].eligible,
-                                accel=P["guard"].accel, Halt=P["guard"].Halt)
+                                accel=P["guard"].accel, Halt=P["guard"].Halt,
+                                DNSFailure=P["guard"].DNSFailure)
         def mem():
             if failure == "defer" and 59 <= t[0] < 61:
                 return 120000
             return 92000 if failure.startswith("pause") and 4 <= t[0] < 5 else 148000
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
-                G, time=clock, ROOT=Path(tmp), DAY=21, snapshot=snap,
+                G, time=clock, ROOT=Path(tmp), DAY=day, snapshot=snap,
                 stream=SimpleNamespace(Reader=lambda *a: Reader()), guard=guard,
                 cpu=lambda: 0.01*t[0], available=mem,
                 module=lambda name: SimpleNamespace(InitialReader=object),
@@ -159,6 +165,8 @@ class RamPilot(unittest.TestCase):
                 guard.environment.side_effect = [(), ("new",)]
             if failure == "gate":
                 guard.dns.side_effect = [None] * 4 + [OSError(), None, None]
+            if failure == "dns_retry":
+                guard.dns.side_effect = [None] * 4 + [guard.DNSFailure("timeout"), None, None]
             P["run"]()
         return results
 
@@ -184,11 +192,13 @@ class RamPilot(unittest.TestCase):
             for key in ("bytes", "wan_tx", "wan_rx", "dns_answers", "openings", "windows", "gaps"):
                 self.assertEqual(last[key], healthy[key])
             self.assertTrue(last["host_active"] and last["quic_enabled"])
-            self.assertEqual(last["host_errors"], {"drops": 1})
+            self.assertEqual(last["host_errors"], {"quic_drops": 1})
             self.assertEqual(last["host_losses"], 1)
             self.assertEqual(last["host_recoveries"], 1)
             self.assertEqual(last["host_unavailable_s"], delay)
             self.assertEqual(last["host_partial_windows"], 2 if scenario == "recover" else 3)
+            self.assertEqual(sum(h["host_partial_windows"] for h in last["hours"].values()),
+                             last["host_partial_windows"])
             self.assertEqual(last["host_last_recovery_at"] - last["host_last_loss_at"], delay)
 
     def test_filter_failure_caps_retries_and_blocks_day_transition(self):
@@ -199,7 +209,8 @@ class RamPilot(unittest.TestCase):
         self.assertEqual(last["reason"], "trial_incomplete")
         self.assertFalse(last["host_active"] or last["quic_enabled"])
         self.assertTrue(last["quic_available"])
-        self.assertEqual(last["host_errors"], {"drops": 1, "filter": 3})
+        self.assertTrue(last["tls_active"])
+        self.assertEqual(last["host_errors"], {"quic_drops": 1, "quic_filter": 3})
         self.assertEqual(last["host_unavailable_s"], 1190)
         self.assertEqual(last["host_partial_windows"], 20)
         self.assertEqual(last["bytes"]["dns"], 2400)
@@ -211,6 +222,22 @@ class RamPilot(unittest.TestCase):
         self.assertEqual(last["bytes"]["quic"], last["bytes"]["measured"])
         self.assertEqual(last["bytes"]["app"], last["bytes"]["measured"])
         self.assertNotIn("dns", last["bytes"])
+
+    def test_synthetic_day_balances_hourly_buckets_and_fits_the_reader(self):
+        last = self.simulate(day=1440)[-1]
+        self.assertEqual(last["status"], "finished")
+        self.assertEqual(last["sample_end"] - last["sample_start"], 86400)
+        self.assertEqual(last["dns_control_checks"], 289)
+        buckets = list(last["hours"].values())
+        self.assertEqual(len(buckets), 25)
+        self.assertEqual(sum(h["windows"] for h in buckets), 1440)
+        for field in ("measured", "dns", "named", "app_named", "app", "udp", "unnamed_udp",
+                      "unnamed_udp_no_open"):
+            self.assertEqual(sum(h[field] for h in buckets), last["bytes"].get(field, 0))
+            for h in buckets:
+                h[field] = 10**13
+        self.assertLess(len(json.dumps(last, separators=(",", ":"))), 16384)
+        self.assertNotIn("video.example", json.dumps(last["hours"]))
 
     def test_fail_closed_and_retry_cap(self):
         for failure, reason in [("loss", "reader"), ("storage", "storage"), ("stop", "stop")]:
@@ -255,6 +282,47 @@ class RamPilot(unittest.TestCase):
                 guard.dns(pump)
             proc.kill.assert_called_once()
             proc.wait.assert_called()
+
+    def test_trial_dns_retry_does_not_change_byte_boundaries(self):
+        healthy = self.simulate()[-1]
+        result = self.simulate("dns_retry")[-1]
+        self.assertEqual(result["dns_control_recoveries"], 1)
+        self.assertEqual(result["dns_control_errors"], {"timeout": 1})
+        for field in ("status", "gaps", "windows", "observed_s", "bytes", "wan_rx", "wan_tx"):
+            self.assertEqual(result[field], healthy[field])
+
+    def test_only_a_transient_dns_probe_can_retry_while_draining(self):
+        guard = P["guard"]
+        report = {}
+        t = [0]
+        def pump(until):
+            t[0] = until
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.returncode = None
+        with patch.object(guard.subprocess, "Popen", side_effect=[proc, Mock(poll=lambda: 0)]), \
+                patch.object(guard.time, "monotonic", side_effect=lambda: t[0]):
+            P["dns_check"](report, pump)
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once()
+        self.assertAlmostEqual(t[0], 6)
+        self.assertEqual(report["dns_control_errors"], {"timeout": 1})
+        self.assertEqual(report["dns_control_recoveries"], 1)
+
+    def test_dns_repeat_failure_stops_and_does_not_swallow_guard_failures(self):
+        guard = P["guard"]
+        with patch.object(guard.subprocess, "Popen", return_value=Mock(poll=lambda: 1)) as query:
+            report = {}
+            with self.assertRaisesRegex(guard.Halt, "dns"):
+                P["dns_check"](report, lambda _: None)
+            self.assertEqual(query.call_count, 2)
+            self.assertEqual(report["dns_control_errors"], {"exit": 2})
+            self.assertEqual(report["dns_control_recoveries"], 0)
+        for reason in ("dns", "stop", "storage", "memory"):
+            with patch.object(guard.subprocess, "Popen", return_value=Mock(poll=lambda: None)) as query:
+                with self.assertRaisesRegex(guard.Halt, reason):
+                    P["dns_check"]({}, Mock(side_effect=guard.Halt(reason)))
+                query.assert_called_once()
 
     def test_controller_isolation(self):
         cmd = Mock(return_value=b"ready\nstarted\n")

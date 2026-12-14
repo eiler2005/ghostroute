@@ -80,8 +80,8 @@ test("RAM comparison checks both boundaries and byte deltas, with no release dec
     wan_rx: 1500, wan_tx: 300, apps: { private: 55 },
     bytes: { measured: 170, up: 30, down: 140, tcp: 130, udp: 40, dns: 50, tls: 50,
       named: 100, unnamed_tcp: 30, unnamed_udp: 40, app: 55, app_named: 45, app_without_name: 10 } };
-  function run(last, data = boundary) {
-    [a, last].forEach((value,i) => writeFileSync(files[i], JSON.stringify(value)));
+  function run(last, data = boundary, first = a) {
+    [first, last].forEach((value,i) => writeFileSync(files[i], JSON.stringify(value)));
     const input = join(directory, "facts");
     writeFileSync(input, JSON.stringify(data));
     const fd = openSync(input, "r");
@@ -104,6 +104,15 @@ test("RAM comparison checks both boundaries and byte deltas, with no release dec
     assert.equal(pair.pilot.appsOfNamedPct, 75);
     assert.equal(pair.pilot.appsOfAllPct, 55);
     assert.deepEqual(pair.wan, {rx:700, tx:200});
+    const timed = r => ({...r, sample_start:start, sample_end:r.updated, updated:r.updated+6,
+      tls_active:true, host_active:true, host_partial_windows:0});
+    assert.deepEqual(JSON.parse(run(timed(b), boundary, timed(a)).stdout), pair);
+    for (const change of [{host_partial_windows:1}, {tls_active:false}, {host_active:false},
+      {sample_start:start+1}, {sample_end:b.updated-5}, {updated:b.updated+16},
+      {sample_end:null}, {updated:b.updated-1}]) {
+      assert.equal(run({...timed(b),...change}, boundary, timed(a)).status, 1);
+    }
+    assert.equal(run(timed(b)).status, 1);
     assert.doesNotMatch(result.stdout, /private|googlevideo|192\.0\.2\.|pass/i);
     for (const change of [{start:start+1}, {gaps:1}, {missing:1}, {host_losses:1}, {wan_tx:0},
       {wan_windows:14}, {updated:b.updated+31}, {status:"stale"}, {quic_enabled:false},

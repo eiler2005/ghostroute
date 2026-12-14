@@ -97,6 +97,12 @@ Both v3 endpoints must exist within 30 seconds of their RAM reports.
 Every five-minute interval must be present. Gaps, missing counters,
 host loss, unavailable QUIC, counter regressions, duplicate samples,
 invalid sums and known row ceilings invalidate the comparison.
+For the split-socket pilot use `sample_end` as the measurement boundary.
+Both reports must share `sample_start`, have both observers active and have
+zero partial windows. A bounded DNS control retry can delay publication.
+Allow at most 15 seconds for startup and publication separately while
+retaining the four-second measurement tolerance. Older pairs use their
+original `start` and `updated` checks. Never mix formats in one pair.
 The output contains aggregate counts and timestamps only.
 
 Compare upload and download separately. `namedPct` includes DNS and

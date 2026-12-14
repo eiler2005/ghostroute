@@ -103,8 +103,9 @@ class InitialTests(unittest.TestCase):
             size, pointer = struct.unpack("@HP", data)
             self.program = list(struct.iter_unpack("=HBBI", ctypes.string_at(pointer, size*8)))
 
-        def run(packet, enabled=True):
-            hosts.hello_filter(type("Filter", (), {"setsockopt": staticmethod(setsockopt)})(), enabled)
+        def run(packet, enabled=True, *, quic_only=False):
+            hosts.hello_filter(type("Filter", (), {"setsockopt": staticmethod(setsockopt)})(),
+                               enabled, quic_only=quic_only)
             pos = x = acc = 0
             while pos < len(self.program):
                 op, yes, no, arg = self.program[pos]
@@ -132,6 +133,7 @@ class InitialTests(unittest.TestCase):
 
         tcp = helpers["packet"]()
         self.assertEqual(run(tcp), 16469)
+        self.assertEqual(run(tcp, quic_only=True), 0)
         for pos in (0, 6, 9, 23, 40, 45):
             data = bytearray(tcp)
             data[pos] ^= 0x20
@@ -140,6 +142,7 @@ class InitialTests(unittest.TestCase):
         for marker, version in [(0xc3, 1), (0x83, 1), (0xd7, 0x6b3343cf), (0x97, 0x6b3343cf)]:
             data = prefix + struct.pack("!BI", marker, version)
             self.assertEqual(run(data), 4124)
+            self.assertEqual(run(data, quic_only=True), 4124)
             self.assertEqual(run(data, False), 0)
             for port in (1, 8443, 65535):
                 self.assertEqual(run(data[:22] + struct.pack("!H", port) + data[24:]), 4124)
@@ -152,6 +155,7 @@ class InitialTests(unittest.TestCase):
                 modified = bytearray(data)
                 modified[pos] ^= 0x20
                 self.assertEqual(run(modified), 0)
+                self.assertEqual(run(modified, quic_only=True), 0)
             for mask in (0x80, 0x10):
                 self.assertEqual(run(data[:28] + bytes([marker ^ mask]) + data[29:]), 0)
 

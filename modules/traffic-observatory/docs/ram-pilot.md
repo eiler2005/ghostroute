@@ -84,7 +84,8 @@ Use a private directory on [tmpfs](https://docs.kernel.org/filesystems/tmpfs.htm
 with swap disabled and Python bytecode and core dumps disabled. No packet
 file, DNS journal, lease list, endpoint list or app-to-device history is
 written. The only ongoing publication is a bounded aggregate replaced
-atomically each minute, containing the latest interval and totals. The
+atomically each minute, containing the latest interval, hourly buckets and
+totals. Its size limit remains 16 KiB. The
 operator report reads that aggregate over authenticated SSH. Keep its
 contents private. It disappears on reboot.
 
@@ -97,35 +98,54 @@ An absent final record or stale worker is never a successful sample.
 
 ### Optional handshake failures
 
-The handshake reader has its own packet budget and socket. It cannot
-spend the paired DNS allowance. A failed batch drops its unpublished
-names, partial handshakes and TLS/QUIC bindings. Established DNS evidence,
+The parent uses three [independently filtered packet sockets](https://docs.kernel.org/networking/filter.html)
+for DNS, TCP ClientHello and supported QUIC Initial datagrams. Each is
+created with protocol zero, filtered before binding, and checked for drops.
+TCP and UDP have separate fragment state and a limit of 1200 filtered
+packets each per 30 seconds. Neither spends the paired DNS allowance.
+An optional failure discards only that transport's unpublished names,
+fragments and handshake bindings. Established DNS evidence,
 conntrack subscriptions, byte baselines and already published totals stay
 in place. A failure of either required queue still invalidates the interval.
 
+Stage at most 64 candidate Initial datagrams (at most 4124 bytes each) for
+one 100 ms read batch in RAM. After checking kernel loss, check opening
+eligibility before the expensive authenticated parse. Recheck eligibility
+at binding. The budget remains 256 decode attempts per 30 seconds. An
+absent, expired, ambiguous or closed opening cannot earn a name. Hitting a
+staging, packet or decode limit is an explicit loss on that transport.
+Do not treat a port or a matching header as authentication.
+
 At a completed minute boundary with no probe running and at least 128 MiB
 available, retry only this socket. Wait at least 30, 60 and 120 seconds
-respectively after the most recent failure, with three total attempts per
-run. A fresh socket receives nothing until the narrow filter is installed
+respectively after the most recent failure, with three attempts per
+transport per run. A fresh socket receives nothing until the narrow filter is installed
 and bound. Discard opening associations for three seconds after recovery,
 then require fresh creation events. Never replay previous increments.
 Exhaustion leaves attribution degraded while the mandatory reader continues
 under its own health gates. A required queue restart always uses a new
 baseline and counts as a gap.
 
-- `host_active` and `quic_enabled` describe the last observed listener and
-  effective QUIC state. `quic_available` is decoder availability alone.
-  Check worker status separately. `host_queue_bytes` records the effective
-  receive buffer when available.
+- `tls_active` and `quic_enabled` describe the last observed sockets.
+  `host_active` requires both. `quic_available` is decoder availability alone.
+  Check worker status separately. `host_queue_bytes` sums the effective
+  receive buffers of live handshake sockets when available.
 - `host_losses` counts incidents. `host_errors` includes failed retry stages
-  as well as incidents. Distinguish kernel drops, read and statistics errors,
+  as well as incidents. Prefixes `tls_` and `quic_` identify the transport.
+  Distinguish kernel drops, read and statistics errors,
   filter or bind failures, parser failures and packet budgets. Never publish
   exception details, tuples or names.
 - `host_retries`, `host_recoveries`, `host_last_loss_at` and
   `host_last_recovery_at` track attempts and the latest event times in Unix
-  seconds. `host_unavailable_s` is cumulative socket downtime measured with
-  the monotonic clock. `host_partial_windows` includes the recovery quarantine.
+  seconds. `host_unavailable_s` measures time with a failed socket using
+  the monotonic clock. Overlap counts once. `host_partial_windows` includes
+  the recovery quarantine.
   A recovered run with any loss remains diagnostic only.
+- `quic_stats` counts datagrams, not flow bytes. `candidates` is the number
+  considered after a successful queue check. `outside_opening` counts
+  ineligible candidates and `attempted` counts decode calls. `visible_name`
+  counts parsed names before conflict checks. Attempts without a name can
+  include partial handshakes. A failed batch may leave incomplete counts.
 
 ### Optional UDP probes
 
@@ -151,12 +171,25 @@ These are operating limits chosen for this experiment.
 | Less than 96 MiB available | Stop work. Only the main receive loop can wait briefly for recovery |
 | More than 48 MiB peak parent RSS or load above six | Stop |
 | Process CPU including children above 15% of a core for one window | Stop |
-| Swap enabled, storage state or error counter changes, emergency DNS guard fails or DNS control query fails | Stop |
+| Swap enabled, storage state or error counter changes, emergency DNS guard fails or control command cannot start | Stop immediately |
+| DNS control lookup times out or exits unsuccessfully | Retry once after one second, stop on a second failure |
 | Missing operator heartbeat for more than 90 seconds | Report stale while the process still exists |
 
 The main loop checks resources every two seconds and DNS at five-minute
 boundaries, including the trial decision. It drains events during those
-queries. A short pressure spike can stop the run between published
+queries and the retry delay. Both attempts use the same local resolver,
+each with a five-second timeout. The delay and limits are local choices.
+The [DNS retry guidance](https://www.rfc-editor.org/rfc/rfc9520.html#section-3.1)
+applies to resolvers. The pilot only limits its own control command.
+An operator stop, resource guard or loss of required evidence during the
+wait still takes its normal path. The installer preflight remains strict.
+
+`dns_control_checks` counts logical checks (289 on a complete uninterrupted
+run including startup and completion). `dns_control_errors` counts failed
+attempts by `timeout` or `exit`. `dns_control_recoveries` counts successful
+second attempts. Review `dns_last_failure_at` and `dns_last_recovery_at`
+against operator logs. A recovered probe alone does not establish client
+DNS quality. A short pressure spike can stop the run between published
 summaries. Inspect the reason and current health before another attempt.
 The original selective UDP and lab storage guards are unchanged.
 
@@ -223,6 +256,16 @@ separate validation.
   a protocol nor an application. `early_quic_matches` counts opening
   matches before later conflict checks, never bytes or distinct apps.
   Older summaries cannot reconstruct this split. Zero counters can be absent.
+- `bytes.unnamed_udp_no_open` counts unnamed UDP increments for which no
+  creation was witnessed on the current counter generation. It overlaps the
+  port subsets. Subtract it from `unnamed_udp` to investigate unnamed UDP
+  despite an opening, never add it to the measured total.
+- `hours` groups complete minutes by their start time, keyed by UTC Unix
+  hour in seconds. Convert keys to local time. At most 25 buckets cover a
+  run spanning two partial hours and the hours between them. Sum windows,
+  partial-window counts and corresponding byte fields before dividing.
+  A partial clock hour is not a full hour. No app, host or device names
+  enter these buckets. They cannot reconstruct a connection-level join.
 - `app_of_named_pct` divides recognized named bytes by named bytes.
   `app_of_all_pct` includes independently confirmed app-only bytes and
   divides by measured client bytes. An empty denominator returns null.

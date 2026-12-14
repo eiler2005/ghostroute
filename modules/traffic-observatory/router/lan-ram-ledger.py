@@ -34,8 +34,9 @@ class Ledger:
         self.events = 0
         self.observations = 0
         self.recent = {}  # tuple -> generation, opening time, eligible names at birth
-        self.hosts = True
-        self.hosts_after = 0
+        self.hosts_after = {"tcp": 0, "udp": 0}
+        self.opened_udp = set()
+        self.unnamed_udp_no_open = 0
 
     def _observe(self):
         # Repeated answers for one peer can consume CPU without adding keys.
@@ -93,32 +94,37 @@ class Ledger:
         choices = tuple(name for name, (start, end) in names.items() if start <= born < end)
         label = (choices[0], "dns") if len(choices) == 1 else ("", "")
         self.flows[generation] = 0, 0, *label
-        if self.hosts and born >= self.hosts_after:
+        if key[3] == "udp":
+            self.opened_udp.add(generation)
+        if born >= self.hosts_after[key[3]]:
             prior = self.recent.get(key)
             # A packet queued during rapid tuple reuse cannot distinguish IDs.
             ambiguous = prior and born - prior[1] <= HOST_WINDOW
             self.recent[key] = (None if ambiguous else generation, born, choices)
 
-    def on_host(self, stamp, key, name, *, batch_start=None):
-        """An opening TLS/QUIC host can disambiguate a live set, never override it."""
-        # The stream already bounds handshake packets separately per
-        # 30 seconds. They must never consume the paired DNS allowance.
-        if not self.hosts or key not in self.recent:
-            return
-        generation, born, choices = self.recent[key]
+    def candidate(self, stamp, key, batch_start):
+        """Check eligibility before spending QUIC work, then again at binding."""
+        if key not in self.recent:
+            return False
+        generation, born, _ = self.recent[key]
         if (generation is None or generation in self.closed or not math.isfinite(stamp)
-                or stamp - born > HOST_WINDOW
-                or key[3] not in ("tcp", "udp") or not 0 < len(name) <= 253):
-            return
+                or stamp - born > HOST_WINDOW or key[3] not in ("tcp", "udp")):
+            return False
         # A QUIC Initial can itself trigger NEW. The packet socket can be
         # ready before netlink in the same drain. Do not retain orphan names
         # across drains or bind one to a reused tuple, even after a slow close.
-        early = stamp < born
-        if early and (key[3] != "udp" or batch_start is None or
-                      not self.at <= batch_start <= stamp or born - batch_start > READ_BATCH or
-                      any(k == key and (k, ident) != generation
-                          for group in (self.flows, self.closed, self.retired) for k, ident in group)):
+        if stamp >= born:
+            return True
+        return (key[3] == "udp" and batch_start is not None and
+                self.at <= batch_start <= stamp and born - batch_start <= READ_BATCH and
+                not any(k == key and (k, ident) != generation
+                        for group in (self.flows, self.closed, self.retired) for k, ident in group))
+
+    def on_host(self, stamp, key, name, *, batch_start=None):
+        """An opening TLS/QUIC host can disambiguate a live set, never override it."""
+        if not 0 < len(name) <= 253 or not self.candidate(stamp, key, batch_start):
             return
+        generation, born, choices = self.recent[key]
         name = name.lower().removesuffix(".")
         up, down, pin, source = self.flows[generation]
         if (pin and pin != name) or (choices and name not in choices):
@@ -126,22 +132,19 @@ class Ledger:
             self.recent[key] = None, born, ()
         elif not pin:
             self.flows[generation] = up, down, name, "tls" if key[3] == "tcp" else "quic"
-            return early
+            return stamp < born
 
-    def disable_hosts(self):
-        if not self.hosts:
-            return
-        self.hosts = False
-        self.recent.clear()
+    def disable_hosts(self, transport):
+        self.hosts_after[transport] = math.inf
+        self.recent = {k: v for k, v in self.recent.items() if k[3] != transport}
         for generation, (up, down, _, source) in self.flows.items():
-            if source in ("tls", "quic"):
+            if generation[0][3] == transport and source in ("tls", "quic"):
                 self.flows[generation] = up, down, "", ""
 
-    def resume_hosts(self, now):
+    def resume_hosts(self, transport, now):
         # Drain queued births for one whole association window. No label
         # may be attached to a connection opened during the blind period.
-        self.hosts_after = now + HOST_WINDOW
-        self.hosts = True
+        self.hosts_after[transport] = now + HOST_WINDOW
 
     def boundary(self, snapshot, leases, now):
         """Return verified increments once. Empty input is a valid baseline."""
@@ -153,6 +156,7 @@ class Ledger:
         current = {(key, ident): counters(up, down) for key, (ident, up, down) in snapshot.items()
                    if key[0] in leases}
         rows, following = [], {}
+        self.unnamed_udp_no_open = 0
         retired = set(self.closed)
         for generation in current.keys() | self.closed.keys():
             key, ident = generation
@@ -179,10 +183,14 @@ class Ledger:
                 name, source = prior[2:]
                 if up > prior[0] or down > prior[1]:
                     rows.append((key, ident, up - prior[0], down - prior[1], name, source))
+                    if key[3] == "udp" and not name and generation not in self.opened_udp:
+                        self.unnamed_udp_no_open += up - prior[0] + down - prior[1]
             if generation not in self.closed:
                 following[generation] = up, down, name, source
                 if prior and (up < prior[0] or down < prior[1]):
                     self.recent.pop(key, None)
+                if not prior or up < prior[0] or down < prior[1]:
+                    self.opened_udp.discard(generation)
 
         # A dump can omit a connection already waiting in the event queue.
         # Retain exactly one grace interval for its final counters.
@@ -191,6 +199,7 @@ class Ledger:
                    and generation not in self.closed and generation not in self.missing}
         following.update((generation, self.flows[generation]) for generation in missing)
         self.flows, self.missing, self.retired = following, missing, retired
+        self.opened_udp.intersection_update(following)
         self.closed.clear()
         self.events = self.observations = 0
         for key, (generation, born, _) in list(self.recent.items()):

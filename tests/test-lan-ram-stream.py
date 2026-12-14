@@ -33,14 +33,15 @@ class Stream(unittest.TestCase):
         stack.enter_context(patch("fcntl.ioctl", return_value=bytes(20) + DNS["LOCAL"]))
         self.select = stack.enter_context(patch("select.select", side_effect=lambda r, *_: (r[::-1], [], [])))
         self.create = stack.enter_context(patch.object(socket, "socket"))
-        self.sockets = [MagicMock() for _ in range(4)]
+        self.sockets = [MagicMock() for _ in range(5)]
         for sock in self.sockets:
             sock.__enter__.return_value = sock
             sock.getsockopt.return_value = bytes(8)
             sock.recvmsg.side_effect = BlockingIOError
             sock.recvfrom.side_effect = BlockingIOError
-        self.net, self.packets, self.host, self.dump = self.sockets
+        self.net, self.packets, self.host, self.udp, self.dump = self.sockets
         self.host.getsockopt.side_effect = lambda level, *_: bytes(8) if level == 263 else 1048576
+        self.udp.getsockopt.side_effect = self.host.getsockopt.side_effect
         self.create.side_effect = self.sockets
         self.callbacks = []
 
@@ -57,14 +58,14 @@ class Stream(unittest.TestCase):
             calls = self.packets.method_calls
             self.assertEqual(calls[-2].args[:2], (socket.SOL_SOCKET, 26))
             self.assertEqual(calls[-1].args, (("br0", 3),))
-            self.assertFalse(reader.host_failed)
+            self.assertFalse(reader.observers)
         self.net.__exit__.assert_called_once()
         self.packets.__exit__.assert_called_once()
-        self.dump.bind.side_effect = PermissionError
+        self.udp.bind.side_effect = PermissionError
         with self.assertRaises(PermissionError), Reader(CT["events"], DNS["dns"]):
             self.fail()
         self.host.__exit__.assert_called_once()
-        self.dump.__exit__.assert_called_once()
+        self.udp.__exit__.assert_called_once()
 
     def test_snapshot_uses_complete_same_record_and_reports_missing_without_stdout(self):
         attr = CT["attr"]
@@ -149,7 +150,7 @@ class Stream(unittest.TestCase):
                                           (first, HOST), (second, HOST), BlockingIOError]
         with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader, patch("time.time", return_value=777.25):
             self.drain(reader)
-            self.assertFalse(reader.host_failed)
+            self.assertIs(reader.observers["tcp"].sock, self.host)
             self.assertEqual(self.host.setsockopt.call_count, 3)
             self.host.bind.assert_called_once_with(("br0", 0x800))
         self.assertEqual(self.callbacks,
@@ -162,8 +163,8 @@ class Stream(unittest.TestCase):
         self.net.recvmsg.side_effect = [CT["packet"](CT["message"]()), BlockingIOError]
         with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
             self.drain(reader)
-            self.assertTrue(reader.host_failed)
-            self.assertEqual(reader.host_reason, "drops")
+            self.assertIsNone(reader.observers["tcp"].sock)
+            self.assertEqual(reader.observers["tcp"].reason, "drops")
             self.host.close.assert_called_once()
         self.assertEqual(self.callbacks, [("open", KEY, "00000011", None, None)])
 
@@ -176,16 +177,18 @@ class Stream(unittest.TestCase):
                                               BlockingIOError]
             self.packets.recvfrom.side_effect = [QUERY, BlockingIOError]
             self.drain(reader)
-            self.assertTrue(reader.tcp.pending)
+            tcp = reader.observers["tcp"]
+            self.assertTrue(tcp.tcp.pending)
             self.packets.recvfrom.side_effect = BlockingIOError
             self.host.recvfrom.side_effect = OSError()
             self.drain(reader)
-            self.assertEqual(reader.host_reason, "receive")
-            self.assertFalse(quic.pending)
+            self.assertEqual(tcp.reason, "receive")
+            self.assertTrue(quic.pending)
+            self.udp.close.assert_not_called()
             self.assertTrue(reader.pending)
-            reader.open_hosts()
-            self.assertFalse(reader.host_failed)
-            self.assertFalse(reader.tcp.pending)
+            tcp.open()
+            self.assertIs(tcp.sock, self.dump)
+            self.assertFalse(tcp.tcp.pending)
             self.assertEqual(self.create.call_args.args[-1], 0)
             self.assertEqual(self.dump.method_calls[-2].args[:2], (socket.SOL_SOCKET, 26))
             self.dump.bind.assert_called_once_with(("br0", 0x800))
@@ -205,60 +208,133 @@ class Stream(unittest.TestCase):
             paired = MagicMock()
             reader.drain(leases, paired, MagicMock(), 0, MagicMock(side_effect=ValueError))
             paired.assert_called_once()
-            self.assertEqual(reader.host_reason, "association")
+            self.assertEqual(reader.observers["tcp"].reason, "association")
 
     def test_failed_select_must_recheck_required_descriptors(self):
         for required in (False, True):
             with self.subTest(required=required):
                 self.create.side_effect = self.sockets
-                self.select.side_effect = [OSError(), OSError() if required else ([], [], [])]
+                self.select.side_effect = [OSError(), OSError() if required else ([], [], []), OSError()]
                 with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
                     if required:
                         with self.assertRaisesRegex(ValueError, "incomplete observation"):
                             self.drain(reader)
                     else:
                         self.drain(reader)
-                        self.assertEqual(reader.host_reason, "select")
+                        self.assertEqual(reader.observers["tcp"].reason, "select")
 
-    def test_quic_reader_handoff_and_cpu_budget(self):
-        quic = MagicMock()
-        quic.initial.return_value = TLS["packet"]()[40:]
+    @staticmethod
+    def datagram():
         packet = bytearray(TLS["packet"]()[:28] + bytes(1200))
         struct.pack_into("!H", packet, 2, len(packet))
         packet[9] = 17
         struct.pack_into("!H", packet, 24, len(packet) - 20)
-        self.host.recvfrom.side_effect = [(bytes(packet), HOST), BlockingIOError, (bytes(packet), HOST)]
+        return bytes(packet), HOST
+
+    def test_quic_reader_handoff_and_cpu_budget(self):
+        quic = MagicMock()
+        quic.initial.return_value = TLS["packet"]()[40:]
+        self.udp.recvfrom.side_effect = [self.datagram(), BlockingIOError] * 2
         with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
-            reader.quic_left = 1
+            udp = reader.observers["udp"]
+            udp.decode_left = 1
+            self.assertEqual(self.udp.method_calls[-2].args[:2], (socket.SOL_SOCKET, 26))
+            self.udp.bind.assert_called_once_with(("br0", 0x800))
             self.drain(reader)
             self.assertEqual(self.callbacks[0][2], (TLS["client"], TLS["remote"], "443", "udp", "23456"))
+            self.host.recvfrom.side_effect = [(TLS["packet"](), HOST), BlockingIOError]
+            self.packets.recvfrom.side_effect = [QUERY, REPLY, BlockingIOError]
             self.drain(reader)
-            self.assertTrue(reader.host_failed)
-            self.assertEqual(reader.host_reason, "quic_limit")
+            self.assertIsNone(udp.sock)
+            self.assertEqual(udp.reason, "limit")
+            self.host.close.assert_not_called()
             quic.initial.assert_called_once()
-            self.assertEqual(len(self.callbacks), 1)
+            self.assertEqual([x[0] for x in self.callbacks], ["host", "dns", "host"])
+            self.assertEqual(self.callbacks[-1][2][3], "tcp")
+
+    def test_outside_opening_and_dropped_batches_cannot_spend_decode_budget(self):
+        quic = MagicMock()
+        self.udp.recvfrom.side_effect = [self.datagram(), BlockingIOError] * 2
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
+            udp = reader.observers["udp"]
+            udp.decode_left = 1
+            reader.drain(leases, MagicMock(), MagicMock(), 0, MagicMock(), lambda *args: False)
+            self.assertEqual(udp.stats["outside_opening"], 1)
+            self.udp.getsockopt.side_effect = [struct.pack("=II", 2, 1)]
+            self.drain(reader)
+            self.assertIsNone(udp.sock)
+            self.assertEqual(udp.reason, "drops")
+            self.assertEqual(udp.decode_left, 1)
+            quic.initial.assert_not_called()
+            self.host.close.assert_not_called()
+
+    def test_old_udp_burst_does_not_exhaust_quic_or_hide_next_opening(self):
+        book = runpy.run_path(str(CT["ROUTER"] / "lan-ram-ledger.py"))["Ledger"]()
+        book.boundary({}, leases, 100)
+        key = (TLS["client"], TLS["remote"], "443", "udp", "23456")
+        query = self.datagram()
+        quic = MagicMock()
+        quic.initial.return_value = TLS["packet"]()[40:]
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
+            udp = reader.observers["udp"]
+            def receive(at):
+                with patch("time.time", return_value=at):
+                    reader.drain(leases, MagicMock(), MagicMock(), 0,
+                                 lambda *row: book.on_host(*row, batch_start=at),
+                                 lambda stamp, k: book.candidate(stamp, k, at))
+            self.udp.recvfrom.side_effect = [query] * 320
+            for _ in range(40):
+                receive(101)
+            self.assertEqual(udp.stats["outside_opening"], 320)
+            quic.initial.assert_not_called()
+            book.on_event("open", key, "new", None, None, stamp=102.05)
+            self.udp.recvfrom.side_effect = [query, BlockingIOError]
+            receive(102)
+            self.assertEqual(udp.stats["attempted"], 1)
+            self.assertEqual(udp.stats["visible_name"], 1)
+            self.assertEqual(book.boundary({key: ("new", 17, 18)}, leases, 160),
+                             [(key, "new", 17, 18, "cdn.example.invalid", "quic")])
+            self.assertIsNotNone(udp.sock)
+
+    def test_quic_staging_overflow_is_bounded_and_isolated(self):
+        quic = MagicMock()
+        self.udp.recvfrom.side_effect = [self.datagram()] * 65
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
+            udp = reader.observers["udp"]
+            batch = []
+            for _ in range(9):
+                udp.burst(leases, 0, True, batch)
+            self.assertEqual(len(batch), 64)
+            self.assertEqual(udp.reason, "batch_limit")
+            quic.initial.assert_not_called()
+            self.host.close.assert_not_called()
 
     def test_optional_budget_reset_and_filter_failure_do_not_disable_dns(self):
         quic = MagicMock()
+        quic.initial.return_value = TLS["packet"]()[40:]
         with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
-            reader.renew = 0
-            reader.host_left = reader.quic_left = reader.tcp.budget = 0
+            tls, udp = reader.observers["tcp"], reader.observers["udp"]
+            tls.renew = udp.renew = 0
+            tls.left = udp.decode_left = tls.tcp.budget = 0
             self.drain(reader)
-            self.assertGreater(min(reader.host_left, reader.quic_left, reader.tcp.budget), 0)
+            self.assertGreater(min(tls.left, udp.decode_left, tls.tcp.budget), 0)
             quic.expire.assert_called_once()
-            reader.host_left = 0
+            tls.left = 0
+            self.udp.recvfrom.side_effect = [self.datagram(), BlockingIOError]
             self.host.recvfrom.side_effect = [(TLS["packet"](), HOST)]
             self.packets.recvfrom.side_effect = [QUERY, REPLY, BlockingIOError]
             self.drain(reader)
-            self.assertTrue(reader.host_failed)
-            self.assertEqual(reader.host_reason, "packet_limit")
-        self.assertEqual([x[0] for x in self.callbacks], ["dns"])
+            self.assertIsNone(tls.sock)
+            self.assertEqual(tls.reason, "packet_limit")
+            self.udp.close.assert_not_called()
+        self.assertEqual([x[0] for x in self.callbacks], ["dns", "host"])
+        self.assertEqual(self.callbacks[-1][2][3], "udp")
 
     def test_optional_filter_install_failure_keeps_mandatory_queues(self):
         self.host.setsockopt.side_effect = PermissionError
         with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
-            self.assertTrue(reader.host_failed)
-            self.assertEqual(reader.host_reason, "filter")
+            self.assertIsNone(reader.observers["tcp"].sock)
+            self.assertEqual(reader.observers["tcp"].reason, "filter")
             self.host.bind.assert_not_called()
             self.drain(reader)
             self.assertEqual(len(self.select.call_args.args[0]), 2)

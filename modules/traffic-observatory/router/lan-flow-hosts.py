@@ -272,7 +272,7 @@ class Filter(ctypes.Structure):
     _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
 
 
-def hello_filter(sock, udp=False, pending=None):
+def hello_filter(sock, udp=False, pending=None, *, quic_only=False):
     # Never open a general TCP capture. For each partial hello admit only
     # its exact next sequence, ACK and endpoint tuple. Cap the copied bytes
     # at IP + variable TCP header + the remaining handshake length.
@@ -314,6 +314,11 @@ def hello_filter(sock, udp=False, pending=None):
         (0x15, 0, 3, 0x90), (0x20, 0, 0, 29), (0x15, 0, 1, 0x6b3343cf),
         (0x06, 0, 0, 4124), (0x06, 0, 0, 0),
     ]
+    if quic_only:
+        # A separate pilot socket must never receive the TCP branch.
+        if not udp or pending:
+            raise ValueError("invalid UDP filter")
+        program[:0] = [(0x30, 0, 0, 9), (0x15, 1, 0, 17), (0x06, 0, 0, 0)]
     code = (Instruction * len(program))(*program)
     sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Filter(len(code), code)))  # SO_ATTACH_FILTER
 

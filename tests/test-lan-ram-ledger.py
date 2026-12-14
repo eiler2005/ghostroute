@@ -219,7 +219,7 @@ class Ledger(unittest.TestCase):
         self.dns(104)
         self.start(105, key=UDP)
         self.book.on_host(105, UDP, NAME)
-        self.book.disable_hosts()
+        self.book.disable_hosts("tcp")
         self.book.on_host(104, KEY, ALIAS)
         self.end()
         self.end(key=UDP)
@@ -231,8 +231,8 @@ class Ledger(unittest.TestCase):
             self.setUp()
             self.start(key=key)
             self.book.on_host(103, key, NAME)
-            self.book.disable_hosts()
-            self.book.resume_hosts(110)
+            self.book.disable_hosts(key[3])
+            self.book.resume_hosts(key[3], 110)
             self.book.on_host(110, key, NAME)
             self.end(key=key)
             self.start(111, B, key)
@@ -243,6 +243,33 @@ class Ledger(unittest.TestCase):
             self.assertCountEqual(self.snapshot(key=key, ident="new"), [
                 (key, A, 12, 72, "", ""), (key, B, 12, 72, "", ""),
                 (key, "new", 8, 20, NAME, "tls" if key == KEY else "quic")])
+
+    def test_only_failed_transport_loses_bindings(self):
+        for transport, survivor, source in [("udp", KEY, "tls"), ("tcp", UDP, "quic")]:
+            book = ledger.Ledger()
+            book.boundary({}, LEASES, 100)
+            for key in (KEY, UDP):
+                book.on_event("open", key, A, None, None, stamp=101)
+                book.on_host(102, key, NAME)
+            book.disable_hosts(transport)
+            self.assertEqual(list(book.recent), [survivor])
+            rows = book.boundary({k: (A, 10, 20) for k in (KEY, UDP)}, LEASES, 130)
+            self.assertEqual(sum(r[2]+r[3] for r in rows), 60)
+            self.assertEqual([r for r in rows if r[4]], [(survivor, A, 10, 20, NAME, source)])
+            self.assertEqual(book.unnamed_udp_no_open, 0)
+
+    def test_unseen_udp_opening_is_a_subset_and_never_inherits_a_reused_id(self):
+        self.assertEqual(self.snapshot(key=UDP), [])
+        self.assertEqual(self.snapshot(key=UDP, stamp=160, up=9, down=25),
+                         [(UDP, A, 1, 5, "", "")])
+        self.assertEqual(self.book.unnamed_udp_no_open, 6)
+        self.end(key=UDP, up=11, down=27)
+        self.start(162, B, UDP)
+        rows = self.snapshot(key=UDP, ident=B, stamp=190)
+        self.assertEqual(sum(r[2]+r[3] for r in rows), 32)
+        self.assertEqual(self.book.unnamed_udp_no_open, 4)
+        self.snapshot(key=UDP, ident=B, stamp=220, down=40)
+        self.assertEqual(self.book.unnamed_udp_no_open, 0)
 
     def test_same_tuple_rapid_reuse_rejects_ambiguous_host(self):
         self.start()

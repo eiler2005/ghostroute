@@ -38,6 +38,13 @@ class Halt(Exception):
     pass
 
 
+class DNSFailure(Halt):
+    """Only the lookup failed. Other guards may also halt with reason dns."""
+    def __init__(self, cause):
+        super().__init__("dns")
+        self.cause = cause
+
+
 def pressure(minimum):
     with open("/proc/meminfo") as src:
         memory = {p[0]: int(p[1]) for p in map(str.split, src) if p[0] in ("MemAvailable:", "SwapTotal:")}
@@ -85,6 +92,10 @@ def dns(pump=None):
             subprocess.run(args, timeout=5, check=True, **quiet)
             return
         proc = subprocess.Popen(args, **quiet)
+    except subprocess.TimeoutExpired:
+        raise DNSFailure("timeout") from None
+    except subprocess.CalledProcessError:
+        raise DNSFailure("exit") from None
     except (OSError, subprocess.SubprocessError):
         raise Halt("dns") from None
     deadline = time.monotonic() + 5
@@ -92,10 +103,10 @@ def dns(pump=None):
         while (status := proc.poll()) is None:
             now = time.monotonic()
             if now >= deadline:
-                raise Halt("dns")
+                raise DNSFailure("timeout")
             pump(min(deadline, now + 0.1))
         if status:
-            raise Halt("dns")
+            raise DNSFailure("exit")
     finally:
         if proc.returncode is None:
             proc.kill()
