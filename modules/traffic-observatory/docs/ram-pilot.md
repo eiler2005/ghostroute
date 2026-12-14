@@ -49,6 +49,25 @@ data in RAM does not make removing a mounted drive safe.
    sources, normalize one to the other, or infer that all unmatched WAN
    bytes were local, lost or UDP.
 
+### Reading the two measurement points
+
+For a direct UDP connection the translated reply tuple can be checked on
+the provider link. A [transparent proxy](https://docs.kernel.org/networking/tproxy.html)
+can deliver the original UDP datagram locally without rewriting its
+destination. Its outbound tunnel has a separate connection identity.
+An unchanged reply tuple and a rising proxy rule counter support a path
+hypothesis for a group of clients. Neither proves which application or
+destination received an individual byte. Keep those flows in the client
+denominator and leave the direct WAN check unresolved.
+
+For a large disagreement, compare simultaneous deltas for the WAN,
+device counters, surviving connections and the Flow Cache overlap. Keep
+directions separate and watch for resets. Traffic relayed from outside
+the home can cross WAN twice. Hardware acceleration can also affect
+[firmware accounting](https://www.snbforums.com/threads/traffic-monitor-unusual-spike.97460/).
+Do not infer the cause or completeness from one ratio. Validate with a
+known transfer and the [network boundary checks](traffic-observability.md#internet-and-local-network-counters).
+
 ## Memory and fault isolation
 
 Use a private directory on [tmpfs](https://docs.kernel.org/filesystems/tmpfs.html)
@@ -74,6 +93,11 @@ No new packet processing starts for nDPI until the kernel filter has been
 installed and privileges dropped. A sensor failure leaves the byte ledger
 intact. A status of 'memory' means skipped. Check the sensor statuses
 before interpreting target volume or missing labels.
+The extended nDPI reader freezes its socket counters before releasing
+the classifier. A rejected observation increments `ndpi_incomplete` and
+one diagnostic counter for drops, the packet limit or a queue mismatch.
+These reasons are subsets of the incomplete count. Older runs without
+a reason cannot be reclassified.
 
 These are operating limits chosen for this experiment.
 
@@ -86,10 +110,18 @@ These are operating limits chosen for this experiment.
 | Missing operator heartbeat for more than 90 seconds | Report stale while the process still exists |
 
 The main loop checks resources every two seconds and DNS at five-minute
-boundaries. It also checks DNS before extending the trial. A short pressure
-spike can stop the run between published summaries. Inspect the reason and
+boundaries, including the trial decision. It drains events during those
+queries. A short pressure spike can stop the run between published
+summaries. Inspect the reason and
 current health before another attempt. The original selective UDP and lab
 storage guards are unchanged.
+
+Only the separate RAM experiment can continue observing during explicitly
+authorized [temporary recovery](../../recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement).
+It requires the rescue log in tmpfs, its active rotator and an unchanged
+filesystem error count. A read-only filesystem is never a spill target.
+Leave the mount intact. After a memory stop, reduce the footprint of
+inactive experiments before a fresh trial. Keep independent trial totals.
 
 ## Procedure
 
@@ -116,13 +148,19 @@ stopped instance before a new trial.
 
 The first 20 minutes are a health trial. Continue up to **24 hours total**
 only with 20 windows, complete WAN readings, no gaps or missing counter
-pairs, measured bytes, DNS and creation events, CPU at most 10% of one
-core on average and sufficient memory. This decides whether it is safe to
-keep observing. It does not authorize promotion to production.
+pairs including the initial baseline, measured bytes, DNS and creation
+events, CPU at most 10% of one core on average and sufficient memory.
+A failed trial decision stops the run, including a reader error at the
+boundary. Passing the trial permits observation only. Production requires
+separate validation.
 
 - `dns_pct` and `named_pct` divide respectively DNS-attributed bytes and all
   single-name bytes by measured client bytes. A matching TLS name does not
   add a second copy of the same DNS bytes.
+- `unnamed_udp_pct` is the share of **all measured client bytes** carried
+  by UDP without a name. `udp_named_pct` is the share of **UDP bytes only**
+  with a name. Both include ordinary HTTPS over UDP. The `unknown` path
+  counter concerns WAN visibility and gives no information about names.
 - `app_of_named_pct` divides recognized named bytes by named bytes.
   `app_of_all_pct` includes independently confirmed app-only bytes and
   divides by measured client bytes. An empty denominator returns null.

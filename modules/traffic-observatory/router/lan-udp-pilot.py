@@ -50,7 +50,7 @@ def pressure(minimum):
 
 
 def environment(day):
-    """Fail closed on storage changes. Rescue permits only four short probes."""
+    """The selective day mode requires healthy storage, including outside rescue."""
     with open("/proc/mounts") as src:
         mounts = {p[1]: (p[2], p[3].split(",")) for p in map(str.split, src)}
     if mounts.get("/tmp", ("",))[0] != "tmpfs" or "rw" not in mounts["/tmp"][1]:
@@ -76,13 +76,30 @@ def environment(day):
     return tuple(sorted(ext)), errors
 
 
-def dns():
+def dns(pump=None):
+    # A local control query. It does not go through a selected client.
+    args = ["nslookup", "example.org", "127.0.0.1"]
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        # A local control query. It does not go through a selected client.
-        subprocess.run(["nslookup", "example.org", "127.0.0.1"], timeout=5, check=True,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if pump is None:
+            subprocess.run(args, timeout=5, check=True, **quiet)
+            return
+        proc = subprocess.Popen(args, **quiet)
     except (OSError, subprocess.SubprocessError):
         raise Halt("dns") from None
+    deadline = time.monotonic() + 5
+    try:
+        while (status := proc.poll()) is None:
+            now = time.monotonic()
+            if now >= deadline:
+                raise Halt("dns")
+            pump(min(deadline, now + 0.1))
+        if status:
+            raise Halt("dns")
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        proc.wait()
 
 
 def owners(devices):

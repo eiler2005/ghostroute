@@ -35,6 +35,9 @@ class RamPilot(unittest.TestCase):
         self.assertEqual(counts["stun_pair"], 30)
         self.assertEqual(counts["wan_both"], 30)
         output = P["summary"](counts, apps)
+        self.assertEqual(output["unnamed_udp_pct"], 40)
+        self.assertEqual(output["udp_named_pct"], 42.86)
+        self.assertEqual(counts["named"] + counts["unnamed_tcp"] + counts["unnamed_udp"], 100)
         self.assertEqual([output[k] for k in ("dns_pct", "named_pct", "app_of_named_pct",
                                                "app_of_all_pct", "selected_of_eligible_pct")],
                          [30, 60, 50, 30, 42.86])
@@ -87,7 +90,8 @@ class RamPilot(unittest.TestCase):
         def snap(reader):
             units = int(t[0])
             return dict(S, flows={K: ("abcd", units, units)} if units else {},
-                        wan=("wan", (units, units)), at=clock.time(), missing=0)
+                        wan=("wan", (units, units)), at=clock.time(),
+                        missing=int(failure == "baseline" and not units))
 
         guard = SimpleNamespace(pressure=Mock(), dns=Mock(), environment=Mock(return_value=()),
                                 SENSORS=P["guard"].SENSORS, eligible=P["guard"].eligible,
@@ -105,11 +109,16 @@ class RamPilot(unittest.TestCase):
                 (Path(tmp) / "stop").touch()
             if failure == "storage":
                 guard.environment.side_effect = [(), ("new",)]
+            if failure == "gate":
+                guard.dns.side_effect = [None] * 4 + [OSError(), None, None]
             P["run"]()
         return results
 
     def test_real_ledger_survives_without_optional_classifiers(self):
         results = self.simulate()
+        self.assertIsNone(results[0]["cpu_pct"])
+        self.assertIsNone(results[0]["unnamed_udp_pct"])
+        self.assertIsNone(results[0]["udp_named_pct"])
         self.assertTrue(any(r["status"] == "day" for r in results))
         last = results[-1]
         self.assertEqual(last["status"], "finished")
@@ -124,6 +133,34 @@ class RamPilot(unittest.TestCase):
             result = self.simulate(failure)[-1]
             self.assertEqual(result["reason"], reason)
             self.assertEqual(result["windows"], 0)
+
+    def test_trial_cannot_continue_past_a_failed_boundary(self):
+        for failure in ("gate", "baseline"):
+            history = self.simulate(failure)
+            self.assertFalse(any(row["status"] == "day" for row in history))
+            self.assertEqual(history[-1]["windows"], 20, failure)
+            self.assertEqual(history[-1]["reason"], "trial_incomplete")
+            self.assertEqual(history[-1]["missing"], int(failure == "baseline"))
+
+    def test_control_query_keeps_queues_moving_and_reaps_on_timeout(self):
+        guard = P["guard"]
+        now = [0]
+        def pump(until):
+            now[0] = until
+        with patch.object(guard.subprocess, "Popen") as start, \
+                patch.object(guard.time, "monotonic", side_effect=lambda: now[0]):
+            proc = start.return_value
+            proc.poll.side_effect = [None, None, 0]
+            guard.dns(pump)
+            self.assertGreater(now[0], 0)
+            proc.kill.assert_not_called()
+            proc.poll.side_effect = None
+            proc.poll.return_value = None
+            proc.returncode = None
+            with self.assertRaisesRegex(guard.Halt, "dns"):
+                guard.dns(pump)
+            proc.kill.assert_called_once()
+            proc.wait.assert_called()
 
     def test_controller_isolation(self):
         cmd = Mock(return_value=b"ready\nstarted\n")

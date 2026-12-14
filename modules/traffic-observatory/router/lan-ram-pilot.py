@@ -128,6 +128,8 @@ def account(rows, before, after, targets, evidence, catalog):
         if name:
             counts[source] += size
             counts["named"] += size
+        else:
+            counts["unnamed_" + key[3]] += size
         current = after["flows"].get(key)
         survives = current and current[0] == ident
         if guard.eligible(key):
@@ -189,6 +191,8 @@ def summary(totals, apps):
     return dict(bytes=dict(c), apps=dict(apps.most_common(10)),
                 dns_pct=percentage(c["dns"], c["measured"]),
                 named_pct=percentage(c["named"], c["measured"]),
+                unnamed_udp_pct=percentage(c["unnamed_udp"], c["measured"]),
+                udp_named_pct=percentage(c["udp"] - c["unnamed_udp"], c["udp"]),
                 app_of_named_pct=percentage(c["app_named"], c["named"]),
                 app_of_all_pct=percentage(c["app"], c["measured"]),
                 selected_of_eligible_pct=percentage(c["selected"], c["eligible"]))
@@ -235,10 +239,10 @@ def run():
             return
         if (ROOT / "stop").exists():
             raise guard.Halt("stop")
+        report["min_available_kib"] = min(report["min_available_kib"], available())
         guard.pressure(98304)
         if guard.environment(False) != original:
             raise guard.Halt("storage")
-        report["min_available_kib"] = min(report["min_available_kib"], available())
         report["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if report["rss_kib"] > 49152:
             raise guard.Halt("rss")
@@ -246,8 +250,9 @@ def run():
 
     def save():
         report.update(summary(totals, apps))
-        report.update(updated=int(time.time()), elapsed_s=round(time.monotonic() - started),
-                      cpu_pct=percentage(cpu() - used, time.monotonic() - started))
+        elapsed = time.monotonic() - started
+        report.update(updated=int(time.time()), elapsed_s=round(elapsed),
+                      cpu_pct=percentage(cpu() - used, elapsed) if elapsed >= 1 else None)
         publish(report)
 
     def paired(*args):
@@ -276,8 +281,10 @@ def run():
         except (OSError, AttributeError):
             quic = None
         report["quic_enabled"] = quic is not None
+        guard.dns()
         with stream.Reader(ct, dns, hosts, quic) as reader:
             previous = snapshot(reader)
+            report["missing"] += previous["missing"]
             book.boundary(previous["flows"], previous["leases"], previous["at"])
             targets = []
             baseline = time.monotonic()
@@ -285,9 +292,6 @@ def run():
             window = 0
             while report["windows"] < DAY:
                 check(True)
-                if window % 5 == 0:
-                    guard.dns()
-                    check(True)
                 deadline = baseline + (window + 1) * STEP
                 evidence = {}
                 if targets:
@@ -298,6 +302,8 @@ def run():
                             result = child(sensor, targets, pump)
                         evidence[sensor] = result
                         report["sensors"][sensor + "_" + result["status"]] += 1
+                        if sensor == "ndpi" and result.get("reason") in ("drops", "limit", "queue"):
+                            report["sensors"]["ndpi_" + result["reason"]] += 1
                 pump(deadline)
                 check(True)
                 current = snapshot(reader)
@@ -327,9 +333,10 @@ def run():
                 targets = candidates if window % 5 == 1 else []
                 previous = current
                 save()
-                if report["windows"] == TRIAL:
-                    guard.dns()
+                if report["windows"] % 5 == 0 and report["windows"] < DAY:
+                    guard.dns(pump)
                     check(True)
+                if report["windows"] == TRIAL:
                     if not qualify(report):
                         raise guard.Halt("trial_incomplete")
                     report["status"] = "day"
@@ -347,6 +354,8 @@ def run():
                 # A netlink loss requires a new socket and baseline. No extrapolation.
                 report["gaps"] += 1
                 report["last_error"] = type(exc).__name__
+                if report["status"] == "trial" and report["windows"] >= TRIAL:
+                    raise guard.Halt("trial_incomplete") from None
                 if report["gaps"] >= 3:
                     raise guard.Halt("reader") from None
                 save()

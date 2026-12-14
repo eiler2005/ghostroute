@@ -283,9 +283,10 @@ def collect(keys, clients, seconds, extended=False):
         sock.settimeout(0.35)
         until = time.monotonic() + seconds
         count = 0
+        window_stats = None
 
         def packets():
-            nonlocal count
+            nonlocal count, window_stats
             while time.monotonic() < until and count < MAX_PACKETS:
                 try:
                     packet = sock.recv(MAX_LEN)
@@ -293,9 +294,15 @@ def collect(keys, clients, seconds, extended=False):
                     continue
                 count += 1
                 yield packet
+            if extended:
+                # Exclude packets arriving during engine.finish() from this window.
+                window_stats = sock.getsockopt(263, 6, 8)  # PACKET_STATISTICS
 
         result = scan(keys, clients, engine, packets(), extended=extended)
-        received, dropped = struct.unpack("=II", sock.getsockopt(263, 6, 8))
+        received, dropped = struct.unpack("=II", window_stats if extended else sock.getsockopt(263, 6, 8))
         if dropped or count >= MAX_PACKETS or (extended and received != count):
+            if extended:
+                reason = "drops" if dropped else "limit" if count >= MAX_PACKETS else "queue"
+                return {"status": "incomplete", "reason": reason}
             return {"status": "incomplete"}
         return result

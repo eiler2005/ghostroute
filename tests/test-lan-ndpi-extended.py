@@ -167,8 +167,34 @@ class Extended(unittest.TestCase):
                 self.assertEqual(extension.lib.meter_update_flow.call_args.args[7], maximum)
                 self.assertEqual(extension.lib.meter_expire_flow.call_args.args[1], maximum)
 
+    def test_extended_window_ends_before_cleanup_but_rejects_gaps(self):
+        for received, dropped, cap, reason in ((1, 0, 10, ""), (2, 0, 10, "queue"),
+                                               (2, 1, 10, "drops"), (1, 0, 1, "limit")):
+            with self.subTest(reason=reason), patch.object(dpi.resource, "setrlimit"), \
+                    patch.object(dpi.socket, "socket") as create, \
+                    patch.object(dpi.socket, "AF_PACKET", 17, create=True), \
+                    patch.object(dpi, "attach"), patch.object(dpi, "os"), \
+                    patch.object(dpi, "Engine") as engine, patch.object(dpi, "MAX_PACKETS", cap), \
+                    patch.object(dpi.time, "monotonic", side_effect=[0, 0, 0, 2]):
+                sock = create.return_value.__enter__.return_value
+                sock.recv.return_value = DATA[0]
+                engine.return_value.flows = {0: True}
+                finish = engine.return_value.finish
+                finish.return_value = {0: "STUN.RTP"}
+                # Another packet arrives while the dissector is being freed.
+                sock.getsockopt.side_effect = lambda *args: struct.pack("=II", received + int(finish.called), dropped)
+                result = dpi.collect([KEY], CLIENTS, 1, extended=True)
+                finish.assert_called_once_with()
+                sock.getsockopt.assert_called_once_with(263, 6, 8)
+                if reason:
+                    self.assertEqual(result, {"status": "incomplete", "reason": reason})
+                else:
+                    self.assertEqual(result["status"], "ok")
+                    self.assertEqual(result["labels"], {0: "STUN.RTP"})
+
     def test_opt_in_filter_precedes_bind_privileges_drop_and_gaps_reject(self):
-        for extended, received, dropped, missing in ((False, 1, 0, False), (True, 0, 0, False),
+        for extended, received, dropped, missing in ((False, 1, 0, False), (False, 1, 1, False),
+                                                     (True, 0, 0, False),
                                                      (True, 1, 1, False), (True, 1, 0, False),
                                                      (True, 0, 0, True)):
             order = []
@@ -179,10 +205,11 @@ class Extended(unittest.TestCase):
                     patch.object(dpi.os, "setgid", side_effect=lambda _: order.append("gid")), \
                     patch.object(dpi.os, "setuid", side_effect=lambda _: order.append("uid")), \
                     patch.object(dpi, "Engine") as engine, \
-                    patch.object(dpi, "scan", side_effect=lambda *a, **k: order.append("scan") or {"status": "ok"}):
+                    patch.object(dpi.time, "monotonic", side_effect=[0, 2]):
                 sock = create.return_value.__enter__.return_value
                 sock.bind.side_effect = lambda _: order.append("bind")
-                sock.getsockopt.return_value = struct.pack("=II", received, dropped)
+                sock.getsockopt.side_effect = lambda *a: order.append("stats") or struct.pack("=II", received, dropped)
+                engine.return_value.finish.side_effect = lambda: order.append("finish") or {}
                 if missing:
                     engine.side_effect = ValueError()
                 result = dpi.collect([KEY], CLIENTS, 1, extended=extended)
@@ -190,10 +217,14 @@ class Extended(unittest.TestCase):
                     self.assertEqual(result, {"status": "unavailable", "reason": "ndpi_extended_unavailable"})
                     sock.bind.assert_not_called()
                     continue
-                self.assertEqual(order, ["filter", "bind", "groups", "gid", "uid", "scan"])
+                tail = ["stats", "finish"] if extended else ["finish", "stats"]
+                self.assertEqual(order, ["filter", "bind", "groups", "gid", "uid"] + tail)
                 attach.assert_called_once_with(sock, [KEY] if extended else ())
                 sock.bind.assert_called_once_with(("br0", 3 if extended else 0x0800))
-                self.assertEqual(result["status"], "incomplete" if extended and received else "ok")
+                if not extended and dropped:
+                    self.assertEqual(result, {"status": "incomplete"})
+                else:
+                    self.assertEqual(result["status"], "incomplete" if extended and received else "ok")
 
 
 def verify_arm_export(directory):
