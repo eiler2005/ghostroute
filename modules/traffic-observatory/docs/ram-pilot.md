@@ -104,7 +104,8 @@ These are operating limits chosen for this experiment.
 | Condition | Action |
 | --- | --- |
 | Less than 128 MiB available before the pilot or a sensor | Decline startup or skip that sensor |
-| Less than 96 MiB available during collection, more than 48 MiB peak parent RSS or load above six | Stop |
+| Less than 96 MiB available | Stop work. Only the main receive loop can wait briefly for recovery |
+| More than 48 MiB peak parent RSS or load above six | Stop |
 | Process CPU including children above 15% of a core for one window | Stop |
 | Swap enabled, storage state or error counter changes, emergency DNS guard fails or DNS control query fails | Stop |
 | Missing operator heartbeat for more than 90 seconds | Report stale while the process still exists |
@@ -112,9 +113,20 @@ These are operating limits chosen for this experiment.
 The main loop checks resources every two seconds and DNS at five-minute
 boundaries, including the trial decision. It drains events during those
 queries. A short pressure spike can stop the run between published
-summaries. Inspect the reason and
-current health before another attempt. The original selective UDP and lab
-storage guards are unchanged.
+summaries. Inspect the reason and current health before another attempt.
+The original selective UDP and lab storage guards are unchanged.
+
+[MemAvailable](https://man7.org/linux/man-pages/man5/proc_meminfo.5.html)
+estimates headroom. It can change during short bursts of other work.
+With no child running and over three seconds before the next snapshot,
+the receive loop can suspend processing for up to two seconds, checking
+every quarter second. Resume only at 128 MiB or more. During the wait
+the kernel queues stay bounded. Existing loss checks still reject
+incomplete observations. Longer shortages, an unreadable estimate or
+pressure during an active probe stop the run. `memory_pauses` counts
+waits, `min_available_kib` includes the low samples and `active_min_kib`
+records the minimum at checks that permitted work. These are local
+operating limits. No swap or disk spill is used.
 
 Only the separate RAM experiment can continue observing during explicitly
 authorized [temporary recovery](../../recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement).

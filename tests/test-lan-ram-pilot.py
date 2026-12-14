@@ -59,6 +59,24 @@ class RamPilot(unittest.TestCase):
         with patch.dict(G, available=lambda: 120000):
             self.assertEqual(P["child"]("wan", [K], None)["status"], "memory")
 
+    def test_idle_pause_requires_full_headroom_and_no_child(self):
+        guard = SimpleNamespace(pressure=Mock(), Halt=P["guard"].Halt)
+        report = {"min_available_kib": 144000}
+        with patch.dict(G, guard=guard, available=Mock(side_effect=[91000, 104000, 133000])), \
+                patch.object(P["time"], "sleep") as sleep:
+            P["memory_check"](report, True)
+            self.assertEqual(sleep.call_count, 2)
+            guard.pressure.assert_called_once_with(131072)
+        self.assertEqual(report["min_available_kib"], 91000)
+        self.assertEqual(report["active_min_kib"], 133000)
+        self.assertEqual(report["memory_pauses"], 1)
+        for idle in (False, True):
+            with patch.dict(G, guard=guard, available=lambda: 91000), \
+                    patch.object(P["time"], "sleep") as sleep:
+                with self.assertRaisesRegex(guard.Halt, "memory"):
+                    P["memory_check"](report, idle)
+                self.assertEqual(sleep.call_count, 8 if idle else 0)
+
     def test_gate_requires_good_observation(self):
         report = dict(windows=20, gaps=0, missing=0, dns_answers=2, openings=1,
                       wan_windows=20, bytes=dict(measured=120), cpu_pct=1, min_available_kib=120000)
@@ -80,7 +98,7 @@ class RamPilot(unittest.TestCase):
             def __exit__(self, *_):
                 pass
             def drain(self, leases, paired, event, until, host):
-                if failure == "loss":
+                if failure == "loss" or (failure == "pause_loss" and t[0] > 4):
                     raise ValueError
                 if t[0] == 0:
                     paired(100, *K[:2], "video.example", 50)
@@ -96,10 +114,13 @@ class RamPilot(unittest.TestCase):
         guard = SimpleNamespace(pressure=Mock(), dns=Mock(), environment=Mock(return_value=()),
                                 SENSORS=P["guard"].SENSORS, eligible=P["guard"].eligible,
                                 accel=P["guard"].accel, Halt=P["guard"].Halt)
+        def mem():
+            return 92000 if failure.startswith("pause") and 4 <= t[0] < 5 else 148000
+
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
                 G, time=clock, ROOT=Path(tmp), DAY=21, snapshot=snap,
                 stream=SimpleNamespace(Reader=lambda *a: Reader()), guard=guard,
-                cpu=lambda: 0.01*t[0], available=lambda: 148000,
+                cpu=lambda: 0.01*t[0], available=mem,
                 module=lambda name: SimpleNamespace(InitialReader=lambda: None),
                 child=lambda *args: dict(status="memory"), Catalog=lambda path: CAT,
                 resource=SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda who: SimpleNamespace(ru_maxrss=18000)),
@@ -141,6 +162,16 @@ class RamPilot(unittest.TestCase):
             self.assertEqual(history[-1]["windows"], 20, failure)
             self.assertEqual(history[-1]["reason"], "trial_incomplete")
             self.assertEqual(history[-1]["missing"], int(failure == "baseline"))
+
+    def test_brief_pressure_preserves_only_complete_observations(self):
+        final = self.simulate("pause")[-1]
+        self.assertEqual(final["memory_pauses"], 1)
+        self.assertEqual(final["min_available_kib"], 92000)
+        self.assertEqual(final["status"], "finished")
+        self.assertEqual(final["bytes"]["measured"], 2520)
+        lost = self.simulate("pause_loss")[-1]
+        self.assertEqual(lost["reason"], "reader")
+        self.assertEqual(lost["windows"], 0)
 
     def test_control_query_keeps_queues_moving_and_reaps_on_timeout(self):
         guard = P["guard"]

@@ -56,6 +56,26 @@ def available():
         return next((int(p[1]) for p in map(str.split, src) if p[0] == "MemAvailable:"), 0)
 
 
+def memory_check(report, idle):
+    """Only the main receive loop can wait, never a probe or snapshot."""
+    minimum = 98304
+    for attempt in range(9):
+        free = available()
+        report["min_available_kib"] = min(report["min_available_kib"], free)
+        if free >= minimum:
+            guard.pressure(minimum)
+            report["active_min_kib"] = min(report.get("active_min_kib", free), free)
+            return
+        if not idle or not free or attempt == 8:
+            raise guard.Halt("memory")
+        if attempt == 0:
+            report["memory_pauses"] = report.get("memory_pauses", 0) + 1
+        # Resume only at the higher startup threshold. The next drain checks
+        # queue loss before accepting another interval.
+        minimum = 131072
+        time.sleep(0.25)
+
+
 def probe(sensor, keys):
     if sensor == "wan":
         return wan.collect(keys, 7)
@@ -204,7 +224,8 @@ def qualify(report):
             report["missing"] == 0 and report["dns_answers"] > 0 and
             report["openings"] > 0 and report["wan_windows"] == TRIAL and
             report["bytes"].get("measured", 0) > 0 and
-            report["cpu_pct"] <= 10 and report["min_available_kib"] >= 98304)
+            report["cpu_pct"] <= 10 and
+            report.get("active_min_kib", report["min_available_kib"]) >= 98304)
 
 
 def publish(report):
@@ -232,21 +253,20 @@ def run():
                   sensors=Counter(), min_available_kib=available(), host_losses=0)
     checked = 0
 
-    def check(force=False):
+    def check(force=False, idle=False):
         nonlocal checked
         now = time.monotonic()
         if not force and now - checked < 2:
             return
         if (ROOT / "stop").exists():
             raise guard.Halt("stop")
-        report["min_available_kib"] = min(report["min_available_kib"], available())
-        guard.pressure(98304)
+        memory_check(report, idle)
         if guard.environment(False) != original:
             raise guard.Halt("storage")
         report["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if report["rss_kib"] > 49152:
             raise guard.Halt("rss")
-        checked = now
+        checked = time.monotonic()
 
     def save():
         report.update(summary(totals, apps))
@@ -264,9 +284,9 @@ def run():
         if args[0] == "open":
             report["openings"] += 1
 
-    def pump(until):
+    def pump(until, idle=False):
         while time.monotonic() < until:
-            check()
+            check(idle=idle and time.monotonic() + 3 < until)
             reader.drain(previous["leases"], paired, event,
                          min(until, time.monotonic() + 0.1), book.on_host)
             if reader.host_failed and book.hosts:
@@ -304,7 +324,7 @@ def run():
                         report["sensors"][sensor + "_" + result["status"]] += 1
                         if sensor == "ndpi" and result.get("reason") in ("drops", "limit", "queue"):
                             report["sensors"]["ndpi_" + result["reason"]] += 1
-                pump(deadline)
+                pump(deadline, idle=True)
                 check(True)
                 current = snapshot(reader)
                 seconds = current["at"] - previous["at"]
