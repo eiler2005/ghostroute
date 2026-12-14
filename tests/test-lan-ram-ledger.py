@@ -226,6 +226,24 @@ class Ledger(unittest.TestCase):
         self.assertCountEqual(self.book.boundary({}, LEASES, 130), [
             (KEY, A, 12, 72, "", ""), (UDP, A, 12, 72, NAME, "dns")])
 
+    def test_reopen_never_labels_old_or_queued_generations(self):
+        for key in (KEY, UDP):
+            self.setUp()
+            self.start(key=key)
+            self.book.on_host(103, key, NAME)
+            self.book.disable_hosts()
+            self.book.resume_hosts(110)
+            self.book.on_host(110, key, NAME)
+            self.end(key=key)
+            self.start(111, B, key)
+            self.book.on_host(111.1, key, NAME)
+            self.end(key=key, ident=B)
+            self.start(117, "new", key)
+            self.book.on_host(117.1, key, NAME)
+            self.assertCountEqual(self.snapshot(key=key, ident="new"), [
+                (key, A, 12, 72, "", ""), (key, B, 12, 72, "", ""),
+                (key, "new", 8, 20, NAME, "tls" if key == KEY else "quic")])
+
     def test_same_tuple_rapid_reuse_rejects_ambiguous_host(self):
         self.start()
         self.end()
@@ -258,6 +276,8 @@ class Ledger(unittest.TestCase):
 
     def test_repeated_evidence_cap_resets_per_slot(self):
         with patch.object(ledger, "MAX_EVIDENCE", 1):
+            self.start()
+            self.book.on_host(103, KEY, NAME)
             self.dns()
             self.book.boundary({}, LEASES, 130)
             self.dns(135)

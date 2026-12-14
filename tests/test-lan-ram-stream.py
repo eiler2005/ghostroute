@@ -163,8 +163,62 @@ class Stream(unittest.TestCase):
         with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
             self.drain(reader)
             self.assertTrue(reader.host_failed)
+            self.assertEqual(reader.host_reason, "drops")
             self.host.close.assert_called_once()
         self.assertEqual(self.callbacks, [("open", KEY, "00000011", None, None)])
+
+    def test_reopen_only_handshake_socket_with_fresh_filtered_generation(self):
+        quic = MagicMock()
+        quic.pending = {"partial": b"bytes"}
+        self.dump.getsockopt.side_effect = self.host.getsockopt.side_effect
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"], quic) as reader:
+            self.host.recvfrom.side_effect = [(TLS["segment"](TLS["packet"]()[40:59], 0), HOST),
+                                              BlockingIOError]
+            self.packets.recvfrom.side_effect = [QUERY, BlockingIOError]
+            self.drain(reader)
+            self.assertTrue(reader.tcp.pending)
+            self.packets.recvfrom.side_effect = BlockingIOError
+            self.host.recvfrom.side_effect = OSError()
+            self.drain(reader)
+            self.assertEqual(reader.host_reason, "receive")
+            self.assertFalse(quic.pending)
+            self.assertTrue(reader.pending)
+            reader.open_hosts()
+            self.assertFalse(reader.host_failed)
+            self.assertFalse(reader.tcp.pending)
+            self.assertEqual(self.create.call_args.args[-1], 0)
+            self.assertEqual(self.dump.method_calls[-2].args[:2], (socket.SOL_SOCKET, 26))
+            self.dump.bind.assert_called_once_with(("br0", 0x800))
+            self.packets.recvfrom.side_effect = [REPLY, BlockingIOError]
+            self.dump.recvfrom.side_effect = [(TLS["packet"](), HOST), BlockingIOError]
+            self.drain(reader)
+            self.assertEqual([x[0] for x in self.callbacks], ["dns", "host"])
+        self.host.close.assert_called_once()
+        self.dump.close.assert_called_once()
+        self.net.bind.assert_called_once()
+        self.packets.bind.assert_called_once()
+
+    def test_optional_callback_failure_cannot_invalidate_dns(self):
+        self.host.recvfrom.side_effect = [(TLS["packet"](), HOST), BlockingIOError]
+        self.packets.recvfrom.side_effect = [QUERY, REPLY, BlockingIOError]
+        with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
+            paired = MagicMock()
+            reader.drain(leases, paired, MagicMock(), 0, MagicMock(side_effect=ValueError))
+            paired.assert_called_once()
+            self.assertEqual(reader.host_reason, "association")
+
+    def test_failed_select_must_recheck_required_descriptors(self):
+        for required in (False, True):
+            with self.subTest(required=required):
+                self.create.side_effect = self.sockets
+                self.select.side_effect = [OSError(), OSError() if required else ([], [], [])]
+                with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
+                    if required:
+                        with self.assertRaisesRegex(ValueError, "incomplete observation"):
+                            self.drain(reader)
+                    else:
+                        self.drain(reader)
+                        self.assertEqual(reader.host_reason, "select")
 
     def test_quic_reader_handoff_and_cpu_budget(self):
         quic = MagicMock()
@@ -180,6 +234,7 @@ class Stream(unittest.TestCase):
             self.assertEqual(self.callbacks[0][2], (TLS["client"], TLS["remote"], "443", "udp", "23456"))
             self.drain(reader)
             self.assertTrue(reader.host_failed)
+            self.assertEqual(reader.host_reason, "quic_limit")
             quic.initial.assert_called_once()
             self.assertEqual(len(self.callbacks), 1)
 
@@ -196,12 +251,14 @@ class Stream(unittest.TestCase):
             self.packets.recvfrom.side_effect = [QUERY, REPLY, BlockingIOError]
             self.drain(reader)
             self.assertTrue(reader.host_failed)
+            self.assertEqual(reader.host_reason, "packet_limit")
         self.assertEqual([x[0] for x in self.callbacks], ["dns"])
 
     def test_optional_filter_install_failure_keeps_mandatory_queues(self):
         self.host.setsockopt.side_effect = PermissionError
         with Reader(CT["events"], DNS["dns"], TLS["hosts"]) as reader:
             self.assertTrue(reader.host_failed)
+            self.assertEqual(reader.host_reason, "filter")
             self.host.bind.assert_not_called()
             self.drain(reader)
             self.assertEqual(len(self.select.call_args.args[0]), 2)

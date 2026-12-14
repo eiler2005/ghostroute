@@ -95,6 +95,40 @@ gap. The third loss stops collection. Check filtered socket drops using
 [PACKET_STATISTICS](https://man7.org/linux/man-pages/man7/packet.7.html).
 An absent final record or stale worker is never a successful sample.
 
+### Optional handshake failures
+
+The handshake reader has its own packet budget and socket. It cannot
+spend the paired DNS allowance. A failed batch drops its unpublished
+names, partial handshakes and TLS/QUIC bindings. Established DNS evidence,
+conntrack subscriptions, byte baselines and already published totals stay
+in place. A failure of either required queue still invalidates the interval.
+
+At a completed minute boundary with no probe running and at least 128 MiB
+available, retry only this socket. Wait at least 30, 60 and 120 seconds
+respectively after the most recent failure, with three total attempts per
+run. A fresh socket receives nothing until the narrow filter is installed
+and bound. Discard opening associations for three seconds after recovery,
+then require fresh creation events. Never replay previous increments.
+Exhaustion leaves attribution degraded while the mandatory reader continues
+under its own health gates. A required queue restart always uses a new
+baseline and counts as a gap.
+
+- `host_active` and `quic_enabled` describe the last observed listener and
+  effective QUIC state. `quic_available` is decoder availability alone.
+  Check worker status separately. `host_queue_bytes` records the effective
+  receive buffer when available.
+- `host_losses` counts incidents. `host_errors` includes failed retry stages
+  as well as incidents. Distinguish kernel drops, read and statistics errors,
+  filter or bind failures, parser failures and packet budgets. Never publish
+  exception details, tuples or names.
+- `host_retries`, `host_recoveries`, `host_last_loss_at` and
+  `host_last_recovery_at` track attempts and the latest event times in Unix
+  seconds. `host_unavailable_s` is cumulative socket downtime measured with
+  the monotonic clock. `host_partial_windows` includes the recovery quarantine.
+  A recovered run with any loss remains diagnostic only.
+
+### Optional UDP probes
+
 Once per five minutes the largest eligible UDP increments in the preceding
 minute can nominate up to three connections for the [optional probes](udp-pilot.md).
 The parent continues reading events. Only one short-lived child runs at a
@@ -171,7 +205,8 @@ stopped instance before a new trial.
 The first 20 minutes are a health trial. Continue up to **24 hours total**
 only with 20 windows, complete WAN readings, no gaps or missing counter
 pairs including the initial baseline, measured bytes, DNS and creation
-events, CPU at most 10% of one core on average and sufficient memory.
+events, a working handshake socket and QUIC decoder at the decision,
+CPU at most 10% of one core on average and sufficient memory.
 A failed trial decision stops the run, including a reader error at the
 boundary. Passing the trial permits observation only. Production requires
 separate validation.

@@ -35,6 +35,7 @@ class Ledger:
         self.observations = 0
         self.recent = {}  # tuple -> generation, opening time, eligible names at birth
         self.hosts = True
+        self.hosts_after = 0
 
     def _observe(self):
         # Repeated answers for one peer can consume CPU without adding keys.
@@ -92,7 +93,7 @@ class Ledger:
         choices = tuple(name for name, (start, end) in names.items() if start <= born < end)
         label = (choices[0], "dns") if len(choices) == 1 else ("", "")
         self.flows[generation] = 0, 0, *label
-        if self.hosts:
+        if self.hosts and born >= self.hosts_after:
             prior = self.recent.get(key)
             # A packet queued during rapid tuple reuse cannot distinguish IDs.
             ambiguous = prior and born - prior[1] <= HOST_WINDOW
@@ -100,7 +101,8 @@ class Ledger:
 
     def on_host(self, stamp, key, name, *, batch_start=None):
         """An opening TLS/QUIC host can disambiguate a live set, never override it."""
-        self._observe()
+        # The stream already bounds handshake packets separately per
+        # 30 seconds. They must never consume the paired DNS allowance.
         if not self.hosts or key not in self.recent:
             return
         generation, born, choices = self.recent[key]
@@ -134,6 +136,12 @@ class Ledger:
         for generation, (up, down, _, source) in self.flows.items():
             if source in ("tls", "quic"):
                 self.flows[generation] = up, down, "", ""
+
+    def resume_hosts(self, now):
+        # Drain queued births for one whole association window. No label
+        # may be attached to a connection opened during the blind period.
+        self.hosts_after = now + HOST_WINDOW
+        self.hosts = True
 
     def boundary(self, snapshot, leases, now):
         """Return verified increments once. Empty input is a valid baseline."""

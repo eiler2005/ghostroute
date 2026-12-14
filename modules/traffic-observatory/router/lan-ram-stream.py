@@ -17,6 +17,10 @@ HOST_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeEr
                OverflowError, RuntimeError, struct.error)
 
 
+class PacketLoss(ValueError):
+    pass
+
+
 class Reader:
     def __init__(self, ct, dns, hosts=None, quic=None):
         self.ct = SimpleNamespace(**ct) if isinstance(ct, dict) else ct
@@ -25,6 +29,7 @@ class Reader:
         self.quic = quic
         self.hello = self.tcp = None
         self.host_failed = False
+        self.host_reason = self.host_queue_bytes = None
         self.missing = 0
         self.pending = {}
         self.owners = {}
@@ -45,16 +50,8 @@ class Reader:
             self.dns.dns_filter(self.packets)
             self.packets.bind(("br0", 3))  # ETH_P_ALL also sees outgoing answers.
             if self.hosts is not None:
-                try:
-                    self.hello = self.stack.enter_context(socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0))
-                    self.hello.setblocking(False)
-                    self.hosts.receive_queue(self.hello)
-                    self.tcp = self.hosts.TcpHellos()
-                    self._reset_budget()
-                    self.hosts.hello_filter(self.hello, self.quic is not None)
-                    self.hello.bind(("br0", 0x800))
-                except HOST_ERRORS:
-                    self._disable_host()
+                self.stack.callback(self._close_host)
+                self.open_hosts()
         except BaseException:
             self.stack.close()
             raise
@@ -64,12 +61,34 @@ class Reader:
         self.stack.close()
         self.pending.clear()
         self.owners.clear()
-        self.hello = self.tcp = None
-        if self.quic is not None:
-            self.quic.pending.clear()
 
-    def _disable_host(self):
+    def open_hosts(self):
+        """Caller retries only at a boundary after the old budget expired."""
+        if self.hello is not None or self.hosts is None:
+            raise RuntimeError("invalid observer state")
+        stage = "open"
+        try:
+            self.hello = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
+            self.hello.setblocking(False)
+            self.host_queue_bytes = self.hosts.receive_queue(self.hello)
+            self.tcp = self.hosts.TcpHellos()
+            self._reset_budget()
+            stage = "filter"
+            self.hosts.hello_filter(self.hello, self.quic is not None)
+            stage = "bind"
+            self.hello.bind(("br0", 0x800))
+        except HOST_ERRORS:
+            self._disable_host(stage)
+            return
+        self.host_failed = False
+        self.host_reason = None
+
+    def _disable_host(self, reason):
         self.host_failed = True
+        self.host_reason = reason
+        self._close_host()
+
+    def _close_host(self):
         if self.hello is not None:
             try:
                 self.hello.close()
@@ -88,7 +107,11 @@ class Reader:
 
     def _refresh_filter(self):
         if self.tcp.changed:
-            self.hosts.hello_filter(self.hello, self.quic is not None, self.tcp.pending)
+            try:
+                self.hosts.hello_filter(self.hello, self.quic is not None, self.tcp.pending)
+            except HOST_ERRORS:
+                self._disable_host("filter")
+                return
             self.tcp.changed = False
 
     def _leases(self, leases):
@@ -104,10 +127,7 @@ class Reader:
                 if self.tcp.pending:
                     self.tcp.pending.clear()
                     self.tcp.changed = True
-                    try:
-                        self._refresh_filter()
-                    except HOST_ERRORS:
-                        self._disable_host()
+                    self._refresh_filter()
             self.owners = dict(leases)
 
     def snapshot(self, leases):
@@ -162,7 +182,7 @@ class Reader:
         # Linux packet(7), PACKET_STATISTICS resets these counters on read.
         _, drops = struct.unpack("=II", sock.getsockopt(263, 6, 8))
         if drops:
-            raise ValueError("packet loss")
+            raise PacketLoss("packet loss")
 
     def _hello_burst(self, leases, until, once):
         hosts = self.hosts
@@ -175,9 +195,13 @@ class Reader:
                 packet, addr = self.hello.recvfrom(size)
             except BlockingIOError:
                 break
+            except OSError:
+                self._disable_host("receive")
+                return []
             self.host_left -= 1
             if self.host_left < 0:
-                raise ValueError("handshake packet limit")
+                self._disable_host("packet_limit")
+                return []
             if len(packet) < 20 or addr[:3] != ("br0", 0x800, self.dns.HOST):
                 continue
             if leases.get(socket.inet_ntoa(packet[12:16])) != addr[4]:
@@ -187,9 +211,12 @@ class Reader:
             if packet[9] == 17:
                 self.quic_left -= 1
                 if self.quic_left < 0:
-                    raise ValueError("QUIC packet limit")
+                    self._disable_host("quic_limit")
+                    return []
             event = hosts.host_event(packet, leases, time.time(), self.quic, self.tcp)
             self._refresh_filter()
+            if self.host_failed:
+                return []
             if event:
                 events.append((event[0], tuple(map(str, event[1:6])), event[6]))
         return events
@@ -204,7 +231,7 @@ class Reader:
                 if self.quic is not None:
                     self.quic.expire()
             except HOST_ERRORS:
-                self._disable_host()
+                self._disable_host("maintenance")
 
     def drain(self, leases, on_dns, on_event, until, on_host=None):
         """Invalidate the interval on loss. Callers must stage both callbacks."""
@@ -227,7 +254,14 @@ class Reader:
                 sources = [self.events, self.packets]
                 if self.hello is not None:
                     sources.append(self.hello)
-                ready, _, _ = select.select(sources, [], [], min(1, remaining))
+                try:
+                    ready, _, _ = select.select(sources, [], [], min(1, remaining))
+                except (OSError, ValueError):
+                    if self.hello is None:
+                        raise
+                    # A required descriptor failure must still invalidate the interval.
+                    ready, _, _ = select.select(sources[:2], [], [], 0)
+                    self._disable_host("select")
                 # When both queues are ready, process births before DNS.
                 # Never let one busy source monopolize the deadline.
                 for source, read, callback in ((self.events, self._event, on_event),
@@ -244,18 +278,24 @@ class Reader:
                     try:
                         names.extend(self._hello_burst(leases, until, once))
                     except HOST_ERRORS:
-                        self._disable_host()
+                        self._disable_host("decode")
                 if once:
                     break
             self._check_drops(self.packets)
             if self.hello is not None:
                 try:
                     self._check_drops(self.hello)
+                except PacketLoss:
+                    self._disable_host("drops")
                 except HOST_ERRORS:
-                    self._disable_host()
+                    self._disable_host("statistics")
                 if not self.host_failed and on_host is not None:
                     for event in names:
-                        on_host(*event)
+                        try:
+                            on_host(*event)
+                        except HOST_ERRORS:
+                            self._disable_host("association")
+                            break
         except (OSError, ValueError, KeyError, IndexError, OverflowError, struct.error) as error:
             self.pending.clear()
             raise ValueError("incomplete observation") from error

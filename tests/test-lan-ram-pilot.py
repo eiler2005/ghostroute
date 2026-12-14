@@ -89,10 +89,12 @@ class RamPilot(unittest.TestCase):
 
     def test_gate_requires_good_observation(self):
         report = dict(windows=20, gaps=0, missing=0, dns_answers=2, openings=1,
-                      wan_windows=20, bytes=dict(measured=120), cpu_pct=1, min_available_kib=120000)
+                      wan_windows=20, bytes=dict(measured=120), cpu_pct=1, min_available_kib=120000,
+                      host_active=True, quic_enabled=True)
         self.assertTrue(P["qualify"](report))
         for key, value in dict(windows=19, gaps=1, missing=1, dns_answers=0, openings=0, wan_windows=0,
-                               bytes={}, cpu_pct=12, min_available_kib=93000).items():
+                               bytes={}, cpu_pct=12, min_available_kib=93000,
+                               host_active=False, quic_enabled=False).items():
             self.assertFalse(P["qualify"](dict(report, **{key: value})), key)
 
     def simulate(self, failure=""):
@@ -103,6 +105,10 @@ class RamPilot(unittest.TestCase):
 
         class Reader:
             host_failed = False
+            host_queue_bytes = 1048576
+            def open_hosts(self):
+                self.host_failed = failure == "persistent"
+                self.host_reason = "filter" if self.host_failed else None
             def __enter__(self):
                 return self
             def __exit__(self, *_):
@@ -110,6 +116,9 @@ class RamPilot(unittest.TestCase):
             def drain(self, leases, paired, event, until, host):
                 if failure == "loss" or (failure == "pause_loss" and t[0] > 4):
                     raise ValueError
+                if failure in ("recover", "persistent", "defer") and t[0] < 10 <= until:
+                    self.host_failed = True
+                    self.host_reason = "drops"
                 if t[0] == 0:
                     if failure == "early":
                         t[0] += 0.02
@@ -131,13 +140,15 @@ class RamPilot(unittest.TestCase):
                                 SENSORS=P["guard"].SENSORS, eligible=P["guard"].eligible,
                                 accel=P["guard"].accel, Halt=P["guard"].Halt)
         def mem():
+            if failure == "defer" and 59 <= t[0] < 61:
+                return 120000
             return 92000 if failure.startswith("pause") and 4 <= t[0] < 5 else 148000
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
                 G, time=clock, ROOT=Path(tmp), DAY=21, snapshot=snap,
                 stream=SimpleNamespace(Reader=lambda *a: Reader()), guard=guard,
                 cpu=lambda: 0.01*t[0], available=mem,
-                module=lambda name: SimpleNamespace(InitialReader=lambda: None),
+                module=lambda name: SimpleNamespace(InitialReader=object),
                 child=lambda *args: dict(status="memory"), Catalog=lambda path: CAT,
                 resource=SimpleNamespace(RUSAGE_SELF=0, getrusage=lambda who: SimpleNamespace(ru_maxrss=18000)),
                 publish=lambda r: results.append(json.loads(json.dumps(r)))), \
@@ -151,7 +162,7 @@ class RamPilot(unittest.TestCase):
             P["run"]()
         return results
 
-    def test_real_ledger_survives_without_optional_classifiers(self):
+    def test_real_ledger_survives_without_optional_children(self):
         results = self.simulate()
         self.assertIsNone(results[0]["cpu_pct"])
         self.assertIsNone(results[0]["unnamed_udp_pct"])
@@ -164,6 +175,35 @@ class RamPilot(unittest.TestCase):
         self.assertEqual(last["wan_rx"], 1260)
         self.assertEqual(last["sensors"]["stun_memory"], 4)
         self.assertEqual(last["app_of_named_pct"], 100)
+
+    def test_observer_recovery_preserves_byte_dns_and_wan_counters(self):
+        healthy = self.simulate()[-1]
+        for scenario, delay in (("recover", 50), ("defer", 110)):
+            history = self.simulate(scenario)
+            last = history[-1]
+            for key in ("bytes", "wan_tx", "wan_rx", "dns_answers", "openings", "windows", "gaps"):
+                self.assertEqual(last[key], healthy[key])
+            self.assertTrue(last["host_active"] and last["quic_enabled"])
+            self.assertEqual(last["host_errors"], {"drops": 1})
+            self.assertEqual(last["host_losses"], 1)
+            self.assertEqual(last["host_recoveries"], 1)
+            self.assertEqual(last["host_unavailable_s"], delay)
+            self.assertEqual(last["host_partial_windows"], 2 if scenario == "recover" else 3)
+            self.assertEqual(last["host_last_recovery_at"] - last["host_last_loss_at"], delay)
+
+    def test_filter_failure_caps_retries_and_blocks_day_transition(self):
+        history = self.simulate("persistent")
+        retries = {row["windows"]: row["host_retries"] for row in history}
+        self.assertEqual([retries[i] for i in range(6)], [0, 1, 2, 2, 3, 3])
+        last = history[-1]
+        self.assertEqual(last["reason"], "trial_incomplete")
+        self.assertFalse(last["host_active"] or last["quic_enabled"])
+        self.assertTrue(last["quic_available"])
+        self.assertEqual(last["host_errors"], {"drops": 1, "filter": 3})
+        self.assertEqual(last["host_unavailable_s"], 1190)
+        self.assertEqual(last["host_partial_windows"], 20)
+        self.assertEqual(last["bytes"]["dns"], 2400)
+        self.assertEqual(last["gaps"], 0)
 
     def test_first_udp_message_in_one_batch_keeps_only_the_confirmed_name(self):
         last = self.simulate("early")[-1]

@@ -16,6 +16,7 @@ ROOT = Path("/tmp/ghostroute-ram-pilot")
 STEP = 60
 TRIAL = 20
 DAY = 1440
+HOST_BACKOFF = (30, 60, 120)
 
 
 def module(name):
@@ -225,6 +226,7 @@ def qualify(report):
     return (report["windows"] == TRIAL and report["gaps"] == 0 and
             report["missing"] == 0 and report["dns_answers"] > 0 and
             report["openings"] > 0 and report["wan_windows"] == TRIAL and
+            report["host_active"] and report["quic_enabled"] and
             report["bytes"].get("measured", 0) > 0 and
             report["cpu_pct"] <= 10 and
             report.get("active_min_kib", report["min_available_kib"]) >= 98304)
@@ -244,6 +246,66 @@ def cpu():
     return sum(os.times()[:4])
 
 
+class Handshakes:
+    """Supervise just the optional socket, independent of conntrack and DNS."""
+    def __init__(self, report):
+        self.report = report
+        self.offline = None
+        self.unavailable = 0
+        self.partial = False
+        report.update(host_active=False, quic_enabled=False, host_losses=0,
+                      host_errors=Counter(), host_retries=0, host_recoveries=0,
+                      host_partial_windows=0, host_unavailable_s=0)
+
+    def active(self, reader):
+        if self.offline is not None:
+            self.unavailable += time.monotonic() - self.offline
+            self.offline = None
+        self.report.update(host_active=True, quic_enabled=self.report["quic_available"],
+                           host_queue_bytes=reader.host_queue_bytes)
+
+    def failed(self, reader, book):
+        if not reader.host_failed or not book.hosts:
+            return
+        book.disable_hosts()
+        r = self.report
+        self.partial = True
+        self.failed_at = time.monotonic()
+        if self.offline is None:
+            self.offline = self.failed_at
+        r["host_losses"] += 1
+        r["host_errors"][reader.host_reason] += 1
+        r.update(host_active=False, quic_enabled=False, host_last_loss_at=int(time.time()))
+
+    def boundary(self, reader, book, final):
+        r = self.report
+        if self.partial or reader.host_failed:
+            r["host_partial_windows"] += 1
+        self.partial = False
+        attempt = r["host_retries"]
+        if (final or not reader.host_failed or attempt >= len(HOST_BACKOFF)
+                or time.monotonic() - self.failed_at < HOST_BACKOFF[attempt]
+                or available() < 131072):
+            return
+        r["host_retries"] += 1
+        reader.open_hosts()
+        if reader.host_failed:
+            self.failed_at = time.monotonic()
+            r["host_errors"][reader.host_reason] += 1
+            return
+        self.active(reader)
+        book.resume_hosts(time.time())
+        self.partial = True  # Next window includes the opening quarantine.
+        r["host_recoveries"] += 1
+        r["host_last_recovery_at"] = int(time.time())
+
+    def update(self):
+        elapsed = self.unavailable
+        if self.offline is not None:
+            elapsed += time.monotonic() - self.offline
+        self.report["host_unavailable_s"] = round(elapsed)
+
+
 def run():
     original = guard.environment(False)
     catalog = Catalog(ROOT / "catalog.json")
@@ -252,7 +314,8 @@ def run():
     totals, apps = Counter(), Counter()
     report = dict(start=int(time.time()), status="trial", windows=0, gaps=0, missing=0,
                   dns_answers=0, openings=0, wan_windows=0, wan_tx=0, wan_rx=0,
-                  sensors=Counter(), min_available_kib=available(), host_losses=0)
+                  sensors=Counter(), min_available_kib=available())
+    handshakes = Handshakes(report)
     checked = 0
 
     def check(force=False, idle=False):
@@ -271,6 +334,7 @@ def run():
         checked = time.monotonic()
 
     def save():
+        handshakes.update()
         report.update(summary(totals, apps))
         elapsed = time.monotonic() - started
         report.update(updated=int(time.time()), elapsed_s=round(elapsed),
@@ -296,9 +360,7 @@ def run():
             batch_start = time.time()
             reader.drain(previous["leases"], paired, event,
                          min(until, time.monotonic() + ledger.READ_BATCH), host)
-            if reader.host_failed and book.hosts:
-                book.disable_hosts()
-                report["host_losses"] += 1
+            handshakes.failed(reader, book)
 
     def one_session():
         nonlocal book, reader, previous
@@ -307,12 +369,17 @@ def run():
             quic = module_quic.InitialReader()
         except (OSError, AttributeError):
             quic = None
-        report["quic_enabled"] = quic is not None
+        report["quic_available"] = quic is not None
         guard.dns()
         with stream.Reader(ct, dns, hosts, quic) as reader:
             previous = snapshot(reader)
+            if reader.host_failed:
+                handshakes.failed(reader, book)
+            else:
+                handshakes.active(reader)
             report["missing"] += previous["missing"]
             book.boundary(previous["flows"], previous["leases"], previous["at"])
+            save()
             targets = []
             baseline = time.monotonic()
             used_at = cpu()
@@ -334,6 +401,7 @@ def run():
                 pump(deadline, idle=True)
                 check(True)
                 current = snapshot(reader)
+                handshakes.failed(reader, book)
                 seconds = current["at"] - previous["at"]
                 if not STEP - 4 < seconds < STEP + 4:
                     raise guard.Halt("clock")
@@ -359,6 +427,7 @@ def run():
                 # One minute in five. The other minutes still track every observed flow.
                 targets = candidates if window % 5 == 1 else []
                 previous = current
+                handshakes.boundary(reader, book, report["windows"] == DAY)
                 save()
                 if report["windows"] % 5 == 0 and report["windows"] < DAY:
                     guard.dns(pump)
