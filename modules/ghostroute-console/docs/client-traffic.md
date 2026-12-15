@@ -19,6 +19,32 @@ device counter. The warning below makes the differing scopes visible.
 
 </details>
 
+## Channel coverage on both dashboards
+
+Expand **Partial coverage** below **Traffic by channel**. The numerator
+counts sources with positive client bytes, including Home Wi-Fi/LAN.
+The nine rows cover the same period as the chart. The percentage beside
+each bar uses only the measured client population. A high LAN share can
+coexist with busy channels that have no matching client counters.
+
+![Desktop coverage with separate client and TCP volumes](images/channel-coverage.png)
+
+<details>
+<summary>Phone coverage and missing sources</summary>
+
+![Phone coverage using the same fixture](images/channel-coverage-mobile.png)
+
+</details>
+
+The examples use a seeded database. A dash means no client volume was
+observed. **Sampler online** means the source could be read. **No repeated
+socket** means the listener was present but there was no safe pair.
+**Sampled TCP** counts only matching sockets across polls, including
+overhead. Keep it separate from client totals, even on Home Reality.
+**Reading overdue** means more than 20 minutes elapsed since the last
+reading relative to the prepared window. **Gaps** flags a failed read
+or an interval longer than seven minutes between observed polls.
+
 ## Reading the numbers
 
 **Flow coverage** uses the same measured population for the three

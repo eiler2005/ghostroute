@@ -113,6 +113,7 @@ Absent counters are zero on a valid sample.
   `tcp_no_name` (opening observed, no accepted name), `tcp_ambiguous_dns`
   (multiple live candidates), `tcp_conflict` (contradictory host) and
   `tcp_observer_off` (observer unavailable at birth or binding lost).
+  `tcp_dns_capacity` identifies suppressed bindings under DNS pressure.
   Check `tcp_down` and `tcp_up` separately. The diagnosis follows the
   connection ID and is discarded on reset or ownership change.
 
@@ -128,6 +129,15 @@ the observed network endpoint. A repeater can hide clients and a private
 MAC can rotate. Avoid device guesses based on timing or a vendor alone.
 
 ## Memory and fault isolation
+
+The DNS index allows 32 candidate names per client and remote address,
+with 16,000 slots overall. A local overflow replaces the candidate set
+with a block until the latest candidate expiry. Repeated answers extend
+that block. If no slot remains for a new pair, pause new bindings globally
+through the expiry of omitted answers. Resume at a clean minute boundary.
+Count suppressed answers in `dns_suppressed.peer` and `.global`. Keep valid
+existing flow identities and account for unnamed bytes. A dropped capture
+or an incomplete counter dump still invalidates the interval.
 
 Use a private directory on [tmpfs](https://docs.kernel.org/filesystems/tmpfs.html)
 with swap disabled and Python bytecode and core dumps disabled. No packet
@@ -349,3 +359,13 @@ the baseline. Keep the pilot running through the second reading.
 Use the original manifest and Git revision in the private journal.
 Starting a new build discards the connection registry, so never splice
 different runs. The unmodified production sampler continues independently.
+
+For each paired period the pilot records minute increments for flows
+present at both boundaries (`minute_continuous`), at the end only
+(`minute_new`), at the start only (`minute_ended`) or at neither
+(`minute_transient`). Their sum must equal the paired pilot total.
+These are minute boundaries. A five-minute reader can miss a connection
+present for several of those minutes. Check `comparison.last.edge_skew_s`
+for the maximum absolute boundary offset of that pair. The totals field
+adds those offsets across pairs. A missing pair is separate from a lost
+minute. Never convert either to a measured zero.

@@ -4839,6 +4839,12 @@ function aggregateClientRowsForPeriod(period = "today") {
 
 // This is a client-evidence view, not the VPS interface total. The read model
 // keeps channel as a key even when one device has more than one profile.
+export function channelCoverageForPeriod(period = "today") {
+  const rows = preparedDashboard(period, "all")?.dashboardAnalytics?.channelCoverage;
+  return (Array.isArray(rows) ? rows : []) as Array<{ channel: string; bytes: number | null;
+    status: string; last: string | null; gaps: number; transportBytes: number | null }>;
+}
+
 export function channelTrafficForPeriod(period = "today") {
   const prepared = preparedDashboard(period, "all")?.dashboardAnalytics?.channelTraffic;
   if (Array.isArray(prepared)) return prepared as Array<{ channel: string; bytes: number }>;

@@ -1,4 +1,4 @@
-export { buildDashboardModel, channelTrafficForPeriod, recentChannelTraffic } from "../selectors";
+export { buildDashboardModel, channelCoverageForPeriod, channelTrafficForPeriod, recentChannelTraffic } from "../selectors";
 import { networkBoundary } from "../../network-boundary.mjs";
 import { getDb } from "../store";
 

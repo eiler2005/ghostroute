@@ -43,12 +43,12 @@ Volume, destination evidence, route evidence and client identity are independent
 |---|---|---|---|
 | Home Wi-Fi/LAN | Per-device route-counter deltas; sampled conntrack detail | Main sing-box redirect events joined to their source address; DNS answers scoped to the client | Direct traffic outside the proxy has no proxy event; conntrack and DNS are sampled. Policy/ipset membership alone is not actual-exit proof. |
 | A/Home Reality | Encrypted ingress/profile deltas | Main sing-box profile/connection events | Ingress volume is not per-destination volume. |
-| B | Existing independent source, when present | Main sing-box relay events | A shared relay without a profile does not identify the end user; absent byte sampling is `not_observed`. |
-| C | Existing independent source, when present | Main sing-box authenticated ingress events | An unauthenticated/shared ingress cannot identify a profile. |
+| B | Independent ingress TCP samples | Main sing-box relay events | Shared relays cannot identify an end user. |
+| C | Independent ingress TCP samples | Main sing-box authenticated ingress events | Socket counters alone cannot identify a profile. |
 | D | Authenticated completed CONNECT-stream records | Main sing-box relay events | Relay identity is not automatically the ingress profile; long-running streams are counted only after completion. |
 | anyT, Snell | Named user-counter deltas | Isolated engine logs, when connection logging is available | Separate user and outbound API counters cannot establish per-user route bytes. |
 | Amn | Named peer-counter deltas, only while enabled | Isolated policy logs, when available | Shared TUN events do not identify a peer without independent evidence; do not enable this lab to fill a chart. |
-| M | Only independently collected service evidence | Only the actual service owner can provide its exit evidence | Never infer M from an application name or borrow another channel's bytes. |
+| M | TCP samples from the owned service listener | Only the actual service owner can provide its exit evidence | A local forward is a service leg. Its bytes cannot establish Internet usage. |
 
 `coverage.channels` lists every channel, including channels with no observation.
 It reports volume status, volume/known-route/unknown-route bytes, sample counts,
@@ -165,6 +165,47 @@ advancing, check the SQLite store and follow the
   to another observation of the same traffic or reconciled to VPS interface
   bytes as if they were identical. Per-client direct/VPS attribution remains
   unknown without independent evidence.
+
+### Channel observations and recovery
+
+After storage recovery check the executable stats client, the sampler's
+library files and the freshness of **each** engine in the five-minute job.
+A reachable listener alone says nothing about the statistics API.
+An active strict Snell instance can outlive its optional marker. Accept it
+only with the reviewed digest, executable, arguments and process generation.
+A missing process with no marker is inactive. A failed read is unavailable.
+The first successful sample establishes a baseline. Never publish lifetime
+totals for the missing interval.
+
+Home Reality matches both directions of the same ingress address to a
+unique authenticated profile. Read the log date in the emitting clock
+(UTC or router local). With an empty map, read the rule file by filename.
+Use only a single matching RETURN rule in each direction. Multiple profiles
+behind an address remain anonymous. An intervening change of owner breaks
+the delta. Discard old malformed rows before label lookup. The controlled
+snapshot and the fixed Console SSH reader have separate deployment cycles.
+
+`lib/channel_transport.py` checks configured A, B, C and M listeners,
+[process socket inodes](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)
+and [established sockets](https://docs.kernel.org/networking/proc_net_tcp.html)
+on both sides of one conntrack read. Use the reply tuple for the accepted
+IPv4 socket. Exclude redirect, shared relay, management and second-hop
+listeners. Take nondecreasing directional deltas for the same socket across
+two polls at most 420 seconds apart. A new baseline, an inactive source, a
+read failure and a live listener without a repeated socket have different
+states. Even a measured zero applies only to the matching subset. Short
+connections, closed tails and native IPv6 are outside this sample.
+
+The private RAM journal retains 288 batches and the latest socket digests.
+Keep `publish-channel-observations` absent beside the sampler during shadow
+evaluation. Upgrade and verify all v3 readers first. Only then enable the
+marker to include the last 12 batches in the existing sanitized export.
+Only lane, status, timestamps and optional byte counts cross this boundary.
+They pass through `coverage.channel_observations` and never generate clients,
+destinations, route evidence or additional device bytes. To roll back,
+remove the marker, wait for a successful export without observation records,
+then restore compatible reader and sampler versions from Git. Keep engine
+identities and the profile counter database intact.
 
 ### Installation and rollback
 
@@ -997,11 +1038,13 @@ the background using the last completed LAN sample. It also saves these snapshot
   `RC_MOBILE_REALITY_IN/OUT`
 - `tailscale status --json`
 
-With Entware installed, the job uses `/opt/var/log/router_configuration`.
+The job uses `/opt/var/log/router_configuration` only if the resolved log
+directory is writable on a read-write ext2/3/4 mount. Package-manager
+availability is independent of the volume. The snapshot and daily close
+skip writes when the check fails. Historical exports can still read the
+old JFFS location. Never resume writing there during a USB outage.
 The [storage mode](../../../docs/router-runtime-map.md#storage-ownership-and-operating-modes)
-determines whether those histories survive reboot. The script selects
-`/jffs/addons/router_configuration/traffic` when `/opt/bin/opkg` is unavailable.
-It does not retry failed USB writes on JFFS.
+determines whether those histories survive reboot.
 
 ### `cron-traffic-daily-close`
 

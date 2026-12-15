@@ -40,7 +40,7 @@ def capture(directory):
     baseline = {
         'interface-counters.tsv': request('sh -s', current_body('traffic-summary', '/sys/class/net/')),
         'lan-device-counters.tsv': request(LAN),
-        'mobile-reality-counters.tsv': request('sh -s', current_body('traffic-evidence', 'TMP_CLIENT_MAP=')),
+        'mobile-reality-counters.tsv': request('sh -s', current_body('traffic-evidence', 'mobile-reality-counters-snapshot')),
     }
     if not baseline['interface-counters.tsv'].strip() or not baseline['lan-device-counters.tsv'].strip():
         raise RuntimeError('Missing current interface or LAN measurements')

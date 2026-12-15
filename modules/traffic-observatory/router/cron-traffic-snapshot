@@ -1,13 +1,15 @@
 #!/bin/sh
 
-STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+umask 077
+. /jffs/scripts/traffic-rollup-lib
+traffic_storage_ready || exit 1
+STATE_DIR="/opt/var/log/router_configuration"
 TAILSCALE_DIR="$STATE_DIR/tailscale"
 COUNTERS_FILE="$STATE_DIR/interface-counters.tsv"
 LAN_DEVICE_COUNTERS_FILE="$STATE_DIR/lan-device-counters.tsv"
 MOBILE_REALITY_COUNTERS_FILE="$STATE_DIR/mobile-reality-counters.tsv"
 
-mkdir -p "$STATE_DIR" "$TAILSCALE_DIR"
+mkdir -p "$STATE_DIR" "$TAILSCALE_DIR" || exit 1
 
 timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
 

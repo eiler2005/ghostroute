@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,28 +30,55 @@ CHANNELS = {
 }
 
 
-def process_instance(binary, config_path):
+@lru_cache(maxsize=2)
+def binary_digest(path, inode, modified, changed):
+    # One streaming read per executable version in this single-poll process.
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(65536), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def process_instance(binary, config_path, *, optional=False, proc=Path('/proc')):
     matches = []
-    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-    for entry in Path('/proc').iterdir():
+    boot_id = (proc / 'sys/kernel/random/boot_id').read_text().strip()
+    normal = Path(binary)
+    strict = normal.parent / 'strict' / normal.name
+    for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
         try:
             args = (entry / 'cmdline').read_bytes().split(b'\0')
-            if args[:4] != [binary.encode(), b'run', b'-c', config_path.encode()]:
+            if args[1:4] != [b'run', b'-c', config_path.encode()]:
                 continue
+            actual = Path(os.fsdecode(args[0]))
+            if actual not in (normal, strict) or not (entry / 'exe').samefile(actual):
+                raise RuntimeError('unrecognized running binary')
+            if actual == strict:
+                info = actual.stat()
+                try:
+                    pin = (normal.parent / 'strict-reality.sha256').read_text().strip()
+                    digest = binary_digest(actual, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+                except OSError as error:
+                    raise RuntimeError('strict binary verification failed') from error
+                if digest != pin:
+                    raise RuntimeError('unapproved strict binary')
             stat = (entry / 'stat').read_text()
             start_ticks = stat[stat.rindex(')') + 2:].split()[19]
             matches.append(boot_id + ':' + entry.name + ':' + start_ticks)
         except (OSError, ValueError, IndexError):
             continue
+    if not matches and optional:
+        return None
     if len(matches) != 1:
         raise RuntimeError('channel process not uniquely identified')
     return matches[0]
 
 
 def collect(channel, binary, config_path, expected_users):
-    config = json.loads(Path(config_path).read_text())
+    raw = Path(config_path).read_bytes()
+    config = json.loads(raw)
     api = config.get('experimental', {}).get('v2ray_api', {})
     stats = api.get('stats', {})
     if not stats.get('enabled') or not set(expected_users) <= set(stats.get('users', [])):
@@ -59,7 +87,7 @@ def collect(channel, binary, config_path, expected_users):
     response = subprocess.run([CLIENT, api.get('listen', '')], capture_output=True, check=True, timeout=10)
     counters = json.loads(response.stdout)['stat']
     after = process_instance(binary, config_path)
-    if before != after:
+    if before != after or raw != Path(config_path).read_bytes():
         raise RuntimeError('channel process changed during query')
     return {'channel': channel, 'instance_id': before,
             'ts': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),
@@ -101,13 +129,16 @@ def collect_amn():
             'stats': counters}
 
 
-def export(db, state_dir):
+def export(db, state_dir, observations=()):
     target = state_dir / 'isolated-channel-deltas.jsonl'
     fd, temporary = tempfile.mkstemp(prefix='.isolated-channel-', dir=state_dir)
     try:
         with os.fdopen(fd, 'w') as stream:
             for (payload,) in db.execute('select payload from intervals order by ts, sample_id'):
                 stream.write(payload + '\n')
+            for batch in observations:
+                for sample in batch:
+                    stream.write(json.dumps(sample, separators=(',', ':')) + '\n')
             for channel, ts, reason in db.execute('select channel, ts, reason from gaps order by ts, channel'):
                 stream.write(json.dumps({'kind': 'gap', 'channel': channel, 'ts': ts, 'reason': reason}, separators=(',', ':')) + '\n')
             stream.flush()
@@ -155,11 +186,12 @@ def main(recover=False):
             return 1
         errors = []
         for channel, args in CHANNELS.items():
-            if channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file():
-                now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-                record_gap(db, channel, now, 'inactive')
-                continue
             try:
+                if (channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file()
+                        and not process_instance(*args[:2], optional=True)):
+                    now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+                    record_gap(db, channel, now, 'inactive')
+                    continue
                 ingest(db, collect(channel, *args))
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
                 errors.append(channel)
@@ -193,7 +225,21 @@ def main(recover=False):
             db.execute('delete from intervals where ts < ?', (cutoff,))
             db.execute('delete from gaps where ts < ?', (cutoff,))
             db.execute('delete from log_cursors where updated_ts < ?', (cutoff,))
-        export(db, STATE)
+        history = ()
+        # A failed optional observer must not block profile counter publication.
+        try:
+            from channel_transport import poll
+            statuses = {lane: ('available' if ok else 'unavailable' if lane in errors else 'inactive')
+                        for lane, ok in db.execute('select channel, available from status')
+                        if lane in ('anyT', 'Snell', 'Amn', 'D')}
+            batches = poll(now, statuses)
+            # Older v3 readers reject new record types. Keep the shadow series
+            # in tmpfs until the consuming release explicitly opts in.
+            if Path(__file__).with_name('publish-channel-observations').is_file():
+                history = batches[-12:]  # One hour of overlap for periodic imports.
+        except (ImportError, OSError, ValueError, IndexError, KeyError, TypeError):
+            errors.append('observations')
+        export(db, STATE, history)
         db.close()
         if errors:
             print('Counter sample unavailable: ' + ', '.join(errors), file=sys.stderr)

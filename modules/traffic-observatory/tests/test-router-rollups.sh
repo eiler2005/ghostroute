@@ -3,6 +3,7 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TMPDIR="$(mktemp -d)"
+TMPDIR="$(cd "$TMPDIR" && pwd -P)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 cat > "$TMPDIR/lan-flow-facts.tsv" <<'EOF'
@@ -52,9 +53,23 @@ sed -e "s|/tmp/ghostroute-lan-flow|$TMPDIR/ram|g" \
     -e "s|/proc/meminfo|$TMPDIR/meminfo|g" \
     -e "s|/jffs/scripts/|$TMPDIR/|g" \
     "$router/traffic-rollup-snapshot" > "$TMPDIR/rollup"
-sed -e "s|/opt/bin/opkg|$TMPDIR/opkg|g" \
+mkdir -p "$TMPDIR/disk/var/log"
+sed -e "s|/opt/var/log|$TMPDIR/disk/var/log|g" \
+    -e "s|/proc/mounts|$TMPDIR/mounts|g" \
     -e "s|/jffs/addons/router_configuration/traffic|$TMPDIR|g" \
     "$router/traffic-rollup-lib" > "$TMPDIR/traffic-rollup-lib"
+(
+  . "$TMPDIR/traffic-rollup-lib"
+  printf 'fixture %s ext4 rw,noatime 0 0\n' "$TMPDIR/disk" > "$TMPDIR/mounts"
+  test "$(traffic_state_dir)" = "$TMPDIR/disk/var/log/router_configuration"
+  for reason in 'tmpfs rw' 'ext4 ro'; do
+    printf 'fixture %s ext4 rw 0 0\nfixture %s %s 0 0\n' "$TMPDIR/disk" "$TMPDIR/disk/var" "$reason" > "$TMPDIR/mounts"
+    if traffic_storage_ready; then exit 1; fi
+    test "$(traffic_state_dir)" = "$TMPDIR"
+  done
+  : > "$TMPDIR/mounts"
+  if traffic_storage_ready; then exit 1; fi
+)
 export GHOSTROUTE_ROUTER_ROLLUP_MAX_LOAD_X100=999999
 status="$TMPDIR/rollups/router-rollups.status"
 old_layers="$(cksum "$TMPDIR"/rollups/*.tsv)"

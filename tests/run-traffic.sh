@@ -76,6 +76,16 @@ case "${1:-}" in
     "$ROOT/modules/traffic-observatory/bin/traffic-facts" --json today --with-evidence |
       node "$ROOT/modules/traffic-intelligence/bin/traffic-coverage.mjs" --check
     ;;
+  --channels)
+    echo '[traffic/channels] Counter ownership, transport isolation and v3 handoff'
+    python3 "$ROOT/modules/traffic-observatory/tests/test_isolated_channel_snapshot.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test_channel_transport.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test_channel_d_spool.py"
+    bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
+    bash "$ROOT/modules/traffic-observatory/tests/test-home-reality-reader.sh"
+    bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-home-reality.sh"
+    bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
+    ;;
   --collection)
     echo '[traffic/collection] Router readers, cadence, DNS cursor and source contracts'
     "$0" --accounting
@@ -83,15 +93,12 @@ case "${1:-}" in
     "$0" --lab
     python3 "$ROOT/tests/test-traffic-evidence-cadence.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test_traffic_origin.py"
-    python3 "$ROOT/modules/traffic-observatory/tests/test_channel_d_spool.py"
+    "$0" --channels
     python3 "$ROOT/tests/test-traffic-facts-index.py"
     python3 "$ROOT/tests/test-traffic-evidence-retention.py"
     python3 "$ROOT/tests/test-universal-traffic-evidence.py"
     bash "$ROOT/tests/test-traffic-summary-midnight.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-router-rollups.sh"
-    bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
-    bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-home-reality.sh"
-    bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
     ;;
   --data)
     echo '[traffic/data] SQLite normalization, aggregate ownership, prepared windows and reconciliation'
@@ -110,5 +117,5 @@ case "${1:-}" in
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--attribution|--udp-pilot|--ram-pilot|--quality|--data|--gui|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--channels|--coverage|--lab|--attribution|--udp-pilot|--ram-pilot|--quality|--data|--gui|--all' >&2; exit 2 ;;
 esac

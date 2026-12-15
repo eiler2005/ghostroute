@@ -1,5 +1,6 @@
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
+import { ChannelCoverage } from "@/components/ChannelCoverage";
 import { NetworkTraffic } from "@/components/NetworkTraffic";
 import { FlowAttribution } from "@/components/FlowAttribution";
 import { bytes, compactBytes } from "@/components/Widgets";
@@ -44,6 +45,7 @@ function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }
           <strong>{bytes(volume)}</strong>
         </div>
       )) : <p>No channel traffic observed</p>}
+      <ChannelCoverage />
       <p>Client evidence may be incomplete or estimated. VPS traffic is measured separately.</p>
       <a className="mobile-history-link" href="/m/channels?period=last30&view=history"><History size={16} aria-hidden />30-day history</a>
     </section>

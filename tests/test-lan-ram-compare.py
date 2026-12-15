@@ -59,6 +59,20 @@ class ComparisonTest(unittest.TestCase):
             C["Comparison"](report).minute(batch, NOW+540, NOW+600)
             self.assertEqual(c["paired"], 1)
 
+    def test_lifecycle_does_not_match_reused_tuple_or_count_a_minute_twice(self):
+        report = {}
+        comparison = C["Comparison"](report)
+        flows = {KEY: ("id", 1, 2)}
+        other = {KEY: ("other", 99, 99)}
+        with patch.dict(G, recent=lambda: row(NOW) + row(NOW+300)):
+            for i, (a, b) in enumerate([(flows, flows), (other, flows), (flows, {}),
+                                        ({}, other), ({}, {}), (flows, flows)]):
+                comparison.minute([(KEY, "id", 1, 2, "", "")], NOW+60*i, NOW+60*i+60, a, b)
+        totals = report["comparison"]["totals"]
+        self.assertEqual([totals["minute_" + k] for k in ("continuous", "new", "ended", "transient")],
+                         [3, 3, 3, 6])
+        self.assertEqual(totals["pilot_up"] + totals["pilot_down"], 15)
+
     def test_missing_source_is_not_a_zero_delta(self):
         report = {}
         with patch.dict(G, recent=lambda: b""):

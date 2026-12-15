@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { channelColors } from "@/lib/channel-colors";
 import { ConsoleShell } from "@/components/ConsoleShell";
+import { ChannelCoverage } from "@/components/ChannelCoverage";
 import { NetworkTraffic } from "@/components/NetworkTraffic";
 import { FlowAttribution } from "@/components/FlowAttribution";
 import { networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
@@ -332,6 +333,7 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
               <i><b style={{ width: `${row.relativePct}%`, minWidth: row.bytes ? 1 : 0, background: channelColors[index % channelColors.length] }} /></i>
             </div>
           ))}</div> : <EmptyState title="No channel traffic observed" />}
+          <ChannelCoverage period={filters.period || "today"} />
           <p>Client traffic evidence may include estimates. Only the period filter applies. VPS totals are measured separately.</p>
           <details>
             <summary>Channels and top clients · Last 30 days</summary>

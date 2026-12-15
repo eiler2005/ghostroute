@@ -1,13 +1,28 @@
 #!/bin/sh
 
+traffic_storage_ready() {
+  # A restored runtime may have the full data volume without a package manager.
+  # Match the most specific backing mount, never a RAM or firmware directory.
+  log_root="$(readlink -f /opt/var/log)" || return 1
+  [ -d "$log_root" ] && [ -w "$log_root" ] || return 1
+  awk -v root="$log_root/" '
+    index(root, $2 "/") == 1 && length($2) > depth {
+      depth = length($2)
+      ok = ($3 ~ /^ext[234]$/ && $4 ~ /(^|,)rw(,|$)/)
+    }
+    END {exit !ok}
+  ' /proc/mounts
+}
+
 traffic_state_dir() {
   if [ -n "${GHOSTROUTE_TRAFFIC_STATE_DIR:-}" ]; then
     printf '%s\n' "$GHOSTROUTE_TRAFFIC_STATE_DIR"
     return 0
   fi
-  if [ -x /opt/bin/opkg ]; then
+  if traffic_storage_ready; then
     printf '%s\n' /opt/var/log/router_configuration
   else
+    # Kept for read-only access to historical exports on older installations.
     printf '%s\n' /jffs/addons/router_configuration/traffic
   fi
 }

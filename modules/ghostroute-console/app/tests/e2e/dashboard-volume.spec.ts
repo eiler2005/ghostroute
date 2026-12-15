@@ -2,6 +2,21 @@ import {test,expect} from '@playwright/test';
 
 test('network totals stay separate from client filters on both home screens', async ({page, isMobile}, info) => {
   await page.goto(isMobile ? '/m' : '/?route=Direct&trafficClass=service_background');
+  const coverage = page.locator('.channel-coverage');
+  await expect(coverage.locator('summary')).toContainText('Partial coverage');
+  await coverage.locator('summary').click();
+  await expect(coverage.locator('[data-channel-status]')).toHaveCount(9);
+  await expect(coverage.locator('[data-channel-status="unavailable"]')).toContainText('Channel anyT');
+  await expect(coverage.locator('[data-channel-status="sampled"]')).toContainText('Channel B');
+  await expect(coverage.locator('[data-channel-status="inactive"]')).toContainText('Channel Amn');
+  for (const name of ['Home Wi-Fi/LAN', 'A/Home Reality', 'Channel B', 'Channel C', 'Channel D',
+                      'Channel anyT', 'Channel Snell', 'Channel Amn', 'Channel M']) {
+    await expect(coverage.getByText(name, {exact:true})).toBeVisible();
+  }
+  expect(await coverage.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await coverage.screenshot({path:info.outputPath('channel-coverage.png'),
+    style: '.mobile-dock { visibility: hidden !important }'});
+  await coverage.locator('summary').click();
   const panel = page.getByRole('region', {name:'Network traffic', exact:true});
   const wan = panel.getByRole('region', {name:'Internet (WAN)'});
   const lan = panel.getByRole('region', {name:'Local network (LAN)'});

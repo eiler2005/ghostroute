@@ -112,6 +112,19 @@ can still compare those outputs when their scopes match.
 
 ### Network measurement checks
 
+- `tests/run-traffic.sh --channels` tests the counter readers, clock
+  boundary, profile changes, completed streams, listener selection,
+  socket reuse and duplicate export rows. It is included in `--collection`.
+- [Channel accounting](../app/tests/channel-accounting.test.mjs) passes
+  synthetic sources through the real v3 builder, SQLite and prepared
+  Dashboard. Assert nine rows, independent transport samples, idempotent
+  imports, a retry after an invalid close, expired polls and midnight.
+  The desktop and phone browser tests in
+  [dashboard-volume](../app/tests/e2e/dashboard-volume.spec.ts) expand
+  the panel and check the warning and values. Refresh the two screenshots
+  from the seeded `channel-coverage.png` artifacts before running performance
+  tests, which replace the browser output directory.
+
 - `tests/run-traffic.sh --accounting` tests both forwarding directions,
   duplicate rules, busy tables, rollback, hairpin DNAT, proxy redirects,
   empty leases, counter resets and event continuity.

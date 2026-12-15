@@ -46,8 +46,9 @@ valid_ipv4() {
 extract_mobile_ips() {
   [ -f "$SINGBOX_LOG" ] || return 0
 
-  today="$(date +%Y-%m-%d)"
-  grep " $today " "$SINGBOX_LOG" 2>/dev/null | awk '
+  grep -F 'inbound/vless[reality-in]' "$SINGBOX_LOG" 2>/dev/null |
+    awk -v local_day="$(date +%Y-%m-%d)" -v utc_day="$(date -u +%Y-%m-%d)" '
+    $2 != ($1 == "+0000" ? utc_day : local_day) { next }
     function conn_id(line,   body, parts) {
       if (match(line, /\[[0-9]+ [^]]+\]/)) {
         body = substr(line, RSTART + 1, RLENGTH - 2)

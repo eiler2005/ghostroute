@@ -147,9 +147,9 @@ append_current_mobile_counters() {
     if iptables-save -t mangle -c > "$tmp_rules" 2>/dev/null; then
       awk -v ts="$now_value" '
         BEGIN { OFS = "|" }
-        NR == FNR {
+        FILENAME == ARGV[1] {
           split($0, fields, "|")
-          if (fields[2] != "" && fields[3] != "" && fields[3] !~ /^remote:/) label[fields[2]] = fields[3]
+          if (fields[2] != "" && fields[3] != "") label[fields[2]] = fields[3]
           next
         }
         {
@@ -184,99 +184,7 @@ append_current_mobile_counters() {
     rm -f "$tmp_rules"
   elif router_health_load_env >/dev/null 2>&1; then
     { router_ssh 'sh -s' <<'REMOTE' | awk -F'|' -v ts="$now_value" 'NF >= 4 { print ts "|" $0 }' >> "${STATE_DIR}/mobile-reality-counters.tsv"; } || true
-SINGBOX_LOG="${SINGBOX_LOG:-/opt/var/log/sing-box.log}"
-TMP_RULES="/tmp/traffic-evidence-mobile.$$"
-TMP_CLIENT_IPS="/tmp/traffic-evidence-mobile-clients.$$"
-TMP_CLIENT_MAP="/tmp/traffic-evidence-mobile-map.$$"
-trap 'rm -f "$TMP_RULES" "$TMP_CLIENT_IPS" "$TMP_CLIENT_MAP"' EXIT
-
-if [ -f "$SINGBOX_LOG" ]; then
-  today="$(date +%Y-%m-%d)"
-  grep " $today " "$SINGBOX_LOG" 2>/dev/null | awk '
-    function conn_id(line,   body, parts) {
-      if (match(line, /\[[0-9]+ [^]]+\]/)) {
-        body = substr(line, RSTART + 1, RLENGTH - 2)
-        split(body, parts, " ")
-        return parts[1]
-      }
-      return ""
-    }
-    /inbound\/vless\[reality-in\]: inbound connection from / {
-      id = conn_id($0)
-      if (id == "") next
-      ip = $0
-      sub(/^.* inbound connection from /, "", ip)
-      sub(/:[0-9]+.*$/, "", ip)
-      remote_by_id[id] = ip
-      next
-    }
-    /inbound\/vless\[reality-in\]: \[[^]]+\] inbound connection to / {
-      id = conn_id($0)
-      if (id == "" || !(id in remote_by_id)) next
-      client = $0
-      sub(/^.*inbound\/vless\[reality-in\]: \[/, "", client)
-      sub(/\].*$/, "", client)
-      ip = remote_by_id[id]
-      if (ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && client != "") {
-        print ip "|" client
-      }
-    }' | sort -u > "$TMP_CLIENT_IPS"
-else
-  : > "$TMP_CLIENT_IPS"
-fi
-
-awk -F'|' '
-  BEGIN { OFS = "|" }
-  {
-    ip = $1
-    client = $2
-    if (ip == "" || client == "") next
-    if (seen[ip, client]) next
-    seen[ip, client] = 1
-    if (label[ip] == "") label[ip] = client
-    else label[ip] = label[ip] "+" client
-  }
-  END {
-    for (ip in label) print ip, label[ip]
-  }
-' "$TMP_CLIENT_IPS" > "$TMP_CLIENT_MAP"
-
-iptables-save -t mangle -c > "$TMP_RULES" 2>/dev/null || exit 0
-awk '
-  BEGIN { OFS = "|" }
-  NR == FNR {
-    split($0, fields, "|")
-    label[fields[1]] = fields[2]
-    next
-  }
-  {
-    if (NF < 1 || $0 !~ / -A RC_MOBILE_REALITY_/) next
-    bytes = $1
-    sub(/^\[[0-9]+:/, "", bytes)
-    sub(/\].*$/, "", bytes)
-    chain = ""
-    ip = ""
-    for (i = 1; i <= NF; i++) {
-      if ($i == "-A" && (i + 1) <= NF && $(i + 1) ~ /^RC_MOBILE_REALITY_/) chain = $(i + 1)
-      if (($i == "-s" || $i == "-d") && (i + 1) <= NF) {
-        ip = $(i + 1)
-        sub(/\/32$/, "", ip)
-      }
-    }
-    if (ip == "") next
-    ips[ip] = 1
-    if (chain == "RC_MOBILE_REALITY_IN") upload[ip] = bytes
-    if (chain == "RC_MOBILE_REALITY_OUT") download[ip] = bytes
-  }
-  END {
-    for (ip in ips) {
-      up = upload[ip]; if (up == "") up = "0"
-      down = download[ip]; if (down == "") down = "0"
-      client = label[ip]; if (client == "") client = "remote:" ip
-      print ip, client, up, down
-    }
-  }
-' "$TMP_CLIENT_MAP" "$TMP_RULES"
+exec /jffs/scripts/mobile-reality-counters-snapshot
 REMOTE
   fi
 }
@@ -415,6 +323,7 @@ lan_device_route_deltas = []
 sing_box_route_evidence = []
 home_reality_samples = []
 isolated_channel_samples = []
+channel_observations = []
 route_evidence = []
 
 if state_dir.empty? || !Dir.exist?(state_dir)
@@ -426,7 +335,29 @@ else
     File.foreach(isolated_path).with_index do |line, index|
       begin
         row = JSON.parse(line)
-        raise ArgumentError unless row.is_a?(Hash) && %w[anyT Snell Amn D].include?(row['channel'])
+        raise ArgumentError unless row.is_a?(Hash)
+        if row['kind'] == 'observation'
+          lane = row['channel']
+          observed = parse_time(row['ts'])
+          transport = %w[A B C M].include?(lane)
+          states = transport ? %w[sampled listening baseline unavailable] : %w[available inactive unavailable]
+          raise ArgumentError unless observed && (transport || %w[anyT Snell Amn D].include?(lane)) && states.include?(row['status'])
+          next unless in_window?(observed, window_start, window_end)
+          observation = row.slice('channel', 'status').merge('ts' => observed.utc.iso8601(3))
+          if row.key?('bytes_up') || row.key?('bytes_down')
+            started = parse_time(row['start'])
+            raise ArgumentError unless transport && row['status'] == 'sampled' && started && (observed - started).between?(1, 420)
+            raise ArgumentError unless %w[bytes_up bytes_down].all? { |key| row[key].is_a?(Integer) && row[key].between?(0, 2**53 - 1) }
+            if started >= window_start
+              observation.merge!(row.slice('bytes_up', 'bytes_down')).merge!('start' => started.utc.iso8601(3))
+            end
+          end
+          next if seen[[lane, observed]]
+          seen[[lane, observed]] = true
+          channel_observations << observation
+          next
+        end
+        raise ArgumentError unless %w[anyT Snell Amn D].include?(row['channel'])
         if row['kind'] == 'gap'
           gap_ts = parse_time(row['ts'])
           next if origin.cutoff && gap_ts && gap_ts <= origin.cutoff
@@ -723,9 +654,15 @@ else
         next
       end
       source_ip = text(parts[1])
-      profile = text(parts[2], source_ip.empty? ? 'unknown-home-reality-profile' : "remote:#{source_ip}")
-      key = [source_ip, profile].join('|')
-      rows_by_key[key] << {
+      unless parts.length == 5 && source_ip.match?(/\A(?:\d{1,3}\.){3}\d{1,3}\z/) &&
+             source_ip.split('.').all? { |part| part.to_i <= 255 } && parts[3, 2].all? { |value| value.match?(/\A\d+\z/) }
+        warnings << { 'code' => 'invalid_home_counter', 'line' => index + 1 }
+        next
+      end
+      profile = text(parts[2], "remote:#{source_ip}")
+      # Legacy snapshots joined multiple profiles behind a shared address.
+      profile = "remote:#{source_ip}" if profile.include?('+')
+      rows_by_key[source_ip] << {
         'ts' => parsed_ts,
         'source_ip' => source_ip,
         'client_key' => profile.sub(/\Aremote:/, 'remote:'),
@@ -740,7 +677,7 @@ else
       previous = nil
       rows.sort_by { |row| row['ts'] }.each do |row|
         in_window = in_window?(row['ts'], window_start, window_end)
-        if previous && in_window
+        if previous && in_window && previous['client_key'] == row['client_key'] && row['ts'] > previous['ts']
           increments, resets = TrafficMeasurements.increments(previous, row, %w[bytes_up_counter bytes_down_counter])
           resets.each { |key| warnings << { 'code' => 'counter_reset_gap', 'source' => 'mobile-reality-counters.tsv', 'component' => key } }
           up_delta, down_delta = increments
@@ -798,6 +735,7 @@ output = {
   'sing_box_route_evidence' => sing_box_route_evidence,
   'home_reality_samples' => home_reality_samples,
   'isolated_channel_samples' => isolated_channel_samples,
+  'channel_observations' => channel_observations,
   'dns_queries' => dns_queries,
   'route_evidence' => route_evidence,
   'rollups' => {},

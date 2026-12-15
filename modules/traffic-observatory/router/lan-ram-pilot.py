@@ -438,7 +438,9 @@ def run():
         publish(report)
 
     def paired(*args):
-        book.on_dns(*args)
+        pressure = book.on_dns(*args)
+        if pressure:
+            report.setdefault("dns_suppressed", Counter())[pressure] += 1
         report["dns_answers"] += 1
 
     def event(*args):
@@ -516,7 +518,8 @@ def run():
                 reader.stage = "account"
                 counts, families, candidates = account(rows, previous, current, targets, evidence, catalog)
                 counts["unnamed_udp_no_open"] = no_open
-                compare.minute(rows, int(previous["at"]), int(current["at"]))
+                compare.minute(rows, int(previous["at"]), int(current["at"]),
+                               previous["flows"], current["flows"])
                 reader.stage = "publish"
                 if delta is not None:
                     report["wan_tx"] += delta[0]

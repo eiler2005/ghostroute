@@ -790,6 +790,7 @@ coverage = {
 
 # Missing observations are not zero traffic and are not proof of inactivity.
 coverage['channels'] = TrafficMeasurements.channel_coverage(facts)
+coverage['channel_observations'] = input.fetch('channel_observations', [])
 coverage['connection_event_limit'] = 2000
 coverage['connection_events_truncated'] = connection_event_candidates.length > 2000
 

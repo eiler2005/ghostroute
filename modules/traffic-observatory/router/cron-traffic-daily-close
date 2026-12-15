@@ -1,10 +1,12 @@
 #!/bin/sh
 
-STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+umask 077
+. /jffs/scripts/traffic-rollup-lib
+traffic_storage_ready || exit 1
+STATE_DIR="/opt/var/log/router_configuration"
 DAILY_DIR="$STATE_DIR/daily"
 
-mkdir -p "$DAILY_DIR"
+mkdir -p "$DAILY_DIR" || exit 1
 
 # Take a closing counter snapshot first so the day has a stable end marker.
 [ -x /jffs/scripts/cron-traffic-snapshot ] && /jffs/scripts/cron-traffic-snapshot >/dev/null 2>&1

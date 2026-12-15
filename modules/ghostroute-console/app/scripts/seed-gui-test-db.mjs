@@ -4,6 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { mskWindowBounds } from "../src/lib/time/window.mjs";
 import { recordNetworkBoundary } from "../src/lib/network-boundary.mjs";
+import { recordChannelObservations } from "./lib/channel-coverage.mjs";
 import { buildPreparedMobileHomeSummary, ensureConsoleSchema, rebuildPreparedWindows } from "./lib/normalize.mjs";
 
 const appDir = path.resolve(import.meta.dirname, "..");
@@ -1079,6 +1080,13 @@ db.pragma("busy_timeout = 10000");
 createSchema(db);
 ensureConsoleSchema(db);
 db.transaction(() => seed(db))();
+recordChannelObservations(db, { coverage: { channel_observations: [
+  { channel: "anyT", status: "unavailable", ts: now.toISOString() },
+  { channel: "Snell", status: "available", ts: now.toISOString() },
+  { channel: "Amn", status: "inactive", ts: now.toISOString() },
+  { channel: "B", status: "sampled", ts: now.toISOString(), start: new Date(+now - 300000).toISOString(),
+    bytes_up: 1048576, bytes_down: 3145728 },
+] } }, now.toISOString());
 rebuildPreparedWindows(db, now.toISOString());
 // Simulate metadata arriving after accounting: a new hint must not merge an
 // already prepared raw source into a registered row and drop its byte volume.

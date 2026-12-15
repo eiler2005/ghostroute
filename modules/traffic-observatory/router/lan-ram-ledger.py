@@ -26,6 +26,8 @@ class Ledger:
         self.at = None
         self.leases = {}
         self.dns = {}
+        self.blocked = {}
+        self.global_until = 0
         self.answers = 0
         self.flows = {}  # (tuple, CTA_ID) -> upload, download, pinned name, source
         self.missing = set()
@@ -53,9 +55,13 @@ class Ledger:
             return
         if not math.isfinite(stamp) or type(ttl) is not int or ttl < 0 or not 0 < len(name) <= 253:
             raise ValueError("invalid DNS evidence")
-        names = self.dns.setdefault((client, remote), {})
+        peer = client, remote
         name = name.lower().removesuffix(".")
         end = stamp + min(ttl, 3600)
+        if peer in self.blocked:
+            self.blocked[peer] = max(self.blocked[peer], end)
+            return "peer"
+        names = self.dns.get(peer, {})
         if name in names:
             previous, expiry = names[name]
             if stamp < previous:
@@ -63,8 +69,18 @@ class Ledger:
             if stamp == previous:
                 end = min(end, expiry)
         else:
-            if len(names) >= MAX_NAMES or self.answers >= MAX_ANSWERS:
-                raise ValueError("DNS capacity")
+            # Never evict a competing answer and turn ambiguity into a match.
+            # A blocked pair replaces at least one slot. If even that cannot
+            # fit, suppress new bindings until all omitted answers expire.
+            if len(names) >= MAX_NAMES or self.answers + len(self.blocked) >= MAX_ANSWERS:
+                if names:
+                    self.blocked[peer] = max(end, max(t[1] for t in names.values()))
+                    self.answers -= len(names)
+                    del self.dns[peer]
+                    return "peer"
+                self.global_until = max(self.global_until, end)
+                return "global"
+            self.dns[peer] = names
             self.answers += 1
         names[name] = stamp, end
 
@@ -92,16 +108,19 @@ class Ledger:
         born = time.time() if stamp is None else stamp
         if not math.isfinite(born) or born < self.at:
             raise ValueError("invalid opening time")
-        names = self.dns.get(key[:2], {})
+        blocked = self.global_until or key[:2] in self.blocked
+        names = {} if blocked else self.dns.get(key[:2], {})
         choices = tuple(name for name, (start, end) in names.items() if start <= born < end)
         label = (choices[0], "dns") if len(choices) == 1 else ("", "")
         self.flows[generation] = 0, 0, *label
         if key[3] == "udp":
             self.opened_udp.add(generation)
         if not label[0]:
-            self.reason[generation] = ("ambiguous_dns" if choices else
+            self.reason[generation] = ("dns_capacity" if blocked else "ambiguous_dns" if choices else
                                        "observer_off" if born < self.hosts_after[key[3]] else "no_name")
-        if born >= self.hosts_after[key[3]]:
+        if blocked:
+            self.recent[key] = None, born, ()
+        elif born >= self.hosts_after[key[3]]:
             prior = self.recent.get(key)
             # A packet queued during rapid tuple reuse cannot distinguish IDs.
             ambiguous = prior and born - prior[1] <= HOST_WINDOW
@@ -222,6 +241,10 @@ class Ledger:
                 # Keep the reuse guard even if the old ID just closed.
                 self.recent[key] = None, born, ()
         self.answers = 0
+        if self.global_until < int(now):
+            self.global_until = 0
+        self.blocked = {peer: end for peer, end in self.blocked.items()
+                        if peer[0] in stable and end >= int(now)}
         for peer, names in list(self.dns.items()):
             for name, (stamp, end) in list(names.items()):
                 if peer[0] not in stable or (end <= now and stamp < int(now)):

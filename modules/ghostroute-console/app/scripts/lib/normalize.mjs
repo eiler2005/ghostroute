@@ -1,4 +1,5 @@
 import { explicitAccessChannel } from "../../src/lib/channels.mjs";
+import { channelCoverage, recordChannelObservations } from "./channel-coverage.mjs";
 import { NETWORK_BOUNDARY_TABLE, recordNetworkBoundary } from "../../src/lib/network-boundary.mjs";
 import { trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./traffic-retention.mjs";
 import { pruneSnapshotPayloads } from "./snapshot-retention.mjs";
@@ -675,6 +676,11 @@ export function ensureConsoleSchema(db) {
       applied_at text not null
     );
 
+    create table if not exists channel_observations (
+      channel text not null, observed_at text not null, status text not null,
+      interval_start text, bytes_up integer, bytes_down integer,
+      primary key (observed_at, channel)
+    ) without rowid;
     create table if not exists snapshots (
       id integer primary key autoincrement,
       type text not null,
@@ -3235,6 +3241,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
     client:row.client_key,label:row.client_label,bytes:row.bytes,last_seen:row.last_seen }));
   dashboardAnalytics.channelTraffic = groupRows(channelClients,row=>row.channel,row=>({channel:row.channel}))
     .map(row=>({channel:row.channel,bytes:row.bytes})).sort((a,b)=>b.bytes-a.bytes);
+  if (trafficClass === "all") dashboardAnalytics.channelCoverage = channelCoverage(db, bounds, dashboardAnalytics.channelTraffic);
   dashboardAnalytics.trafficReconciliation = {
     summaryBytes: authoritative?.observedBytes ?? null,
     clientEvidenceBytes: clientTotals.observedBytes,
@@ -3557,9 +3564,10 @@ function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
   return windows;
 }
 
-export function rebuildPreparedWindows(db, computedAt = new Date().toISOString()) {
+export function rebuildPreparedWindows(db, computedAt = new Date().toISOString(), tailFrom) {
   const sourceVersion = compactSourceVersion(readModelSourceVersion(db));
-  const dirtyStart = aggregateDirtyStart(db, computedAt);
+  const ordinaryStart = aggregateDirtyStart(db, computedAt);
+  const dirtyStart = tailFrom && tailFrom < ordinaryStart ? tailFrom : ordinaryStart;
   const facts = flowFactsFromNormalized(db, bucketStartUtc(dirtyStart, "5min"), computedAt);
   rebuildTrafficAggregates(db, facts, computedAt, dirtyStart, computedAt, sourceVersion);
   const dnsStart = bucketStartUtc(dirtyStart, "5min");
@@ -4461,7 +4469,7 @@ function refreshCompactModels(db, type, id) {
   writeReadModelState(db, "console_page_summaries", source, writePageSummaries(db, now, source), started);
 }
 
-export function rebuildObservabilityReadModels(db) {
+export function rebuildObservabilityReadModels(db, tailFrom) {
   const startedAt = Date.now();
   const sourceVersion = readModelSourceVersion(db);
   const now = new Date().toISOString();
@@ -4659,7 +4667,7 @@ export function rebuildObservabilityReadModels(db) {
       now
     );
 
-    rebuildPreparedWindows(db, now);
+    rebuildPreparedWindows(db, now, tailFrom);
     summaryCount = writePageSummaries(db, now, sourceVersion);
   })();
 
@@ -4732,6 +4740,7 @@ function writeSnapshotRows(db, snapshotId, type, collectedAt, payload) {
     resolveOperatorClient,
   });
   if (type === "traffic_facts") normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload);
+  if (type === "traffic_facts_close") normalizeTrafficFacts(db, snapshotId, "traffic_facts", collectedAt, payload);
   if (type === "traffic" || type === "traffic_summary") normalizeTraffic(db, snapshotId, type, collectedAt, payload);
   if (type === "health") normalizeHealth(db, snapshotId, type, collectedAt, payload);
   if (type === "deploy_gate") normalizeDeployGate(db, snapshotId, type, collectedAt, payload);
@@ -4806,6 +4815,7 @@ function reconcileSampleDns(source, previousDns, clientKey, channel) {
 }
 
 function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
+  recordChannelObservations(db, payload, collectedAt);
   const previousDns = db.prepare(`
     select evidence_json from traffic_facts where fact_id = ? and client_key = ? and channel = ?
       and (dns_status in ('exact', 'shared', 'approximate_ts') or destination_confidence='connection_host')

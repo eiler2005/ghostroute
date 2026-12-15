@@ -100,15 +100,18 @@ class Comparison:
         self.report = report.setdefault("comparison", dict(paired=0, skipped=0, totals=Counter()))
         self.start = self.anchor = self.pending = None
         self.groups = {}
+        self.lifecycle = Counter()
 
-    def minute(self, rows, before, after):
+    def minute(self, rows, before, after, previous=None, current=None):
         # Wait one minute past the right edge for the producer to publish.
         if self.pending is not None:
-            start, end, groups = self.pending
+            start, end, groups, lifecycle = self.pending
             self.pending = None
             try:
                 other, left, right = poll(recent(), start, end)
                 counts = difference(groups, other)
+                counts.update(lifecycle)
+                counts["edge_skew_s"] = max(abs(left - start), abs(right - end))
                 self.report["totals"].update(counts)
                 self.report["paired"] += 1
                 self.report["last"] = dict(start=start, end=end, left=left, right=right, **counts)
@@ -128,7 +131,15 @@ class Comparison:
                 return
             self.start = before
         if self.groups is not None:
-            for key, _, up, down, _, _ in rows:
+            for key, ident, up, down, _, _ in rows:
+                # Disjoint minute deltas. A generation absent at both dumps
+                # is invisible to plain snapshot subtraction. Do not equate
+                # a destination group with a single conntrack generation.
+                if previous is not None and current is not None:
+                    was = key in previous and previous[key][0] == ident
+                    now = key in current and current[key][0] == ident
+                    phase = ("continuous" if now else "ended") if was else ("new" if now else "transient")
+                    self.lifecycle["minute_" + phase] += up + down
                 pair = self.groups.setdefault(key[:4], [0, 0])
                 if len(self.groups) > LIMIT:
                     self.groups = None
@@ -139,5 +150,6 @@ class Comparison:
             if self.groups is None or after - self.start > 304:
                 self.report["skipped"] += 1
             else:
-                self.pending = self.start, after, self.groups
+                self.pending = self.start, after, self.groups, self.lifecycle
+            self.lifecycle = Counter()
             self.start, self.groups = after, {}

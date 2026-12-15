@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { ensureConsoleSchema, insertNormalizedSnapshot, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
+import { closingPayload, previousDayTail } from "./lib/day-close.mjs";
 import { publishSnapshot } from "./lib/publish-snapshot.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { validateSnapshotPayload, withSnapshotContractDefaults } from "./lib/snapshot-contracts.mjs";
@@ -210,6 +211,31 @@ for (const job of commands) {
   }
 }
 
+// Never hold the SQLite writer while waiting for the router. A failed
+// close is retried at the next collection, independently of today's data.
+let closing;
+let closeError;
+const existing = path.join(dataDir, "ghostroute.db");
+if (period === "today" && fs.existsSync(existing) && collected.some(r => r.type === "traffic_facts" && r.payload)) {
+  try {
+    const reader = new Database(existing, { readonly: true });
+    let tail;
+    try {
+      if (reader.prepare("select 1 from sqlite_master where type='table' and name='snapshots'").get()) {
+        tail = previousDayTail(reader, new Date().toISOString(), trafficOrigin);
+      }
+    } finally { reader.close(); }
+    if (tail) {
+      const command = "modules/traffic-observatory/bin/traffic-facts";
+      const args = ["--json", "yesterday"];
+      const report = prepareSnapshot(["traffic_facts", command, args], JSON.parse(runReadOnlyCommand(command, args)));
+      closing = { tail, report };
+    }
+  } catch {
+    closeError = "Previous-day traffic collection failed. Will retry.";
+  }
+}
+
 const writerRelease = acquireSharedCollectorLock(dataDir, "collector");
 try {
   db = new Database(path.join(dataDir, "ghostroute.db"));
@@ -245,8 +271,30 @@ try {
     console.log(`stored ${entry.type}: ${entry.file}`);
   }
 
+  let tailPayload;
+  if (closing) {
+    try {
+      tailPayload = closingPayload(db, closing.tail, closing.report.payload);
+    } catch {
+      closeError = "Previous-day traffic validation failed. Will retry.";
+    }
+  }
+  if (closeError) {
+    insertError.run(runId, "traffic_facts_close", new Date().toISOString(), "traffic-facts --json yesterday", closeError, "");
+    errors += 1;
+    console.error(closeError);
+    process.exitCode = 1;
+  }
   pruneOperationalTables(db);
-  rebuildObservabilityReadModels(db);
+  if (tailPayload) {
+    db.transaction(() => {
+      insertNormalizedSnapshot(db, { type: "traffic_facts_close", command: closing.tail.end,
+        collectedAt: closing.report.collectedAt, file: "", payload: tailPayload });
+      rebuildObservabilityReadModels(db, tailPayload.traffic_facts.length ? closing.tail.from : undefined);
+    })();
+  } else {
+    rebuildObservabilityReadModels(db);
+  }
   rebuildHourlyAggregates(db);
   pruneTrafficHistory(db, new Date().toISOString(), { aggregatesOnly: trafficRetentionPolicy().compact });
   applyRetention();

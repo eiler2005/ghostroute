@@ -339,16 +339,44 @@ class Ledger(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.dns(135)
 
+    def test_saturated_peer_cannot_steal_a_name_or_interrupt_other_bytes(self):
+        with patch.object(ledger, "MAX_NAMES", 1):
+            self.dns(ttl=4)
+            self.assertEqual(self.dns_result(102, ALIAS, 40), "peer")
+            self.dns(106, NAME, 1)
+            self.dns(107, NAME, 30, OTHER)
+        self.start(108)
+        self.book.on_host(108.1, KEY, NAME)
+        other = (OTHER, *KEY[1:])
+        self.start(108, B, other)
+        rows = self.book.boundary({KEY: (A, 4, 6), other: (B, 3, 5)}, LEASES, 130)
+        self.assertCountEqual(rows, [(KEY, A, 4, 6, "", ""), (other, B, 3, 5, NAME, "dns")])
+        self.assertEqual(self.book.unnamed[(KEY, A)], "dns_capacity")
+        self.book.boundary({}, LEASES, 160)
+        self.dns(161)
+        self.start(162, B)
+        self.assertIn((KEY, B, 8, 20, NAME, "dns"), self.snapshot(190, ident=B))
+
+    def dns_result(self, stamp, name, ttl):
+        return self.book.on_dns(stamp, CLIENT, PEER, name, ttl)
+
+    def test_global_dns_pressure_is_bounded_and_gates_new_labels_only(self):
+        self.dns(ttl=100)
+        self.start()
+        with patch.object(ledger, "MAX_ANSWERS", 1):
+            for i in range(50):
+                self.assertEqual(self.book.on_dns(103, OTHER, str(i), NAME, 30), "global")
+        self.assertLessEqual(len(self.book.dns), 1)
+        self.start(105, B, UDP)
+        rows = self.book.boundary({KEY: (A, 1, 3), UDP: (B, 2, 6)}, LEASES, 130)
+        self.assertCountEqual(rows, [(KEY, A, 1, 3, NAME, "dns"), (UDP, B, 2, 6, "", "")])
+
     def test_loss_resets_interval_and_overflow_is_explicit(self):
         self.dns()
         self.start()
         self.book = ledger.Ledger()
         self.assertFalse(self.snapshot())
         self.assertEqual(self.snapshot(160, 8, 40), [(KEY, A, 0, 20, "", "")])
-        with patch.object(ledger, "MAX_NAMES", 1):
-            self.dns(161)
-            with self.assertRaises(ValueError):
-                self.dns(161, ALIAS)
         with patch.object(ledger, "MAX_FLOWS", 0), self.assertRaises(ValueError):
             self.snapshot(190)
         with patch.object(ledger, "MAX_EVENTS", 0), self.assertRaises(ValueError):

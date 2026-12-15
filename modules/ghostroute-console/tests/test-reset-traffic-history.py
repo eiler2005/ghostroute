@@ -38,7 +38,7 @@ class CaptureTest(unittest.TestCase):
             calls = reader.call_args_list
             self.assertEqual([x.args[0] for x in calls], [origin['CLOCK'], 'sh -s', origin['LAN'], 'sh -s'])
             self.assertIn('/sys/class/net/', calls[1].args[1])
-            self.assertIn('TMP_CLIENT_MAP=', calls[3].args[1])
+            self.assertEqual('exec /jffs/scripts/mobile-reality-counters-snapshot\n', calls[3].args[1])
 
     def test_no_partial_baseline_after_failed_read(self):
         capture = origin['capture']

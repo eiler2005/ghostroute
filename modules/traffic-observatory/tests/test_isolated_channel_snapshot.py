@@ -39,7 +39,35 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual((Path(temporary) / 'isolated-channel-deltas.jsonl').read_text(), '{"sample_id":"id"}\n')
 
 
-    def test_snell_probes_only_when_enabled(self):
+    def test_strict_process_requires_a_matching_executable_and_pin(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            strict = root / 'strict' / 'listener'
+            strict.parent.mkdir()
+            strict.write_bytes(b'fixture')
+            config = str(root / 'policy.json')
+            boot = root / 'sys/kernel/random/boot_id'
+            boot.parent.mkdir(parents=True)
+            boot.write_text('boot')
+            entry = root / '9'
+            entry.mkdir()
+            (entry / 'stat').write_text('9 (test) ' + '0 ' * 19 + '20')
+            (entry / 'cmdline').write_bytes(f'{strict}\0run\0-c\0{config}\0'.encode())
+            (entry / 'exe').symlink_to(strict)
+            check = lambda: module.process_instance(str(root / 'listener'), config, optional=True, proc=root)
+            pin = root / 'strict-reality.sha256'
+            pin.write_text('invalid')
+            with self.assertRaises(RuntimeError):
+                check()
+            pin.write_text(hashlib.sha256(strict.read_bytes()).hexdigest())
+            self.assertEqual(check(), 'boot:9:20')
+            (entry / 'exe').unlink()
+            (entry / 'exe').symlink_to(pin)
+            with self.assertRaises(RuntimeError):
+                check()
+
+    def test_snell_probes_only_when_enabled_or_running(self):
         for enabled in (False, True):
             with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as temporary:
                 state = Path(temporary)
@@ -54,8 +82,10 @@ class SnapshotTests(unittest.TestCase):
                     return Path(path)
 
                 with (
+                    patch('channel_transport.poll', return_value=[]),
                     patch.object(module, 'STATE', state),
                     patch.object(module, 'CHANNELS', channels),
+                    patch.object(module, 'process_instance', return_value=None),
                     patch.object(module, 'Path', side_effect=fixture_path),
                     patch.object(module.os, 'umask'),
                     patch.object(module.sys, 'stderr'),

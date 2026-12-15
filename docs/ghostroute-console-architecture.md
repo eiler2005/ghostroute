@@ -216,6 +216,41 @@ router-side evidence and as a fallback when no `traffic_facts` rows exist for a
 window, but it must not override v3 fact bytes or route split when facts are
 available.
 
+## Channel accounting and day boundaries
+
+```mermaid
+flowchart LR
+  P[Device, profile and completed stream bytes] --> E[traffic-evidence]
+  S[Sampler status and TCP socket deltas] --> E
+  E --> F[traffic-facts v3]
+  F -->|stable fact IDs| B[(traffic_facts)]
+  F -->|lane and poll time| O[(channel_observations)]
+  B --> C[Client chart and shares]
+  B --> V[Channel coverage]
+  O --> V
+  C --> D[Prepared desktop and mobile Dashboard]
+  V --> D
+```
+
+The [coverage model](../modules/ghostroute-console/app/scripts/lib/channel-coverage.mjs)
+keeps 35 days of observations. It joins them to the period's prepared
+client chart by channel. Only complete transport intervals inside the
+window contribute to sampled TCP. Repeated polls retain one row. Missing
+sources stay visible even when running against an older export. The
+[desktop and mobile examples](../modules/ghostroute-console/docs/client-traffic.md#channel-coverage-on-both-dashboards)
+use the same view model.
+
+After Moscow midnight a full collector checks for yesterday's last
+successful facts snapshot. With an unclosed day it reads yesterday outside
+the writer lock, overlapping the last successful timestamp by five minutes
+and respecting the configured origin. A failed, empty or wrong-window
+response records a collector error and leaves the close pending. Today can
+still be published. The [day-close reader](../modules/ghostroute-console/app/scripts/lib/day-close.mjs)
+imports unseen IDs, their DNS links and channel observations before the
+exclusive boundary. The separate `traffic_facts_close` marker and rebuilt
+views commit together. This handles a late last poll while it is retained.
+It cannot recover an expired source or a counter that was never sampled.
+
 ## Data Sources
 
 Console reads machine-readable JSON from existing operational modules:
