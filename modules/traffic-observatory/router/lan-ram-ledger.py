@@ -37,6 +37,8 @@ class Ledger:
         self.hosts_after = {"tcp": 0, "udp": 0}
         self.opened_udp = set()
         self.unnamed_udp_no_open = 0
+        self.reason = {}
+        self.unnamed = {}  # Only unnamed increments at the most recent boundary.
 
     def _observe(self):
         # Repeated answers for one peer can consume CPU without adding keys.
@@ -96,6 +98,9 @@ class Ledger:
         self.flows[generation] = 0, 0, *label
         if key[3] == "udp":
             self.opened_udp.add(generation)
+        if not label[0]:
+            self.reason[generation] = ("ambiguous_dns" if choices else
+                                       "observer_off" if born < self.hosts_after[key[3]] else "no_name")
         if born >= self.hosts_after[key[3]]:
             prior = self.recent.get(key)
             # A packet queued during rapid tuple reuse cannot distinguish IDs.
@@ -129,9 +134,11 @@ class Ledger:
         up, down, pin, source = self.flows[generation]
         if (pin and pin != name) or (choices and name not in choices):
             self.flows[generation] = up, down, "", ""
+            self.reason[generation] = "conflict"
             self.recent[key] = None, born, ()
         elif not pin:
             self.flows[generation] = up, down, name, "tls" if key[3] == "tcp" else "quic"
+            self.reason.pop(generation, None)
             return stamp < born
 
     def disable_hosts(self, transport):
@@ -140,6 +147,7 @@ class Ledger:
         for generation, (up, down, _, source) in self.flows.items():
             if generation[0][3] == transport and source in ("tls", "quic"):
                 self.flows[generation] = up, down, "", ""
+                self.reason[generation] = "observer_off"
 
     def resume_hosts(self, transport, now):
         # Drain queued births for one whole association window. No label
@@ -156,6 +164,7 @@ class Ledger:
         current = {(key, ident): counters(up, down) for key, (ident, up, down) in snapshot.items()
                    if key[0] in leases}
         rows, following = [], {}
+        self.unnamed.clear()
         self.unnamed_udp_no_open = 0
         retired = set(self.closed)
         for generation in current.keys() | self.closed.keys():
@@ -183,6 +192,8 @@ class Ledger:
                 name, source = prior[2:]
                 if up > prior[0] or down > prior[1]:
                     rows.append((key, ident, up - prior[0], down - prior[1], name, source))
+                    if not name:
+                        self.unnamed[generation] = self.reason.get(generation, "no_open")
                     if key[3] == "udp" and not name and generation not in self.opened_udp:
                         self.unnamed_udp_no_open += up - prior[0] + down - prior[1]
             if generation not in self.closed:
@@ -191,6 +202,7 @@ class Ledger:
                     self.recent.pop(key, None)
                 if not prior or up < prior[0] or down < prior[1]:
                     self.opened_udp.discard(generation)
+                    self.reason.pop(generation, None)
 
         # A dump can omit a connection already waiting in the event queue.
         # Retain exactly one grace interval for its final counters.
@@ -200,6 +212,7 @@ class Ledger:
         following.update((generation, self.flows[generation]) for generation in missing)
         self.flows, self.missing, self.retired = following, missing, retired
         self.opened_udp.intersection_update(following)
+        self.reason = {g: reason for g, reason in self.reason.items() if g in following}
         self.closed.clear()
         self.events = self.observations = 0
         for key, (generation, born, _) in list(self.recent.items()):

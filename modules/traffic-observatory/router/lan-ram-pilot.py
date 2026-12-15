@@ -1,6 +1,7 @@
 #!/opt/bin/python3
 """Isolated traffic pilot. Only anonymous counters leave this tmpfs process."""
 from collections import Counter
+import errno
 import fcntl
 import importlib.util
 import json
@@ -17,6 +18,8 @@ STEP = 60
 TRIAL = 20
 DAY = 1440
 HOST_BACKOFF = (30, 60, 120)
+MAX_REPORT = 65536
+MAX_GAPS = 8
 
 
 def module(name):
@@ -32,6 +35,8 @@ dns = module("lan-dns-answers")
 hosts = module("lan-flow-hosts")
 stream = module("lan-ram-stream")
 ledger = module("lan-ram-ledger")
+boundary = module("lan-ram-scope")
+comparison = module("lan-ram-compare")
 Catalog = module("lan-ram-catalog").Catalog
 wan = module("lan-udp-wan")
 ndpi = module("lan-flow-ndpi")
@@ -201,12 +206,21 @@ def account(rows, before, after, targets, evidence, catalog):
 
 
 def snapshot(reader):
+    reader.stage = "leases"
     leases = owners()
     if not leases:
         raise guard.Halt("leases")
+    reader.stage = "interfaces"
+    link = guard.accel._wan(None)
+    network = boundary.interfaces(link[0] if link else None)
+    if reader.scope is None:
+        reader.scope = boundary.Scope(network)
+    elif reader.scope.network != network:
+        raise ValueError("interface change")
     flows = reader.snapshot(leases)
+    reader.stage = "firmware"
     return dict(leases=leases, flows=flows, at=time.time(), labels=firmware(),
-                wan=guard.accel._wan(None), missing=reader.missing)
+                wan=link, missing=reader.missing)
 
 
 def summary(totals, apps):
@@ -247,7 +261,7 @@ def qualify(report):
 
 def publish(report):
     data = json.dumps(report, separators=(",", ":"), sort_keys=True).encode()
-    if len(data) > 16384:
+    if len(data) > MAX_REPORT:
         raise guard.Halt("size")
     fd = os.open("next", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
@@ -364,15 +378,38 @@ class Handshakes:
         self.report["host_unavailable_s"] = round(elapsed)
 
 
+def failure_code(exc):
+    """Keep the useful inner cause, never arbitrary exception text or tuples."""
+    while exc.__cause__ is not None:
+        exc = exc.__cause__
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOBUFS:
+            return "queue_full"
+        return "timeout" if isinstance(exc, TimeoutError) else "io"
+    allowed = ("packet loss", "netlink loss", "short netlink event", "invalid netlink length",
+               "incomplete or non-kernel events", "missing conntrack identity", "lease limit",
+               "interrupted conntrack dump", "duplicate conntrack tuple", "invalid conntrack dump",
+               "incomplete or non-kernel dump", "late conntrack dump", "conntrack dump timeout",
+               "no complete flow counters", "invalid conntrack counter", "query limit",
+               "evidence capacity", "event capacity", "DNS capacity", "flow capacity",
+               "snapshot capacity", "scope capacity", "invalid opening time", "missing bridge",
+               "invalid DNS evidence", "non-increasing boundary", "interface change")
+    if isinstance(exc, ValueError) and str(exc) in allowed:
+        return str(exc).lower().replace(" ", "_").replace("-", "_")
+    return "overflow" if isinstance(exc, OverflowError) else "invalid"
+
+
 def run():
     original = guard.environment(False)
     catalog = Catalog(ROOT / "catalog.json")
+    diagnostics = boundary.Diagnostics(ROOT)
     started = time.monotonic()
     used = cpu()
     totals, apps = Counter(), Counter()
     report = dict(start=int(time.time()), status="trial", windows=0, gaps=0, missing=0,
                   dns_answers=0, openings=0, wan_windows=0, wan_tx=0, wan_rx=0,
-                  sensors=Counter(), hours={}, min_available_kib=available())
+                  sensors=Counter(), hours={}, min_available_kib=available(),
+                  reader_errors=[], reader_recoveries=0)
     handshakes = Handshakes(report)
     checked = 0
 
@@ -394,6 +431,7 @@ def run():
     def save():
         handshakes.update()
         report.update(summary(totals, apps))
+        report["diagnostics"] = diagnostics.report()
         elapsed = time.monotonic() - started
         report.update(updated=int(time.time()), elapsed_s=round(elapsed),
                       cpu_pct=percentage(cpu() - used, elapsed) if elapsed >= 1 else None)
@@ -419,12 +457,16 @@ def run():
         while time.monotonic() < until:
             check(idle=idle and time.monotonic() + 3 < until)
             batch_start = time.time()
+            reader.stage = "drain"
             reader.drain(previous["leases"], paired, event,
                          min(until, time.monotonic() + ledger.READ_BATCH), host, eligible)
             handshakes.failed(reader, book)
 
+    streak = 0
+
     def one_session():
-        nonlocal book, reader, previous
+        nonlocal book, reader, previous, streak
+        reader = None
         book = ledger.Ledger()
         try:
             quic = module_quic.InitialReader()
@@ -434,8 +476,10 @@ def run():
         dns_check(report)
         with stream.Reader(ct, dns, hosts, quic) as reader:
             previous = snapshot(reader)
+            compare = comparison.Comparison(report)
             handshakes.attach(reader, book)
             report["missing"] += previous["missing"]
+            reader.stage = "baseline"
             book.boundary(previous["flows"], previous["leases"], previous["at"])
             report.setdefault("sample_start", int(previous["at"]))
             save()
@@ -464,16 +508,25 @@ def run():
                 seconds = current["at"] - previous["at"]
                 if not STEP - 4 < seconds < STEP + 4:
                     raise guard.Halt("clock")
+                reader.stage = "ledger"
                 rows = book.boundary(current["flows"], current["leases"], current["at"])
-                counts, families, candidates = account(rows, previous, current, targets, evidence, catalog)
-                counts["unnamed_udp_no_open"] = book.unnamed_udp_no_open
                 delta = guard.accel._delta(previous["wan"], current["wan"])
+                reader.stage = "scope"
+                rows, no_open = diagnostics.split(rows, reader.scope, book, previous, current, delta)
+                reader.stage = "account"
+                counts, families, candidates = account(rows, previous, current, targets, evidence, catalog)
+                counts["unnamed_udp_no_open"] = no_open
+                compare.minute(rows, int(previous["at"]), int(current["at"]))
+                reader.stage = "publish"
                 if delta is not None:
                     report["wan_tx"] += delta[0]
                     report["wan_rx"] += delta[1]
                     report["wan_windows"] += 1
                 report["missing"] += current["missing"]
                 report["windows"] += 1
+                if streak:
+                    report["reader_recoveries"] += 1
+                    streak = 0
                 report["sample_end"] = int(current["at"])
                 report["observed_s"] = report.get("observed_s", 0) + round(seconds)
                 report["last"] = summary(counts, families)
@@ -493,6 +546,7 @@ def run():
                 handshakes.boundary(reader, book, report["windows"] == DAY)
                 save()
                 if report["windows"] % 5 == 0 and report["windows"] < DAY:
+                    reader.stage = "dns_control"
                     dns_check(report, pump)
                     check(True)
                 if report["windows"] == TRIAL:
@@ -512,13 +566,19 @@ def run():
             except (ValueError, OSError, OverflowError) as exc:
                 # A netlink loss requires a new socket and baseline. No extrapolation.
                 report["gaps"] += 1
+                streak += 1
                 report["last_error"] = type(exc).__name__
+                stage = getattr(reader, "stage", "start")
+                report["reader_errors"].append(dict(at=int(time.time()), window=report["windows"],
+                                                    stage=stage, cause=failure_code(exc)))
+                if stage in ("account", "scope"):
+                    raise guard.Halt("reader") from None
                 if report["status"] == "trial" and report["windows"] >= TRIAL:
                     raise guard.Halt("trial_incomplete") from None
-                if report["gaps"] >= 3:
+                if streak >= 3 or report["gaps"] >= MAX_GAPS:
                     raise guard.Halt("reader") from None
                 save()
-                time.sleep(2)
+                time.sleep(2 * streak)
                 check(True)
         dns_check(report)
         report.update(status="finished", reason="complete")

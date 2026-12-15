@@ -78,6 +78,55 @@ the home can cross WAN twice. Hardware acceleration can also affect
 Do not infer the cause or completeness from one ratio. Validate with a
 known transfer and the [network boundary checks](traffic-observability.md#internet-and-local-network-counters).
 
+### Separating a night-time spike
+
+The [pilot boundary](../router/lan-ram-scope.py) inspects the original
+and reply [conntrack tuples](https://docs.kernel.org/netlink/specs/conntrack.html)
+on both events and dumps. Require a consistent generation and a stable
+unique lease for each increment. A change to the set of interface addresses
+requires a fresh baseline. The production selector keeps its previous
+behavior. No bridge hooks or acceleration settings change.
+
+| Counter in `diagnostics.total` and `diagnostics.hours` | What it establishes |
+|---|---|
+| `peer` | Client to a lease or another on-link unicast address |
+| `router` | Original destination is an address on the router |
+| `hairpin` | Public destination, translated reply source on the LAN, including a static peer |
+| `nonpublic`, `path_conflict` | Other special-use destinations or inconsistent observations. Keep outside the public scope |
+| `wan_nat` | Public peer remains the reply source and the return address matches the WAN interface |
+| `redirect` | Reply source changed to a router address. A proxy may have accepted the client connection |
+| `public_unconfirmed` | Other eligible public destinations without that NAT evidence |
+
+Only the last three rows sum to `bytes.measured`. Compare with independent
+`wan_rx` and `wan_tx` readings. WAN address translation alone cannot prove
+provider transit. The router's own services, inbound sessions and proxy
+connections may use WAN without a corresponding lease. Never subtract
+client bytes to estimate a specific category. A transfer inside a repeater,
+access point or [Linux bridge](https://docs.kernel.org/networking/bridge.html)
+can bypass IPv4 conntrack. Zero observed local bytes cannot prove an idle LAN.
+
+For unnamed TCP each of these partitions must sum to `bytes.unnamed_tcp`.
+Absent counters are zero on a valid sample.
+
+- Path uses `tcp_wan_nat`, `tcp_redirect` and `tcp_public_unconfirmed`.
+- Evidence uses `tcp_no_open` (no witnessed start on this baseline),
+  `tcp_no_name` (opening observed, no accepted name), `tcp_ambiguous_dns`
+  (multiple live candidates), `tcp_conflict` (contradictory host) and
+  `tcp_observer_off` (observer unavailable at birth or binding lost).
+  Check `tcp_down` and `tcp_up` separately. The diagnosis follows the
+  connection ID and is discarded on reset or ownership change.
+
+`diagnostics.clients` contains the first 32 active client tags and an
+`other` bucket. `tcp_leaders` shows up to two clients with the most
+unnamed TCP bytes per hour, including path and reason. Each tag uses
+keyed BLAKE2s over a validated lease MAC. Its random key is private to
+one run in tmpfs. To verify a known device while the directory still
+exists, pipe one approved MAC from a private file to
+`modules/traffic-observatory/bin/traffic-udp-pilot ram-client` on the
+operator machine. The command prints only the tag. A lease identifies
+the observed network endpoint. A repeater can hide clients and a private
+MAC can rotate. Avoid device guesses based on timing or a vendor alone.
+
 ## Memory and fault isolation
 
 Use a private directory on [tmpfs](https://docs.kernel.org/filesystems/tmpfs.html)
@@ -85,16 +134,30 @@ with swap disabled and Python bytecode and core dumps disabled. No packet
 file, DNS journal, lease list, endpoint list or app-to-device history is
 written. The only ongoing publication is a bounded aggregate replaced
 atomically each minute, containing the latest interval, hourly buckets and
-totals. Its size limit remains 16 KiB. The
+totals. The aggregate including diagnostics is capped at 64 KiB. A separate
+32-byte key is created once in the same private directory. The
 operator report reads that aggregate over authenticated SSH. Keep its
 contents private. It disappears on reboot.
 
 A [netlink overflow](https://man7.org/linux/man-pages/man7/netlink.7.html)
 or incomplete required queue invalidates the current measurement. Discard
 unconfirmed state, subscribe again and take a fresh baseline. Record the
-gap. The third loss stops collection. Check filtered socket drops using
+gap. On recoverable errors wait two seconds, then four after a second
+consecutive failure. A full valid minute resets this consecutive counter.
+Three consecutive losses or eight across a run stop the pilot. Any gap
+still blocks acceptance, including one recovered before the trial gate.
+The time to collect 1440 windows can exceed a day. Never fill gaps from
+later counters. This follows the requirement to
+[resynchronize after netlink loss](https://man7.org/linux/man-pages/man7/netlink.7.html).
+Check filtered socket drops using
 [PACKET_STATISTICS](https://man7.org/linux/man-pages/man7/packet.7.html).
 An absent final record or stale worker is never a successful sample.
+
+`reader_errors` stores a timestamp, number of already accepted windows,
+stage and allowlisted cause for each failed attempt. `reader_recoveries`
+counts restarts that reached a complete minute. Never export arbitrary
+exception text. An invalid scope or accounting step stops collection.
+Keep the last completed summary for diagnosis and never merge trials.
 
 ### Optional handshake failures
 

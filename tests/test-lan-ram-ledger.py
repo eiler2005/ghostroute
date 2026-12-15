@@ -29,6 +29,34 @@ class Ledger(unittest.TestCase):
     def start(self, stamp=102, ident=A, key=KEY):
         self.book.on_event("open", key, ident, None, None, stamp=stamp)
 
+    def test_tcp_diagnostics_follow_a_generation_and_expire_on_reset(self):
+        self.dns()
+        self.dns(name=ALIAS)
+        self.start()
+        self.snapshot()
+        self.assertEqual(self.book.unnamed[(KEY, A)], "ambiguous_dns")
+        self.snapshot(160, 10, 25)
+        self.assertEqual(self.book.unnamed[(KEY, A)], "ambiguous_dns")
+        self.snapshot(190, 1, 2)
+        self.assertFalse(self.book.unnamed)
+        self.snapshot(220, 4, 9)
+        self.assertEqual(self.book.unnamed[(KEY, A)], "no_open")
+
+    def test_unavailable_host_and_contradiction_do_not_become_names(self):
+        self.dns()
+        self.start()
+        self.book.on_host(103, KEY, ALIAS)
+        self.snapshot()
+        self.assertEqual(self.book.unnamed[(KEY, A)], "conflict")
+        self.book.disable_hosts("tcp")
+        self.start(150, B)
+        self.snapshot(160, ident=B)
+        self.assertEqual(self.book.unnamed[(KEY, B)], "observer_off")
+        self.book.resume_hosts("tcp", 160)
+        self.start(170, "new")
+        self.snapshot(190, ident="new")
+        self.assertEqual(self.book.unnamed[(KEY, "new")], "no_name")
+
     def end(self, up=12, down=72, ident=A, key=KEY):
         self.book.on_event("close", key, ident, up, down)
 

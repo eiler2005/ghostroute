@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = ("lan-flow-events", "lan-client-intervals", "lan-flow-accel", "lan-asus-labels",
            "lan-flow-ndpi", "lan-udp-observer", "lan-udp-wan", "lan-udp-pilot")
 RAM_SCRIPTS = ("lan-flow-hosts", "lan-quic-initial", "lan-dns-answers", "lan-ram-catalog",
-               "lan-ram-ledger", "lan-ram-stream", "lan-ram-pilot")
+               "lan-ram-ledger", "lan-ram-stream", "lan-ram-scope", "lan-ram-compare", "lan-ram-pilot")
 BASE = """set -eu
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/opt/sbin:/opt/bin
@@ -120,13 +120,30 @@ echo started
 def main(args):
     if len(args) == 2 and args[0] in ("start", "day", "ram-start"):
         install(args[0], Path(args[1]))
+    elif args == ["ram-client"]:
+        # A private operator can relate one known device to this run only.
+        # No MAC in argv, router logs, returned data or saved client lists.
+        mac = sys.stdin.readline(32).strip()
+        if not re.fullmatch(r"(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}", mac):
+            raise ValueError
+        tag = remote(RAM_BASE + ENTER + """
+test -f client.key && test ! -L client.key
+/opt/bin/python3 -I -S -B -c 'import hashlib,sys
+key=open("client.key","rb").read(33)
+mac=sys.stdin.buffer.read(7)
+if len(key)!=32 or len(mac)!=6: sys.exit(1)
+print(hashlib.blake2s(mac,key=key,digest_size=8).hexdigest())'
+""", bytes.fromhex(mac.replace(":", "")))
+        if not re.fullmatch(rb"[a-f0-9]{16}\n", tag):
+            raise ValueError
+        print(tag.decode().strip())
     elif args == ["ram-report"]:
         data = remote(RAM_BASE + ENTER + """
 pid=$(cat worker)
 case "$pid" in ''|*[!0-9]*) exit 1;; esac
 if test "$(readlink "/proc/$pid/cwd" || :)" = "$root"; then echo live; else echo ended; fi
 date +%s
-test -f summary && test ! -L summary && test "$(wc -c < summary)" -le 16384 || exit 1
+test -f summary && test ! -L summary && test "$(wc -c < summary)" -le 65536 || exit 1
 cat summary
 """)
         worker, now, raw = data.split(b"\n", 2)
@@ -157,7 +174,7 @@ fi
         remote((RAM_BASE if args == ["ram-stop"] else BASE) + ENTER + 'test ! -L stop && : > stop')
         print("Stop requested")
     else:
-        raise SystemExit("usage: traffic-udp-pilot start|day|ram-start <wheel-directory> or [ram-]report|[ram-]stop")
+        raise SystemExit("usage: traffic-udp-pilot start|day|ram-start <wheel-directory> or [ram-]report|[ram-]stop|ram-client")
 
 
 if __name__ == "__main__":

@@ -56,7 +56,7 @@ def lan_clients():
         return {row[2] for row in map(str.split, leases) if len(row) >= 3}
 
 
-def lan_flow(fields, lan):
+def lan_flow(fields, lan, *, scope=None):
     if fields.get(ZONE, b"\0\0") != b"\0\0":
         return None
     original = attrs(fields[TUPLE_ORIG])
@@ -68,23 +68,30 @@ def lan_flow(fields, lan):
     if client not in lan or not transport:
         return None
     remote = ipaddress.IPv4Address(addresses[2])
-    if not remote.is_global or remote.is_multicast:
+    if remote.is_multicast or (scope is None and not remote.is_global):
         return None
     destination = str(remote)
-    if destination in lan:
+    if scope is None and destination in lan:
         return None
     # After DNAT the reply source is the translated destination. Require
     # another known client, since REDIRECT also rewrites it to the router.
+    source = target = None
     if TUPLE_REPLY in fields:
         reply = attrs(fields[TUPLE_REPLY])
-        source = attrs(reply.get(1, b"")).get(1)
-        if source is not None and source != addresses[1] and socket.inet_ntoa(source) in lan:
+        translated = attrs(reply.get(1, b""))
+        source, target = translated.get(1), translated.get(2)
+        if scope is None and source is not None and source != addresses[1] and socket.inet_ntoa(source) in lan:
             return None
     if len(fields.get(ID, b"")) != 4:
         raise ValueError("missing conntrack identity")
     sport, = struct.unpack("!H", proto[2])
     dport, = struct.unpack("!H", proto[3])
-    return client, destination, dport, transport, sport
+    key = client, destination, dport, transport, sport
+    # Only the isolated RAM experiment opts in. Existing readers keep their
+    # public-only contract and never receive the additional local tuples.
+    if scope is not None and not scope.observe(key, fields[ID].hex(), lan, remote, source, target):
+        return None
+    return key
 
 
 def baseline_ids(lines):
@@ -396,7 +403,7 @@ def optional_bindings(context):
         yield ("bindings_failed",)
 
 
-def connection_dump(lan, include_counters):
+def connection_dump(lan, include_counters, *, scope=None):
     # A private, unsubscribed socket carries just one read-only IPv4 dump.
     # Publish nothing before a complete, uninterrupted NLMSG_DONE.
     result = {}
@@ -428,7 +435,7 @@ def connection_dump(lan, include_counters):
                 if count > MAX_FLOWS or kind != NEW or body[0] != socket.AF_INET:
                     raise ValueError("invalid conntrack dump")
                 fields = attrs(body[4:])
-                key = lan_flow(fields, lan)
+                key = lan_flow(fields, lan, scope=scope)
                 if key is not None:
                     if key in result:
                         raise ValueError("duplicate conntrack tuple")

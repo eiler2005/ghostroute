@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the RAM-only operator boundary with a synthetic kernel clock."""
+import errno
+from io import StringIO
 import json
 from pathlib import Path
 import runpy
@@ -15,7 +17,7 @@ C = runpy.run_path(str(ROOT / "bin/traffic-udp-pilot"))
 G = P["run"].__globals__
 K = ("192.0.2.1", "198.51.100.1", "5000", "udp", "5010")
 FLOW = ("abcd", 50, 20)
-S = dict(flows={K: FLOW}, labels={}, leases={K[0]: b"lease"})
+S = dict(flows={K: FLOW}, labels={}, leases={K[0]: b"lease1"})
 CAT = SimpleNamespace(family=lambda name: "Zoom" if name == "video.example" else "")
 
 
@@ -118,6 +120,12 @@ class RamPilot(unittest.TestCase):
             def __exit__(self, *_):
                 pass
             def drain(self, leases, paired, event, until, host, eligible):
+                if failure == "sparse" and any(t[0] < s <= until for s in (1260, 1440, 1620)):
+                    t[0] = until
+                    try:
+                        raise OSError(errno.ENOBUFS, "do not record operator data")
+                    except OSError as err:
+                        raise ValueError("incomplete observation") from err
                 if failure == "loss" or (failure == "pause_loss" and t[0] > 4):
                     raise ValueError
                 if failure in ("recover", "persistent", "defer") and t[0] < 10 <= until:
@@ -137,6 +145,8 @@ class RamPilot(unittest.TestCase):
 
         def snap(reader):
             units = int(t[0])
+            reader.scope = P["boundary"].Scope(None)
+            reader.scope.paths[K, "abcd"] = "wan_nat"
             return dict(S, flows={K: ("abcd", units, units)} if units else {},
                         wan=("wan", (units, units)), at=clock.time(),
                         missing=int(failure == "baseline" and not units))
@@ -236,7 +246,7 @@ class RamPilot(unittest.TestCase):
             self.assertEqual(sum(h[field] for h in buckets), last["bytes"].get(field, 0))
             for h in buckets:
                 h[field] = 10**13
-        self.assertLess(len(json.dumps(last, separators=(",", ":"))), 16384)
+        self.assertLess(len(json.dumps(last, separators=(",", ":"))), P["MAX_REPORT"])
         self.assertNotIn("video.example", json.dumps(last["hours"]))
 
     def test_fail_closed_and_retry_cap(self):
@@ -244,6 +254,26 @@ class RamPilot(unittest.TestCase):
             result = self.simulate(failure)[-1]
             self.assertEqual(result["reason"], reason)
             self.assertEqual(result["windows"], 0)
+
+    def test_isolated_failed_minutes_restart_but_never_turn_into_clean_windows(self):
+        r = self.simulate("sparse", day=32)[-1]
+        self.assertEqual(r["status"], "finished")
+        self.assertEqual((r["windows"], r["wan_windows"], r["gaps"]), (32, 32, 3))
+        self.assertEqual(r["observed_s"], 32 * 60)
+        self.assertEqual(r["bytes"]["measured"], 2 * r["observed_s"])
+        self.assertEqual(r["reader_recoveries"], 3)
+        self.assertEqual([x["cause"] for x in r["reader_errors"]], ["queue_full"] * 3)
+        self.assertTrue(all(x["stage"] == "drain" for x in r["reader_errors"]))
+        self.assertNotIn("operator data", json.dumps(r))
+        self.assertFalse(P["qualify"](r))
+
+    def test_persistent_reader_failure_stops_and_keeps_cause(self):
+        r = self.simulate("loss")[-1]
+        self.assertEqual(r["reason"], "reader")
+        self.assertEqual(len(r["reader_errors"]), 3)
+        self.assertEqual([x["window"] for x in r["reader_errors"]], [0, 0, 0])
+        self.assertEqual(r["reader_recoveries"], 0)
+        self.assertEqual(r["reader_errors"][-1]["cause"], "invalid")
 
     def test_trial_cannot_continue_past_a_failed_boundary(self):
         for failure in ("gate", "baseline"):
@@ -323,6 +353,28 @@ class RamPilot(unittest.TestCase):
                 with self.assertRaisesRegex(guard.Halt, reason):
                     P["dns_check"]({}, Mock(side_effect=guard.Halt(reason)))
                 query.assert_called_once()
+
+    def test_lookup_passes_only_six_bytes_on_stdin_and_checks_the_tag(self):
+        main = C["main"]
+        mac = "02:00:00:00:00:AB"
+        tag = P["boundary"].client_tag(bytes(range(32)), bytes.fromhex("0200000000ab"))
+        request = Mock(return_value=(tag + "\n").encode())
+        with patch.dict(main.__globals__, remote=request), patch("builtins.print") as emit:
+            with patch("sys.stdin", StringIO(mac + "\n")):
+                main(["ram-client"])
+            shell, payload = request.call_args.args
+            self.assertNotIn(mac.lower(), shell.lower())
+            self.assertEqual(payload, bytes.fromhex("0200000000ab"))
+            emit.assert_called_once_with(tag)
+            emit.reset_mock()
+            request.reset_mock()
+            with patch("sys.stdin", StringIO(mac + " extra\n")), self.assertRaises(ValueError):
+                main(["ram-client"])
+            request.assert_not_called()
+            request.return_value = (tag + "\nextra\n").encode()
+            with patch("sys.stdin", StringIO(mac)), self.assertRaises(ValueError):
+                main(["ram-client"])
+            emit.assert_not_called()
 
     def test_controller_isolation(self):
         cmd = Mock(return_value=b"ready\nstarted\n")

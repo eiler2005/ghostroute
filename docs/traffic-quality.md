@@ -113,6 +113,27 @@ assigns a missing domain from a port number. A difference in observed
 totals requires investigation before claiming a classification gain.
 The live release check always chooses its own latest nine polls.
 
+The pilot also reports a passive `comparison` for diagnosing differences.
+It reads at most the last MiB of the router's LAN evidence in RAM, one
+minute after a five-minute interval closes. The first poll is an anchor.
+The next poll supplies the bytes. Both edges must be within 30 seconds
+of the pilot boundaries and polls must be 300 ± 5 seconds apart.
+Missing, incomplete, out-of-order and capped samples cannot count as
+paired. Inspect `paired`, `skipped`, `unavailable` and the last edge times
+before interpreting totals. Leading and pending minutes are outside the
+paired totals. Cross-check them with the operator command above on the
+same completed interval. Only that command goes through the v3 consumer.
+
+For each direction, group by client, destination, destination port and
+transport. `common` sums the smaller count for each shared group. Each
+side's total equals `common` plus its own `extra` in shared groups and
+its own `only` in groups absent from the other side. Omitted counters
+are zero. Shared groups can hide different connections, and small time
+offsets can move a burst across a boundary. Check the [scope and unnamed
+TCP breakdown](../modules/traffic-observatory/docs/ram-pilot.md) alongside
+the independent WAN counters. Never add proxy legs or subtract grouped
+client totals from WAN to estimate router traffic.
+
 For an independent check, use one authenticated HTTPS connection per
 direction with synthetic content, for example the
 [Cloudflare measurement endpoints](https://github.com/cloudflare/speedtest).

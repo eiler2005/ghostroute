@@ -173,6 +173,8 @@ class Reader:
             if quic is not None:
                 self.observers["udp"] = HandshakeSocket(self.hosts, self.dns.HOST, quic)
         self.missing = 0
+        self.scope = None
+        self.stage = "subscribe"
         self.pending = {}
         self.owners = {}
         self.stack = ExitStack()
@@ -222,10 +224,11 @@ class Reader:
             self.owners = dict(leases)
 
     def snapshot(self, leases):
+        self.stage = "dump"
         self._leases(leases)
         self.missing = 0
         try:
-            ids, counters = self.ct.connection_dump(leases, True)
+            ids, counters = self.ct.connection_dump(leases, True, scope=self.scope)
         except (OSError, KeyError, IndexError, struct.error) as error:
             raise ValueError("incomplete conntrack dump") from error
         self.missing = len(ids) - len(counters)
@@ -248,7 +251,7 @@ class Reader:
             if body[0] != socket.AF_INET or (kind == ct.NEW and not flags & ct.CREATE):
                 continue
             fields = ct.attrs(body[4:])
-            key = ct.lan_flow(fields, leases)
+            key = ct.lan_flow(fields, leases, scope=self.scope)
             if key is None:
                 continue
             counters = (None, None)
@@ -287,6 +290,7 @@ class Reader:
             self.prune_at = now + 1
         batches = {observer: [] for observer in self.observers.values()}
         try:
+            self.stage = "dns_queue"
             self._check_drops(self.packets)
             for observer in batches:
                 observer.maintain()
@@ -295,6 +299,7 @@ class Reader:
                 if not once and not remaining:
                     break
                 sources = [self.events, self.packets]
+                self.stage = "select"
                 sources.extend(o.sock for o in batches if o.sock is not None)
                 try:
                     ready, _, _ = select.select(sources, [], [], min(1, remaining))
@@ -314,6 +319,7 @@ class Reader:
                 for source, read, callback in ((self.events, self._event, on_event),
                                                (self.packets, self._answer, on_dns)):
                     if source in ready:
+                        self.stage = "events" if source is self.events else "dns_answers"
                         for _ in range(BURST):
                             if not once and time.monotonic() >= until:
                                 break
@@ -329,6 +335,7 @@ class Reader:
                             observer.close("decode")
                 if once:
                     break
+            self.stage = "dns_queue"
             self._check_drops(self.packets)
             for observer, batch in batches.items():
                 if observer.sock is None:
