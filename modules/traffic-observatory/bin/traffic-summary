@@ -69,7 +69,7 @@ if [ -n "${TRAFFIC_INTERFACE_COUNTERS_FILE:-}" ]; then
 else
   router_ssh 'sh -s' > "$INTERFACE_COUNTERS" <<'REMOTE'
 STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+[ -f /opt/var/log/router_configuration/interface-counters.tsv ] && STATE_DIR="/opt/var/log/router_configuration"
 [ -f "$STATE_DIR/interface-counters.tsv" ] && cat "$STATE_DIR/interface-counters.tsv" || true
 REMOTE
 fi
@@ -79,7 +79,7 @@ if [ -n "${TRAFFIC_LAN_COUNTERS_FILE:-}" ]; then
 else
   router_ssh 'sh -s' > "$LAN_COUNTERS" <<'REMOTE'
 STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+[ -f /opt/var/log/router_configuration/lan-device-counters.tsv ] && STATE_DIR="/opt/var/log/router_configuration"
 [ -f "$STATE_DIR/lan-device-counters.tsv" ] && cat "$STATE_DIR/lan-device-counters.tsv" || true
 REMOTE
 fi
@@ -89,7 +89,7 @@ if [ -n "${TRAFFIC_MOBILE_COUNTERS_FILE:-}" ]; then
 else
   router_ssh 'sh -s' > "$MOBILE_COUNTERS" <<'REMOTE'
 STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+[ -f /opt/var/log/router_configuration/mobile-reality-counters.tsv ] && STATE_DIR="/opt/var/log/router_configuration"
 [ -f "$STATE_DIR/mobile-reality-counters.tsv" ] && cat "$STATE_DIR/mobile-reality-counters.tsv" || true
 REMOTE
 fi
@@ -125,38 +125,7 @@ if [ -n "${TRAFFIC_MOBILE_CURRENT_FILE:-}" ]; then
   awk -F'|' -v ts="$NOW_VALUE" 'NF >= 4 { print ts "|" $0 }' "$TRAFFIC_MOBILE_CURRENT_FILE" >> "$MOBILE_COUNTERS"
 else
   router_ssh 'sh -s' <<'REMOTE' | awk -F'|' -v ts="$NOW_VALUE" 'NF >= 4 { print ts "|" $0 }' >> "$MOBILE_COUNTERS"
-TMP_RULES="/tmp/traffic-summary-mobile.$$"
-iptables-save -t mangle -c > "$TMP_RULES" 2>/dev/null || exit 0
-awk '
-  BEGIN { OFS = "|" }
-  {
-    if (NF < 1 || $0 !~ / -A RC_MOBILE_REALITY_/) next
-    bytes = $1
-    sub(/^\[[0-9]+:/, "", bytes)
-    sub(/\].*$/, "", bytes)
-    chain = ""
-    ip = ""
-    for (i = 1; i <= NF; i++) {
-      if ($i == "-A" && (i + 1) <= NF && $(i + 1) ~ /^RC_MOBILE_REALITY_/) chain = $(i + 1)
-      if (($i == "-s" || $i == "-d") && (i + 1) <= NF) {
-        ip = $(i + 1)
-        sub(/\/32$/, "", ip)
-      }
-    }
-    if (ip == "") next
-    ips[ip] = 1
-    if (chain == "RC_MOBILE_REALITY_IN") upload[ip] = bytes
-    if (chain == "RC_MOBILE_REALITY_OUT") download[ip] = bytes
-  }
-  END {
-    for (ip in ips) {
-      up = upload[ip]; if (up == "") up = "0"
-      down = download[ip]; if (down == "") down = "0"
-      print ip, "remote:" ip, up, down
-    }
-  }
-' "$TMP_RULES"
-rm -f "$TMP_RULES"
+exec /jffs/scripts/mobile-reality-counters-snapshot
 REMOTE
 fi
 
@@ -198,7 +167,7 @@ end
 
 interfaces = counter_delta(interface_rows, 1, [2, 3], single_row_as_current: true)
 lan_raw = counter_delta(lan_rows, 1, [3, 4, 5, 6, 7, 8], single_row_as_current: true)
-mobile_raw = counter_delta(mobile_rows, 1, [3, 4])
+mobile_raw = home_profile_deltas(mobile_rows)
 warnings = []
 counter_gaps = [interfaces, lan_raw, mobile_raw].flat_map(&:values).group_by { |row| row[:coverage_status] }
 %w[baseline_missing reset_gap].each do |status|
@@ -235,8 +204,9 @@ lan_devices = lan_raw.map do |ip, data|
   { id: ip, label: label, ip: ip, total_bytes: total, via_vps_bytes: reality, direct_bytes: wan, unknown_bytes: other, confidence: 'exact', evidence: ['lan-device-counters.tsv'] }
 end
 
-mobile_source_rows = mobile_raw.map do |ip, data|
+mobile_source_rows = mobile_raw.values.map do |data|
   last = data[:last]
+  ip = last[1]
   label = last[2]
   label = "remote:#{ip}" if label.nil? || label.empty?
   up, down = data[:values]

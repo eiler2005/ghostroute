@@ -177,6 +177,17 @@ A missing process with no marker is inactive. A failed read is unavailable.
 The first successful sample establishes a baseline. Never publish lifetime
 totals for the missing interval.
 
+The summary and daily readers check each counter file under the USB log
+root before falling back to an old internal export. A restored filesystem
+can contain the entire history without the package manager. Test the
+readers with `tests/test-traffic-summary-midnight.sh`. During a transition
+an older reader may still need the three original TSV paths. Use links
+only for absent paths to the same regular, owner-only counter files.
+Check file identity after rotation. Never maintain a second writer or
+copy the series back to flash. Remove only verified compatibility links
+after all readers have switched. Refresh the fixed Console reader policy
+as described in the [router access procedure](../../../docs/console-router-ssh-access.md).
+
 Home Reality matches both directions of the same ingress address to a
 unique authenticated profile. Read the log date in the emitting clock
 (UTC or router local). With an empty map, read the rule file by filename.
@@ -184,6 +195,10 @@ Use only a single matching RETURN rule in each direction. Multiple profiles
 behind an address remain anonymous. An intervening change of owner breaks
 the delta. Discard old malformed rows before label lookup. The controlled
 snapshot and the fixed Console SSH reader have separate deployment cycles.
+The summary and daily report split an address into consecutive runs of
+one profile. A later anonymous sample cannot erase an earlier confirmed
+interval. Reappearance after another owner starts a new baseline. The
+summary uses the same fixed sampler as the v3 SSH reader.
 
 `lib/channel_transport.py` checks configured A, B, C and M listeners,
 [process socket inodes](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html)

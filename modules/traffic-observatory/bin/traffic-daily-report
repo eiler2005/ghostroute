@@ -51,7 +51,7 @@ if [ -n "${TRAFFIC_INTERFACE_COUNTERS_FILE:-}" ]; then
 else
 router_ssh 'sh -s' <<'REMOTE' > "$INTERFACE_COUNTERS"
 STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+[ -f /opt/var/log/router_configuration/interface-counters.tsv ] && STATE_DIR="/opt/var/log/router_configuration"
 [ -f "$STATE_DIR/interface-counters.tsv" ] && cat "$STATE_DIR/interface-counters.tsv" || true
 REMOTE
 fi
@@ -61,7 +61,7 @@ if [ -n "${TRAFFIC_LAN_COUNTERS_FILE:-}" ]; then
 else
 router_ssh 'sh -s' <<'REMOTE' > "$LAN_COUNTERS"
 STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+[ -f /opt/var/log/router_configuration/lan-device-counters.tsv ] && STATE_DIR="/opt/var/log/router_configuration"
 [ -f "$STATE_DIR/lan-device-counters.tsv" ] && cat "$STATE_DIR/lan-device-counters.tsv" || true
 REMOTE
 fi
@@ -71,7 +71,7 @@ if [ -n "${TRAFFIC_MOBILE_COUNTERS_FILE:-}" ]; then
 else
 router_ssh 'sh -s' <<'REMOTE' > "$MOBILE_COUNTERS"
 STATE_DIR="/jffs/addons/router_configuration/traffic"
-[ -x /opt/bin/opkg ] && STATE_DIR="/opt/var/log/router_configuration"
+[ -f /opt/var/log/router_configuration/mobile-reality-counters.tsv ] && STATE_DIR="/opt/var/log/router_configuration"
 [ -f "$STATE_DIR/mobile-reality-counters.tsv" ] && cat "$STATE_DIR/mobile-reality-counters.tsv" || true
 REMOTE
 fi
@@ -109,7 +109,7 @@ mobile_rows = rows_in_period(mobile_path, start_time, end_time)
 
 interfaces = counter_delta(interface_rows, 1, [2, 3])
 lan_devices_raw = counter_delta(lan_rows, 1, [3, 4, 5, 6, 7, 8])
-mobile_raw = counter_delta(mobile_rows, 1, [3, 4])
+mobile_raw = home_profile_deltas(mobile_rows)
 
 lan_devices = lan_devices_raw.map do |ip, data|
   last = data[:last]

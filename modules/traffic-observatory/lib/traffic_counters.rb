@@ -106,6 +106,30 @@ def counter_delta(rows, key_index, value_indexes, single_row_as_current: false)
   result
 end
 
+# A public address can change owner. Keep only consecutive observations
+# for the same profile, even when a previous owner reappears later.
+def home_profile_deltas(rows)
+  series = {}
+  rows.group_by { |_, parts| parts[1] }.each do |ip, samples|
+    next unless ip.to_s.match?(/\A(?:\d{1,3}\.){3}\d{1,3}\z/) && ip.split('.').all? { |part| part.to_i <= 255 }
+
+    previous = nil
+    run = 0
+    samples.sort_by(&:first).each do |ts, parts|
+      unless parts.length == 5 && parts[3, 2].all? { |value| value.match?(/\A\d+\z/) }
+        previous = nil
+        next
+      end
+      label = parts[2].to_s
+      label = "remote:#{ip}" if label.empty? || label.include?('+') || label == 'unknown-mobile-source'
+      run += 1 unless previous && previous[0] < ts && previous[1] == label
+      previous = [ts, label]
+      (series[[ip, run]] ||= []) << [ts, [parts[0], ip, label, parts[3], parts[4]]]
+    end
+  end
+  series.transform_values { |samples| counter_delta(samples, 1, [3, 4]).values.first }
+end
+
 def window_for(rows)
   return 'n/a (no samples in period)' if rows.empty?
 

@@ -120,6 +120,8 @@ function dropLegacyAggregateTablesForV12(db) {
 function inferChannel(row) {
   const access = explicitAccessChannel(row);
   if (access) return access;
+  if (Array.isArray(row.evidence) && row.evidence.includes("mobile-reality-counters.tsv")) return "A/Home Reality";
+  if (Array.isArray(row.evidence) && row.evidence.includes("lan-device-counters.tsv")) return "Home Wi-Fi/LAN";
   const raw = JSON.stringify(row || {}).toLowerCase();
   const client = text(row.client || row.label || row.profile || row.channel || row.source || "");
   const source = `${raw} ${client.toLowerCase()}`;
@@ -145,6 +147,7 @@ function isPrivateNetworkAddress(value) {
 }
 
 function isTrustedDeviceCounterSource(row, raw = {}) {
+  if (row.channel === "A/Home Reality" || (Array.isArray(raw.evidence) && raw.evidence.includes("mobile-reality-counters.tsv"))) return false;
   const ip = text(row.ip || row.client_ip || raw.ip || raw.client_ip);
   if (ip) return isPrivateNetworkAddress(ip);
   const channel = text(row.channel || raw.channel || row.profile || raw.profile).toLowerCase();
@@ -3019,7 +3022,7 @@ function clientChannelObservedRows(rows) {
   }).filter((row) => number(row.bytes) > 0);
 }
 
-export function deviceCounterRowsForWindow(db, window, now, registry = loadDeviceAttributions()) {
+export function deviceCounterRowsForWindow(db, window, now, registry = loadDeviceAttributions(), volumeRows = []) {
   const bounds = mskWindowBounds(window, now);
   const rows = db.prepare(`
     select rowid, snapshot_id, snapshot_type, collected_at, device_id, label, ip, hostname, mac, route, confidence,
@@ -3028,7 +3031,6 @@ export function deviceCounterRowsForWindow(db, window, now, registry = loadDevic
      where collected_at >= ?
        and collected_at < ?
        and snapshot_type = 'traffic_summary'
-       and coalesce(total_bytes, 0) > 0
      order by collected_at asc, rowid asc
   `).all(bounds.startUtc, bounds.endUtc);
   const networkHints = buildInventoryNetworkHints(db, registry);
@@ -3048,16 +3050,33 @@ export function deviceCounterRowsForWindow(db, window, now, registry = loadDevic
     }, registry, networkHints);
     if (!resolved.registered) continue;
     const sourceKey = text(row.device_id || row.ip || raw.device_key || raw.client_ip || resolved.client_key);
-    const key = [resolved.client_key, sourceKey].join("|");
+    const key = [resolved.client_key, row.channel, sourceKey].join("|");
     const list = grouped.get(key) || [];
     list.push({ ...row, raw, resolved });
     grouped.set(key, list);
   }
   const output = [];
+  const lanVolumes = new Set(volumeRows.filter(row => row.channel === "Home Wi-Fi/LAN" &&
+    row.measurement_role === "volume").map(row => row.client_key));
+  let latestLanCounters;
   for (const list of grouped.values()) {
-    const ordered = list.sort((a, b) => Date.parse(a.collected_at || "") - Date.parse(b.collected_at || ""));
+    // Missing history can give the summary a single baseline and zero bytes.
+    // Keep positive samples across the outage, but never pin a stale day
+    // total over a newer v3 device counter. Flow samples alone cannot win.
+    const ordered = list.filter(row => number(row.total_bytes) > 0);
+    if (!ordered.length) continue;
     let previous = null;
     let latest = ordered[ordered.length - 1];
+    if (latest !== list.at(-1) && latest.channel === "Home Wi-Fi/LAN" &&
+        lanVolumes.has(latest.resolved.client_key)) {
+      latestLanCounters ??= new Map(db.prepare(`
+        select client_key, max(event_ts_utc) as at from traffic_facts
+         where event_ts_utc >= ? and event_ts_utc < ? and bytes > 0
+           and channel = 'Home Wi-Fi/LAN' and evidence_level = 'lan_device_route_counter'
+           and traffic_class = 'client' group by client_key
+      `).all(bounds.startUtc, bounds.endUtc).map(row => [row.client_key, Date.parse(row.at)]));
+      if (latestLanCounters.get(latest.resolved.client_key) > Date.parse(latest.collected_at)) continue;
+    }
     const intervals = [];
     const acc = { total_bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0 };
     for (const sample of ordered) {
@@ -3138,7 +3157,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
   const primaryRows = preparedRowsForWindow(rows, "primary_client").filter((row) => aggregateTotalBytes(row) > 0);
   const operatorRows = allRows.filter((row) => isOperatorTrafficRow(row, registry));
   const counterRows = window === "today" && (trafficClass === "all" || trafficClass === "client")
-    ? deviceCounterRowsForWindow(db, window, now, registry)
+    ? deviceCounterRowsForWindow(db, window, now, registry, operatorRows)
     : [];
   const clientRows = clientObservedRows([...operatorRows, ...counterRows]).sort((a, b) => number(b.bytes) - number(a.bytes));
   const supportRows = allRows.filter((row) => !isOperatorTrafficRow(row, registry) && ["service_background", "unclassified"].includes(row.traffic_class));

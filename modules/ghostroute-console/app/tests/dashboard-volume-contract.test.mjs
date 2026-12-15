@@ -68,6 +68,39 @@ test('chart follows the same counter-versus-fact ownership across hours',()=>fix
  assert.equal(points.some(r=>Number.parseInt(r.hour,10)>13),false,'future hours must not imply a measured zero');
 }));
 
+test('an empty summary cannot pin an older LAN total over newer device facts',()=>fixture(['home','flow','quiet'],db=>{
+ const channel='Home Wi-Fi/LAN',later='2026-11-20T08:24:00.000Z';
+ for (const [id,ts,total] of [[1,at,100],[2,'2026-11-20T08:15:00.000Z',0]]) {
+   normalizeSnapshot(db,id,'traffic_summary',ts,{devices:['home','flow','quiet'].map(key=>({
+     id:key,label:key,channel,total_bytes:total,via_vps_bytes:total,direct_bytes:0,
+   }))});
+ }
+ normalizeSnapshot(db,3,'traffic_facts',later,{traffic_facts:[
+   {...volume('home',channel,135),event_ts_utc:later,evidence_level:'lan_device_route_counter',measurement_scope:'lan_route_counter'},
+   {...volume('flow',channel,30),event_ts_utc:later,evidence_level:'flow_sample',measurement_scope:'conntrack_sample'},
+   volume('home','Channel anyT',50,'other-channel'),
+ ]});
+ const p=prepared(db),analytics=p.dashboardAnalytics;
+ assert.equal(p.totals.observedBytes,385);
+ assert.equal(analytics.trafficToday.points.at(-1).totalBytes,385);
+ assert.deepEqual(analytics.channelTraffic,[{channel,bytes:335},{channel:'Channel anyT',bytes:50}]);
+ assert.deepEqual(analytics.channelClients.filter(c=>c.channel===channel).map(c=>c.bytes).sort((a,b)=>a-b),[100,100,135]);
+ normalizeSnapshot(db,4,'traffic_summary','2026-11-20T08:30:00.000Z',{devices:[
+   {id:'home',label:'home',channel,total_bytes:150,via_vps_bytes:150,direct_bytes:0},
+ ]});
+ const recovered=prepared(db);
+ assert.equal(recovered.totals.observedBytes,400,'a restored cumulative total replaces the fallback without counting the baseline twice');
+ assert.equal(recovered.dashboardAnalytics.trafficToday.points.at(-1).totalBytes,400);
+}));
+
+test('Home Reality summary rows cannot become LAN device counters through a label or private address',()=>fixture(['home'],(db,folder)=>{
+ normalizeSnapshot(db,1,'traffic_summary',at,{home_reality_clients:[{
+   id:'home',label:'iPhone',ip:'127.0.0.1',total_bytes:500,evidence:['mobile-reality-counters.tsv'],
+ }]});
+ assert.equal(db.prepare('select channel from normalized_devices').pluck().get(),'A/Home Reality');
+ assert.deepEqual(deviceCounterRowsForWindow(db,'today',now,loadDeviceAttributions(folder)),[]);
+}));
+
 test('summary counter retains its measured channel despite registry primary channel',()=>fixture(['fixture'],(db,folder)=>{
  fs.writeFileSync(path.join(folder,'device-attribution.json'),JSON.stringify({clients:{fixture:{label:'fixture',primary_channel:'A/Home Reality'}}}));
  normalizeSnapshot(db,1,'traffic_summary',at,{devices:[{id:'fixture',label:'fixture',channel:'Home Wi-Fi/LAN',total_bytes:100,via_vps_bytes:100,direct_bytes:0}]});

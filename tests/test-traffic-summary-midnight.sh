@@ -34,6 +34,28 @@ EOF
 : > "$EMPTY_CURRENT"
 : > "$METADATA"
 
+# Run the fixed read commands against a restored volume without a package
+# manager and an older installation with only local exports.
+mkdir -p "$TMP_DIR/usb" "$TMP_DIR/legacy"
+for report in traffic-summary traffic-daily-report; do
+  for file in interface-counters.tsv lan-device-counters.tsv mobile-reality-counters.tsv; do
+    reader="$TMP_DIR/read-$report-$file"
+    awk -v file="$file" '
+      /<<.REMOTE./ {body=""; collecting=1; next}
+      /^REMOTE$/ {if (collecting && index(body,file)) print body; collecting=0; next}
+      collecting {body=body $0 "\n"}
+    ' "$PROJECT_ROOT/modules/traffic-observatory/bin/$report" |
+      sed -e "s|/opt/var/log/router_configuration|$TMP_DIR/usb|g" \
+          -e "s|/jffs/addons/router_configuration/traffic|$TMP_DIR/legacy|g" \
+          -e "s|/opt/bin/opkg|$TMP_DIR/uninstalled|g" > "$reader"
+    printf 'legacy\n' > "$TMP_DIR/legacy/$file"
+    printf 'mounted\n' > "$TMP_DIR/usb/$file"
+    [ "$(sh "$reader")" = mounted ] || { echo "$report missed mounted $file" >&2; exit 1; }
+    rm "$TMP_DIR/usb/$file"
+    [ "$(sh "$reader")" = legacy ]
+  done
+done
+
 run_summary() {
   local mobile_file="$1"
   local now_value="$2"
@@ -78,6 +100,32 @@ ruby -rjson -e '
   warnings = payload.fetch("warnings")
   abort "did not expect baseline warning for two samples" if warnings.any? { |row| row["code"] == "home_reality_counter_baseline_missing" }
 ' "$TMP_DIR/delta.json"
+
+# A later unidentified sample must neither erase verified traffic nor
+# transfer the preceding interval to the next owner of this address.
+cat > "$TMP_DIR/mobile-switch.tsv" <<'EOF'
+2026-05-17T00:01:00+0300|198.51.100.40|first|100|100
+2026-05-17T00:02:00+0300|198.51.100.40|first|130|110
+2026-05-17T00:03:00+0300|198.51.100.40|second|200|210
+2026-05-17T00:04:00+0300|198.51.100.40|second|201|212
+2026-05-17T00:05:00+0300|198.51.100.40|first|300|300
+2026-05-17T00:06:00+0300|198.51.100.40|remote:198.51.100.40|400|400
+2026-05-17T00:07:00+0300|198.51.100.40|remote:198.51.100.40|405|411
+2026-05-17T00:08:00+0300|198.51.100.41|first+second|100|100
+2026-05-17T00:09:00+0300|198.51.100.41|first+second|101|101
+EOF
+run_summary "$TMP_DIR/mobile-switch.tsv" "2026-05-17T00:30:00+0300" "$TMP_DIR/switch.json"
+TRAFFIC_REPORT_SKIP_REFRESH=1 TRAFFIC_INTERFACE_COUNTERS_FILE="$INTERFACE_COUNTERS" \
+TRAFFIC_LAN_COUNTERS_FILE="$LAN_COUNTERS" TRAFFIC_MOBILE_COUNTERS_FILE="$TMP_DIR/mobile-switch.tsv" \
+DEVICE_METADATA_FILE="$METADATA" REPORT_REDACT_NAMES=0 \
+  "$PROJECT_ROOT/modules/traffic-observatory/bin/traffic-daily-report" --json 2026-05-17 > "$TMP_DIR/daily-switch.json"
+ruby -rjson -e '
+  ARGV.each do |path|
+    totals = JSON.parse(File.read(path)).fetch("totals")
+    abort "wrong profile ownership" unless totals["home_reality_ingress_bytes"] == 43
+    abort "shared address was attributed" unless totals["unprofiled_home_reality_bytes"] == 18
+  end
+' "$TMP_DIR/switch.json" "$TMP_DIR/daily-switch.json"
 
 cat > "$TMP_DIR/mobile-remote-delta.tsv" <<'EOF'
 2026-05-17T00:12:00+0300|198.51.100.20|remote:198.51.100.20|1000|2000

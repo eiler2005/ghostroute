@@ -102,7 +102,7 @@ function segmentRows(segment, trafficClass = "client") {
   const classPredicate = trafficClassPredicate(trafficClass);
   const detailRows = db.prepare(`
     select client_key, channel, destination_key, traffic_class, confidence, bytes, via_vps_bytes, direct_bytes, unknown_bytes,
-           attributed_bytes, case when attributed_bytes <= 0 or destination_key = '' or destination_key = 'unknown destination' then 1 else 0 end as accounting_bucket
+           attributed_bytes, 0 as accounting_bucket
       from ${detailTable}
      where ${timeColumn} >= ?
        and ${timeColumn} < ?
@@ -110,7 +110,7 @@ function segmentRows(segment, trafficClass = "client") {
   `).all(segment.start, segment.end, ...classPredicate.params);
   const totalRows = db.prepare(`
     select client_key, channel, '' as destination_key, traffic_class, confidence, bytes, via_vps_bytes, direct_bytes, unknown_bytes,
-           attributed_bytes, 1 as accounting_bucket
+           attributed_bytes, 1 as accounting_bucket, 'volume' as measurement_role
       from ${totalTable}
      where ${timeColumn} >= ?
        and ${timeColumn} < ?
@@ -189,7 +189,7 @@ for (const window of ["today", "week", "month"]) {
       const preparedDevices = dashboard.devices || [];
       const preparedClientKeys = new Set(preparedDevices.map((row) => row.client_key).filter(Boolean));
       const counterRows = window === "today" && ["all", "client"].includes(trafficClass)
-        ? deviceCounterRowsForWindow(db, window, dashboard.windowEndUtc, registry)
+        ? deviceCounterRowsForWindow(db, window, dashboard.windowEndUtc, registry, rows)
         : [];
       const aggregateBytes = observedBytes([...rows, ...counterRows], preparedClientKeys);
       const preparedBytes = preparedDevices.reduce((sum, row) => sum + rowTotalBytes(row), 0)

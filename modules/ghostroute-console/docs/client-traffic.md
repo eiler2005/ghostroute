@@ -27,6 +27,17 @@ The nine rows cover the same period as the chart. The percentage beside
 each bar uses only the measured client population. A high LAN share can
 coexist with busy channels that have no matching client counters.
 
+For **Today**, a registered LAN device can have both a cumulative summary
+and v3 volume. A later zero summary can mean only one baseline survived
+a storage change. If a newer positive LAN device counter and a prepared
+volume exist for the same client and channel, the chart, totals and ranking
+use the v3 volume once. Destination samples alone cannot displace the
+last measured counter. A restored positive summary resumes the series
+without treating the temporary zero as a reset.
+The counter file identifies the source before client label heuristics.
+Home Reality summaries remain separate from the LAN counter stream even
+when the client has a familiar device name or a local address.
+
 ![Desktop coverage with separate client and TCP volumes](images/channel-coverage.png)
 
 <details>
