@@ -124,6 +124,10 @@ can still compare those outputs when their scopes match.
   the panel and check the warning and values. Refresh the two screenshots
   from the seeded `channel-coverage.png` artifacts before running performance
   tests, which replace the browser output directory.
+- [Full collector](../app/tests/combined-traffic.test.mjs) drives a failed
+  yesterday import through the actual collector process. Today must publish
+  with one recorded error. A valid retry and a subsequent split-mode
+  collection must leave one close marker and one previously missing fact.
 
 - `tests/run-traffic.sh --accounting` tests both forwarding directions,
   duplicate rules, busy tables, rollback, hairpin DNAT, proxy redirects,

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
+import { mskWindowBounds } from "../src/lib/time/window.mjs";
 
 const source = path.resolve(import.meta.dirname, "../../../traffic-observatory");
 const cutoff = "2026-01-01T00:00:00Z";
@@ -66,6 +67,43 @@ function fixture(t) {
   const polls = () => fs.readFileSync(calls, "utf8").trim().split("\n").filter(name => ["traffic-evidence", "traffic-report", "traffic-facts"].includes(name));
   return { dir, facts, env, run, polls, log: () => log };
 }
+
+test("full collector retries an invalid Moscow close and imports the missing tail just once", t => {
+  const { dir, run, log } = fixture(t);
+  const end = Date.parse(mskWindowBounds("today", now).startUtc);
+  const iso = offset => new Date(end + offset).toISOString();
+  // Give the synthetic collector an earlier cutoff and a pre-midnight snapshot.
+  fs.writeFileSync(path.join(dir, "traffic-origin/cutoff.txt"), "2020-01-01T00:00:00Z");
+  run(true);
+  const writer = new Database(path.join(dir, "ghostroute.db"));
+  writer.prepare("update snapshots set collected_at=? where type='traffic_facts'").run(iso(-600000));
+  writer.close();
+
+  const failed = run(true, 1);
+  assert.match(log(), /Previous-day traffic validation failed/);
+  const count = (db, type) => db.prepare("select count(*) from snapshots where type=?").pluck().get(type);
+  assert.equal(count(failed, "traffic_facts_close"), 0);
+  assert.equal(failed.prepare("select error_count from collector_runs order by id desc limit 1").pluck().get(), 1);
+  assert.equal(count(failed, "traffic_facts"), 2);
+
+  const prior = { ...evidence, window: { period: "yesterday", start_ts_utc: iso(-86400000), end_ts_utc: iso(0) },
+    flow_samples: [{ ...evidence.flow_samples[0], sample_id: "tail", ts: iso(-60000), total_bytes: 73 }] };
+  const file = path.join(dir, "modules/traffic-observatory/bin/traffic-evidence");
+  const script = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, script.replace("#!/bin/sh\n", `#!/bin/sh
+if [ "$2" = yesterday ]; then
+cat <<'JSON'
+${JSON.stringify(prior)}
+JSON
+exit 0
+fi
+`));
+  for (const combined of [true, false]) {
+    const db = run(combined);
+    assert.equal(count(db, "traffic_facts_close"), 1);
+    assert.equal(db.prepare("select count(*) from traffic_facts where bytes=73").pluck().get(), 1);
+  }
+});
 
 // Record actual execFileSync options without allocating a large report or waiting for a timeout.
 function recordLimits(dir, env) {
