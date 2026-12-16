@@ -331,7 +331,7 @@ def log_time(line):
         return None
 
 
-def proxy_events(lines, leases, now):
+def proxy_events(lines, leases, now, *, openings_only=False):
     """Keep names only for a unique LAN tuple and transport per log ID."""
     redirect = "inbound/redirect[redirect-in]"
     selected = "inbound/tproxy[channel-a-selected-lan-full-vps-in]"
@@ -409,6 +409,12 @@ def proxy_events(lines, leases, now):
                 else:
                     candidates[key] = event
     # A second tuple on the same ID invalidates even an earlier name.
+    if openings_only:
+        for item in active.values():
+            if item and len(item) == 7 and item[0] == selected:
+                _, proto, stamp, client, sport, remote, port = item
+                yield stamp, (client, remote, str(port), proto, str(sport))
+        return
     for key, event in candidates.items():
         if active.get(key):
             yield event

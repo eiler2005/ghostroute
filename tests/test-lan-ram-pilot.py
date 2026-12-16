@@ -22,6 +22,56 @@ CAT = SimpleNamespace(family=lambda name: "Zoom" if name == "video.example" else
 
 
 class RamPilot(unittest.TestCase):
+    def test_shed_early_resume_only_after_one_quiet_minute(self):
+        state = P["Load"]()
+        for sec, one, five, paused in [(0, 1, 1, False), (2, 4, 2, True),
+                                       (4, 2, 3, True), (65, 2, 3.1, True),
+                                       (66, 2, 2, True), (125, 1, 1, True),
+                                       (126, 2, 2, False), (128, 1, 5, True)]:
+            state.observe((one, five, 1), sec, 100 + sec, "ndpi")
+            self.assertEqual(state.paused, paused)
+        self.assertEqual(state.data["peak"]["five"], 5)
+        self.assertEqual(state.data["peak"]["phase"], "ndpi")
+        self.assertEqual(state.data["pauses"], 2)
+        self.assertLessEqual(len(state.data["recent"]), 6)
+
+    def test_short_high_load_requires_independent_headroom(self):
+        state = P["Load"]()
+        def reading(now, one=6.1, five=3.0, idle=80, free=150000):
+            stat = (100 * now, idle * now, 2, 1)
+            state.observe((one, five, 2), now, 100 + now, "events", stat)
+            return state.transient(free, now)
+        self.assertFalse(reading(0))  # No independent CPU interval yet.
+        self.assertFalse(reading(2, 4))
+        self.assertTrue(reading(4))
+        self.assertEqual(state.data["recent"][-1]["nonidle_pct"], 20)
+        self.assertTrue(reading(32))
+        self.assertFalse(reading(34))  # Bounded even when CPU remains idle.
+        for kwargs in (dict(one=8), dict(five=4), dict(idle=50), dict(free=131071)):
+            state = P["Load"]()
+            reading(1, one=4)
+            self.assertFalse(reading(3, **kwargs))
+        state.observe((6.3, 3, 2), 5, 105, "events", None)
+        self.assertFalse(state.transient(140000, 5))
+
+    def test_hard_load_limit_keeps_the_trigger_sample(self):
+        guard = P["guard"]
+        rows = StringIO("MemAvailable: 155000 kB\nSwapTotal: 0 kB\n")
+        watch = Mock()
+        with patch("builtins.open", return_value=rows), \
+                patch.object(Path, "read_text", return_value="1.25 6.01 3.50 1/100 10"):
+            with self.assertRaisesRegex(guard.Halt, "load"):
+                guard.pressure(98304, watch)
+        watch.assert_called_once_with((1.25, 6.01, 3.5))
+
+    def test_pressure_skips_children_without_losing_required_bytes(self):
+        last = self.simulate("busy")[-1]
+        self.assertEqual(last["status"], "finished")
+        self.assertEqual(last["gaps"], 0)
+        self.assertEqual(last["bytes"]["measured"], 2520)
+        self.assertEqual(last["sensors"]["stun_pressure"], 4)
+        self.assertEqual(last["load"]["pauses"], 1)
+
     def test_denominators(self):
         rows = [(K, "abcd", 7, 23, "video.example", "dns"),
                 ((*K[:3], "tcp", "5011"), "ef", 25, 5, "test.example", "tls"),
@@ -70,6 +120,14 @@ class RamPilot(unittest.TestCase):
     def test_low_memory_skips_optional_child(self):
         with patch.dict(G, available=lambda: 120000):
             self.assertEqual(P["child"]("wan", [K], None)["status"], "memory")
+
+    def test_mid_probe_shed_kills_and_reaps_only_the_optional_child(self):
+        with patch.dict(G, available=lambda: 150000), patch.object(P["os"], "fork", return_value=42), \
+                patch.object(P["os"], "kill") as kill, patch.object(P["os"], "waitpid", return_value=(0, 0)) as wait:
+            with self.assertRaises(P["ShedProbe"]):
+                P["child"]("wan", [K], Mock(side_effect=P["ShedProbe"]))
+            kill.assert_called_once_with(42, P["signal"].SIGKILL)
+            wait.assert_called_with(42, 0)
 
     def test_idle_pause_requires_full_headroom_and_no_child(self):
         guard = SimpleNamespace(pressure=Mock(), Halt=P["guard"].Halt)
@@ -143,7 +201,7 @@ class RamPilot(unittest.TestCase):
                         paired(100.04, *K[:2], "late.example", 10)
                 t[0] = until
 
-        def snap(reader):
+        def snap(reader, paused=False):
             units = int(t[0])
             reader.scope = P["boundary"].Scope(None)
             reader.scope.paths[K, "abcd"] = "wan_nat"
@@ -155,6 +213,8 @@ class RamPilot(unittest.TestCase):
                                 SENSORS=P["guard"].SENSORS, eligible=P["guard"].eligible,
                                 accel=P["guard"].accel, Halt=P["guard"].Halt,
                                 DNSFailure=P["guard"].DNSFailure)
+        if failure == "busy":
+            guard.pressure.side_effect = lambda minimum, watch: watch((4.25, 1.5, 1.0))
         def mem():
             if failure == "defer" and 59 <= t[0] < 61:
                 return 120000

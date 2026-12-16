@@ -64,6 +64,7 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-lan-ram-ledger.py"
     python3 "$ROOT/tests/test-lan-ram-catalog.py"
     python3 "$ROOT/tests/test-lan-ram-scope.py"
+    python3 "$ROOT/tests/test-lan-ram-policy.py"
     python3 "$ROOT/tests/test-lan-ram-compare.py"
     python3 "$ROOT/tests/test-lan-ram-pilot.py"
     ;;

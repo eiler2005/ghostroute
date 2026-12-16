@@ -45,14 +45,17 @@ class DNSFailure(Halt):
         self.cause = cause
 
 
-def pressure(minimum):
+def pressure(minimum, on_load=None):
     with open("/proc/meminfo") as src:
         memory = {p[0]: int(p[1]) for p in map(str.split, src) if p[0] in ("MemAvailable:", "SwapTotal:")}
     if memory.get("SwapTotal:", -1) != 0:
         raise Halt("swap")
     if memory.get("MemAvailable:", 0) < minimum:
         raise Halt("memory")
-    if max(map(float, Path("/proc/loadavg").read_text().split()[:2])) > 6:
+    load = tuple(map(float, Path("/proc/loadavg").read_text().split()[:3]))
+    if on_load:
+        on_load(load)
+    if max(load[:2]) > 6:
         raise Halt("load")
 
 

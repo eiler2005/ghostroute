@@ -78,6 +78,60 @@ the home can cross WAN twice. Hardware acceleration can also affect
 Do not infer the cause or completeness from one ratio. Validate with a
 known transfer and the [network boundary checks](traffic-observability.md#internet-and-local-network-counters).
 
+### Selected LAN devices and full proxying
+
+The [source monitor](../router/lan-ram-policy.py) reads the active
+`GR_A_FULL_VPS` IPv4 set once per boundary. It applies to every current
+member of the [selected LAN policy](../../../docs/channel-a-selected-full-vps.md).
+No device name, static target list or client credential is needed.
+Selection is a policy for TCP and UDP. The ingress remains LAN, even
+when the outbound connection uses a tunnel. Never transfer this volume
+to a remote profile or add the outer tunnel bytes to the client ledger.
+
+| View | Rule for one measured increment |
+|---|---|
+| Client | Stable validated lease, tagged only within this run. Local, hairpin and router destinations stay outside the public ledger |
+| Source policy | Same selection at both boundaries. Count once in `full_vps` or `standard`. Put changes and failed reads in `policy_unknown`. Standard includes ordinary split routing |
+| Observed path | Keep the original three-way public path partition below. A selected connection can still be `public_unconfirmed` |
+| Proxy reception | `full_vps_proxy` is a subset of selected bytes on generations with a matched inbound opening. This establishes reception only |
+| Name and app | The existing DNS, TLS, QUIC and application rules apply independently to both groups |
+
+Set reads time out after one second. A missing, malformed or oversized
+set (over 1024 entries) cannot establish a policy. Boundary sampling
+cannot see a policy change reversed between two samples. Review
+`sensors.policy_unavailable` and bytes in `policy_unknown`. The older
+`bytes.selected` still measures sampling for UDP probes.
+
+Read only complete appended lines from the existing proxy log, at most
+256 KiB per minute. Start at its end. Skip rotations, detected rewrites,
+limits and unavailable inputs. Never enable extra logging. Require the
+selected inbound, one paired log ID, both addresses and ports, transport,
+a unique witnessed opening within one second at log resolution, and a
+stable client and policy. Exclude DNS overrides, ambiguous reuse and
+pre-existing connections. Carry confirmation only on the same live
+kernel ID with continuous counters. Keep at most 4096 candidate openings
+per interval. Pressure or overflow skips new matches. Inspect `proxy_log`
+for skipped windows and matched openings. Neither proxy IDs nor log lines
+appear in reports.
+
+For each hour and the run, compare `full_vps_named` with the sum of
+`full_vps_dns`, `full_vps_tls` and `full_vps_quic`. Divide
+`full_vps_app_named` by `full_vps_named` and `full_vps_app` by
+`full_vps`. A zero denominator has no percentage. Compare anonymous
+client subtotals in `diagnostics.clients`. The separate
+`full_vps_dns_packets` counters describe filtered UDP queries and
+replies for members at the beginning of each interval. A paired A reply
+can contain several addresses. Only validated associations receive bytes.
+Do not treat these packet counts as the number of visited sites.
+
+Observe traffic on the LAN before encapsulation. A visible [QUIC
+Initial](https://www.rfc-editor.org/rfc/rfc9001.html#section-7) can provide
+a name independently of plaintext DNS. [Encrypted DNS](https://www.rfc-editor.org/rfc/rfc8484.html)
+and [encrypted ClientHello](https://www.rfc-editor.org/rfc/rfc9849.html)
+limit visibility. Leave unresolved bytes in the denominator. No UDP
+blocking, alternate resolver, TLS interception or client migration is
+part of this experiment.
+
 ### Separating a night-time spike
 
 The [pilot boundary](../router/lan-ram-scope.py) inspects the original
@@ -242,11 +296,34 @@ These are operating limits chosen for this experiment.
 | --- | --- |
 | Less than 128 MiB available before the pilot or a sensor | Decline startup or skip that sensor |
 | Less than 96 MiB available | Stop work. Only the main receive loop can wait briefly for recovery |
-| More than 48 MiB peak parent RSS or load above six | Stop |
+| More than 48 MiB peak parent RSS | Stop |
+| One- or five-minute load at least four | Suspend optional probes, firmware labels and new proxy matches. Resume after a full minute at or below three |
+| One- or five-minute load above six | Stop, subject only to the short RAM-worker exception below |
 | Process CPU including children above 15% of a core for one window | Stop |
 | Swap enabled, storage state or error counter changes, emergency DNS guard fails or control command cannot start | Stop immediately |
 | DNS control lookup times out or exits unsuccessfully | Retry once after one second, stop on a second failure |
 | Missing operator heartbeat for more than 90 seconds | Report stale while the process still exists |
+
+The [load averages](https://man7.org/linux/man-pages/man5/proc_loadavg.5.html)
+include runnable tasks and tasks in uninterruptible sleep. Inspect the
+last six samples, peak and last six transitions under `load` in RAM.
+Each sample includes the current stage, averages, and when available,
+running and blocked tasks and the non-idle share from successive
+[/proc/stat](https://man7.org/linux/man-pages/man5/proc_stat.5.html)
+readings. Only idle ticks count as spare capacity. The stage shows
+where the observer sampled load. It cannot identify its cause.
+
+The running RAM worker may defer a stop for **less than 30 seconds**
+when the one-minute reading is above six and below eight, the five-minute
+reading is below four, available RAM is at least 128 MiB and non-idle
+time is below 50%. Missing or invalid CPU evidence denies the exception.
+Dropping to five or below resets this timer. `load.deferred_checks`
+counts deferred checks. Startup and the standalone UDP worker retain
+their original strict threshold. These limits are experimental choices.
+The [overload strategy](https://sre.google/sre-book/handling-overload/)
+cancels a running optional child and reaps it before resuming the main
+loop. Check `sensors.*_pressure` alongside memory and loss counters.
+All mandatory queue, CPU, RSS, DNS, storage and swap checks still apply.
 
 The main loop checks resources every two seconds and DNS at five-minute
 boundaries, including the trial decision. It drains events during those

@@ -105,6 +105,17 @@ class Stream(unittest.TestCase):
         self.assertEqual(self.select.call_count, 1)
         self.assertEqual(self.select.call_args.args[-1], 0)
 
+    def test_selected_dns_separates_packets_from_paired_answers(self):
+        self.packets.recvfrom.side_effect = [REPLY, QUERY, REPLY, BlockingIOError,
+                                            QUERY, REPLY, BlockingIOError]
+        with Reader(CT["events"], DNS["dns"]) as reader:
+            reader.full_vps = {DNS["CLIENT"]}
+            self.drain(reader)
+            reader.full_vps = set()
+            self.drain(reader)
+            self.assertEqual(reader.full_vps_dns, dict(queries=1, replies=2, paired_replies=1, addresses=1))
+        self.assertEqual(len(self.callbacks), 2)
+
     def test_missing_lease_or_changed_mac_invalidates_pending_answer(self):
         self.packets.recvfrom.side_effect = [QUERY, BlockingIOError, REPLY, BlockingIOError]
         with Reader(CT["events"], DNS["dns"]) as reader:

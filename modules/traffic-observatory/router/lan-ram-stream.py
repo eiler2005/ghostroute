@@ -177,6 +177,8 @@ class Reader:
         self.stage = "subscribe"
         self.pending = {}
         self.owners = {}
+        self.full_vps = set()
+        self.full_vps_dns = Counter()
         self.stack = ExitStack()
 
     def __enter__(self):
@@ -268,7 +270,21 @@ class Reader:
         now = time.time()
         if addr[0] != "br0" or addr[1] != 0x800:
             return
-        for answer in self.dns.consume(packet, addr[2], addr[4], self.local, leases, self.pending, now):
+        answers = self.dns.consume(packet, addr[2], addr[4], self.local, leases, self.pending, now)
+        if self.full_vps and len(packet) >= 40:
+            # Diagnostic packets only. Never promote unpaired replies to names.
+            if addr[2] == self.dns.HOST:
+                src = socket.inet_ntoa(packet[12:16])
+                if src in self.full_vps and leases.get(src) == addr[4]:
+                    self.full_vps_dns["queries"] += 1
+            elif addr[2] == self.dns.OUTGOING:
+                dst = socket.inet_ntoa(packet[16:20])
+                if dst in self.full_vps and dst in leases:
+                    self.full_vps_dns["replies"] += 1
+                    if answers:
+                        self.full_vps_dns["paired_replies"] += 1
+                        self.full_vps_dns["addresses"] += len(answers)
+        for answer in answers:
             callback(*answer)
 
     @staticmethod

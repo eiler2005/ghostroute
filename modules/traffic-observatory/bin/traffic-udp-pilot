@@ -16,7 +16,8 @@ HERE = Path(__file__).resolve().parent
 SCRIPTS = ("lan-flow-events", "lan-client-intervals", "lan-flow-accel", "lan-asus-labels",
            "lan-flow-ndpi", "lan-udp-observer", "lan-udp-wan", "lan-udp-pilot")
 RAM_SCRIPTS = ("lan-flow-hosts", "lan-quic-initial", "lan-dns-answers", "lan-ram-catalog",
-               "lan-ram-ledger", "lan-ram-stream", "lan-ram-scope", "lan-ram-compare", "lan-ram-pilot")
+               "lan-ram-ledger", "lan-ram-stream", "lan-ram-scope", "lan-ram-compare",
+               "lan-ram-policy", "lan-ram-pilot")
 BASE = """set -eu
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/opt/sbin:/opt/bin

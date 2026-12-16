@@ -91,6 +91,9 @@ class Diagnostics:
         self.hours = {}
         self.total = Counter()
 
+    def client(self, mac):
+        return self.clients.get(client_tag(self.tag_key, mac)) or self.clients["other"]
+
     def split(self, rows, scope, book, before, after, wan):
         """Partition a completed minute before any name or app totals are added."""
         hour = str(int(before["at"]) // 3600 * 3600)

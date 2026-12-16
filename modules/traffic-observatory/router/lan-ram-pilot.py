@@ -36,6 +36,7 @@ hosts = module("lan-flow-hosts")
 stream = module("lan-ram-stream")
 ledger = module("lan-ram-ledger")
 boundary = module("lan-ram-scope")
+policy = module("lan-ram-policy")
 comparison = module("lan-ram-compare")
 Catalog = module("lan-ram-catalog").Catalog
 wan = module("lan-udp-wan")
@@ -62,14 +63,81 @@ def available():
         return next((int(p[1]) for p in map(str.split, src) if p[0] == "MemAvailable:"), 0)
 
 
-def memory_check(report, idle):
+def system_ticks():
+    """Keep waiting time on the busy side. Do not double count guest ticks."""
+    try:
+        with open("/proc/stat") as src:
+            ticks = list(map(int, src.readline().split()[1:9]))
+            tasks = {s.split()[0]: int(s.split()[1]) for s in src
+                     if s.startswith(("procs_running ", "procs_blocked "))}
+        return sum(ticks), ticks[3], tasks["procs_running"], tasks["procs_blocked"]
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+
+
+class Load:
+    """Keep the triggering sample even when the hard guard interrupts a probe."""
+    def __init__(self):
+        self.data = dict(recent=[], transitions=[], pauses=0, paused=False)
+        self.paused = False
+        self.quiet = None
+        self.over = self.previous = None
+
+    def observe(self, values, now, at, phase, system=None):
+        one, five, fifteen = values
+        sample = dict(at=int(at), one=one, five=five, fifteen=fifteen, phase=phase)
+        if system is not None:
+            sample.update(running=system[2], blocked=system[3])
+            if self.previous:
+                dt, idle = system[0] - self.previous[0], system[1] - self.previous[1]
+                if 0 <= idle <= dt and dt > 0:
+                    sample["nonidle_pct"] = percentage(dt - idle, dt)
+        self.previous = system
+        if one <= 5:
+            self.over = None
+        elif one > 6 and self.over is None:
+            self.over = now
+        peak = self.data.get("peak")
+        level = max(one, five)
+        if not peak or level > max(peak["one"], peak["five"]):
+            self.data["peak"] = sample
+        self.data["recent"] = self.data["recent"][-5:] + [sample]
+        if level > 3:
+            self.quiet = None
+        elif self.quiet is None:
+            self.quiet = now
+        if not self.paused and level >= 4:
+            self.paused = True
+            self.data["pauses"] += 1
+        elif self.paused and self.quiet is not None and now - self.quiet >= STEP:
+            self.paused = False
+        if self.paused != self.data["paused"]:
+            self.data["paused"] = self.paused
+            self.data["transitions"] = self.data["transitions"][-5:] + [dict(sample, paused=self.paused)]
+
+    def transient(self, free, now):
+        """Only defer a brief one-minute spike with measured spare capacity."""
+        last = self.data["recent"][-1]
+        return (self.paused and self.over is not None and 0 <= now - self.over < 30
+                and 6 < last["one"] < 8 and last["five"] < 4 and free >= 131072
+                and last.get("nonidle_pct", 100) < 50)
+
+
+class ShedProbe(Exception):
+    """Cancel only the optional child. Hard guards still propagate."""
+
+
+def memory_check(report, idle, watch=None):
     """Only the main receive loop can wait, never a probe or snapshot."""
     minimum = 98304
     for attempt in range(9):
         free = available()
         report["min_available_kib"] = min(report["min_available_kib"], free)
         if free >= minimum:
-            guard.pressure(minimum)
+            if watch is None:
+                guard.pressure(minimum)
+            else:
+                guard.pressure(minimum, watch)
             report["active_min_kib"] = min(report.get("active_min_kib", free), free)
             return
         if not idle or not free or attempt == 8:
@@ -140,7 +208,7 @@ def percentage(n, total):
     return round(n * 100 / total, 2) if total else None
 
 
-def account(rows, before, after, targets, evidence, catalog):
+def account(rows, before, after, targets, evidence, catalog, diagnostics=None):
     """Each verified increment enters exactly once, across all transports."""
     counts = Counter()
     families = Counter()
@@ -151,6 +219,26 @@ def account(rows, before, after, targets, evidence, catalog):
         counts["up"] += up
         counts["down"] += down
         counts[key[3]] += size
+        group = policy.group(key[0], before, after)
+        counts[group] += size
+        full = group == "full_vps"
+        proxied = full and (key, ident) in after.get("proxy_seen", ())
+        if full:
+            counts["full_vps_" + key[3]] += size
+            if proxied:
+                counts["full_vps_proxy"] += size
+            if name:
+                counts["full_vps_named"] += size
+                counts["full_vps_" + source] += size
+        if diagnostics is not None and group != "standard":
+            client = diagnostics.client(after["leases"][key[0]])
+            client[group] += size
+            if full:
+                client["full_vps_" + key[3]] += size
+                if proxied:
+                    client["full_vps_proxy"] += size
+                if name:
+                    client["full_vps_named"] += size
         if name:
             counts[source] += size
             counts["named"] += size
@@ -199,13 +287,19 @@ def account(rows, before, after, targets, evidence, catalog):
                 else:
                     counts["firmware_hint"] += size
         if family:
+            if full:
+                counts["full_vps_app"] += size
+                if name:
+                    counts["full_vps_app_named"] += size
+                if diagnostics is not None:
+                    client["full_vps_app"] += size
             counts["app"] += size
             counts["app_named" if name else "app_without_name"] += size
             families[family] += size
     return counts, families, [key for size, key in sorted(candidates, reverse=True)[:3]]
 
 
-def snapshot(reader):
+def snapshot(reader, paused=False):
     reader.stage = "leases"
     leases = owners()
     if not leases:
@@ -218,8 +312,11 @@ def snapshot(reader):
     elif reader.scope.network != network:
         raise ValueError("interface change")
     flows = reader.snapshot(leases)
+    at = time.time()
+    reader.stage = "policy"
+    selected = policy.members()
     reader.stage = "firmware"
-    return dict(leases=leases, flows=flows, at=time.time(), labels=firmware(),
+    return dict(leases=leases, flows=flows, at=at, labels={} if paused else firmware(), full_vps=selected,
                 wan=link, missing=reader.missing)
 
 
@@ -244,7 +341,9 @@ def add_hour(hours, start, counts, partial):
     bucket["windows"] += 1
     bucket["host_partial_windows"] += int(partial)
     for field in ("measured", "dns", "named", "app_named", "app", "udp",
-                  "unnamed_udp", "unnamed_udp_no_open"):
+                  "unnamed_udp", "unnamed_udp_no_open", "full_vps", "full_vps_udp",
+                  "full_vps_named", "full_vps_dns", "full_vps_tls", "full_vps_quic",
+                  "full_vps_proxy", "full_vps_app_named", "full_vps_app", "policy_unknown"):
         bucket[field] += counts[field]
 
 
@@ -411,6 +510,9 @@ def run():
                   sensors=Counter(), hours={}, min_available_kib=available(),
                   reader_errors=[], reader_recoveries=0)
     handshakes = Handshakes(report)
+    load = Load()
+    report["load"] = load.data
+    probing = None
     checked = 0
 
     def check(force=False, idle=False):
@@ -420,13 +522,22 @@ def run():
             return
         if (ROOT / "stop").exists():
             raise guard.Halt("stop")
-        memory_check(report, idle)
+        phase = probing or getattr(reader, "stage", "start")
+        try:
+            memory_check(report, idle, lambda values: load.observe(values, now, time.time(),
+                                                                   phase, system_ticks()))
+        except guard.Halt as exc:
+            if str(exc) != "load" or not load.transient(available(), now):
+                raise
+            load.data["deferred_checks"] = load.data.get("deferred_checks", 0) + 1
         if guard.environment(False) != original:
             raise guard.Halt("storage")
         report["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if report["rss_kib"] > 49152:
             raise guard.Halt("rss")
         checked = time.monotonic()
+        if probing and load.paused:
+            raise ShedProbe
 
     def save():
         handshakes.update()
@@ -446,6 +557,7 @@ def run():
     def event(*args):
         book.on_event(*args)
         if args[0] == "open":
+            monitor.opening(args[1], args[2], time.time())
             report["openings"] += 1
 
     def pump(until, idle=False):
@@ -467,9 +579,10 @@ def run():
     streak = 0
 
     def one_session():
-        nonlocal book, reader, previous, streak
+        nonlocal book, reader, previous, streak, probing, monitor
         reader = None
         book = ledger.Ledger()
+        monitor = policy.Monitor(hosts, report)
         try:
             quic = module_quic.InitialReader()
         except (OSError, AttributeError):
@@ -477,7 +590,10 @@ def run():
         report["quic_available"] = quic is not None
         dns_check(report)
         with stream.Reader(ct, dns, hosts, quic) as reader:
-            previous = snapshot(reader)
+            previous = snapshot(reader, load.paused)
+            monitor.begin(previous)
+            reader.full_vps = monitor.selected
+            reader.full_vps_dns = report.setdefault("full_vps_dns_packets", Counter())
             compare = comparison.Comparison(report)
             handshakes.attach(reader, book)
             report["missing"] += previous["missing"]
@@ -495,28 +611,44 @@ def run():
                 evidence = {}
                 if targets:
                     for sensor in guard.SENSORS:
-                        if time.monotonic() + guard.SENSORS[sensor][1] + 5 >= deadline:
+                        if load.paused:
+                            result = {"status": "pressure"}
+                        elif time.monotonic() + guard.SENSORS[sensor][1] + 5 >= deadline:
                             result = {"status": "deadline"}
                         else:
-                            result = child(sensor, targets, pump)
+                            probing = sensor
+                            try:
+                                result = child(sensor, targets, pump)
+                            except ShedProbe:
+                                result = {"status": "pressure"}
+                            finally:
+                                probing = None
                         evidence[sensor] = result
                         report["sensors"][sensor + "_" + result["status"]] += 1
                         if sensor == "ndpi" and result.get("reason") in ("drops", "limit", "queue"):
                             report["sensors"]["ndpi_" + result["reason"]] += 1
                 pump(deadline, idle=True)
                 check(True)
-                current = snapshot(reader)
+                current = snapshot(reader, load.paused)
+                if load.paused:
+                    report["sensors"]["firmware_pressure"] += 1
+                if current.get("full_vps") is None:
+                    report["sensors"]["policy_unavailable"] += 1
                 handshakes.failed(reader, book)
                 seconds = current["at"] - previous["at"]
                 if not STEP - 4 < seconds < STEP + 4:
                     raise guard.Halt("clock")
                 reader.stage = "ledger"
                 rows = book.boundary(current["flows"], current["leases"], current["at"])
+                reader.stage = "proxy_log"
+                monitor.finish(previous, current, book.flows, load.paused)
+                reader.full_vps = monitor.selected
                 delta = guard.accel._delta(previous["wan"], current["wan"])
                 reader.stage = "scope"
                 rows, no_open = diagnostics.split(rows, reader.scope, book, previous, current, delta)
                 reader.stage = "account"
-                counts, families, candidates = account(rows, previous, current, targets, evidence, catalog)
+                counts, families, candidates = account(rows, previous, current, targets, evidence,
+                                                       catalog, diagnostics)
                 counts["unnamed_udp_no_open"] = no_open
                 compare.minute(rows, int(previous["at"]), int(current["at"]),
                                previous["flows"], current["flows"])
@@ -558,7 +690,7 @@ def run():
                     report["status"] = "day"
                     save()
 
-    book = reader = previous = None
+    book = reader = previous = monitor = None
     module_quic = module("lan-quic-initial")
     try:
         check(True)
