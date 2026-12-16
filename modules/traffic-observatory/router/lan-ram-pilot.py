@@ -515,21 +515,22 @@ def run():
     probing = None
     checked = 0
 
-    def check(force=False, idle=False):
+    def check(force=False, idle=False, waiting=False):
         nonlocal checked
         now = time.monotonic()
         if not force and now - checked < 2:
             return
         if (ROOT / "stop").exists():
             raise guard.Halt("stop")
-        phase = probing or getattr(reader, "stage", "start")
+        phase = "cooldown" if waiting else probing or getattr(reader, "stage", "start")
         try:
             memory_check(report, idle, lambda values: load.observe(values, now, time.time(),
                                                                    phase, system_ticks()))
         except guard.Halt as exc:
-            if str(exc) != "load" or not load.transient(available(), now):
+            if str(exc) != "load" or not (waiting or load.transient(available(), now)):
                 raise
-            load.data["deferred_checks"] = load.data.get("deferred_checks", 0) + 1
+            if not waiting:
+                load.data["deferred_checks"] = load.data.get("deferred_checks", 0) + 1
         if guard.environment(False) != original:
             raise guard.Halt("storage")
         report["rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -547,6 +548,27 @@ def run():
         report.update(updated=int(time.time()), elapsed_s=round(elapsed),
                       cpu_pct=percentage(cpu() - used, elapsed) if elapsed >= 1 else None)
         publish(report)
+
+    def cooldown():
+        # one_session has already closed the sockets and reaped any probe.
+        # No packet queue or baseline can span the idle period.
+        start = time.monotonic()
+        load.data["waiting"] = True
+        report.update(diagnostic_only=True, host_active=False, tls_active=False,
+                      quic_enabled=False, host_queue_bytes=0)
+        try:
+            save()
+            for attempt in range(30):
+                time.sleep(10)
+                check(True, waiting=True)
+                if not load.paused and available() >= 131072:
+                    return
+                if attempt % 3 == 2:
+                    save()
+            raise guard.Halt("load")
+        finally:
+            load.data["waiting"] = False
+            load.data["wait_s"] = load.data.get("wait_s", 0) + round(time.monotonic() - start)
 
     def paired(*args):
         pressure = book.on_dns(*args)
@@ -698,6 +720,17 @@ def run():
         while report["windows"] < DAY:
             try:
                 one_session()
+            except guard.Halt as exc:
+                if str(exc) != "load" or report["status"] != "day":
+                    raise
+                report["gaps"] += 1
+                streak += 1
+                report["reader_errors"].append(dict(at=int(time.time()), window=report["windows"],
+                                                    stage=load.data["recent"][-1]["phase"], cause="load"))
+                if streak >= 3 or report["gaps"] >= MAX_GAPS:
+                    raise
+                book = reader = previous = monitor = None
+                cooldown()
             except (ValueError, OSError, OverflowError) as exc:
                 # A netlink loss requires a new socket and baseline. No extrapolation.
                 report["gaps"] += 1

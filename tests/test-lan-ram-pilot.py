@@ -215,6 +215,16 @@ class RamPilot(unittest.TestCase):
                                 DNSFailure=P["guard"].DNSFailure)
         if failure == "busy":
             guard.pressure.side_effect = lambda minimum, watch: watch((4.25, 1.5, 1.0))
+        if failure.startswith("load_"):
+            def at_load(minimum, watch):
+                onset = 80 if failure == "load_trial" else 1270
+                hot = t[0] >= onset and (failure == "load_stuck" or t[0] < onset + 15)
+                watch((8.5 if hot else 1, 2, 1))
+                if hot:
+                    raise guard.Halt("load")
+                if failure == "load_swap" and t[0] > onset:
+                    raise guard.Halt("swap")
+            guard.pressure.side_effect = at_load
         def mem():
             if failure == "defer" and 59 <= t[0] < 61:
                 return 120000
@@ -326,6 +336,28 @@ class RamPilot(unittest.TestCase):
         self.assertTrue(all(x["stage"] == "drain" for x in r["reader_errors"]))
         self.assertNotIn("operator data", json.dumps(r))
         self.assertFalse(P["qualify"](r))
+
+    def test_day_overload_closes_reader_and_rebases_after_quiet(self):
+        history = self.simulate("load_brief", day=24)
+        paused = [s for s in history if s["load"].get("waiting")]
+        self.assertTrue(paused)
+        self.assertTrue(all(not s["host_active"] and s["windows"] == 21 for s in paused))
+        r = history[-1]
+        self.assertEqual((r["status"], r["windows"], r["wan_windows"]), ("finished", 24, 24))
+        self.assertEqual(r["gaps"], 1)
+        self.assertTrue(r["diagnostic_only"])
+        self.assertEqual(r["reader_errors"][0]["cause"], "load")
+        self.assertGreaterEqual(r["load"]["wait_s"], 75)
+        self.assertEqual(r["observed_s"], 24 * 60)
+        self.assertEqual(r["bytes"]["measured"], 2 * r["observed_s"])
+        self.assertEqual(r["wan_tx"], r["observed_s"])
+
+    def test_overload_does_not_weaken_trial_or_other_guards(self):
+        for case, reason in (("load_trial", "load"), ("load_stuck", "load"), ("load_swap", "swap")):
+            r = self.simulate(case, day=24)[-1]
+            self.assertEqual((r["status"], r["reason"]), ("stopped", reason))
+            self.assertLessEqual(r["elapsed_s"], 1272 + 300)
+            self.assertFalse(r["load"].get("waiting"))
 
     def test_persistent_reader_failure_stops_and_keeps_cause(self):
         r = self.simulate("loss")[-1]

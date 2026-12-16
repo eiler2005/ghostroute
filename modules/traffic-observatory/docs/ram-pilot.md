@@ -298,7 +298,7 @@ These are operating limits chosen for this experiment.
 | Less than 96 MiB available | Stop work. Only the main receive loop can wait briefly for recovery |
 | More than 48 MiB peak parent RSS | Stop |
 | One- or five-minute load at least four | Suspend optional probes, firmware labels and new proxy matches. Resume after a full minute at or below three |
-| One- or five-minute load above six | Stop, subject only to the short RAM-worker exception below |
+| One- or five-minute load above six | Stop active observation, subject to the short RAM-worker exception below. Only an already qualified day can resume as diagnostic data |
 | Process CPU including children above 15% of a core for one window | Stop |
 | Swap enabled, storage state or error counter changes, emergency DNS guard fails or control command cannot start | Stop immediately |
 | DNS control lookup times out or exits unsuccessfully | Retry once after one second, stop on a second failure |
@@ -324,6 +324,19 @@ The [overload strategy](https://sre.google/sre-book/handling-overload/)
 cancels a running optional child and reaps it before resuming the main
 loop. Check `sensors.*_pressure` alongside memory and loss counters.
 All mandatory queue, CPU, RSS, DNS, storage and swap checks still apply.
+
+After the clean 20-minute trial, a load stop closes every capture socket
+and reaps the current child. It discards the partial interval and marks
+`diagnostic_only`, increments `gaps` and records `cause=load`. While
+`load.waiting` is true the worker has no active reader. It checks resources
+every ten seconds and refreshes the heartbeat every thirty seconds. It
+allows at most five minutes for a minute at or below three and at least
+128 MiB of available RAM. Failure to recover or another hard guard stops
+the run. Three consecutive interruptions or eight accumulated gaps also
+stop it. A new session checks DNS, subscribes again and takes fresh
+baselines. No paused bytes enter the ledger. `load.wait_s` counts waiting
+time only. Compare elapsed and observed time for the complete loss.
+Recovery can never turn a gap into a successful production gate.
 
 The main loop checks resources every two seconds and DNS at five-minute
 boundaries, including the trial decision. It drains events during those
