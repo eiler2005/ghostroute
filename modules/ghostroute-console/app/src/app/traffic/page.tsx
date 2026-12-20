@@ -3,8 +3,10 @@ import { RotateCcw, ScanLine } from "lucide-react";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { EmptyState, Pagination, bytes, measuredTrafficBytes, ChannelBadge, ConfidenceBadge, RouteBadge, timeWithMillis } from "@/components/Widgets";
 import { FlowDetailPanel } from "@/components/RouteExplanation";
+import { TrafficIntelligenceCard } from "@/components/TrafficIntelligenceCard";
 import { buildRouteEvidenceForRow, buildRouteEvidenceSet } from "@/lib/server/evidence";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
+import { getTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
 import { buildPagedEvidenceContext, listFlowSessions } from "@/lib/server/selectors/traffic";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { boundedPageSize, isMobileRequest } from "@/lib/server/mobile";
@@ -407,6 +409,7 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
           {mobile ? null : <FlowDetailPanel evidence={evidence} />}
         </div>
       )}
+      <TrafficIntelligenceCard model={getTrafficIntelligenceModel()} />
     </ConsoleShell>
   );
 }

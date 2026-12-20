@@ -13,6 +13,37 @@ const mobileRedirects: Record<string, string> = {
   "/settings": "/m/settings",
 };
 
+test.describe("Traffic Intelligence", () => {
+  test("shows the all-LAN diagnosis and native details without client bundles", async ({ page, isMobile }) => {
+    let blockedScripts = 0;
+    await page.route("**/*", route => {
+      if (route.request().resourceType() !== "script") return route.continue();
+      blockedScripts++;
+      return route.abort();
+    });
+    const filter = "unmatched-traffic-fixture";
+    await page.goto(`${isMobile ? "/m/traffic" : "/traffic"}?search=${filter}`);
+    await expect(page.locator("input[name='search']").first()).toHaveValue(filter);
+    expect(blockedScripts).toBeGreaterThan(0);
+    const card = page.getByRole("region", { name: "Traffic Intelligence" });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("All LAN observations");
+    await expect(card.getByText("Current", { exact: true })).toBeVisible();
+    await expect(card).toContainText("9 of 9 polls");
+    for (const [label, value] of [["Verified names (H/F)", "60%"], ["Catalog apps among named (A/H)", "75%"],
+      ["Possible P2P video (low)", "12%"]]) {
+      await expect(card.locator("dl > div").filter({ hasText: label }).getByText(value, { exact: true })).toBeVisible();
+    }
+    const breakdown = card.locator("details");
+    await expect(breakdown).not.toHaveAttribute("open");
+    await breakdown.getByText("Type breakdown").click();
+    await expect(breakdown).toHaveAttribute("open", "");
+    await expect(breakdown.getByText("Low 120 B", { exact: true })).toBeVisible();
+    await expect(breakdown.getByText("High 300 B", { exact: true })).toBeVisible();
+    await expect(card).not.toContainText(/release requirements|release approval/i);
+  });
+});
+
 function parseByteText(value: string) {
   const match = value.replace(/,/g, "").match(/([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB|TB)/i);
   if (!match) return 0;
@@ -369,11 +400,9 @@ test("traffic classes and live cadence are explicit", async ({ page, isMobile })
   const serviceY = await page.getByRole("heading", { name: "Service/background traffic" }).boundingBox();
   expect(clientRowsY?.y || 0).toBeLessThan(serviceY?.y || Number.POSITIVE_INFINITY);
   await page.goto(isMobile ? "/traffic?trafficClass=unclassified&desktop=1" : "/traffic?trafficClass=unclassified");
-  if (await page.getByText("No traffic rows").isVisible().catch(() => false)) {
-    await expect(page.getByText("No traffic rows")).toBeVisible();
-  } else {
-    await expect(page.getByText("Needs attribution flows by volume")).toBeVisible();
-  }
+  await expect(page.locator("select[name='trafficClass']")).toHaveValue("unclassified");
+  await expect(page.getByText("No traffic rows", { exact: true })
+    .or(page.getByText("Needs attribution flows by volume"))).toBeVisible();
   await page.goto(isMobile ? "/live?desktop=1" : "/live");
   await expect(page.getByText("Auto-refresh around 10 minutes")).toBeVisible();
   if (!isMobile) await expect(page.getByText("Service/background live events")).toBeVisible();
