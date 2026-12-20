@@ -70,6 +70,7 @@
         - { source: router/activate-snell-stats.py, target: activate-snell-stats.py, mode: '0700' }
         - { source: router/update-channel-d-profiles.py, target: update-channel-d-profiles.py, mode: '0700' }
         - { source: lib/isolated_channel_collector.py, target: isolated_channel_collector.py, mode: '0600' }
+        - { source: lib/channel_transport.py, target: channel_transport.py, mode: '0600' }
         - { source: lib/amn_counters.py, target: amn_counters.py, mode: '0600' }
         - { source: lib/channel_d_log.py, target: channel_d_log.py, mode: '0600' }
         - { source: lib/channel_d_spool.py, target: channel_d_spool.py, mode: '0600' }

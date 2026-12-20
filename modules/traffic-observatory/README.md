@@ -158,6 +158,11 @@ but the canonical live A/B/C health owner is
 
 ## Runtime Storage & Artifacts
 
+See [experimental USB write reduction](docs/usb-polling.md) for the
+isolated-channel poll transaction, quiet exports, the independent one-hour
+device check and rollback. A quiet JSONL file can legitimately keep its
+timestamp while the sampler continues advancing its SQLite state.
+
 - The [LAN detail window](#lan-detail-in-ram) and the two sampled histories
   in `/tmp/ghostroute-traffic-evidence` always live in RAM. The original
   resolver and transport logs remain under their service owners.
@@ -192,11 +197,13 @@ present, and the JSONL export before recovery. Use the scoped
 lock, confirms corruption, archives the original files privately and replaces
 only the SQLite store. It restores exported intervals and gaps within the
 eight-day retention window. The next normal poll establishes fresh counter
-baselines. Check that the JSONL export advances at the next scheduled polls.
+baselines. Check that the next polls advance the stored baselines and that
+new intervals and gaps reach the JSONL export.
 Older evidence stays in the private archive. Missing samples remain gaps in
 coverage. [Scoped recovery command](../../ansible/README.md)
 
-The sampler records Snell as inactive while its enable marker is absent.
+The sampler records Snell as inactive when its enable marker is absent
+and no verified instance is running.
 Resumed sampling establishes a new baseline after an inactive period.
 
 ### LAN detail in RAM

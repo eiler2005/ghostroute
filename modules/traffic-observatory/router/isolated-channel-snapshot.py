@@ -1,6 +1,7 @@
 #!/opt/bin/python3
 """Poll loopback-only isolated channel counters without changing routing."""
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -8,13 +9,15 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from isolated_channel_store import corruption_error, open_store, ingest, record_gap, recover_store
+from isolated_channel_store import corruption_error, ingest_poll, mark_available, open_store, record_gap, recover_store
 from amn_counters import extract as extract_amn, profile_keys as amn_profile_keys
 from channel_d_spool import collect as collect_d
 
@@ -29,28 +32,55 @@ CHANNELS = {
 }
 
 
-def process_instance(binary, config_path):
+@lru_cache(maxsize=2)
+def binary_digest(path, inode, modified, changed):
+    # One streaming read per executable version in this single-poll process.
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(65536), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def process_instance(binary, config_path, *, optional=False, proc=Path('/proc')):
     matches = []
-    boot_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
-    for entry in Path('/proc').iterdir():
+    boot_id = (proc / 'sys/kernel/random/boot_id').read_text().strip()
+    normal = Path(binary)
+    strict = normal.parent / 'strict' / normal.name
+    for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
         try:
             args = (entry / 'cmdline').read_bytes().split(b'\0')
-            if args[:4] != [binary.encode(), b'run', b'-c', config_path.encode()]:
+            if args[1:4] != [b'run', b'-c', config_path.encode()]:
                 continue
+            actual = Path(os.fsdecode(args[0]))
+            if actual not in (normal, strict) or not (entry / 'exe').samefile(actual):
+                raise RuntimeError('unrecognized running binary')
+            if actual == strict:
+                info = actual.stat()
+                try:
+                    pin = (normal.parent / 'strict-reality.sha256').read_text().strip()
+                    digest = binary_digest(actual, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+                except OSError as error:
+                    raise RuntimeError('strict binary verification failed') from error
+                if digest != pin:
+                    raise RuntimeError('unapproved strict binary')
             stat = (entry / 'stat').read_text()
             start_ticks = stat[stat.rindex(')') + 2:].split()[19]
             matches.append(boot_id + ':' + entry.name + ':' + start_ticks)
         except (OSError, ValueError, IndexError):
             continue
+    if not matches and optional:
+        return None
     if len(matches) != 1:
         raise RuntimeError('channel process not uniquely identified')
     return matches[0]
 
 
 def collect(channel, binary, config_path, expected_users):
-    config = json.loads(Path(config_path).read_text())
+    raw = Path(config_path).read_bytes()
+    config = json.loads(raw)
     api = config.get('experimental', {}).get('v2ray_api', {})
     stats = api.get('stats', {})
     if not stats.get('enabled') or not set(expected_users) <= set(stats.get('users', [])):
@@ -59,7 +89,7 @@ def collect(channel, binary, config_path, expected_users):
     response = subprocess.run([CLIENT, api.get('listen', '')], capture_output=True, check=True, timeout=10)
     counters = json.loads(response.stdout)['stat']
     after = process_instance(binary, config_path)
-    if before != after:
+    if before != after or raw != Path(config_path).read_bytes():
         raise RuntimeError('channel process changed during query')
     return {'channel': channel, 'instance_id': before,
             'ts': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),
@@ -101,15 +131,68 @@ def collect_amn():
             'stats': counters}
 
 
-def export(db, state_dir):
+def _payload_lines(db, observations):
+    for (payload,) in db.execute('select payload from intervals order by ts, sample_id'):
+        yield payload + '\n'
+    for batch in observations:
+        for sample in batch:
+            yield json.dumps(sample, separators=(',', ':')) + '\n'
+    for channel, ts, reason in db.execute('select channel, ts, reason from gaps order by ts, channel'):
+        yield json.dumps({'kind': 'gap', 'channel': channel, 'ts': ts, 'reason': reason},
+                         separators=(',', ':')) + '\n'
+
+
+def _private_regular(info):
+    return (stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_nlink == 1)
+
+
+def _matches_existing(target, lines):
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        return False
+    if not _private_regular(st):
+        return False
+    try:
+        # O_NOFOLLOW refuses a symlink swapped in after lstat; O_NONBLOCK keeps
+        # a swapped-in FIFO from blocking the open before fstat can reject it.
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            return False
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        fst = os.fstat(stream.fileno())
+        if not _private_regular(fst) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            return False
+        for line in lines:
+            expected = line.encode('utf-8')
+            if stream.read(len(expected)) != expected:
+                return False
+        return not stream.read(1)
+
+
+def export_tail(db):
+    # A late D event can have an older timestamp than the last exported row.
+    return db.execute('select (select max(rowid) from intervals), (select max(rowid) from gaps)').fetchone()
+
+
+def export(db, state_dir, observations=(), *, changed=False):
     target = state_dir / 'isolated-channel-deltas.jsonl'
+    # New events and fresh observations need only one SQL pass. A quiet
+    # database alone cannot prove that the last publication succeeded.
+    if not changed and not observations and _matches_existing(target, _payload_lines(db, ())):
+        return
     fd, temporary = tempfile.mkstemp(prefix='.isolated-channel-', dir=state_dir)
     try:
-        with os.fdopen(fd, 'w') as stream:
-            for (payload,) in db.execute('select payload from intervals order by ts, sample_id'):
-                stream.write(payload + '\n')
-            for channel, ts, reason in db.execute('select channel, ts, reason from gaps order by ts, channel'):
-                stream.write(json.dumps({'kind': 'gap', 'channel': channel, 'ts': ts, 'reason': reason}, separators=(',', ':')) + '\n')
+        with os.fdopen(fd, 'wb') as stream:
+            for line in _payload_lines(db, observations):
+                stream.write(line.encode('utf-8'))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
@@ -131,7 +214,7 @@ def channel_d_logging_enabled():
 def main(recover=False):
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
-    with (STATE / 'isolated-channel.lock').open('w') as lock:
+    with (STATE / 'isolated-channel.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -153,14 +236,17 @@ def main(recover=False):
                 raise
             print('Corrupt isolated-channel SQLite store; use --recover-store', file=sys.stderr)
             return 1
+        prior_tail = export_tail(db)
         errors = []
+        samples = []
         for channel, args in CHANNELS.items():
-            if channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file():
-                now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-                record_gap(db, channel, now, 'inactive')
-                continue
             try:
-                ingest(db, collect(channel, *args))
+                if (channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file()
+                        and not process_instance(*args[:2], optional=True)):
+                    now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+                    record_gap(db, channel, now, 'inactive')
+                    continue
+                samples.append(collect(channel, *args))
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
                 errors.append(channel)
                 now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
@@ -170,10 +256,13 @@ def main(recover=False):
             record_gap(db, 'Amn', now, 'inactive')
         else:
             try:
-                ingest(db, collect_amn())
+                samples.append(collect_amn())
             except (OSError, ValueError, KeyError, IndexError, RuntimeError):
                 errors.append('Amn')
                 record_gap(db, 'Amn', now, 'sampling_failed')
+        for channel in ingest_poll(db, samples):
+            errors.append(channel)
+            record_gap(db, channel, now, 'sampling_failed')
         d_profiles = Path('/opt/etc/ghostroute-observability/channel-d-profiles.json')
         if not d_profiles.exists() or not channel_d_logging_enabled():
             record_gap(db, 'D', now, 'inactive')
@@ -181,7 +270,7 @@ def main(recover=False):
             try:
                 if collect_d(db, STATE, d_profiles, now):
                     with db:
-                        db.execute('insert or replace into status values (?, 1)', ('D',))
+                        mark_available(db, 'D')
                 else:
                     record_gap(db, 'D', now, 'sampling_failed')
                     errors.append('D')
@@ -190,10 +279,24 @@ def main(recover=False):
                 record_gap(db, 'D', now, 'sampling_failed')
         cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
         with db:
-            db.execute('delete from intervals where ts < ?', (cutoff,))
-            db.execute('delete from gaps where ts < ?', (cutoff,))
+            expired = db.execute('delete from intervals where ts < ?', (cutoff,)).rowcount
+            expired += db.execute('delete from gaps where ts < ?', (cutoff,)).rowcount
             db.execute('delete from log_cursors where updated_ts < ?', (cutoff,))
-        export(db, STATE)
+        history = ()
+        # A failed optional observer must not block profile counter publication.
+        try:
+            from channel_transport import poll
+            statuses = {lane: ('available' if ok else 'unavailable' if lane in errors else 'inactive')
+                        for lane, ok in db.execute('select channel, available from status')
+                        if lane in ('anyT', 'Snell', 'Amn', 'D')}
+            batches = poll(now, statuses)
+            # Older v3 readers reject new record types. Keep the shadow series
+            # in tmpfs until the consuming release explicitly opts in.
+            if Path(__file__).with_name('publish-channel-observations').is_file():
+                history = batches[-12:]  # One hour of overlap for periodic imports.
+        except (ImportError, OSError, ValueError, IndexError, KeyError, TypeError):
+            errors.append('observations')
+        export(db, STATE, history, changed=bool(expired) or export_tail(db) != prior_tail)
         db.close()
         if errors:
             print('Counter sample unavailable: ' + ', '.join(errors), file=sys.stderr)

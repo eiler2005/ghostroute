@@ -3,6 +3,17 @@ set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-}" in
+  --usb)
+    echo '[traffic/usb] Local spool, counters and USB observer fixtures'
+    for suite in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport; do
+      python3 "$ROOT/modules/traffic-observatory/tests/test_${suite}.py"
+    done
+    bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
+    bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
+    for suite in traffic-usb-io usb-io-watch lan-ram-usb; do
+      python3 "$ROOT/tests/test-${suite}.py"
+    done
+    ;;
   --accounting)
     echo '[traffic/accounting] Connection deltas, source counters and byte conservation'
     python3 "$ROOT/tests/test-lan-flow-connection-deltas.py"
@@ -80,5 +91,5 @@ case "${1:-}" in
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--quality|--data|--gui|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
 esac
