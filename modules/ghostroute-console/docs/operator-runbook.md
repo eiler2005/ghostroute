@@ -782,6 +782,26 @@ Individual Apps and popular-site inference use only that client's measured
 destination detail. Do not reconcile one client against the global Dashboard
 total, and do not add synthetic `all` lanes to class-specific rows.
 
+## Traffic Intelligence card
+
+The desktop and mobile traffic views read the private aggregate in
+`traffic-types/latest.json` under the Console data directory. This card
+covers all LAN clients across the latest nine available polls of the day,
+independent of page filters. The analyzer publishes a separate failure
+marker when it cannot process new input. A warning after ten minutes
+without observations is distinct from a stale report after 45 minutes.
+Check both timestamps, the analyzer and the full collection cycle.
+The card never changes the accounting database or promotes a hypothesis
+to a destination name. Restore either service independently.
+
+В карточке **Traffic Intelligence** на `/traffic` и `/m/traffic` показана
+последняя сводка всей LAN. Фильтры и период страницы на неё не влияют.
+Проверьте время последнего замера и обновления сводки. После десяти минут
+без новых замеров появляется предупреждение. При возрасте снимка или
+замера свыше 45 минут проверьте полный цикл сбора Console и анализатор
+на VPS. Вероятное P2P-видео учитывается как гипотеза. Оно не повышает
+процент подтверждённых имён. Данные прежнего учёта сохраняются.
+
 ## Investigating different traffic totals
 
 1. Match the Moscow period, traffic class, device and filters. Check the

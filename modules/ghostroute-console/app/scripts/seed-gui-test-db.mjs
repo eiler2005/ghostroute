@@ -1073,6 +1073,25 @@ function seed(db) {
 }
 
 resetDataDir();
+const trafficTypesDir = path.join(dataDir, "traffic-types");
+fs.mkdirSync(trafficTypesDir, { mode: 0o700 });
+const observedAt = minutesAgo => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+const confidence = (high = 0, medium = 0, low = 0, unknown = 0) => ({ high, medium, low, unknown });
+fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
+  diagnosticOnly: true, generatedAt: observedAt(3), processedAt: observedAt(1),
+  status: "below_minimum", polls: 9, reasons: [],
+  coverage: {
+    firstSampleUtc: observedAt(45), lastSampleUtc: observedAt(5), flowBytes: 1000,
+    destinations: { identifiedBytes: 600 }, applications: { identifiedCatalogBytes: 450 },
+    trafficTypes: {
+      typedBytes: 500, tentativeBytes: 120, unknownBytes: 380, byConfidence: confidence(300, 200, 120, 380),
+      byType: {
+        video_streaming: confidence(300), messenger: confidence(0, 200),
+        possible_p2p_video: confidence(0, 0, 120), unknown: confidence(0, 0, 0, 380),
+      },
+    },
+  },
+}), { mode: 0o600 });
 const db = new Database(dbFile);
 db.pragma("journal_mode = WAL");
 db.pragma("busy_timeout = 10000");
