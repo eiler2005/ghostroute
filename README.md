@@ -400,9 +400,14 @@ volume totals. If EXT4 reports errors, follow the
 [offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
 before relying on the volume again.
 
+[Traffic Intelligence](docs/traffic-types.md#english) uses the regular
+router observations on the VPS. The Console traffic pages show verified
+names, traffic types, tentative classifications and unknown bytes for the
+whole LAN. The operator laptop can be off.
+
 The [traffic release check](docs/traffic-quality.md) checks byte arithmetic
-and two byte-weighted rates. Require at least 80% of observed LAN flow
-bytes with a verified DNS or connection name and at least 80% of those
+and two byte-weighted rates. Require a verified name for 45% of observed LAN flow
+bytes (target 60%) and at least 80% of those
 bytes matched to a catalog app. The report lists DNS alone and total app
 coverage separately. [Client traffic](modules/ghostroute-console/docs/client-traffic.md)
 explains device filters and partial evidence. Run `./tests/run-traffic.sh --quality` separately

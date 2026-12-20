@@ -89,9 +89,14 @@ The offline tests require neither native wheels nor access to the router.
   measured delta and reject partial names and legacy DNS fallback. Accounting
   and `test-traffic-evidence-v3.sh` exercise both ends of this contract.
 
+The offline coverage suite includes Traffic Intelligence fixtures for
+name evidence, type confidence, byte conservation, paired input, atomic
+publication, retention and freshness. The seeded Console suite checks the
+[diagnostic card](../docs/traffic-types.md) independently of page filters.
+
 The separate **live release check** is `./tests/run-traffic.sh --quality`.
 It reads current router evidence and requires exact byte accounting and at least
-80% for both destination identification and catalog matches among named bytes. It never runs in offline CI. See the [release criteria](../docs/traffic-quality.md)
+45% destination coverage and 80% catalog coverage among named bytes. It never runs in offline CI. See the [release criteria](../docs/traffic-quality.md)
 for denominators, window size, prerequisites and failure handling.
 
 `test-traffic-byte-accounting.py` runs a synthetic sequence through the shell

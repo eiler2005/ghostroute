@@ -1,0 +1,47 @@
+name: ghostroute-traffic-intelligence
+services:
+  traffic-types:
+    image: ${TRAFFIC_RUNTIME_IMAGE:?use the pinned local Console image}
+    pull_policy: never
+    container_name: ghostroute-traffic-intelligence
+    user: "10000:10000"
+    working_dir: /analysis
+    entrypoint: ["node", "bin/traffic-watch.mjs"]
+    command: ["watch", "/snapshots", "/out"]
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 0.5
+    mem_limit: 1152m
+    memswap_limit: 1152m
+    pids_limit: 48
+    ulimits:
+      core: 0
+    logging:
+      driver: local
+      options:
+        max-size: "1m"
+        max-file: "2"
+    volumes:
+      - ../bin:/analysis/bin:ro
+      - ../lib:/analysis/lib:ro
+      - type: bind
+        source: /opt/ghostroute-console/data/snapshots
+        target: /snapshots
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/ghostroute-console/data/traffic-types
+        target: /out
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "node bin/traffic-watch.mjs status /out en >/dev/null 2>&1"]
+      interval: 60s
+      timeout: 10s
+      start_period: 120s
+      retries: 3

@@ -25,11 +25,11 @@ function read(streams, answers = [], ageMinutes = 180) {
     const rows = [];
     for (let poll = 0; poll < 9; poll++) {
       const time = iso(end - 60000 - (8 - poll) * 300000);
-      for (const [i, [source, name, offset, who = client, up = 42, down = size - 42]] of streams.entries()) {
+      for (const [i, [source, name, offset, who = client, up = 42, down = size - 42, fields = 25]] of streams.entries()) {
         rows.push([time, who, remote, 443, "tcp", "Unknown", up, down, up + down, 1,
           "conntrack_connection_delta", "observed_delta", "ip", "ok", "", "", "", "", "",
           "", birth, name, source, source === "shared" ? offset : offset == null ? "" : birth + offset,
-          (i+1).toString(16).padStart(16, "0")].join("|"));
+          (i+1).toString(16).padStart(16, "0")].slice(0, fields).join("|"));
       }
     }
     writeFileSync(join(state, "lan-flow-facts.tsv"), rows.join("\n") + "\n");
@@ -46,6 +46,22 @@ function read(streams, answers = [], ageMinutes = 180) {
     return result;
   } finally { rmSync(state, { recursive: true, force: true }); }
 }
+
+test("legacy rows retain both directions without borrowing a parallel stream's name", () => {
+  const data = read([
+    ["", "", null, client, 10, 90, 20],
+    ["", "", null, client, 20, 180, 21],
+    ["flow_host", first, 1],
+  ]);
+  const { coverage, status } = checkTrafficQuality(data, end);
+  assert.equal(status, "pass");
+  assert.equal(coverage.flowBytes, 9 * (size + 300));
+  assert.equal(coverage.destinations.identifiedBytes, 9 * size);
+  assert.equal(coverage.applications.attributedBytes, 9 * size);
+  assert.equal(coverage.dns.namedBytes, 0);
+  assert.equal(data.traffic_facts.reduce((sum, f) => sum + f.bytes_up, 0), 9 * 72);
+  assert.equal(data.traffic_facts.filter(f => f.connection_host).length, 9);
+});
 
 test("equal parallel streams stay distinct past an hour after DNS eviction", () => {
   const report = read([["flow_host", "mail.yandex.ru", 1], ["dns_answer", first, -2]]);
@@ -93,7 +109,10 @@ test("known transfers to a common address preserve each client's name, app and b
   assert.equal(check.coverage.flowBytes, 9 * 17_000_160);
   assert.equal(check.coverage.destinations.identifiedBytes, 9 * 13_000_120);
   assert.equal(check.coverage.applications.attributedBytes, 9 * 13_000_120);
-  assert.equal(check.status, "below_minimum");
+  assert.equal(check.status, "pass");
+  assert.equal(check.destinationsTargetMet, true);
+  assert.equal(check.appsPass, true);
+  assert.deepEqual(check.warnings, ["dns_below_target"]);
 });
 
 test("an old start without a retained label cannot qualify by a journal lookup alone", () => {

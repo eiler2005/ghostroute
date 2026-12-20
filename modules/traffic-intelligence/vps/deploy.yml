@@ -1,0 +1,80 @@
+---
+- name: Deploy the Console traffic analyzer
+  hosts: vps_stealth
+  become: true
+  gather_facts: false
+  vars:
+    source: "{{ playbook_dir }}/.."
+    base: /opt/ghostroute-traffic-intelligence
+    files:
+      - bin/traffic-snapshot.mjs
+      - bin/traffic-watch.mjs
+      - lib/app-family.mjs
+      - lib/classification.mjs
+      - lib/traffic-coverage.mjs
+      - lib/traffic-name-evidence.mjs
+      - lib/traffic-quality.mjs
+      - lib/traffic-type-summary.mjs
+      - vps/compose.yaml
+      - vps/activate.sh
+  tasks:
+    - name: Identify the tested revision and reject uncommitted runtime files
+      delegate_to: localhost
+      become: false
+      ansible.builtin.shell: |
+        set -eu
+        git ls-files --error-unmatch -- {{ files | join(' ') }} >/dev/null
+        git diff --quiet HEAD -- {{ files | join(' ') }}
+        git rev-parse --verify HEAD
+      args:
+        chdir: "{{ source }}"
+      register: revision
+      changed_when: false
+
+    - name: Require existing combined Console snapshots and a healthy collector
+      ansible.builtin.shell: |
+        set -eu
+        test -d /opt/ghostroute-console/data/snapshots
+        test ! -L /opt/ghostroute-console/data/snapshots
+        test ! -L /opt/ghostroute-console/data/traffic-types
+        test ! -L {{ base }}
+        docker inspect ghostroute-console | python3 -c '
+        import json, sys
+        app = json.load(sys.stdin)[0]
+        if (app["State"]["Health"]["Status"] != "healthy" or
+            "GHOSTROUTE_COMBINED_TRAFFIC=1" not in app["Config"]["Env"]):
+            sys.exit(1)'
+        awk '/^MemAvailable:/{ok=$2>=1638400} END {exit !ok}' /proc/meminfo
+      changed_when: false
+
+    - name: Create the versioned program directory
+      ansible.builtin.file:
+        path: "{{ base }}/releases/{{ revision.stdout }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: [bin, lib, vps]
+
+    - name: Install only reviewed analyzer files
+      ansible.builtin.copy:
+        src: "{{ source }}/{{ item }}"
+        dest: "{{ base }}/releases/{{ revision.stdout }}/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ files }}"
+
+    - name: Keep aggregate output private to the Console service account
+      ansible.builtin.file:
+        path: /opt/ghostroute-console/data/traffic-types
+        state: directory
+        owner: "10000"
+        group: "10000"
+        mode: "0700"
+
+    - name: Check an isolated sample and start only the analyzer
+      ansible.builtin.command:
+        argv: [/bin/sh, vps/activate.sh]
+        chdir: "{{ base }}/releases/{{ revision.stdout }}"
+      changed_when: true

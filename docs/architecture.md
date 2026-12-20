@@ -635,8 +635,19 @@ Console. При остановке пилота штатный сбор прод
 вне Git с указанием ревизии и времени замера. В журнале нет имён и адресов
 устройств. Для возврата к штатному сбору достаточно остановить пилот.
 
+[Traffic Intelligence](traffic-types.md#english) runs in an isolated
+container on the Console VPS. It checks paired v3 snapshots from the
+existing collector, then publishes an aggregate for the desktop and mobile
+traffic pages. It has no network access or router keys. Domain coverage and
+type confidence are independent. The primary accounting path stays intact.
+
+[Схема Traffic Intelligence](traffic-types.md#русский) показывает путь
+от ограниченных окон RAM на роутере через сборщик и анализатор на VPS
+к сводке в Console. Гипотезы о типе не повышают долю подтверждённых имён.
+
 The [release check](traffic-quality.md) validates byte arithmetic and live
-data sufficiency before requiring 80% coverage at each stage. The
+data sufficiency before requiring 45% name coverage and 80% application
+coverage within the named bytes. The
 [client views](../modules/ghostroute-console/docs/client-traffic.md) group
 measured traffic by stable client key and period. The RAM observer matches
 counter deltas to a connection generation before aggregation. Its host signal

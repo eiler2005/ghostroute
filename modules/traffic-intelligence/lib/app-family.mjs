@@ -602,9 +602,14 @@ function hintedFamily(input, host) {
   return null;
 }
 
+function isPublicGoogleStun(host) {
+  return /^stun[0-9]*\.l\.google\.com\.?$/.test(host);
+}
+
 // Exclude background endpoints before direct, connection-host and shared
 // evidence can be grouped under the same application.
 function backgroundEndpoint(host, family) {
+  if (isPublicGoogleStun(host)) return true;
   if (family !== "VK / Mail.ru" && family !== "Reddit" && family !== "Signal") return false;
   return /(^|[.-])(ads?|adv|adblogger|advk|analytics|events|metrics|pixel|sentry|stats|telemetry|tracker|tracking)([.-]|$)/.test(host) ||
     /(^|\.)(ms|target)\.vk\.(com|ru)$/.test(host) ||
@@ -642,6 +647,7 @@ export function isClientAppMatch(name, app) {
   if (!validName(name) || !isClientFacingAppFamily(app) ||
       !["app_family_catalog", "connection_host", "dns_exact", "dns_linked"].includes(app.app_source)) return false;
   const host = lower(name);
+  if (isPublicGoogleStun(host)) return false;
   const destination = classifyDestination(host);
   // A product keyword in a child label must not bypass the exact host rule.
   if (host.endsWith(".edgekey.net") || host.endsWith(".maps.googleapis.com")) {

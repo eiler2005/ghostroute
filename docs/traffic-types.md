@@ -1,0 +1,205 @@
+# Traffic Intelligence · Типы трафика и уверенность / Traffic types and confidence
+
+[English](#english) · [Архитектура платформы](architecture.md#observability-console-and-traffic-intelligence) · [Правила допуска](traffic-quality.md#release-decision)
+
+## Русский
+
+Откройте **Traffic Intelligence** на странице `/traffic` или `/m/traffic`.
+Карточка относится ко всей LAN и последним девяти опросам текущего дня.
+Фильтры страницы и выбранный клиент её не меняют. Сбор, передача
+и анализ продолжаются при выключенном ноутбуке.
+
+![Роутер передаёт наблюдения сборщику на VPS. Анализатор рассчитывает имена и типы, Console показывает сводку](assets/diagrams/ghostroute-traffic-types-ru.png)
+
+### Как читать отчёт
+
+1. **Имя назначения.** Какую долю всех измеренных байтов потоков (F)
+   можно связать с конкретным именем (H)? Для выпуска нужно H/F ≥ 45%,
+   цель 60%. Среди байтов с именем хотя бы 80% должны соответствовать
+   клиентскому приложению из каталога (A/H).
+2. **Тип трафика.** Для какой доли F есть основания назвать категорию
+   сервиса? В эту долю входят только высокая и средняя уверенность.
+   Остальной трафик разбит на гипотезы и неизвестный тип. Для этой
+   метрики порога выпуска нет.
+
+Каждый байт относится к одной ячейке таблицы типов. Эти же байты участвуют
+в оценке имён. Доли из двух расчётов нельзя складывать. Например, имя
+сервера может быть известно, а категория отсутствовать в каталоге.
+И наоборот, несколько имён одного приложения могут указывать на общий
+тип без возможности выбрать одно имя.
+
+| Уверенность | Основание | Что можно заключить |
+| --- | --- | --- |
+| Высокая | Точный ответ DNS для этого клиента и адреса, проверенная привязка к потоку и правило высокой уверенности | У сервиса есть устойчивая категория, например мессенджеры |
+| Средняя | Подтверждённое имя соединения, сохранённая привязка DNS, правило средней уверенности или полное согласие кандидатов по семейству и типу | Категория подходит, но точное действие пользователя неизвестно |
+| Гипотеза | [Устойчивый обмен с множеством узлов по UDP рядом с запросами STUN](traffic-quality.md#возможное-p2p-видео-и-проверка-webrtc) | Возможное P2P-видео. Один запрос, адрес или порт недостаточны |
+| Неизвестно | Доказательств мало, данные расходятся или нет подходящего правила | Байты остаются в общем объёме |
+
+Уровни выражают силу доказательств. Это не вероятности. Например, тип
+«потоковое видео» обозначает категорию сервиса. Факт просмотра конкретного
+ролика из такой метки не следует. Подтверждённые фоновые службы вынесены
+отдельно и не увеличивают A. Проверка WebRTC остаётся локальной и ручной.
+
+### Как обновляется сводка
+
+1. Раз в пять минут штатный сборщик роутера обновляет ограниченные окна
+   LAN и DNS в RAM. После перезагрузки часть истории может исчезнуть.
+   Дополнительных заданий cron, журналов на USB и изменений маршрутов нет.
+2. Сборщик Console на VPS получает данные через существующий ограниченный
+   канал. При полном обновлении он сохраняет два снимка с одной отметкой
+   времени, `traffic-facts` v3 и исходный `traffic-evidence`. Опрос роутера
+   и обновление карточки могут происходить в разное время.
+3. Раз в минуту отдельный контейнер Traffic Intelligence на VPS проверяет
+   наличие новой пары. Он работает без сети и без ключей роутера. Снимки
+   доступны только для чтения. Процесс проверяет источник, период,
+   идентификаторы и суммы байтов. Обе оценки используют одни и те же дельты
+   потоков. Счётчики устройств и WAN в них не суммируются.
+4. Console читает только готовую сводку для карточки. При неполной паре
+   анализатор ждёт. Ошибка обработки сохраняет предыдущий результат
+   и отмечается отдельно. При отсутствии замеров за 10 минут появляется
+   предупреждение. Когда снимок или замер старше 45 минут, диагностика
+   устарела. Смотрите на время замера даже при свежем времени обработки.
+
+Проверка допуска требует девяти свежих опросов. После полуночи их может
+быть мало. Низкое покрытие и нехватка данных не мешают увидеть диагностику.
+Она не заменяет штатный учёт и не даёт разрешения на выпуск сборщика.
+Для допуска заново выполните `./tests/run-traffic.sh --quality --summary ru`.
+Только `pass` подтверждает проверенное окно и источник. Для замены сборщика
+нужны также [независимая сверка и проверенный откат](traffic-quality.md#release-decision).
+
+### Эксплуатация на VPS
+
+Запуск и возврат описаны [ниже](#operations). На VPS команда
+`docker exec ghostroute-traffic-intelligence node bin/traffic-watch.mjs status /out ru`
+показывает возраст снимка и замера. В каталоге `traffic-types` данных Console
+хранится приватный файл `latest.json`, при сбое появляется `watch-state.json`.
+В истории остаётся до 672 сводок за семь дней. Окна пересекаются, поэтому
+нельзя суммировать их объёмы. Остановка анализатора сохраняет сбор на
+роутере и прежние данные Console. Для возврата запустите `vps/activate.sh`
+из каталога предыдущей проверенной версии на VPS. Дождитесь нового времени
+замера в карточке. Не очищайте данные Console для отката.
+
+## English
+
+Open **Traffic Intelligence** on `/traffic` or `/m/traffic`. The card covers
+the whole LAN over the latest nine polls of the current day. Page filters
+and client selection do not change it. Collection and analysis continue
+when the operator laptop is off.
+
+![Router observations reach the VPS collector. Traffic Intelligence computes types and names for Console](assets/diagrams/ghostroute-traffic-types-en.png)
+
+### Interpreting the report
+
+**Destination names** measure how many observed flow bytes (F) have a
+verified name (H). Release requires H/F ≥ 45%, with a target of 60%.
+Client applications from the catalog (A) must cover at least 80% of H.
+
+**Traffic types** measure the share of F with a high or medium confidence
+service category. Hypotheses and unknown types are shown separately.
+There is no type threshold for release. Each byte occupies exactly one
+type and confidence cell. The same bytes contribute to the separate
+name calculation. Never sum the two coverage percentages.
+
+| Confidence | Evidence | Interpretation |
+| --- | --- | --- |
+| High | Exact client DNS answer, verified flow link and a high confidence rule | A well supported service category, such as messaging |
+| Medium | Verified connection host, retained DNS link, medium confidence rule or all eligible names agreeing on both family and category | A service type may be known even when the exact name is ambiguous |
+| Low | [Repeated UDP fanout with fresh STUN lookups](traffic-quality.md#possible-p2p-video-and-webrtc) | Possible P2P video. A single query, address or port is insufficient |
+| Unknown | Insufficient or conflicting evidence, or no eligible rule | The measured bytes remain in the total |
+
+Levels describe evidence strength. They carry no numeric probability.
+A service category cannot establish a particular user action. A verified
+background service can have a type without adding client application bytes.
+WebRTC verification remains an optional manual check on the Mac.
+
+### Collection and release
+
+1. The regular router readers update bounded LAN and DNS windows in RAM
+   every five minutes. Reboots can lose recent data. No additional router
+   process, USB journal, schedule or routing change is required.
+2. The Console collector on the VPS retrieves observations over the existing
+   restricted channel. A full update publishes paired `traffic-facts` v3 and
+   `traffic-evidence` snapshots with the same timestamp. The publication
+   cadence can differ from the router sampling interval.
+3. Once a minute an isolated Traffic Intelligence container checks for a
+   new pair. It has read-only snapshot access, no network and no router
+   credentials. It validates sources, intervals, identifiers and counters.
+   Both measures use the same flow deltas. Device and WAN totals stay separate.
+4. The Console card reads the prepared aggregate. An incomplete pair waits.
+   Processing errors preserve the last result and record a failure. Check
+   the last observation as well as publication time. A gap over ten minutes
+   warrants a warning. A snapshot or observation over 45 minutes old is stale.
+
+Diagnostics continue when coverage is low or there are too few polls,
+especially after midnight. Run `./tests/run-traffic.sh --quality --summary en`
+for a fresh release decision. Only `pass` satisfies this check for that source
+and window. Replacing accounting still requires [independent controls and
+rollback](traffic-quality.md#release-decision).
+
+### Operations
+
+Use a tested, committed checkout with the existing combined Console
+collector. From the repository root run the offline suite before installing
+the analyzer. Deploy the Console card separately with the
+[UI release procedure](../modules/ghostroute-console/docs/operator-runbook.md).
+
+```sh
+./tests/run-traffic.sh --coverage
+cd ansible
+ansible-playbook -i inventory/stealth.yml -e @secrets/stealth.yml ../modules/traffic-intelligence/vps/deploy.yml
+```
+
+The analyzer pins the local Console runtime image under a version tag.
+It uses up to half a CPU and 1152 MiB of memory with no swap. One worker
+handles a new pair with a 45-second timeout. The input limit is 384 MiB
+per pair. An oversized or failed generation does not trigger a retry loop.
+The next generation resumes processing. Inspect status on the VPS.
+
+```sh
+docker exec ghostroute-traffic-intelligence node bin/traffic-watch.mjs status /out en
+```
+
+Console data subdirectory `traffic-types` holds private `latest.json`,
+a failure marker `watch-state.json` when needed and up to 672 reports over
+seven days. Overlapping windows must never be added together. The aggregate
+is diagnostic only. The existing accounting database remains authoritative.
+
+Activation tests a temporary output first. A failed health check restores
+the preceding analyzer or removes a failed first installation. To stop only
+the analyzer run `docker stop ghostroute-traffic-intelligence`. To restore a
+tested release, run `sh vps/activate.sh` from its directory under
+`/opt/ghostroute-traffic-intelligence/releases/` on the VPS. Verify container
+health and a new observation time after the next full publication.
+Preserve existing data and use the UI runbook for a separate Console rollback.
+
+## JSON
+
+```bash
+./tests/run-traffic.sh --quality
+```
+
+| `coverage.trafficTypes` | Значение / Meaning |
+| --- | --- |
+| `typedBytes`, `typedPct` | Высокая + средняя / High + medium |
+| `tentativeBytes`, `tentativePct` | Только гипотезы / Low only |
+| `unknownBytes`, `unknownPct` | Неизвестно / Unknown |
+| `byConfidence` | Байты по уровню / Bytes by confidence |
+| `byType` | Байты по типу и уровню / Bytes by type and confidence |
+
+`typedBytes + tentativeBytes + unknownBytes = coverage.flowBytes`.
+При нулевом объёме доли равны `null`. При проверке допуска сравниваются
+целые байты до округления. Для сохранённого отчёта используйте команду
+ниже. Она служит только для диагностики.
+
+Percentages are `null` for zero volume. Thresholds compare whole bytes before
+rounding. The following command reads a private saved v3 report with evidence
+for diagnostics only. Use `--summary ru` for Russian. Omit `--summary en` for
+JSON with `trafficTypes` at the top level.
+
+```bash
+node modules/traffic-intelligence/bin/traffic-coverage.mjs --summary en < "$private/facts.json"
+```
+
+[Код расчёта / Calculation](../modules/traffic-intelligence/lib/traffic-coverage.mjs) ·
+[Проверка имён / Name evidence](../modules/traffic-intelligence/lib/traffic-name-evidence.mjs) ·
+[Пороговые проверки / Thresholds](traffic-quality.md#measurement-contract)

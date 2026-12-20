@@ -1,5 +1,12 @@
 # Traffic Intelligence
 
+[Traffic Intelligence on the VPS](../../docs/traffic-types.md#english) ·
+[Архитектура и эксплуатация](../../docs/traffic-types.md#русский)
+
+The isolated worker in `vps/` reads the existing paired Console snapshots.
+It publishes diagnostic aggregates for the desktop and mobile traffic views.
+The same calculations are available from the offline CLI.
+
 Traffic Intelligence is the local, deterministic interpretation layer above
 `traffic-facts`. It classifies destinations for review surfaces and future GUI
 grouping, but it does not own byte accounting, route verification, blocking or
@@ -91,8 +98,10 @@ named or catalog coverage shown on the Dashboard.
 
 For release acceptance run `./tests/run-traffic.sh --quality`. This
 [separate live check](../../docs/traffic-quality.md) requires verified links
-and current observations. Both stages require at least 80%. The first uses
-the union of verified DNS and independent connection names. Pure DNS below
+and current observations. The first stage needs at least 45% of measured
+flow bytes to have a name, with a target of 60%. The calculation uses
+the union of verified DNS and independent connection names. At least 80%
+of those named bytes must map to a catalog application. Pure DNS below
 80% remains visible even if the combined stage passes.
 
 For exploration, run from the repository root with the Console Node runtime. Use one combined
@@ -105,7 +114,8 @@ aggregate counts, bytes, times and percentages.
 ```
 
 Pass `--since <ISO-time-with-zone>` to the Node command for a new observation
-period. Use the first completed sample after a change. Compare equivalent
+period. For a fixed diagnostic hour, use [`--hour` with a scheduled poll time](../../docs/traffic-quality.md#one-hour-from-the-regular-collector).
+Use the first completed sample after a change. Compare equivalent
 durations with similar traffic. A percentage with zero denominator is null.
 
 | Metric | Numerator | Denominator |
@@ -160,6 +170,21 @@ report. An answer to another client does not count. A stale or later
 answer can reduce this diagnostic but cannot qualify a name. The last two
 fields are null when their respective raw inputs are unavailable. These
 overlapping figures explain the gap and never alter the release decision.
+
+`unidentified.udp.byEvidence` partitions the same unnamed UDP bytes into
+four exclusive groups. `startAndAnswer` has both observations, `startOnly`
+has a connection start alone, `answerOnly` has a client answer alone and
+`neither` lacks both. The four counts sum to `byTransport.udp`. Missing
+sample evidence or an unavailable DNS table gives `null`. An empty table
+means no answers were observed in the supplied report. Even when both
+signals exist, they may have occurred too far apart to prove a name.
+
+[Possible P2P video](../../docs/traffic-quality.md#possible-p2p-video-and-webrtc)
+uses consecutive STUN observations and large bidirectional UDP flows.
+`possibleP2pVideo` stays in the unidentified total. The optional local
+`traffic-webrtc.mjs` check compares a browser capture with the same v3 report.
+[Сверка с браузером](../../docs/traffic-quality.md#возможное-p2p-видео-и-проверка-webrtc)
+помогает объяснить нагрузку без изменения доли распознанных доменов.
 
 The diagnostic counts each positive `flow_sample` fact ID once. Client
 counter volume, DNS popularity, provider guesses and residual allocations

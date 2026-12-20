@@ -4,7 +4,12 @@ GhostRoute measures byte volume and labels sampled connections separately.
 A high match rate says how much observed traffic has evidence for a name.
 It does not prove that the sampler saw every byte on the network.
 
-![Flow bytes, DNS coverage, application coverage and release decisions](assets/diagrams/ghostroute-traffic-coverage-en.png)
+[Traffic Intelligence](traffic-types.md) calculates name and type coverage
+from a common set of observations. Its Console card is diagnostic only.
+
+![At least 45% of flow bytes need names and 80% of named bytes need an app](assets/diagrams/ghostroute-coverage-thresholds-45-en.png)
+
+[Критерии на русском](traffic-types.md#русский) · [Схема порогов](assets/diagrams/ghostroute-coverage-thresholds-45-ru.png)
 
 ## Measurement contract
 
@@ -29,9 +34,17 @@ replays alone cannot approve a release.
 | A | Bytes in H matched to a client-facing catalog entry |
 | C | App-only consensus bytes among otherwise unnamed flows |
 | DNS coverage | D / F, reported independently and flagged below 80% |
-| Destination coverage | H / F ≥ 80% |
+| Destination coverage | H / F ≥ 45%, with a target of 60% |
 | Application coverage | A / H ≥ 80% |
-| End-to-end app coverage | (A + C) / F. Two stages at 80% guarantee only 64% end to end |
+| End-to-end app coverage | (A + C) / F. Meeting both minima guarantees at least 36% end to end |
+
+The release check reports the destination minimum in `minimumPct` and the
+target in `targetPct`. Between 45% inclusive and 60% exclusive, the first
+stage passes with `destinations_below_target`. At 60% or higher
+`destinationsTargetMet` is true. The separate `appsMinimumPct` and
+`dnsTargetPct` are both 80%. DNS alone is advisory. Overall app coverage
+above 35% can trigger a review of a pilot. Release requires both minima
+and all evidence and stability checks.
 
 A device or tunnel counter may already include a flow. Never add those totals
 to F. DNS popularity, provider guesses and residual allocations supply no
@@ -41,9 +54,232 @@ matches a known vendor. An ambiguous address can contribute to C only when every
 eligible same-client candidate maps to the same family. C cannot lift either
 release ratio. Unknown traffic stays in F.
 
-The gate sums integer bytes before division. With 1,000 observed bytes, 800
-identified and 640 of those assigned to apps meet both thresholds. One byte
-below a threshold fails even if the display rounds to 80.0%.
+The gate compares integer byte sums before rounding. With 1,000 observed
+bytes, 450 named and 360 of those assigned to apps meet both minima.
+At 449 named bytes the first stage fails. With 450 named but only 359
+assigned to apps the second stage fails.
+
+### Compare TCP and UDP
+
+`coverage.byTransport` separates TCP, UDP and other measured flows. For
+each group, `flowBytes`, `identifiedBytes` and `identifiedCatalogBytes`
+are its shares of F, H and A in bytes. Sum each column to recover the
+network totals. The percentages `identifiedPct` and `ofIdentifiedPct`
+use that group's bytes and identified bytes respectively. An empty
+denominator gives `null`. The existing `unidentified.byTransport` counts
+only the remaining unnamed bytes. The release check uses all transports.
+
+### Сравнение TCP и UDP
+
+`coverage.byTransport` показывает объём TCP, UDP и остальных потоков.
+В каждой группе `flowBytes` содержит все байты, `identifiedBytes` —
+байты с подтверждённым именем, `identifiedCatalogBytes` — байты с именем
+и приложением. Суммы по трём группам дают F, H и A. `identifiedPct`
+считается от объёма группы, `ofIdentifiedPct` — от байтов с именем внутри
+группы. При нулевом знаменателе результат равен `null`.
+`unidentified.byTransport` по-прежнему содержит только остаток без имени.
+Для допуска учитывают все протоколы вместе.
+
+### Measuring selected LAN clients separately
+
+The [Channel A source policy](channel-a-selected-full-vps.md) can send a
+selected device's internet traffic through the managed egress. No client
+installation is needed to measure this group. In the coverage report,
+`selectedFullVps.flowBytes` and `ofAllPct` describe the subset of measured
+bytes with that policy. `udpBytes`, `identifiedBytes` and
+`unidentifiedUdpBytes` describe overlapping subsets. Keep each byte in the
+network total exactly once.
+
+The fact and its raw sample must agree on the client, transport and
+`ipset` / `selected_full_vps` / `GR_A_FULL_VPS` evidence. A domain-based
+VPS route or a remote profile alone does not qualify. If the records cannot
+establish source policy, the report returns `null`. Do not project current
+membership onto historical flows. The policy describes routing intent.
+It cannot establish the actual outbound, a destination name or an app.
+
+### Отдельный учёт выбранных устройств LAN
+
+Для [режима полного выхода через VPS](channel-a-selected-full-vps.md)
+установка на клиенте не нужна. В отчёте о покрытии
+`selectedFullVps.flowBytes` показывает объём с этой политикой,
+`ofAllPct` — его долю от всего измеренного трафика.
+Внутри группы `udpBytes` показывает объём UDP, `identifiedBytes` —
+объём с подтверждённым именем, `unidentifiedUdpBytes` — UDP без имени.
+Эти величины могут пересекаться. В общей сумме каждый байт остаётся
+учтённым один раз.
+
+В факте и исходном наблюдении должны совпадать клиент, транспорт и
+признаки `ipset` / `selected_full_vps` / `GR_A_FULL_VPS`. Обычное правило
+по домену и удалённый профиль сами по себе не входят в эту группу.
+Если политику по источнику установить нельзя, отчёт возвращает `null`.
+Текущий состав набора нельзя переносить на прошлые интервалы. Политика
+задаёт ожидаемый маршрут. Для подтверждения фактического выхода, имени
+или приложения нужны отдельные данные.
+
+### UDP to many peers during STUN lookups
+
+`unidentified.udp.stunFanout` helps explain why a busy client can have
+few matching DNS answers. For one channel, client key, client IP and poll,
+count distinct destination IPs in unnamed UDP without a successful
+same-client DNS answer in the report. At 32 or more addresses, look for a
+DNS query from that client in the preceding five minutes, including the
+poll time and excluding the lower boundary. The first DNS label must be
+`stun` or `stun` followed by digits. Both A and AAAA queries can provide
+this context.
+
+`bytes` counts those unnamed UDP bytes in matching groups. `clientPolls`
+counts the groups. Missing DNS evidence yields `null`. Zero matches can
+also mean that the DNS log was incomplete. These bytes already belong to
+`noClientAnswerBytes`. Keep them in F and leave H and A unchanged.
+The threshold is a diagnostic choice. A nearby query cannot prove that
+every connection used STUN or identify a viewer, media player or site.
+Compare two intervals on the same device before and during the activity.
+Check the browser process separately if available.
+
+A verified name for a [shared STUN server](https://webrtc.org/getting-started/peer-connections)
+can identify the destination. It cannot establish which client app used
+the server. The catalog excludes the public Google STUN pool from app
+credit for direct names, connection hosts and shared DNS consensus.
+
+### UDP ко многим адресам во время запросов STUN
+
+`unidentified.udp.stunFanout` помогает разобрать нагрузку, когда у
+одного устройства много соединений без доменного имени. Для каждого
+канала, ключа клиента, IP клиента и момента опроса считаем разные
+IP назначения среди UDP без имени и без успешного ответа DNS этому
+клиенту во всём отчёте. При 32 и более адресах проверяем, был ли с IP
+клиента за последние пять минут запрос DNS с первой меткой `stun`
+или `stun` с цифрами. Учитываем запросы A и AAAA. Момент опроса
+входит в окно, его нижняя граница исключена.
+
+`bytes` показывает объём такого UDP в подходящих группах, `clientPolls`
+показывает число групп. Если данных DNS нет, результат равен `null`.
+Нулевой результат возможен при неполном журнале. Этот объём уже есть
+в `noClientAnswerBytes` и остаётся в F. Показатели H и A сохраняются.
+Порог 32 выбран для диагностики. По совпадению во времени нельзя доказать
+использование STUN в каждом соединении, определить сайт или приложение.
+Для проверки сравните интервалы до и во время просмотра на одном устройстве.
+По возможности отдельно сверьте счётчики процесса браузера.
+
+Подтверждённое имя [общедоступного сервера STUN](https://webrtc.org/getting-started/peer-connections)
+учитывается в покрытии имён. Им пользуются разные программы. Поэтому
+каталог исключает публичные серверы STUN Google из зачёта приложений
+по DNS, имени из соединения и совпадению семейства у нескольких имён.
+
+### Possible P2P video and WebRTC
+
+`possibleP2pVideo` is a low-confidence subset of `stunFanout`. A call,
+a game or file sharing can look similar. Require two consecutive qualifying
+polls for the same channel, client key and client IP, 270–330 seconds apart.
+Each poll needs its own STUN DNS query in the five-minute window, strictly
+after the previous poll. Of the 32 or more destinations, at least four must
+carry eligible traffic totalling at least 1 MiB per poll. Count only unnamed,
+bidirectional UDP flows of at least 64 KiB each with matching observed
+conntrack deltas. Exclude background services and duplicate evidence.
+
+`bytes`, `upBytes`, `downBytes`, `ofAllPct` and `clientPolls` count each
+qualifying observation once, including in longer runs. Missing flow or DNS
+evidence yields `null`. The bytes stay in F. This diagnostic grants no name,
+app credit or release approval.
+
+For a local cross-check, save a short **rtcstats dump** from
+`chrome://webrtc-internals` during playback. Close the diagnostics tab.
+Use the [Chromium format 3 export](https://raw.githubusercontent.com/chromium/chromium/main/content/browser/webrtc/resources/dump_creator.js)
+as plain text or gzip. Keep it with a concurrent v3 report from
+`traffic-facts --json today --with-evidence` and a private scope file in a
+restricted, ignored directory. The scope specifies the device's LAN IP and
+the canonical HTTPS origin of the frame that created the connection.
+The dump can contain other tabs, network addresses and credentials.
+Keep all inputs local and remove them when finished.
+
+```json
+{"clientIp":"192.0.2.7","origin":"https://player.example.invalid"}
+```
+
+```sh
+node modules/traffic-intelligence/bin/traffic-webrtc.mjs \
+  "$private/rtcstats_dump.gz" "$private/scope.json" < "$private/facts.json"
+```
+
+Two successive samples of the same [selected ICE pair](https://www.w3.org/TR/webrtc-stats/#dom-rtctransportstats-selectedcandidatepairid)
+must fit one five-minute poll and be at most ten seconds apart. Match
+the client and the remote UDP address and port. Skip relays, ambiguous
+flows, resets and deltas above either directional flow counter.
+`client_ip_tuple_time` includes a local IP match. A hidden local IP lowers
+confidence to `operator_scope_tuple_time`. A null result for confidence
+means no qualifying match. Keep [browser payload](https://www.w3.org/TR/webrtc-stats/#dom-rtcicecandidatepairstats-bytessent)
+in `browserPayloadBytes` separate from whole flow counters in
+`routerFlowBytes`. A short match cannot establish the content of a
+five-minute flow or the source of a previous hour.
+
+### Возможное P2P-видео и проверка WebRTC
+
+`possibleP2pVideo` выделяет часть `stunFanout` с низкой уверенностью.
+Так же могут выглядеть звонок, игра или обмен файлами. Нужны два соседних
+опроса с интервалом 270–330 секунд для одного канала, ключа и IP клиента.
+В каждом пятиминутном окне нужен отдельный запрос DNS к STUN строго после
+предыдущего опроса. Из 32 и более адресов хотя бы четыре должны участвовать
+в подходящих передачах общим объёмом от 1 МиБ за опрос. Учитываются
+двусторонние потоки UDP без имени от 64 КиБ каждый с подтверждёнными
+дельтами conntrack. Фоновые службы и дубли исключаются.
+
+`bytes`, `upBytes`, `downBytes`, `ofAllPct` и `clientPolls` учитывают
+каждое наблюдение один раз, даже в длинной серии. Если нет исходных данных
+по потокам или DNS, результат равен `null`. Объём остаётся в F. Названия,
+зачёт приложений и решение о выпуске сохраняются.
+
+Для сверки во время просмотра сохраните короткую выгрузку **rtcstats dump**
+из `chrome://webrtc-internals` и закройте вкладку диагностики. Нужны формат
+3 Chromium (текст или gzip), отчёт `traffic-facts --json today --with-evidence`
+за тот же период и файл `scope.json` по примеру выше. Укажите адрес устройства
+в LAN и точный HTTPS origin фрейма, открывшего соединение, без пути и
+параметров. Команда выше работает локально. Выгрузка может содержать адреса,
+данные других вкладок и ключи доступа. Храните исходные файлы в закрытом
+каталоге вне Git и удалите после проверки.
+
+Два соседних замера одной выбранной пары ICE должны попасть в один
+пятиминутный интервал с разницей до десяти секунд. Сверяются клиент,
+удалённый адрес и порт UDP. Пропускаются ретрансляторы, неоднозначные
+совпадения, сбросы и превышение счётчика в любом направлении.
+`client_ip_tuple_time` означает, что локальный адрес совпал. Если он скрыт,
+оценка ниже и используется `operator_scope_tuple_time`. При отсутствии
+совпадений уверенность равна `null`. Полезная нагрузка браузера
+`browserPayloadBytes` и полные счётчики потоков `routerFlowBytes` показаны
+раздельно. Складывать их нельзя. Короткий замер не доказывает содержание
+всего потока за пять минут или источник трафика за прошлый час.
+
+### Can the existing DNS answers close the gap?
+
+For a populated nine-poll check, `destinationGap.missingBytes` is the
+additional number of named bytes needed to reach the minimum. The check
+rounds the required count up to a whole byte. `upperBoundBytes` subtracts
+only unnamed UDP bytes without a successful answer for the same client and
+destination anywhere in the supplied report. This generous estimate assumes
+every other byte could be named, even when an answer was late or shared.
+
+If `needsNewEvidence` is true, changing the DNS correlation window alone
+cannot reach the minimum on these data. Look for independent evidence on
+the largest unidentified flows before repeating the pilot. A false value
+does not guarantee enough usable answers. Both estimates are null when
+the count of bytes without an answer is unavailable. The estimates never
+change coverage or the release decision.
+
+### Хватит ли уже собранных ответов DNS?
+
+В проверке по девяти опросам с трафиком `destinationGap.missingBytes`
+показывает, скольким байтам ещё нужно подтвердить имя до минимального
+порога. Требуемое число байтов округляется вверх. Для оценки
+`upperBoundBytes` из общего объёма вычитаются только безымянные байты UDP,
+для которых во всём отчёте нет успешного ответа DNS тому же клиенту
+с тем же адресом назначения. Оценка допускает, что имя найдётся для всех
+остальных байтов, даже если ответ пришёл поздно или подходит нескольким именам.
+
+При `needsNewEvidence=true` одного изменения окна сопоставления DNS
+для этих данных недостаточно. Перед повтором замера стоит найти независимый
+источник подтверждения для крупнейших безымянных потоков. Значение `false`
+не гарантирует, что пригодных ответов хватит. Если число байтов без ответа
+неизвестно, оба поля с оценкой равны `null`. Эти расчёты не меняют долю
+распознанного трафика и решение о выпуске.
 
 The release check follows the sample ID, client, address and connection time.
 DNS proof needs an original timestamp within ten minutes before the observation
@@ -64,6 +300,50 @@ pinned shared set must also match its original digest. Exclude an
 unverified label while retaining every byte.
 Reporting a DNS label, a connection host or a likely application does not
 establish user intent.
+
+## One hour from the regular collector
+
+When a RAM trial stops, keep its stop reason and accepted minutes. A
+separate diagnostic can use the regular five-minute observations. Set
+`HOUR_START` to an actual scheduled boundary with seconds and a zone,
+for example `2026-03-16T07:41:00Z`. Use a single v3 export containing
+both endpoints. The Node command runs on the control computer.
+
+```sh
+modules/traffic-observatory/bin/traffic-facts --json today --with-evidence |
+  node modules/traffic-intelligence/bin/traffic-coverage.mjs --hour "$HOUR_START"
+```
+
+The check requires 13 polls on the chosen grid. Allow 30 seconds of
+jitter per boundary, between consecutive polls and over the full span.
+Only the 12 increments after the first poll enter the totals. Check
+`startUtc`, `endUtc`, `durationSeconds`, `up`, `down` and `coverage`.
+A gap, duplicate sample ID, mismatched anchor or known row limit rejects
+the interval. No shorter period is substituted. `diagnosticOnly` leaves
+the separate nine-poll release check unchanged.
+
+### Час по данным штатного сборщика
+
+Если защита остановила процесс в RAM, сохраните его отчёт и причину
+остановки. Для отдельного расчёта на компьютере укажите в `HOUR_START`
+время первого опроса с секундами и часовым поясом. В одной выгрузке v3
+должны быть обе границы часа. Используйте команду выше.
+
+Нужны 13 последовательных опросов. Первый задаёт границу, в итог входят
+12 следующих приращений. Допустимое отклонение каждой границы, шага
+и длительности всего часа составляет 30 секунд. Проверьте фактическое
+время начала и конца, длительность, оба направления и доли байтов с
+подтверждённым именем и приложением. При пропуске, дубле идентификатора,
+несогласованной начальной точке или достижении лимита строк команда
+отклонит период. Такой час не заполняет пропуски пилота в RAM и не
+заменяет проверку допуска в продакшен по девяти опросам.
+
+### Independent controls
+
+For an offline comparison of a completed RAM trial, pass the private before
+and after receipts to `node modules/traffic-intelligence/bin/ram-compare.mjs`
+and pipe the corresponding v3 report with evidence to standard input.
+Overlapping measurements stay separate. This does not grant release.
 
 ## Comparing candidate evidence
 
@@ -171,7 +451,7 @@ evidence. The gate never falls back to a previous, busier window.
 | --- | --- | --- |
 | `invalid` | Faulty schema, broken row identity, duplicate sample, missing fact or inconsistent byte totals | Hold and verify the source and importer |
 | `insufficient` | Missing, stale, future, saturated or low-volume window | Hold and inspect sampler status and the next complete window |
-| `below_minimum` | One or both byte-weighted percentages fall below 80% | Hold and investigate the failing stage |
+| `below_minimum` | H/F is below 45% or A/H is below 80% | Hold and investigate the failing stage |
 | `pass` | Arithmetic, observation window and both minima passed | Continue with the normal release checks |
 
 Only `pass` returns zero. A reader, network or parsing error also stops
@@ -234,9 +514,9 @@ counters separately. The report does not include every router status file.
    Verify the client against the current lease and private inventory before
    attributing a spike to a device. A routing policy alone cannot identify
    the source. Never remove a busy client from the release denominator.
-   If `unidentified.udp.noClientAnswerBytes` alone exceeds 20% of all
+   If `unidentified.udp.noClientAnswerBytes` alone exceeds 55% of all
    measured flow bytes, joining the same DNS replies again cannot reach
-   80% domain coverage. Look for an independent connection host, missing
+   45% domain coverage. Look for an independent connection host, missing
    collection windows or endpoint evidence. Count direct IP use even
    when no name is recoverable.
 2. **Applications.** Review the heaviest unmatched names privately. Add

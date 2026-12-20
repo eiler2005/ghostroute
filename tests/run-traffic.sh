@@ -35,7 +35,7 @@ case "${1:-}" in
     ;;
   --coverage)
     echo '[traffic/coverage] Offline catalog and release threshold fixtures'
-    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-streams.mjs" "$ROOT/tests/test-client-day.mjs" "$ROOT/tests/test-pilot-summary.mjs"
+    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-type-summary.mjs" "$ROOT/tests/test-traffic-snapshot.mjs" "$ROOT/tests/test-traffic-watch.mjs" "$ROOT/tests/test-traffic-webrtc.mjs" "$ROOT/tests/test-traffic-streams.mjs" "$ROOT/tests/test-client-day.mjs" "$ROOT/tests/test-pilot-summary.mjs"
     ;;
   --lab)
     echo '[traffic/lab] Volatile observers, acceleration and classifier comparisons'
@@ -52,13 +52,18 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-traffic-lab-control.py"
     ;;
   --quality)
+    shift
+    if (( $# != 0 )) && { (( $# != 2 )) || [[ "$1" != --summary || ( "$2" != ru && "$2" != en ) ]]; }; then
+      echo 'Usage: tests/run-traffic.sh --quality [--summary ru|en]' >&2
+      exit 2
+    fi
     # Live observation only. Do not select a convenient fixture or period.
     unset GHOSTROUTE_TRAFFIC_STATE_DIR GHOSTROUTE_TRAFFIC_WINDOW_NOW GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE
     export GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE=1
     export GHOSTROUTE_TRAFFIC_FACTS_SOURCE=evidence GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE=1
     export GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN=0 GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE=0
     "$ROOT/modules/traffic-observatory/bin/traffic-facts" --json today --with-evidence |
-      node "$ROOT/modules/traffic-intelligence/bin/traffic-coverage.mjs" --check
+      node "$ROOT/modules/traffic-intelligence/bin/traffic-coverage.mjs" --check "$@"
     ;;
   --collection)
     echo '[traffic/collection] Router readers, cadence, DNS cursor and source contracts'

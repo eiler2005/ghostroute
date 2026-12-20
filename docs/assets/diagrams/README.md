@@ -196,3 +196,18 @@ these public assets.
 The Amn figures describe the current manual lab. They must not imply production
 boot ownership, automatic failover, AWG 3.1 client compatibility or proven
 eight-client throughput.
+
+## Traffic Intelligence diagrams
+
+[Русский](ghostroute-traffic-types-ru.png) · [English](ghostroute-traffic-types-en.png) · [Architecture / Архитектура](../../traffic-types.md)
+
+<details>
+<summary>GPT Image prompts / Запросы для GPT Image</summary>
+
+Use case infographic-diagram. Polished landscape 16:9 horizontal white architecture plate for an open source networking manual, flat navy ink, cobalt arrows, clean sans serif typography, generous margins. One left aligned heading. Under it a single horizontal sequence of exactly FOUR stages with centered small isometric icons and large readable crisp dark type. On left outside any enclosure one generic white home router. Then three separate equally sized blue, teal, lavender panels entirely inside ONE large light gray rounded enclosure titled "VPS". Stage two shows a database stack. Stage three a closed computing cube. Stage four a simple web browser window showing three short horizontal bars and a dot chart without numbers or letters. Exactly three small arrows directed right from each stage to the next, one to two, two to three and three to four. All stages must fit inside the canvas. No other connections. Bottom legend in a spacious row of four colored dots with labels green, blue, amber, gray. Reproduce the supplied labels exactly once each, no numbers other than specified, no footnotes, no client devices, no laptop, URLs, credentials or watermarks.
+
+Russian heading "Автономный анализ трафика". First label "Роутер", underneath "Потоки и DNS" and "Каждые 5 минут". Enclosure "VPS". Second label "Сборщик", underneath "Снимки v3". Third label "Анализатор", underneath "Типы и имена". Fourth label "Console", underneath "Сводка". Bottom legend "Высокая", "Средняя", "Гипотеза", "Неизвестно".
+
+English heading "Autonomous traffic analysis". First label "Router", underneath "Flows and DNS" and "Every 5 minutes". Enclosure "VPS". Second label "Collector", underneath "v3 snapshots". Third label "Analyzer", underneath "Types and names". Fourth label "Console", underneath "Summary". Bottom legend "High", "Medium", "Hypothesis", "Unknown".
+
+</details>
