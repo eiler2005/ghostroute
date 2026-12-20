@@ -22,20 +22,48 @@ def initialize(db):
 
 def ingest(db, sample):
     """Commit new baseline and its deltas together, including explicit gaps."""
+    with db:
+        return _ingest(db, sample)
+
+
+def ingest_poll(db, samples):
+    """Commit one completed poll. Reject malformed counters per channel."""
+    failed = []
+    if not samples:
+        return failed
+    with db:
+        # An outer transaction keeps RELEASE from committing each sample.
+        db.execute('begin')
+        for sample in samples:
+            db.execute('savepoint channel_sample')
+            try:
+                _ingest(db, sample)
+            except (ValueError, KeyError, IndexError, RuntimeError):
+                db.execute('rollback to channel_sample')
+                failed.append(sample['channel'])
+            db.execute('release channel_sample')
+    return failed
+
+
+def mark_available(db, channel):
+    if db.execute('select available from status where channel = ?', (channel,)).fetchone() != (1,):
+        db.execute('insert or replace into status values (?, 1)', (channel,))
+
+
+def _ingest(db, sample):
     channel = sample['channel']
     stamp = datetime.fromisoformat(sample['ts'].replace('Z', '+00:00'))
     if stamp.tzinfo is None or not sample.get('instance_id'):
         raise ValueError('sample requires timezone and process identity')
     profile_counters(channel, sample['stats'])
-    with db:
-        entry = db.execute('select sample from state where channel = ?', (channel,)).fetchone()
-        rows, gaps = profile_intervals(json.loads(entry[0]), sample) if entry else ([], ['initial_baseline'])
-        for row in rows:
-            db.execute('insert or ignore into intervals values (?, ?, ?)', (row['sample_id'], row['ts'], json.dumps(row, separators=(',', ':'))))
-        for reason in gaps:
-            db.execute('insert into gaps values (?, ?, ?)', (channel, sample['ts'], reason))
-        db.execute('insert or replace into state values (?, ?)', (channel, json.dumps(sample, separators=(',', ':'))))
-        db.execute('insert or replace into status values (?, 1)', (channel,))
+    entry = db.execute('select sample from state where channel = ?', (channel,)).fetchone()
+    rows, gaps = profile_intervals(json.loads(entry[0]), sample) if entry else ([], ['initial_baseline'])
+    for row in rows:
+        db.execute('insert or ignore into intervals values (?, ?, ?)', (row['sample_id'], row['ts'], json.dumps(row, separators=(',', ':'))))
+    for reason in gaps:
+        db.execute('insert into gaps values (?, ?, ?)', (channel, sample['ts'], reason))
+    db.execute('insert or replace into state values (?, ?)', (channel, json.dumps(sample, separators=(',', ':'))))
+    mark_available(db, channel)
     return len(rows), gaps
 
 
@@ -84,7 +112,9 @@ def recover_store(path, evidence_path, cutoff):
                 for line in stream:
                     row = json.loads(line)
                     stamp = datetime.fromisoformat(row['ts'].replace('Z', '+00:00'))
-                    if stamp < cutoff:
+                    # The archived export also contains optional RAM snapshots.
+                    # They have no interval ID or recoverable counter baseline.
+                    if stamp < cutoff or row.get('kind') == 'observation':
                         continue
                     if row.get('kind') == 'gap':
                         db.execute('insert into gaps values (?, ?, ?)',

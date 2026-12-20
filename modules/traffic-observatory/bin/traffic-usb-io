@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Read-only I/O snapshots and a separate, explicitly started USB diagnostic."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tarfile
+
+
+# Send the same backing-device checks as the writer. No router installation.
+SOURCE = (Path(__file__).resolve().parents[1] / "router/lan-ram-usb.py").read_bytes()
+PROBE = SOURCE + b"\nprint(json.dumps(sample()))\n"
+CAPACITY = SOURCE + b"""
+fd = os.open("/opt", os.O_DIRECTORY | os.O_RDONLY)
+try:
+    device = sample(fd)
+    v = os.fstatvfs(fd)
+    print(json.dumps(dict(total=v.f_blocks * v.f_frsize, free=v.f_bfree * v.f_frsize,
+                          available=v.f_bavail * v.f_frsize, inodes=v.f_files,
+                          available_inodes=v.f_favail, errors=device["errors"], swap=device["swap"])))
+finally:
+    os.close(fd)
+"""
+
+
+def capacity(row):
+    """Space pressure is independent of host writes. Never initiate cleanup."""
+    numbers = {"total", "free", "available", "inodes", "available_inodes", "errors"}
+    if (not isinstance(row, dict) or set(row) != numbers | {"swap"} or type(row["swap"]) is not bool
+            or any(type(row[k]) is not int or row[k] < 0 for k in numbers)
+            or not row["total"] or not row["inodes"] or row["available_inodes"] > row["inodes"]
+            or not row["available"] <= row["free"] <= row["total"]):
+        raise ValueError
+    total = row["total"]
+    used = total - row["free"]
+    if row["errors"] or row["swap"]:
+        level = "unsafe"
+    elif (100 * used >= 85 * total or row["available"] <= 2 << 30
+          or 100 * row["available_inodes"] <= 5 * row["inodes"]):
+        level = "critical"
+    elif 100 * used >= 75 * total:
+        level = "archive"
+    elif 100 * used >= 70 * total:
+        level = "warning"
+    else:
+        level = "ok"
+    return dict(level=level, total_bytes=total, used_bytes=used, available_bytes=row["available"],
+                used_pct=round(100 * used / total, 2), target_bytes=65 * total // 100,
+                inodes=row["inodes"], available_inodes=row["available_inodes"],
+                ext4_errors=row["errors"], swap=row["swap"])
+
+
+def validate(row):
+    required = {"session", "epoch", "uptime", "writes", "sectors", "flushes", "errors", "swap"}
+    if not isinstance(row, dict) or set(row) not in (required, required | {"reads", "read_sectors"}):
+        raise ValueError
+    if not re.fullmatch("[0-9a-f]{64}", row["session"]) or type(row["swap"]) is not bool:
+        raise ValueError
+    for key in set(row) - {"session", "swap"}:
+        if key == "flushes" and row[key] is None:
+            continue
+        if type(row[key]) is not int or not 0 <= row[key] < 2**64:
+            raise ValueError
+    return row
+
+
+def compare(first, last):
+    a, b = validate(first), validate(last)
+    elapsed = b["uptime"] - a["uptime"]
+    if (a["session"] != b["session"] or elapsed <= 0 or b["epoch"] <= a["epoch"]
+            or abs(b["epoch"] - a["epoch"] - elapsed) > 30
+            or (a["flushes"] is None) != (b["flushes"] is None)):
+        raise ValueError
+
+    def delta(key):
+        if b[key] < a[key]:
+            raise ValueError
+        return b[key] - a[key]
+
+    # Linux block stat sectors are always 512 bytes, even on a 4K device.
+    written = 512 * delta("sectors")
+    reads = "reads" in a and "reads" in b
+    observed = dict(completed_writes=delta("writes"), host_bytes=written,
+                    completed_reads=delta("reads") if reads else None,
+                    read_bytes=512 * delta("read_sectors") if reads else None)
+    estimates = {
+        label: {k: (n * 86400 * days + elapsed // 2) // elapsed if n is not None else None
+                for k, n in observed.items()}
+        for label, days in (("day", 1), ("30_days", 30), ("365_days", 365))
+    }
+    return dict(scope="whole_device", seconds=elapsed, at_least_24h=elapsed >= 86400,
+                **observed, projected_at_same_rate=estimates,
+                flushes=None if a["flushes"] is None else delta("flushes"),
+                ext4_errors_added=delta("errors"), ext4_errors_total=b["errors"],
+                swap_seen=a["swap"] or b["swap"])
+
+
+def summarize(report, rows):
+    """Validate the RAM ledger against the independent device boundaries."""
+    mode = report.get("mode", "day")
+    if mode not in ("hour", "day"):
+        raise ValueError
+    limit = 60 if mode == "hour" else 1440
+    slot = elapsed = 0
+    sums = [0] * 4
+    if len(rows) != report["intervals"] or len(rows) > limit:
+        raise ValueError
+    if any(not isinstance(row, list) or len(row) != 10
+           or any(type(n) is not int or n < 0 for n in row) for row in rows):
+        raise ValueError
+    if rows and (report["start"] != report["first"]["epoch"] or rows[0][1] != report["start"]):
+        raise ValueError
+    for index, row in enumerate(rows):
+        if row[0] <= slot or row[2] == 0:
+            raise ValueError
+        # Use the same wall/monotonic agreement as the router, including after a gap.
+        end = rows[index + 1][1] if index + 1 < len(rows) else report["last"]["epoch"]
+        if end <= row[1] or abs(end - row[1] - row[2]) > 30:
+            raise ValueError
+        slot, elapsed = row[0], elapsed + row[2]
+        sums = [n + k for n, k in zip(sums, row[3:7])]
+    if slot > limit or slot != report["windows"] or slot - len(rows) != report["missed"]:
+        raise ValueError
+    if slot:
+        io = compare(report["first"], report["last"])
+        if [sums[0], sums[1] * 512, sums[2], sums[3] * 512, elapsed] != [
+                io["completed_reads"], io["read_bytes"], io["completed_writes"],
+                io["host_bytes"], io["seconds"]]:
+            raise ValueError
+        report["io"] = io
+    return dict(report, minutes=rows)
+
+
+def confirmed(counters, checkpoint):
+    return bool(counters["confirmed"] and not counters["pending"] and not counters["errors"]
+                and not counters.get("uncertain")
+                and checkpoint["windows"] == counters.get("confirmed_windows")
+                and checkpoint["sample_end"] == counters.get("confirmed_end"))
+
+
+def ram_audit(traffic, disk, checkpoint, receipt=None):
+    """Offline proof for one exact published boundary of the combined trial."""
+    series = traffic["io_series"]
+    counters = traffic["usb"]
+    if (not checkpoint or disk["traffic_start"] != traffic["start"]
+            or disk["traffic_gaps"] != traffic["gaps"] or disk["windows"] != traffic["windows"]
+            or any(disk[k] != series[k] for k in ("start", "first", "last", "windows", "intervals", "missed"))):
+        raise ValueError
+    if receipt is not None:
+        # A previous deferral also shifts the next due time. At the boundary
+        # the new checkpoint may still be staged with neither flag set.
+        # Take only the acknowledgement from the later sample.
+        later = receipt["usb"]
+        if (counters["errors"] or counters.get("uncertain")
+                or (counters.get("deferred") and counters["pending"])
+                or counters["attempts"] != counters["confirmed"] + int(counters["pending"])
+                or (counters["confirmed"] and (counters["confirmed_windows"] >= traffic["windows"]
+                                               or counters["confirmed_end"] >= traffic["sample_end"]))
+                or any(receipt[k] != traffic[k] for k in ("start", "sample_start"))
+                or receipt["io_series"]["first"] != series["first"]
+                or receipt["io_series"]["windows"] != receipt["windows"]
+                or receipt["windows"] < traffic["windows"] or receipt["sample_end"] < traffic["sample_end"]
+                or receipt["updated"] < max(traffic["updated"], receipt["sample_end"])
+                or later["confirmed"] != counters["confirmed"] + 1
+                or later["attempts"] != later["confirmed"]
+                or later["attempts"] != counters["attempts"] + int(not counters["pending"])
+                or any(c["attempt_windows"] != checkpoint["windows"] or c["attempt_end"] != checkpoint["sample_end"]
+                       for c in ([counters, later] if counters["pending"] else [later]))):
+            raise ValueError
+        counters = later
+    if not confirmed(counters, checkpoint):
+        raise ValueError
+    checked = summarize(dict(disk), disk["minutes"])
+    usb = runpy.run_path(str(Path(__file__).resolve().parents[1] / "router/lan-ram-usb.py"))
+    if usb["pack"](traffic) != usb["wrap"](checkpoint):
+        raise ValueError
+    result = dict(confirmed_windows=checkpoint["windows"], matched_rows=len(checked["minutes"]),
+                  sample_end=checkpoint["sample_end"], diagnostic=checkpoint["diagnostic"])
+    if receipt is not None:
+        result["receipt_windows"] = receipt["windows"]
+    return result
+
+
+def reconcile(report, checkpoint):
+    """Verify visible contents separately from the writer's durable acknowledgement."""
+    rows = report["minutes"]
+    summarize(report, rows)
+    counters = report["usb"]
+    if (not checkpoint or checkpoint["start"] != report["start"]
+            or report["start"] != report["first"]["epoch"]
+            or any(type(n) is not int or n < 0 for n in checkpoint.values())
+            or not 0 < checkpoint["windows"] <= report["windows"] or checkpoint["windows"] % 5):
+        raise ValueError
+    prefix = [row for row in rows if row[0] <= checkpoint["windows"]]
+    if (not prefix or prefix[-1][0] != checkpoint["windows"]
+            or checkpoint["sample_end"] != (rows[len(prefix)][1] if len(prefix) < len(rows)
+                                            else report["last"]["epoch"])
+            or checkpoint["missed"] != checkpoint["windows"] - len(prefix)):
+        raise ValueError
+    for column, key in enumerate(("reads", "read_sectors", "writes", "sectors"), 3):
+        if sum(row[column] for row in prefix) != checkpoint[key]:
+            raise ValueError
+    return dict(content_windows=checkpoint["windows"], matched_rows=len(prefix),
+                confirmed_windows=counters.get("confirmed_windows", 0), durability_confirmed=confirmed(counters, checkpoint))
+
+
+def audit(report, checkpoint):
+    result = reconcile(report, checkpoint)
+    if not result["durability_confirmed"]:
+        raise ValueError
+    return dict(confirmed_windows=checkpoint["windows"], matched_rows=result["matched_rows"],
+                remaining_slots=report["windows"] - checkpoint["windows"],
+                full_series=(report.get("mode", "day") == "day"
+                             and report["status"] == "finished" and len(report["minutes"]) == 1440
+                             and report["io"]["at_least_24h"] and not report["missed"]))
+
+
+def review(report, checkpoint, before, after, space_before, space_after):
+    """Assess one passive USB run. A receipt proves only the corresponding prefix."""
+    if "traffic_start" in report or "traffic_gaps" in report or "io_watch_start" in report:
+        raise ValueError
+    result = audit(report, checkpoint)
+    observed = report["io"]  # recomputed by reconcile from validated snapshots
+    external = compare(before, after)
+    for left, right in ((before, report["first"]), (report["last"], after)):
+        if (left["session"] != right["session"]
+                or any(left[k] > right[k] for k in ("epoch", "uptime", "reads", "read_sectors",
+                                                     "writes", "sectors", "errors"))):
+            raise ValueError
+    issues = []
+    for label, space in (("before", space_before), ("after", space_after)):
+        total = space["total_bytes"]
+        free = total - space["used_bytes"]
+        checked = capacity(dict(total=total, free=free, available=space["available_bytes"],
+                                inodes=space["inodes"], available_inodes=space["available_inodes"],
+                                errors=space["ext4_errors"], swap=space["swap"]))
+        if checked["level"] != "ok" or space["level"] != "ok":
+            issues.append("capacity_" + label)
+    if space_before["total_bytes"] != space_after["total_bytes"]:
+        raise ValueError
+    if any(row["swap_seen"] or row["ext4_errors_total"] for row in (observed, external)):
+        issues.append("storage")
+    usb = report["usb"]
+    mode = report.get("mode", "day")
+    write_slots = 30 if mode == "hour" else 10
+    if (any(type(usb[k]) is not int for k in ("attempts", "confirmed", "logical_bytes"))
+            or usb["attempts"] != usb["confirmed"]
+            or not 1 <= usb["confirmed"] <= checkpoint["windows"] // write_slots
+            or not usb["confirmed"] <= usb["logical_bytes"] <= 65536 * usb["confirmed"]):
+        issues.append("write_budget")
+    if mode == "hour" and report["status"] == "finished" and (
+            usb["confirmed"] != 2 or checkpoint["windows"] != 60 or usb.get("deferred") or report["missed"]):
+        # A confirmed prefix is expected during collection, but not at the end.
+        issues.append("incomplete_checkpoint")
+    if report["missed"] or report["windows"] > 1440 or report.get("reason"):
+        issues.append("intervals")
+    status = "blocked"
+    if report["status"] == "observing" and 0 <= report["age_s"] <= 90:
+        status = "in_progress"
+    elif result["full_series"] and report["windows"] == 1440:
+        status = "pass"
+    elif (mode == "hour" and report["status"] == "finished" and report["windows"] == 60
+          and observed["seconds"] >= 3600):
+        status = "diagnostic"
+    else:
+        issues.append("incomplete")
+    return dict(result, status="blocked" if issues else status, issues=issues,
+                scope="usb_observation", mode=mode, start=report["start"], windows=report["windows"],
+                seconds=observed["seconds"], external_seconds=external["seconds"],
+                confirmed=usb["confirmed"], logical_bytes=usb["logical_bytes"])
+
+
+def watch(action):
+    cli = runpy.run_path(str(Path(__file__).resolve().parents[1] / "lib/usb_io_remote.py"))
+    remote = cli["remote"]
+    root = cli["BASE"]
+    if action == "ram-io-report":
+        root = cli["RAM_BASE"]
+    enter = root + cli["ENTER"]
+    source = Path(__file__).resolve().parents[1] / "router"
+    files = ("lan-ram-usb.py", "usb-io-watch.py")
+    hashes = {n: hashlib.sha256((source / n).read_bytes()).hexdigest() for n in files}
+    verify = "\n".join(f'test ! -L {n} && test "$(sha256sum {n} | cut -d " " -f1)" = {h} || exit 1'
+                       for n, h in hashes.items())
+    if action in ("watch-start", "watch-hour"):
+        hour = action == "watch-hour"
+        minimum = 196608 if hour else 131072
+        launch = "run-hour" if hour else "run"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tar:
+            for name in files:
+                data = (source / name).read_bytes()
+                entry = tarfile.TarInfo(name)
+                entry.mode, entry.size = 0o600, len(data)
+                tar.addfile(entry, io.BytesIO(data))
+        setup = root + """
+test ! -e "$root" || { echo directory >&2; exit 1; }
+for other in /tmp/ghostroute-ram-pilot /tmp/ghostroute-udp-pilot; do
+    if test -e "$other" || test -L "$other"; then
+        test ! -L "$other" && test -f "$other/worker" && test ! -L "$other/worker" || exit 1
+        pid=$(cat "$other/worker")
+        case "$pid" in ''|*[!0-9]*) exit 1;; esac
+        test "$(readlink "/proc/$pid/cwd" || :)" != "$other" || { echo busy >&2; exit 1; }
+    fi
+done
+test ! -e /tmp/ghostroute-dns-rescue
+if test -e /tmp/ghostroute-lab || test -L /tmp/ghostroute-lab; then
+    test ! -L /tmp/ghostroute-lab && test -d /tmp/ghostroute-lab || exit 1
+    /opt/bin/python3 -I -S -B - <<'PY' || exit 1
+import fcntl, os, stat
+fd = os.open("/tmp/ghostroute-lab", os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+try:
+    info = os.fstat(fd)
+    if info.st_uid or stat.S_IMODE(info.st_mode) != 0o700:
+        raise SystemExit(1)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+finally:
+    os.close(fd)
+PY
+fi
+""" + f"minimum={minimum}\n" + """
+awk -v minimum="$minimum" '/^SwapTotal:/{s=$2==0} /^MemAvailable:/{m=$2>=minimum} END{exit !(s && m)}' /proc/meminfo
+df -k /tmp | awk 'END{exit !($4>=65536)}'
+mkdir -m 700 "$root"
+""" + cli["ENTER"] + "tar -xzf -\n" + verify + f"""
+(trap "" HUP; exec /opt/bin/python3 -I -S -B usb-io-watch.py {launch}) </dev/null >/dev/null 2>&1 &
+worker=$!
+echo "$worker" > worker
+sleep 2
+kill -0 "$worker"
+test -f summary
+echo started
+"""
+        if remote(setup, buf.getvalue()).strip() != b"started":
+            raise ValueError
+        return dict(started=True, sha256=hashes)
+    if action == "watch-stop":
+        remote(enter + 'test ! -L stop && : > stop')
+        return dict(stop_requested=True)
+    if action == "watch-check":
+        return json.loads(remote(enter + verify + "\n/opt/bin/python3 -I -S -B usb-io-watch.py check"))
+    if action not in ("watch-report", "ram-io-report"):
+        raise ValueError
+    limit = 65536 if action == "ram-io-report" else 16384
+    payload = remote(enter + "limit=%d\n" % limit + """
+pid=$(cat worker)
+case "$pid" in ''|*[!0-9]*) exit 1;; esac
+if test "$(readlink "/proc/$pid/cwd" || :)" = "$root"; then echo live; else echo ended; fi
+date +%s
+test -f summary && test ! -L summary && test "$(wc -c < summary)" -le "$limit" || exit 1
+cat summary
+echo
+if test -e minutes; then
+    test -f minutes && test ! -L minutes && test "$(wc -c < minutes)" -le 524288 || exit 1
+    cat minutes
+fi
+""")
+    state, now, raw, *rows = payload.splitlines()
+    report = json.loads(raw)
+    if action == "ram-io-report":
+        traffic = report
+        report = traffic["io_series"]
+        report.update(status=traffic["status"], updated=traffic["updated"],
+                      traffic_start=traffic["start"], traffic_gaps=traffic["gaps"])
+        if report["windows"] != traffic["windows"]:
+            raise ValueError
+        if "reason" in traffic:
+            report["reason"] = traffic["reason"]
+    report["age_s"] = int(now) - report["updated"]
+    if report["status"] in ("observing", "trial", "day"):
+        if state != b"live":
+            report.update(status="stopped", reason="interrupted")
+        elif not 0 <= report["age_s"] <= 90:
+            report.update(status="stale")
+    # The next minute may have been appended after the atomic summary was read.
+    return summarize(report, [json.loads(row) for row in rows[:report["intervals"]]])
+
+
+def main(args):
+    if len(args) == 7 and args[0] == "watch-review":
+        return review(*(json.loads(Path(p).read_bytes()) for p in args[1:]))
+    if len(args) in (4, 5) and args[0] == "ram-audit":
+        return ram_audit(*(json.loads(Path(p).read_bytes()) for p in args[1:]))
+    if len(args) == 3 and args[0] in ("watch-audit", "watch-reconcile"):
+        check = audit if args[0] == "watch-audit" else reconcile
+        return check(*(json.loads(Path(p).read_bytes()) for p in args[1:]))
+    if len(args) == 1 and args[0] in ("watch-start", "watch-hour", "watch-report", "watch-check",
+                                      "watch-stop", "ram-io-report"):
+        return watch(args[0])
+    if args in (["snapshot"], ["capacity"]):
+        remote = runpy.run_path(str(Path(__file__).resolve().parents[1] / "lib/usb_io_remote.py"))["remote"]
+        if args == ["capacity"]:
+            return capacity(json.loads(remote("/opt/bin/python3 -I -S -B -", CAPACITY)))
+        return validate(json.loads(remote("/opt/bin/python3 -I -S -B -", PROBE)))
+    if len(args) == 3 and args[0] == "compare":
+        return compare(*(json.loads(Path(p).read_bytes()) for p in args[1:]))
+    raise SystemExit("usage: traffic-usb-io snapshot | capacity | compare BEFORE AFTER | "
+                     "watch-start|watch-hour|watch-report|watch-check|watch-stop|ram-io-report | "
+                     "ram-audit TRAFFIC IO CHECKPOINT [RECEIPT] | watch-audit|watch-reconcile REPORT CHECKPOINT | "
+                     "watch-review REPORT CHECKPOINT BEFORE AFTER CAPACITY_BEFORE CAPACITY_AFTER")
+
+
+if __name__ == "__main__":
+    try:
+        result = main(sys.argv[1:])
+        print(json.dumps(result, sort_keys=True))
+        if sys.argv[1] == "watch-review" and result["status"] != "pass":
+            sys.exit(2 if result["status"] == "in_progress" else 1)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+        sys.exit("USB measurement unavailable. Check access, mount, boot, timestamps and counters.")
