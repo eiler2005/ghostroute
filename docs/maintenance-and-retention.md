@@ -59,6 +59,20 @@ cycles.
 
 ## What can be cleaned
 
+For the router, keep the active isolated-channel SQLite database, JSONL
+export and channel log cursors together. The sampler expires intervals and
+gaps after eight days. An unchanged export timestamp alone is normal during
+quiet polls. Before retiring a stopped USB observer, preserve its final RAM
+report and matching device checkpoint privately. The next run replaces the
+same checkpoint. See [USB checks and rollback](../modules/traffic-observatory/docs/usb-polling.md).
+
+На роутере сохраняйте вместе рабочую SQLite, выгрузку JSONL и позиции
+чтения. Сборщик удаляет интервалы и разрывы старше восьми дней. Если новых
+событий нет, время выгрузки может оставаться прежним. Перед удалением данных
+остановленного измерителя сохраните отчёт из RAM и соответствующую сводку
+с USB в закрытой папке. Следующий замер заменит сводку.
+[Проверка и откат](../modules/traffic-observatory/docs/usb-polling-ru.md).
+
 | Area | Safe scope | Preserve / prerequisites |
 |---|---|---|
 | Docker test images and build cache | Remove the task's unused browser image, dangling images (`docker image prune -f`) and unused build cache (`docker builder prune -f`). | Inspect `docker system df` and image ownership. Keep the running Console image and the reviewed rollback tag. |

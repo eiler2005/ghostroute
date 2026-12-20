@@ -40,6 +40,24 @@ Vision. See the [transport comparison](../../../modules/routing-core/docs/manage
 The legacy `ghostroute-architecture.png` filename is an alias of the current
 English routing figure, replacing the retired single-egress illustration.
 
+## USB polling illustration
+
+[English figure](ghostroute-usb-polling-en.png) ·
+[English guide](../../../modules/traffic-observatory/docs/usb-polling.md) ·
+[Схема на русском](ghostroute-usb-polling-ru.png) ·
+[Инструкция на русском](../../../modules/traffic-observatory/docs/usb-polling-ru.md)
+
+The top row shows the isolated-channel sampler. The second row shows an
+optional device observation with nominal checkpoint times. Both standalone
+PNGs were generated with GPT Image. The counters in the illustrations are
+fictional. Review both sets of labels against the sampler and observer
+when the write policy or diagnostic schedule changes.
+
+Верхний ряд показывает рабочий сборщик. Нижний ряд показывает отдельный
+замер и плановые сроки записи сводки. Обе иллюстрации созданы в GPT Image.
+Значения на счётчиках условные. При изменении сроков или правил записи
+проверьте подписи на обеих схемах по коду.
+
 ## Mac Guard diagrams and cover
 
 [Русские исходники](ghostroute-guard-ru.html) · [English sources](ghostroute-guard-en.html)

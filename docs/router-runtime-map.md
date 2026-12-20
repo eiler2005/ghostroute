@@ -103,6 +103,8 @@ checks](../modules/recovery-verification/docs/usb-replacement.md#emergency-dns-m
 | LAN detail under `/tmp/ghostroute-lan-flow` | Private RAM window, connection baseline, status and locks | Same private RAM window | No |
 | DNS and route detail under `/tmp/ghostroute-traffic-evidence` | Two private RAM windows with byte cursors and status | Same private RAM windows | No |
 | Traffic history under `/opt/var/log/router_configuration` | Saved counter snapshots, published rollups and isolated-channel spool on USB | Volatile files under the RAM log mount | Only in normal writable USB mode, subject to retention |
+| Optional observer under `/tmp/ghostroute-io-watch` | Minute series and current diagnostic report in RAM | Leave the observer off during recovery | No |
+| Optional `/opt/.ghostroute-io-v1` | One cumulative device checkpoint on USB, replaced on confirmation | No writes to the read-only volume | Last saved checkpoint only |
 | `/tmp`, running processes, live iptables/ipset/conntrack state | Volatile runtime, reconstructed by firmware and GhostRoute startup | Volatile runtime, reconstructed after RAM directory preparation | No |
 | Control-machine private backup under ignored `reports/router-backups/` | Recovery copy outside the router | Recovery copy for replacing the USB and restoring current config | Yes on the control machine; not an offsite copy |
 
@@ -110,6 +112,18 @@ checks](../modules/recovery-verification/docs/usb-replacement.md#emergency-dns-m
 `/tmp/opt`. A USB mountpoint can be under `/tmp/mnt/<volume>` while its files
 still live on USB; the path prefix alone does not identify the storage medium.
 In temporary mode the same `/opt/etc` path instead resolves to a RAM bind mount.
+
+The [experimental isolated-channel sampler](../modules/traffic-observatory/docs/usb-polling.md)
+groups counter updates in SQLite. An unchanged export can keep its timestamp.
+Use the stored sample times, gaps and event rows to check progress. Only the
+separately started USB diagnostic uses the half-hour checkpoint cadence.
+
+[Сборщик каналов](../modules/traffic-observatory/docs/usb-polling-ru.md)
+сохраняет показания пакетом в SQLite. При одинаковом содержимом время
+выгрузки может остаться прежним. Проверяйте время опросов, разрывы и строки
+событий. Только отдельный часовой замер сохраняет сводку раз в полчаса.
+Его минутный ряд в `/tmp/ghostroute-io-watch` теряется при перезапуске.
+На USB остаётся последняя сводка в `/opt/.ghostroute-io-v1`.
 
 Every five minutes `TrafficEvidence` runs three readers in sequence. The
 [LAN window](../modules/traffic-observatory/README.md#lan-detail-in-ram)

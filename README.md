@@ -379,6 +379,12 @@ works with either storage layout. See the
 [storage ownership table](docs/router-runtime-map.md#storage-ownership-and-operating-modes)
 and [temporary-mode runbook](modules/recovery-verification/docs/readonly-entware-boot-recovery.md).
 
+**Experimental USB write reduction.** The isolated-channel sampler batches
+counter updates and skips identical JSONL exports. The SQLite history stays
+on USB. A separate one-hour observer keeps its minute series in RAM.
+[Operation, verification and rollback](modules/traffic-observatory/docs/usb-polling.md)
+· [Illustrated guide in Russian](modules/traffic-observatory/docs/usb-polling-ru.md).
+
 **Emergency DNS mode pending USB replacement.** A single RAM-backed
 resolver log keeps DNS available while the USB filesystem is read-only.
 Saved traffic totals can be stale. Keep the router powered and the USB

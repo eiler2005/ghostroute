@@ -293,6 +293,37 @@ RAM хранит процессы и сетевое состояние. При �
 Xray и sing-box — программы. В частности, HTTPS CONNECT вход C1-Shadowrocket и
 его последующий VLESS/Reality выход на VPS относятся к разным участкам пути.
 
+### Как сокращается запись статистики на USB
+
+В основном режиме сборщик изолированных каналов раз в пять минут сохраняет
+пакет показаний в SQLite. При неизменных событиях он сравнивает содержимое
+JSONL с ожидаемой выгрузкой и пропускает лишнюю замену файла. Читатель
+канала D обновляет позицию после обработки строк или раз в сутки при простое.
+Рабочие журналы служб по-прежнему принадлежат своим процессам.
+
+![Рабочий сборщик пишет пакет в SQLite и публикует изменения. Отдельная часовая проверка хранит минутные данные в RAM и сохраняет накопительную сводку на USB.](assets/diagrams/ghostroute-usb-polling-ru.png)
+
+Сверху показан рабочий цикл. Снизу показана отдельная проверка всего
+накопителя. Сроки сохранения сводки плановые. При нагрузке измеритель
+откладывает запись и явно отмечает неподтверждённую часть ряда.
+[Сценарии сбоя, лимиты памяти и критерии проверки](../modules/traffic-observatory/docs/usb-polling-ru.md)
+· [Карта хранения](router-runtime-map.md#storage-ownership-and-operating-modes).
+
+### How the sampler reduces USB writes
+
+The isolated-channel sampler commits a five-minute batch of counter readings
+to SQLite. On a quiet poll it checks the expected JSONL content and skips
+an identical export. The Channel D reader advances its cursor with new
+records and refreshes a quiet cursor daily. Services keep their working logs.
+
+![The channel sampler writes a batch to SQLite and publishes changes. A separate one-hour drive check keeps minute rows in RAM and saves a cumulative checkpoint.](assets/diagrams/ghostroute-usb-polling-en.png)
+
+The upper row shows the regular sampler. The lower row shows a separate
+whole-device check. Checkpoint times are targets. The observer defers writes
+under load and reports any unconfirmed tail.
+[Failure handling, memory limits and acceptance](../modules/traffic-observatory/docs/usb-polling.md)
+· [Storage map](router-runtime-map.md#storage-ownership-and-operating-modes).
+
 ## Layered Architecture
 
 ### Layer 0 — Endpoint / Client-Side Routing
