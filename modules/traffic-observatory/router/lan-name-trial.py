@@ -30,9 +30,11 @@ START_WINDOW = 25
 HANDOFF_WINDOW = 30
 MAX_JOURNAL = 192 * 1024
 MAX_RSS_KIB = 64 * MIB
-# Short I/O bursts also occur in baseline slots. Require sustained wait
-# for an active interval, while keeping the stricter start gate.
-IOWAIT_LIMITS = ((10, 12), (35, 8), (60, 7))
+# During capture the readers work in RAM. Count through short scheduled
+# bursts, then tighten the limits before a possible proxy log read near +293.
+# Each tuple gives the wait percentage, capture seconds and handoff seconds.
+IOWAIT_LIMITS = ((10, 20, 12), (35, 15, 8), (60, 10, 7))
+HANDOFF_GUARD_START = 280
 OWNER = 0
 
 
@@ -174,7 +176,7 @@ class Trial:
         self.last_cpu = None
         self.last_cpu_at = None
         self.iowait = None
-        self.io_pressure_s = dict.fromkeys((pct for pct, _ in IOWAIT_LIMITS), 0)
+        self.io_pressure_s = dict.fromkeys((pct for pct, _, _ in IOWAIT_LIMITS), 0)
         self.low_since = None
         self.soft_low_since = None
         self.memory_paused = False
@@ -285,7 +287,8 @@ class Trial:
         if self.first is not None and abs(self.clock.time() - self.wall_anchor
                                          - (now - self.monotonic_anchor)) > 3:
             raise Abort("clock_changed")
-        if phase == "active" and (ram < 150 * MIB or soft_low_s >= 5):
+        handoff = self.row is not None and self.clock.time() >= self.row["epoch"] + HANDOFF_GUARD_START
+        if phase == "active" and (ram < 150 * MIB or soft_low_s >= (5 if handoff else 10)):
             self.memory_paused = True
             return "memory"
         if phase == "start" and ram >= 200 * MIB:
@@ -298,8 +301,8 @@ class Trial:
             return "load"
         if phase == "start" and (self.iowait is None or self.iowait >= 10):
             return "iowait"
-        if phase == "active" and any(self.io_pressure_s[pct] >= limit
-                                     for pct, limit in IOWAIT_LIMITS):
+        if phase == "active" and any(self.io_pressure_s[pct] >= (late if handoff else normal)
+                                     for pct, normal, late in IOWAIT_LIMITS):
             return "iowait"
         return ""
 

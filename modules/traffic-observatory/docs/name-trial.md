@@ -43,10 +43,19 @@ batch, which can be empty or contain only proxy evidence.
 The supervisor requires tmpfs, no swap, at least 200 MiB available to start
 and load averages no higher than six. Each interval allows 25 seconds to
 start at 180 MiB or above with I/O wait below 10%. The previous batch can
-wait up to 30 seconds for the ordinary sampler. Readers pause below 150 MiB
-or after five seconds below 180 MiB. After a memory pause they can resume
-on a later slot once memory recovers to 200 MiB. Sustained I/O wait also
-pauses a slot (10% for 12 seconds, 35% for eight or 60% for seven).
+wait up to 30 seconds for the ordinary sampler. Readers pause immediately
+below 150 MiB. After a memory pause they can resume on a later slot once
+memory recovers to 200 MiB. The following limits apply to continuous
+pressure in every mode. They tighten before the optional proxy log read.
+Elapsed pressure carries across the boundary.
+
+| Condition | First 280 seconds | Final 20 seconds |
+|---|---:|---:|
+| Available memory below 180 MiB | 10 s | 5 s |
+| I/O wait at least 10% | 20 s | 12 s |
+| I/O wait at least 35% | 15 s | 8 s |
+| I/O wait at least 60% | 10 s | 7 s |
+
 Missing RSS readings for a running process or combined supervisor and
 reader RSS above 64 MiB stop the trial.
 It ends the trial below 100 MiB immediately or below 128 MiB continuously
@@ -106,10 +115,20 @@ separately. This diagnostic never replaces the [live quality check](../../../doc
 Для запуска нужны 200 МиБ доступной памяти, выключенный swap и средняя
 нагрузка не выше шести. В начале каждого интервала программа до 25 секунд
 ждёт как минимум 180 МиБ и ожидание диска ниже 10%. Предыдущая порция
-доступна штатному сборщику до 30 секунд. Ниже 150 МиБ или через пять секунд
-ниже 180 МиБ дополнительные процессы останавливаются до следующего интервала
-и восстановления памяти до 200 МиБ. Интервал также пропускается при ожидании
-диска от 10% за 12 секунд, от 35% за восемь или от 60% за семь секунд подряд.
+доступна штатному сборщику до 30 секунд. Ниже 150 МиБ дополнительные
+процессы останавливаются сразу. После паузы из-за нехватки памяти они могут
+возобновиться в следующем интервале при восстановлении памяти до 200 МиБ.
+В таблице указана длительность непрерывной нагрузки до паузы для всех
+режимов. Перед возможным чтением журнала прокси пороги становятся строже.
+Время нагрузки при переходе учитывается целиком.
+
+| Условие | Первые 280 секунд | Последние 20 секунд |
+|---|---:|---:|
+| Доступно меньше 180 МиБ | 10 с | 5 с |
+| Ожидание диска от 10% | 20 с | 12 с |
+| Ожидание диска от 35% | 15 с | 8 с |
+| Ожидание диска от 60% | 10 с | 7 с |
+
 Если сумма RSS превысила 64 МиБ или память работающего процесса измерить
 не удалось, опыт завершается. Ниже 100 МиБ он завершается сразу, ниже 128 МиБ —
 через десять секунд непрерывной просадки. Для ручной остановки создайте

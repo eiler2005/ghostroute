@@ -279,10 +279,10 @@ class TrialTest(unittest.TestCase):
         self.assert_clean()
 
     def test_running_readers_pause_on_memory_thresholds(self):
-        for ram, stop in ((149, 10), (179, 15)):
+        for ram, stop in ((149, 10), (179, 20)):
             with self.subTest(ram=ram):
                 def pressure(at):
-                    self.gauges(ram=ram if 10 <= at < 17 else 220)
+                    self.gauges(ram=ram if 10 <= at < 22 else 220)
 
                 self.release_readers_at(40, pressure)
                 self.assertEqual(self.runner.run(), 0)
@@ -295,7 +295,7 @@ class TrialTest(unittest.TestCase):
                 self.new_fixture()
 
     def test_running_readers_pause_on_sustained_iowait(self):
-        for percent, duration in ((10, 12), (35, 8), (60, 7)):
+        for percent, duration in ((10, 20), (35, 15), (60, 10)):
             with self.subTest(percent=percent):
                 def pressure(at):
                     self.iowait = percent if 10 <= at < 30 else 0
@@ -307,6 +307,37 @@ class TrialTest(unittest.TestCase):
                 self.assertEqual(row["pause_reason"], "iowait")
                 self.assertEqual(row["max_iowait_pct"], percent)
                 self.assertEqual(row["stop_s"], 9 + duration)
+                self.assert_clean()
+                self.new_fixture()
+
+    def test_repeated_minute_bursts_during_capture_preserve_a_full_slot(self):
+        def pressure(at):
+            elapsed = at % 60
+            self.gauges(ram=154 if elapsed == 1 else 173 if elapsed < 6 else 210)
+            self.iowait = 90 if elapsed < 7 else 42 if elapsed < 10 else 16 if elapsed < 13 else 0
+
+        self.release_readers_at(285, pressure)
+        self.assertEqual(self.runner.run(), 0)
+        row, = self.rows()
+        self.assertEqual(row["min_ram_kib"], 154 * 1024)
+        self.assertEqual(row["outcome"], "complete")
+        self.assertEqual(row["counts"], {"dns": 1, "hosts": 1})
+        self.assert_clean()
+
+    def test_handoff_applies_stricter_limits_including_elapsed_pressure(self):
+        for ram, percent, duration in ((179, 0, 5), (205, 60, 7), (205, 35, 8), (205, 10, 12)):
+            with self.subTest(ram=ram, percent=percent):
+                def pressure(at):
+                    if at >= 280 - duration:
+                        self.gauges(ram=ram)
+                        self.iowait = percent
+
+                self.release_readers_at(290, pressure)
+                self.assertEqual(self.runner.run(), 0)
+                row, = self.rows()
+                self.assertEqual(row["outcome"], "skipped")
+                self.assertEqual(row["pause_reason"], "iowait" if percent else "memory")
+                self.assertEqual(row["stop_s"], 280)
                 self.assert_clean()
                 self.new_fixture()
 
