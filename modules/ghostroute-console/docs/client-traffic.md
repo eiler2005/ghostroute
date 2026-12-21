@@ -98,6 +98,8 @@ with the original timestamp. Other samples keep their own evidence.
    usage search, ordering and eight-row pages use GET parameters.
    The inventory search stays separate. Shared styles are part of
    `public/mobile-components.css` to support the inline mobile delivery path.
+   The buffer proxy includes that sheet once in the initial HTML. Verify the
+   list and the detail in the same mobile session with external CSS blocked.
 
 ## Reconciling counters
 

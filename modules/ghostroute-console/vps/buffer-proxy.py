@@ -78,11 +78,6 @@ if not _mobile_components.is_file():
     _mobile_components = Path(__file__).resolve().parents[1] / "app/public/mobile-components.css"
 MOBILE_CRITICAL_CSS += _mobile_components.read_text(encoding="utf-8")
 
-mobile_components_path = Path(__file__).with_name("ghostroute-console-mobile.css")
-if not mobile_components_path.exists():
-    mobile_components_path = Path(__file__).resolve().parents[1] / "app/public/mobile-components.css"
-MOBILE_CRITICAL_CSS += mobile_components_path.read_text(encoding="utf-8")
-
 HOP_BY_HOP = {
     "connection",
     "keep-alive",

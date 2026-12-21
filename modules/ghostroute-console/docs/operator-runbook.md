@@ -990,6 +990,10 @@ Finish with a real public-browser check, not just local curl:
 - `/m` has inline critical mobile CSS and no render-blocking
   `/_next/static/css/*.css` link on the first mobile paint.
 - `/m/live` renders `Client activity summary`.
+- On `/m/clients` open a client and follow the Apps and Domains tabs in one
+  session. The response includes one copy of the shared stylesheet. Check
+  the first and subsequent compressed responses separately. Compare the
+  same requests over another path before changing the shared listener.
 - desktop `/traffic` keeps the selected-row inline detail panel.
 - public browser-compressed requests for `/traffic`, `/m/live`,
   `/api/flows?pageSize=25` and `/m` stay inside the 20-30 second operator budget.
