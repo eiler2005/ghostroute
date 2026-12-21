@@ -40,13 +40,13 @@ export function clientTokens(client?: Record<string, any>) {
 }
 
 export function selectedClientValue(client?: Record<string, any>) {
-  return client?.id || client?.device_key || client?.label || client?.client_key || client?.client_label || client?.device_label || "";
+  return client?.client_key || client?.id || client?.device_key || client?.label || client?.client_label || client?.device_label || "";
 }
 
 export function clientUsageForDevice(
   client: Record<string, any>,
   filters: ConsoleFilters,
-  options: { view: string; family: string; query: string; recent: boolean; page: string },
+  options: { view: string; family: string; query: string; recent: boolean; page: string; fallbackDomains?: boolean },
 ) {
   const { rows, sampledBytes, filtered } = measuredClientDestinations(client.client_key || client.id || "", filters);
   const usage = clientUsage(rows, options);

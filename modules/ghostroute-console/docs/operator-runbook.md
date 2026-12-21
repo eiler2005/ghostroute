@@ -79,8 +79,14 @@ DNS address can carry a likely application even without a unique domain.
 Run the [traffic quality checks](../../../docs/traffic-quality.md) before
 publication. Verify a repeated import does not change totals, inspect the
 observation time and confirm both tabs on the public mobile shell after
-release. The extra columns have empty defaults. Reverting the application
-through Git leaves the added columns dormant. No history rebuild is needed.
+release. Before the first upgrade, keep a consistent SQLite backup and the
+previous image. The six destination tables gain an `app_evidence_json`
+column with an empty default. Existing rows remain readable. Check that
+nonempty evidence parses and the app portions never exceed the parent
+bytes, route splits or flow count. The previous application can read the
+extended tables. Rebuilding buckets with the old writer drops their app
+portions. Preserve newer facts when rolling back the image. No automatic
+database restore or history rebuild is required.
 
 ## Device Attribution Registry
 
@@ -477,8 +483,11 @@ The release guard accepts only the single `console_ui` tag. The local
 source sync test runs this assertion with Ansible on localhost and checks
 that combining it with another tag fails.
 
-`console_ui` checks the exported app against Git HEAD. It synchronizes only
-`modules/ghostroute-console/app/` with deletion limited to that directory. It
+`console_ui` checks the exported app and shared Traffic Intelligence library
+against Git HEAD. It synchronizes `modules/ghostroute-console/app/` with deletion
+limited to that directory. It also copies the four imported classification
+and coverage files into the Console build context. These copies do not
+replace the separately running analyzer or the router report commands. It
 keeps the existing database, collector settings, report commands, service keys
 and networking in place. The playbook temporarily tags the running image
 for automatic recovery if startup or smoke fails. Compose receives the new

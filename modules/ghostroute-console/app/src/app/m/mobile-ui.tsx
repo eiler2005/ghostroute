@@ -1,5 +1,6 @@
 import { ArrowUpRight, Search } from "lucide-react";
 import { bytes, measuredTrafficBytes, ChannelBadge, ConfidenceBadge, Pagination, RouteBadge, shortDateTime, timeWithMillis } from "@/components/Widgets";
+import { selectedClientValue } from "@/lib/server/selectors/clients";
 import { isGenericTrafficDestination, trafficDisplayDestination } from "@/lib/traffic-window.mjs";
 
 export const MOBILE_PAGE_SIZE = 10;
@@ -131,7 +132,7 @@ export function MobileClientList({ rows, keep, selected }: {
   rows: Array<Record<string, any>>; keep?: Record<string, string | undefined>; selected?: string;
 }) {
   function clientHref(row: Record<string, any>) {
-    const params = new URLSearchParams({ client: row.id || row.client_key || row.label || "" });
+    const params = new URLSearchParams({ client: selectedClientValue(row) });
     for (const [key, value] of Object.entries(keep || {})) if (value) params.set(key, value);
     return `/m/clients?${params}#client-usage`;
   }
@@ -140,10 +141,11 @@ export function MobileClientList({ rows, keep, selected }: {
   return (
     <div className="mobile-list">
       {rows.map((row) => (
-        <a className="mobile-row" href={clientHref(row)} key={row.id || row.label} aria-current={selected && selected === row.id ? "true" : undefined}>
+        <a className="mobile-row" href={clientHref(row)} key={selectedClientValue(row)} aria-current={selected && selected === selectedClientValue(row) ? "true" : undefined}>
           <span>
             <strong>{row.device_label || row.label || row.id}</strong>
             <small>{[clientDetail(row, row.device_label || row.label || row.id), shortDateTime(row.last_seen || row.collected_at)].filter(Boolean).join(" · ")}</small>
+            <small className="mobile-client-link">Apps &amp; domains <ArrowUpRight size={13} aria-hidden /></small>
           </span>
           <span className="mobile-row-meta">
             <ChannelBadge value={row.channel} />

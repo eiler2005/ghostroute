@@ -351,7 +351,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   const activeRows = inventoryRows.filter((row) => Number(row.total_bytes || 0) > 0);
   const knownRows = primaryRows.filter((row: Record<string, any>) => row.client_attributed !== false && !String(row.role || row.label || "").toLowerCase().includes("unknown"));
   const selected: Record<string, any> | undefined = selectedClientParam && selectedClientParam !== "all"
-    ? listClientInventory({ page: 1, pageSize: 1, filters: { ...listFilters, client: selectedClientParam }, showInactive: true }).rows[0]
+    ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, client: selectedClientParam }, showInactive: true }).rows[0]
     : undefined;
   const selectedClientId = selectedClientValue(selected);
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });
@@ -455,7 +455,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                   </thead>
                   <tbody>
                     {primaryRows.map((row) => (
-                      <tr key={row.id || row.label} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
+                      <tr key={selectedClientValue(row)} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
                         <td><a className="row-link" href={clientHref(row)} aria-current={isSelectedRow(row) ? "true" : undefined} title={inventoryDeviceLabel(row)}>{inventoryDeviceLabel(row)}</a></td>
                         <td><a className="row-link row-link-with-badges" href={clientHref(row)}><ChannelBadge value={row.channel} /></a></td>
                         <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>
@@ -501,7 +501,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                       </thead>
                       <tbody>
                         {unattributedRows.map((row) => (
-                          <tr key={row.id || row.label} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
+                          <tr key={selectedClientValue(row)} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
                             <td><a className="row-link" href={clientHref(row)} aria-current={isSelectedRow(row) ? "true" : undefined} title={row.label}>{row.label || "Unknown LAN device"}</a></td>
                             <td><a className="row-link row-link-with-badges" href={clientHref(row)}><ChannelBadge value={row.channel} /></a></td>
                             <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>

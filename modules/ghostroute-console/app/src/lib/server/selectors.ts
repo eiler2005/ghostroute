@@ -5030,16 +5030,26 @@ export function listAppDeviceRows(args: PageArgs = {}) {
   });
 }
 
+export function selectInventoryRowsForClient(
+  inventory: Array<Record<string, any>>,
+  requested: string | undefined,
+) {
+  if (!requested || requested === "all") return inventory;
+  const byKey = inventory.filter((row) => row.client_key === requested);
+  if (byKey.length) return byKey.length === 1 ? byKey : [];
+  const byId = inventory.filter((row) => row.id === requested);
+  // An old link can name several profiles on the same device.
+  if (byId.length > 0) return byId.length === 1 ? byId : [];
+  const byAlias = filterRows(inventory, { client: requested });
+  return byAlias.length === 1 ? byAlias : [];
+}
+
 function listClientInventoryUncached(args: PageArgs = {}) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, 100);
   const showInactive = Boolean(args.showInactive);
   const inventory = clientInventoryRows(args.filters || {});
-  // A device's observed aliases can overlap another inventory row's ID.
-  // An explicit selection must continue to refer to the clicked row.
-  const requested = args.filters?.client;
-  const exact = requested && requested !== "all" ? inventory.find(row => row.id === requested) : undefined;
-  const allRows = (exact ? [exact] : inventory)
+  const allRows = selectInventoryRowsForClient(inventory, args.filters?.client)
     .filter((row) => {
       const total = Number(row.total_bytes || 0);
       const confidence = String(row.confidence || "");
@@ -5053,7 +5063,6 @@ function listClientInventoryUncached(args: PageArgs = {}) {
       ) return false;
       if (args.filters?.route && args.filters.route !== "all" && routeFromCounters(row) !== args.filters.route) return false;
       if (args.filters?.confidence && args.filters.confidence !== "all" && row.confidence !== args.filters.confidence) return false;
-      if (!exact && requested && requested !== "all" && filterRows([row], { client: requested }).length === 0) return false;
       return clientSearch(row, args.filters?.search);
     });
   const hiddenInactive = allRows.filter((row) => Number(row.total_bytes || 0) <= 0 && row.registry_registered).length;

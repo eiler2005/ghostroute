@@ -19,8 +19,9 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
   const family = param("usageApp");
   const query = param("usageQuery");
   const recent = param("usageSort") === "recent";
+  const view = param("usageView");
   const usage = clientUsageForDevice(client, filters, {
-    family, query, recent, view: param("usageView"), page: param("usagePage"),
+    family, query, recent, view, page: param("usagePage"), fallbackDomains: mobile,
   });
   const path = mobile ? "/m/clients" : "/clients";
   const base = new URLSearchParams();
@@ -31,6 +32,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
   const close = path + (base.size ? "?" + base : "") + "#inventory";
   base.set("client", selectedClientValue(client));
   if (usage.showDomains) base.set("usageView", "domains");
+  else if (view === "apps") base.set("usageView", "apps");
   if (family) base.set("usageApp", family);
   function href(change: Record<string, string>) {
     const next = new URLSearchParams(base);
@@ -62,7 +64,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
       </div>
       {usage.conflict && <p role="status">Samples exceed the device counter. The two measurements can overlap.</p>}
       <nav className="usage-tabs" aria-label="Usage breakdown">
-        <a href={href({ usageView: "", usageApp: "" })} aria-current={!usage.showDomains ? "page" : undefined}>
+        <a href={href({ usageView: "apps", usageApp: "" })} aria-current={!usage.showDomains ? "page" : undefined}>
           Apps ({usage.appCount}) <strong>{bytes(usage.appBytes)}</strong>
         </a>
         <a href={href({ usageView: "domains", usageApp: "" })} aria-current={usage.showDomains ? "page" : undefined}>
@@ -84,7 +86,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
         </label>
         <select name="usageSort" aria-label="Sort usage" defaultValue={recent ? "recent" : "bytes"}>
           <option value="bytes">Most traffic</option>
-          <option value="recent">Last seen</option>
+          <option value="recent">Latest interval</option>
         </select>
         <button type="submit">Filter</button>
         {query && <a href={href({ usageQuery: "" })}>Clear</a>}
@@ -103,7 +105,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
                     : [row.sample, row.ambiguousBytes && bytes(row.ambiguousBytes) + " likely · shared host"].filter(Boolean).join(" · ")}
                 </small>
               </div>
-              <time dateTime={row.latest || undefined}>{row.latest ? "Last seen " + shortDateTime(row.latest).replace(/\.\d{3}$/, "") + " MSK" : "Time unavailable"}</time>
+              <time dateTime={row.latest || undefined}>{row.latest ? "Latest interval " + shortDateTime(row.latest).replace(/:\d{2}\.\d{3}$/, "") + " MSK" : "Time unavailable"}</time>
               <div className="usage-volume">
                 <strong>{bytes(row.bytes)}</strong>
                 <progress aria-label={"Share of " + (usage.showDomains ? "domain" : "app") + " traffic"} max={viewBytes} value={row.bytes} />

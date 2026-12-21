@@ -69,6 +69,38 @@ class ConsoleSourceSync(unittest.TestCase):
                 result = subprocess.run([*args, tags], cwd=self.source, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
 
+    def test_ui_export_pins_shared_classification_code_to_head(self):
+        guard = PLAYBOOK.split('- name: Require the complete app', 1)[1].split('delegate_to:', 1)[0]
+        code = textwrap.dedent(guard.split('- |\n', 1)[1].split('          - "{{ ghostroute_console_release_root }}"', 1)[0])
+        app = self.source / 'modules/ghostroute-console/app'
+        shared = self.source / 'modules/traffic-intelligence/lib'
+        app.mkdir()
+        shared.mkdir(parents=True)
+        (app / 'package.json').write_text('{}')
+        sync_task = PLAYBOOK.split('- name: Sync the four shared', 1)[1].split('    - name:', 1)[0]
+        self.assertIn('tags: [never, console_ui]', sync_task)
+        libraries = re.findall(r'^        - ([a-z-]+\.mjs)$', sync_task, re.M)
+        self.assertCountEqual(libraries, ['app-family.mjs', 'classification.mjs', 'traffic-coverage.mjs',
+                                          'traffic-name-evidence.mjs'])
+        for name in libraries:
+            (shared / name).write_text('export {}')
+        for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+                                                   'commit', '-qm', 'Fixture']):
+            subprocess.run(['git', *args], cwd=self.source, check=True, capture_output=True)
+        shutil.copytree(self.source / 'modules', self.dest / 'modules')
+        library = self.dest / 'modules/traffic-intelligence/lib/app-family.mjs'
+
+        def check():
+            return subprocess.run([sys.executable, '-I', '-B', '-c', code, str(self.dest)],
+                                  cwd=self.source, capture_output=True, text=True)
+
+        self.assertEqual(check().returncode, 0)
+        library.write_text('old release')
+        self.assertNotEqual(check().returncode, 0)
+        library.unlink()
+        library.symlink_to(shared / library.name)
+        self.assertNotEqual(check().returncode, 0)
+
     def test_startup_health_check_retries_before_rollback(self):
         startup = PLAYBOOK.split('- name: Start prepared Console image and verify smoke routes', 1)[1]
         checks, rescue = startup.split('      rescue:', 1)

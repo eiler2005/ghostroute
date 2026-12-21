@@ -48,7 +48,9 @@
 2. Сборщик Console на VPS получает данные через существующий ограниченный
    канал. При полном обновлении он сохраняет два снимка с одной отметкой
    времени, `traffic-facts` v3 и исходный `traffic-evidence`. Опрос роутера
-   и обновление карточки могут происходить в разное время.
+   и обновление карточки могут происходить в разное время. При стандартной
+   настройке следующий полный цикл стартует через 15 минут после окончания
+   предыдущего. К интервалу добавляется время обработки.
 3. Раз в минуту отдельный контейнер Traffic Intelligence на VPS проверяет
    наличие новой пары. Он работает без сети и без ключей роутера. Снимки
    доступны только для чтения. Процесс проверяет источник, период,
@@ -59,6 +61,12 @@
    и отмечается отдельно. При отсутствии замеров за 10 минут появляется
    предупреждение. Когда снимок или замер старше 45 минут, диагностика
    устарела. Смотрите на время замера даже при свежем времени обработки.
+
+В [карточке клиента](../modules/ghostroute-console/docs/client-traffic-ru.md)
+выбранный период может отличаться от окна общей сводки. Сравнивайте окна
+по непересекающимся интервалам. Старые записи без времени начала и ключа
+потока ограничивают повторную привязку DNS после ротации. Сводка за ночь,
+построенная из последнего снимка, может потерять ранние подтверждения.
 
 Проверка допуска требует девяти свежих опросов. После полуночи их может
 быть мало. Низкое покрытие и нехватка данных не мешают увидеть диагностику.
@@ -120,7 +128,9 @@ WebRTC verification remains an optional manual check on the Mac.
 2. The Console collector on the VPS retrieves observations over the existing
    restricted channel. A full update publishes paired `traffic-facts` v3 and
    `traffic-evidence` snapshots with the same timestamp. The publication
-   cadence can differ from the router sampling interval.
+   cadence can differ from the router sampling interval. By default the next
+   full cycle starts 15 minutes after the previous run finishes. Processing
+   time adds to the interval.
 3. Once a minute an isolated Traffic Intelligence container checks for a
    new pair. It has read-only snapshot access, no network and no router
    credentials. It validates sources, intervals, identifiers and counters.
@@ -129,6 +139,12 @@ WebRTC verification remains an optional manual check on the Mac.
    Processing errors preserve the last result and record a failure. Check
    the last observation as well as publication time. A gap over ten minutes
    warrants a warning. A snapshot or observation over 45 minutes old is stale.
+
+The [client panel](../modules/ghostroute-console/docs/client-traffic.md)
+can cover a different period from the LAN summary. Use disjoint intervals
+for totals. A legacy sample without connection start and stream key limits
+DNS continuity after rotation. Recomputing a whole night from the last
+snapshot can lose earlier evidence.
 
 Diagnostics continue when coverage is low or there are too few polls,
 especially after midnight. Run `./tests/run-traffic.sh --quality --summary en`

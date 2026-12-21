@@ -101,6 +101,7 @@ body:has(.mobile-shell){background:#101214}
 .mobile-shell .mobile-row[aria-current] strong{color:var(--mint)}
 .mobile-shell .mobile-row small:empty{display:none}
 .mobile-shell .mobile-row small{color:var(--dim);margin-top:5px;font-size:14px}
+.mobile-shell .mobile-row small.mobile-client-link{display:flex;align-items:center;gap:3px;color:var(--mint);font-size:13px;font-weight:550}
 .mobile-shell .mobile-row-meta{flex:0 0 auto;max-width:42%;display:grid;justify-items:end;gap:4px;text-align:right}
 .mobile-shell .mobile-row-meta b{font-size:16px;font-weight:550;color:var(--text);max-width:100%}
 .mobile-shell .mobile-destinations .mobile-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}

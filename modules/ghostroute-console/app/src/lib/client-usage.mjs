@@ -61,7 +61,10 @@ export function clientUsage(evidence, options = {}) {
     }
     apps.set(family, app);
   }
-  const showDomains = options.view === "domains" || Boolean(selectedFamily);
+  // A mobile first visit with measured domains but no recognized apps opens on
+  // domains. An explicit Apps choice still opens the empty Apps tab.
+  const showDomains = options.view === "domains" || Boolean(selectedFamily) ||
+    Boolean(options.fallbackDomains && options.view !== "apps" && apps.size === 0 && allDomains.size > 0);
   const query = String(options.query || "").trim().toLowerCase();
   const result = showDomains
     ? Array.from(domains.values()).filter(row => !query || row.label.includes(query) || row.family.toLowerCase().includes(query))

@@ -2,7 +2,7 @@ import { Search } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
 import { ClientUsage } from "@/components/ClientUsage";
 import { Pagination } from "@/components/Widgets";
-import { listClientInventory } from "@/lib/server/selectors/clients";
+import { listClientInventory, selectedClientValue } from "@/lib/server/selectors/clients";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { mobilePageSize, MobileClientList, MobileSection, scalar } from "../mobile-ui";
@@ -15,7 +15,7 @@ export default async function MobileClientsPage({ searchParams }: { searchParams
   const pageSize = mobilePageSize(scalar(params.pageSize));
   const clientsPage = listClientInventory({ page, pageSize, filters: { ...filters, client: "all" }, showInactive });
   const selected = filters.client && filters.client !== "all"
-    ? listClientInventory({ page: 1, pageSize: 1, filters, showInactive: true }).rows[0]
+    ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, client: filters.client }, showInactive: true }).rows[0]
     : undefined;
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });
   const scope = {
@@ -32,13 +32,14 @@ export default async function MobileClientsPage({ searchParams }: { searchParams
   };
   const desktop = new URLSearchParams();
   for (const [key, value] of Object.entries(filterParams)) if (value) desktop.set(key, value);
-  if (selected) desktop.set("client", selected.id);
+  const selectedKey = selectedClientValue(selected);
+  if (selectedKey) desktop.set("client", selectedKey);
   return (
     <MobileShell active="/m/clients" model={model} filters={filters} desktopPath={`/clients?${desktop}`}>
       {selected && <ClientUsage client={selected} filters={filters} params={params} mobile />}
       <MobileSection id="inventory" title="Clients" detail={`${clientsPage.total} devices`}>
         <form className="mobile-filter mobile-filter-grid" action="/m/clients" role="search">
-          {selected && <input type="hidden" name="client" value={selected.id} />}
+          {selected && <input type="hidden" name="client" value={selectedKey} />}
           {Object.entries(scope).map(([name, value]) => value && <input key={name} type="hidden" name={name} value={value} />)}
           <label className="mobile-search">
             <Search size={17} aria-hidden />
@@ -55,7 +56,7 @@ export default async function MobileClientsPage({ searchParams }: { searchParams
           </select>
           <button type="submit">Apply</button>
         </form>
-        <MobileClientList rows={clientsPage.rows} selected={selected?.id} keep={{ ...filterParams, page: String(clientsPage.page), pageSize: String(clientsPage.pageSize) }} />
+        <MobileClientList rows={clientsPage.rows} selected={selectedKey} keep={{ ...filterParams, page: String(clientsPage.page), pageSize: String(clientsPage.pageSize) }} />
         <Pagination basePath="/m/clients" page={clientsPage.page} pageSize={clientsPage.pageSize} total={clientsPage.total} totalPages={clientsPage.totalPages} extraParams={filterParams} />
       </MobileSection>
     </MobileShell>

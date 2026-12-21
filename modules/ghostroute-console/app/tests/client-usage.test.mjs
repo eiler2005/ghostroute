@@ -81,6 +81,27 @@ test("a query finds the complete app by one of its domains and pagination preser
   assert.deepEqual(result.rows.map(row => row.bytes), [2, 1]);
 });
 
+test("a mobile first visit without recognized apps opens domains unless apps are chosen explicitly", () => {
+  const rows = [sample("plain.example.invalid", 30, { app_family: "" })];
+  const fallback = clientUsage(rows, { fallbackDomains: true });
+  assert.equal(fallback.appCount, 0);
+  assert.equal(fallback.domainCount, 1);
+  assert.equal(fallback.showDomains, true);
+  assert.deepEqual(fallback.rows.map(row => row.label), ["plain.example.invalid"]);
+  const explicitApps = clientUsage(rows, { fallbackDomains: true, view: "apps" });
+  assert.equal(explicitApps.showDomains, false);
+  assert.deepEqual(explicitApps.rows, []);
+  assert.equal(explicitApps.total, 0);
+  assert.equal(clientUsage(rows).showDomains, false);
+  assert.equal(clientUsage([], { fallbackDomains: true }).showDomains, false);
+  assert.equal(clientUsage([sample("video.example.invalid", 30)], { fallbackDomains: true }).showDomains, false);
+  const kept = clientUsage(rows, { fallbackDomains: true, view: "domains", query: "plain", recent: true, page: "9" });
+  assert.equal(kept.showDomains, true);
+  assert.deepEqual(kept.rows.map(row => row.label), ["plain.example.invalid"]);
+  const keptApps = clientUsage(rows, { fallbackDomains: true, view: "apps", query: "plain", recent: true, page: "9" });
+  assert.equal(keptApps.showDomains, false);
+});
+
 test("the selected client's key owns its bytes even if a different device shares its display label", async t => {
   const root = mkdtempSync(join(tmpdir(), "console-usage-"));
   process.env.GHOSTROUTE_CONSOLE_DATA_DIR = root;
@@ -92,12 +113,26 @@ test("the selected client's key owns its bytes even if a different device shares
     },
   });
   const { getDb } = await import("../src/lib/server/store.ts");
-  const { clientUsageForDevice, listClientDestinationsByLane } = await import("../src/lib/server/selectors/clients.ts");
+  const { selectInventoryRowsForClient } = await import("../src/lib/server/selectors.ts");
+  const { clientUsageForDevice, listClientDestinationsByLane, selectedClientValue } = await import("../src/lib/server/selectors/clients.ts");
   hooks.deregister();
   const db = getDb();
   t.after(() => {
     db.close();
     rmSync(root, { recursive: true, force: true });
+  });
+  await t.test("client links distinguish profiles and reject ambiguous legacy IDs and aliases", () => {
+    const first = { id: "shared-id", client_key: "key-one", observed_aliases: ["legacy", "first-only"] };
+    const second = { id: "shared-id", client_key: "key-two", observed_aliases: ["legacy"] };
+    const other = { id: "key-two", client_key: "other" };
+    const rows = [other, first, second];
+    assert.deepEqual(selectInventoryRowsForClient(rows, selectedClientValue(second)), [second]);
+    assert.deepEqual(selectInventoryRowsForClient(rows, selectedClientValue(first)), [first]);
+    assert.deepEqual(selectInventoryRowsForClient(rows, "shared-id"), []);
+    assert.deepEqual(selectInventoryRowsForClient(rows, "legacy"), []);
+    assert.deepEqual(selectInventoryRowsForClient(rows, "first-only"), [first]);
+    assert.deepEqual(selectInventoryRowsForClient([other, first], "shared-id"), [first]);
+    assert.deepEqual(selectInventoryRowsForClient(rows, "all"), rows);
   });
   const now = new Date().toISOString();
   const write = db.prepare(`insert into client_destination_by_lane

@@ -260,7 +260,9 @@ test("client sites do not manufacture byte-attributed domains from DNS interest"
 
 test("client usage follows the selected device and drills into the same app bytes", async ({ page, isMobile }) => {
   await page.goto((isMobile ? "/m/clients" : "/clients") + "?period=week&search=Heavy");
-  await page.locator('a[href*="client=test-iphone-heavy"]').first().click();
+  const clientLink = page.locator('a[href*="client=test-iphone-heavy"]').first();
+  if (isMobile) await expect(clientLink).toContainText("Apps & domains");
+  await clientLink.click();
   const usage = page.getByRole("region", { name: "Client usage" });
   await expect(usage.getByRole("heading")).toContainText("Test/iPhone Heavy");
   await expect(usage).toContainText("Week");
@@ -271,7 +273,7 @@ test("client usage follows the selected device and drills into the same app byte
   await expect(usage.getByRole("status")).toContainText("Samples exceed the device counter");
   const totals = await summary.innerText();
   const telegram = usage.getByRole("listitem").filter({ hasText: "Telegram" });
-  await expect(telegram.locator("time")).toContainText("MSK");
+  await expect(telegram.locator("time")).toHaveText(/Latest interval \d{2}\.\d{2} \d{2}:\d{2} MSK/);
   const volume = await telegram.locator("progress").getAttribute("value");
   expect(Number(volume)).toBeGreaterThan(0);
   await telegram.getByRole("link").click();
@@ -291,6 +293,12 @@ test("client usage follows the selected device and drills into the same app byte
   expect(url.searchParams.get("period")).toBe("week");
   expect(url.searchParams.get("search")).toBe("Heavy");
   expect(url.searchParams.get("client")).toBe("test-iphone-heavy");
+  if (isMobile) {
+    await page.goto("/m/clients?period=week&client=test-iphone-heavy&search=unmatched&route=Direct");
+    await expect(usage.getByRole("heading")).toContainText("Test/iPhone Heavy");
+    await expect(usage).toContainText("Samples filtered by Direct");
+    await expect(page.locator("#inventory .mobile-row")).toHaveCount(0);
+  }
   await usage.getByRole("link", { name: "Close client usage" }).click();
   await expect(usage).toHaveCount(0);
 });

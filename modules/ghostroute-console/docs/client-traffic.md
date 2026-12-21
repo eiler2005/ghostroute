@@ -1,9 +1,17 @@
 # Client traffic in GhostRoute Console
 
+[По-русски](client-traffic-ru.md)
+
 Open **Clients**, select a device, then choose **Apps** or **Domains**.
 The desktop and mobile pages use the same server-rendered panel. A client
 on the mobile dashboard also opens that client's panel. Change the period
 in the device inventory on mobile or in the desktop page filters.
+
+On the phone, tap **Apps & domains** on the client row. If only domains
+have measured bytes, the panel opens on Domains. You can still select
+Apps to check the empty result. The inventory search only narrows the list.
+The open panel keeps its client and applies the selected traffic filters
+to its measurements, including a single route on a mixed-route device.
 
 ## Desktop and phone examples
 
@@ -40,8 +48,9 @@ device counter. The warning below makes the differing scopes visible.
   all eligible names agree. The panel marks these bytes separately and keeps
   them out of the domain list. An app with no known domains has no drilldown.
 - **Domains** shows named traffic, including background services and names
-  without an app match. The route and last observation time in Moscow are
-  shown for each destination. A host-derived portion is labeled **by host**.
+  without an app match. Each destination shows its route and **Latest
+  interval** in Moscow time. The stored time can be the start of a five-minute,
+  hourly or daily bucket. It does not establish a visit time. A host-derived portion is labeled **by host**.
 - A transfer may appear in both views. Adding the two totals would count it
   twice. Bars compare each row with the full selected view, including rows on
   other pages. Searching, sorting and paging leave those totals unchanged.
@@ -69,7 +78,9 @@ with the original timestamp. Other samples keep their own evidence.
 
 1. `listClientInventory` resolves the selected inventory row. Its
    `client_key` owns the observations, even if a different device has the
-   same display label. A selection with only an ID uses that ID as the key.
+   same display label or device ID. Links use the client key. An older
+   device ID or alias must resolve to one row. An ambiguous legacy link
+   opens no detail. Select the intended profile from the inventory.
 2. `clientUsageForDevice` calls `measuredClientDestinations` once for the
    selected key. It reads disjoint segments through `clientDestinationLaneRows`
    and applies route, channel, confidence and traffic class filters before
@@ -81,12 +92,24 @@ with the original timestamp. Other samples keep their own evidence.
    inferred amounts and provider/category guesses cannot create an app.
    App-only evidence retains the family and volume without inventing a domain.
    DNS and host portions for the same name merge after app filtering. The
-   newest transfer timestamp wins. Conflicting routes become **Mixed**.
+   most recent available interval wins. Conflicting routes become **Mixed**.
 4. `src/components/ClientUsage.tsx` renders the same result on `/clients`
    and `/m/clients`. The app and domain tabs, app selection, independent
    usage search, ordering and eight-row pages use GET parameters.
    The inventory search stays separate. Shared styles are part of
    `public/mobile-components.css` to support the inline mobile delivery path.
+
+## Reconciling counters
+
+Within a completed interval, match flow facts by ID and compare upload,
+download and total bytes per canonical client. For one bucket level, group
+by time, client key and channel. Compare `client_traffic_by_lane` **all**
+to the device totals in `client_traffic_*`. Compare the remaining lanes
+to `client_destination_by_lane` and `client_destination_traffic_*`.
+Check that the direct, proxy and unknown route amounts sum to bytes in
+each group. Repeat snapshots, nested time levels and these two measurement
+families cannot be added together. Passing these checks confirms consistency
+of the recorded data. Accelerated or short-lived connections may be absent.
 
 ## Verification
 

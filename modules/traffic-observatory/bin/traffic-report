@@ -804,6 +804,9 @@ else
   : > "$DEVICE_TOP_WAN"
 fi
 
+# Outbound-only logs produce no profile rows, even when counters need redaction.
+: > "$MOBILE_CLIENTS"
+: > "$MOBILE_DESTS"
 if [ -s "$MOBILE_LOG" ]; then
   awk -v totals="$MOBILE_TOTALS" -v clients_out="$MOBILE_CLIENTS" -v dests_out="$MOBILE_DESTS" '
     function conn_id(line,   start, body, parts) {
@@ -897,8 +900,6 @@ if [ -s "$MOBILE_LOG" ]; then
   [ -s "$MOBILE_DESTS" ] && sort -t'|' -k2,2nr -k1,1 "$MOBILE_DESTS" -o "$MOBILE_DESTS"
 else
   printf '0|0|0|0|0|0\n' > "$MOBILE_TOTALS"
-  : > "$MOBILE_CLIENTS"
-  : > "$MOBILE_DESTS"
 fi
 
 if [ -s "$CHANNEL_B_RELAY_LOG" ]; then

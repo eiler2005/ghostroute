@@ -28,7 +28,12 @@ case "${!#}" in
   *lan-device-counters-snapshot*) cat "$FIXTURE_DIR/current-lan.tsv" ;;
   *mobile-reality-counters.tsv*) cat "$FIXTURE_DIR/mobile.tsv" ;;
   *mobile-reality-counters-snapshot*) cat "$FIXTURE_DIR/current-mobile.tsv" ;;
-  *'ipset list'*|*sing-box.log*|*xray-channel-b-home.log*|*dns-forensics*) ;;
+  *sing-box.log*)
+    if [ "${OUTBOUND_ONLY:-0}" = "1" ]; then
+      printf '%s\n' '[42 1ms] outbound/direct[direct-out]: outbound connection to example.invalid'
+    fi
+    ;;
+  *'ipset list'*|*xray-channel-b-home.log*|*dns-forensics*) ;;
   *) echo "Unexpected remote request in JSON fixture" >&2; exit 1 ;;
 esac
 EOF
@@ -117,6 +122,18 @@ ruby -rjson -e '
     abort("bad LAN bucket evidence") unless lan["destination_evidence"] == "none"
   end
 ' "$TRAFFIC_OUT"
+
+# A nonempty log may have outbound events but no inbound client. The
+# health formatter must still redact the standalone counter evidence.
+OUTBOUND_ONLY=1 REPORT_REDACT_NAMES=1 \
+  TRAFFIC_LAN_FLOW_FACTS_FILE="$TMPDIR/lan-flow-facts.tsv" \
+  TRAFFIC_LAN_FLOW_FACTS_STATUS_FILE="$TMPDIR/lan-flow-facts.status" \
+  "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-report" today > "$TMPDIR/outbound-only.txt"
+grep -Eq '^Client profiles seen: +0$' "$TMPDIR/outbound-only.txt"
+if grep -Fq 'iphone-1' "$TMPDIR/outbound-only.txt"; then
+  echo "Counter identity leaked in mobile report" >&2
+  exit 1
+fi
 
 # A missing WAN baseline must not promote the current lifetime reading.
 mv "$TMPDIR/interface.tsv" "$TMPDIR/fixture-interfaces"

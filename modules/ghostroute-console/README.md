@@ -3,7 +3,7 @@
 [Coverage history](docs/traffic-coverage-history.md) provides byte-weighted
 daily and weekly diagnostics for the retained flow samples.
 
-[Client traffic](docs/client-traffic.md) covers the desktop and mobile
+[Client traffic](docs/client-traffic.md) ([Русский](docs/client-traffic-ru.md)) covers the desktop and mobile
 Apps and Domains views, client isolation, filters and drilldown.
 [Traffic quality](../../docs/traffic-quality.md) defines the byte accounting
 and release checks.

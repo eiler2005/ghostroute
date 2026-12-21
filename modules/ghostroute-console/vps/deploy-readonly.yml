@@ -105,13 +105,17 @@
                     or not (app / 'package.json').is_file()):
                 raise SystemExit('Expected an extracted Console release')
             files = set()
-            archive = subprocess.check_output(['git', 'archive', 'HEAD', 'modules/ghostroute-console/app'])
+            shared = root / 'modules/traffic-intelligence/lib'
+            if shared.resolve() != root.resolve() / 'modules/traffic-intelligence/lib':
+                raise SystemExit('Unexpected shared library path')
+            archive = subprocess.check_output(['git', 'archive', 'HEAD', 'modules/ghostroute-console/app',
+                                               'modules/traffic-intelligence/lib'])
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                 for entry in tar:
                     if entry.isdir():
                         continue
                     path = root / entry.name
-                    if not entry.isfile() or not path.is_file() or path.read_bytes() != tar.extractfile(entry).read():
+                    if not entry.isfile() or path.is_symlink() or not path.is_file() or path.read_bytes() != tar.extractfile(entry).read():
                         raise SystemExit('Export differs from Console HEAD')
                     files.add(path)
             if any(p.is_symlink() or (not p.is_dir() and p not in files) for p in app.rglob('*')):
@@ -590,6 +594,18 @@
       delegate_to: localhost
       become: false
       changed_when: true
+
+    - name: Sync the four shared classification sources used by the Console image
+      tags: [never, console_ui]
+      ansible.builtin.copy:
+        src: "{{ ghostroute_console_release_root }}/modules/traffic-intelligence/lib/{{ item }}"
+        dest: "{{ console_root }}/repo/modules/traffic-intelligence/lib/{{ item }}"
+        mode: "0644"
+      loop:
+        - app-family.mjs
+        - classification.mjs
+        - traffic-coverage.mjs
+        - traffic-name-evidence.mjs
 
     - name: Build Console image before touching the running container
       tags: [console_ui]

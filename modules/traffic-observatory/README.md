@@ -190,6 +190,12 @@ timestamp while the sampler continues advancing its SQLite state.
 
 ## Failure Modes
 
+A log can contain outgoing connections with no corresponding inbound profile.
+The local operator formatter initializes empty profile and destination lists
+before matching connections. Independent mobile counters remain redacted
+and the health summary reports zero profiles when no inbound record matches.
+This does not change the router requests or the machine accounting schema.
+
 If the isolated-channel cron runs but its export stops updating with a SQLite
 corruption error, verify an off-router copy of the database, sidecars if
 present, and the JSONL export before recovery. Use the scoped
