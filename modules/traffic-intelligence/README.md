@@ -22,6 +22,14 @@ contributions and both persisted five-minute tables. A match saves two
 rewrites. An updated raw reference remains available in the source fact.
 Later windows read the persisted layers in the same transaction. See the
 [collector contract](../ghostroute-console/docs/data-pyramid.md#collector-contract).
+
+Client totals and route splits use measured volume. Destination rankings
+can include detail even when a client or traffic class has no volume sample.
+The writer tracks the most recent observation across buckets. If a correction
+removes the last fact of the current Moscow day, it also clears the affected
+volume and destination buckets. Replaying a previous marker format requires
+retained v3 evidence in the affected period before extending the rebuild.
+
 The isolated worker reads the paired snapshots independently for the rolling
 Traffic Intelligence card. Neither path changes routing.
 
@@ -60,6 +68,15 @@ installation, running web server, router or VPS.
 интервал можно использовать повторно. Новая ссылка на строку журнала
 сохраняется в исходном факте. Остальные сводки читают сохранённые данные
 в той же транзакции. Подробнее в [описании сборщика](../ghostroute-console/docs/data-pyramid.md#collector-contract).
+
+Для итогов по устройствам и маршрутам используется измеренный объём.
+Рейтинг направлений может содержать детализацию и при отсутствии замера
+объёма для устройства или категории. Время последней активности берётся
+по самому позднему наблюдению во всех интервалах. Если исправление убирает
+последний факт за текущие московские сутки, сборщик очищает затронутые
+интервалы объёма и направлений. При старом формате маркера для расширения
+пересчёта нужны сохранившиеся данные v3 за соответствующий период.
+
 Отдельный процесс читает пары снимков для скользящего окна Traffic Intelligence.
 Маршрутизация остаётся за пределами обоих расчётов.
 
@@ -91,6 +108,15 @@ after installing Console dependencies.
 сравнивают содержимое 45 сводок трафика и трёх сводок DNS с принудительным
 пересчётом при одинаковом времени и входных данных. Команда выше запускает
 обе группы после установки зависимостей Console.
+
+The [counter tests](tests/counter-ownership.test.mjs) cover interval replacement,
+gaps and duplicates. The [route history tests](../ghostroute-console/app/tests/route-evidence-history.test.mjs)
+exercise repairs across midnight, independent week and month summaries,
+and missing historical inputs.
+
+Тесты счётчиков проверяют замену интервалов, пропуски и повторы. Тесты
+истории маршрутов охватывают пересчёт через полночь, независимые сводки
+за неделю и месяц и отсутствие старых исходных данных.
 
 | Check / Проверка | What the tests protect / Что проверяют тесты |
 |---|---|

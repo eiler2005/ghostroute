@@ -57,6 +57,34 @@ its bytes once per fact ID. Streams with identical or nested intervals remain
 independent. Their intervals cannot suppress other observations, including
 when replaying older records identified by stream evidence or allocation basis.
 
+An interim reading can straddle the boundary between two newer counter
+deltas. [Counter ownership](../../traffic-intelligence/lib/accounting/counter-ownership.mjs)
+requires continuous coverage in the same series. A chain from one later
+publication can cover the entire old interval. If one half of a pair is
+published again, the two later deltas must share a boundary and the first
+must start at the old baseline. A gap or a change of source cannot establish
+replacement. Keep the underlying facts for diagnostics.
+
+Route diagnostics aggregate five-minute records into hours, then days.
+Weeks and months both read days. If older child records have expired,
+the writer applies the change of the replayed children to the retained
+parent. A replay with identical input adds zero. Expired timestamps cannot
+be reconstructed from a total.
+
+Промежуточный замер может пересекать границу двух более поздних дельт.
+Для его замены нужна непрерывная цепочка одного счётчика в более позднем
+снимке. После повтора одной части пары допускаются две более поздние
+дельты с общей границей и совпадением начала первой дельты с началом
+исходного замера. Пропуск или смена источника исключают такую замену.
+Исходные факты сохраняются для диагностики.
+
+Для диагностики маршрутов сборщик сворачивает пятиминутные записи в часы,
+затем в дни. Из дней отдельно формируются недели и месяцы. Если часть
+старых записей уже удалена по сроку хранения, к сохранённому итогу
+прибавляется изменение за пересчитанный период. Повторный запуск с теми же
+данными даёт нулевую поправку. Точное время удалённых наблюдений из суммы
+восстановить невозможно.
+
 ### Verification at the retention boundary
 
 Both `verify:aggregates` and `verify:post-deploy` compare the total

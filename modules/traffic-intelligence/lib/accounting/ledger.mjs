@@ -1,4 +1,5 @@
 import { bucketOutputs, planBucketReplay } from "./bucket-replay.mjs";
+import { supersededCounters } from "./counter-ownership.mjs";
 import { explicitAccessChannel } from "./channels.mjs";
 import { recordNetworkBoundary } from "./network-boundary.mjs";
 import { trafficRetentionPolicy } from "./traffic-retention.mjs";
@@ -744,13 +745,16 @@ function isoMinusHours(iso, hours) {
 
 function aggregateDirtyStart(db, now) {
   const monthStart = mskWindowBounds("month", now).startUtc;
-  const hasAggregates = db.prepare("select 1 from client_traffic_5min limit 1").get();
+  const hasAggregates = db.prepare("select 1 from client_traffic_5min limit 1").get()
+    || db.prepare("select 1 from client_destination_traffic_5min limit 1").get();
   const todayStart = mskWindowBounds("today", now).startUtc;
   // After a gap longer than fine retention the daily billing history may be
   // the only remaining source. Never rebuild it from an empty fine layer.
   const { compact, rawDays } = trafficRetentionPolicy();
   if (!hasAggregates) {
-    return compact && db.prepare("select 1 from client_traffic_daily limit 1").get() ? todayStart : monthStart;
+    const hasDaily = compact && (db.prepare("select 1 from client_traffic_daily limit 1").get()
+      || db.prepare("select 1 from client_destination_traffic_daily limit 1").get());
+    return hasDaily ? todayStart : monthStart;
   }
   const hours = Math.max(1, number(process.env.GHOSTROUTE_ROLLUP_REBUILD_HOURS || 6));
   const rollingStart = isoMinusHours(now, hours);
@@ -858,6 +862,10 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
       measurement_role: raw.measurement_role || 'volume',
       raw,
     };
+    if (fact.accounting_bucket && row.snapshot_type === "traffic_facts") {
+      // Publication order is independent of the endpoint's measurement time.
+      fact.publication_time = row.collected_at;
+    }
     if (row.snapshot_type === "traffic_facts" && raw.evidence_level === "flow_sample" &&
         !fact.accounting_bucket && raw.allocation_basis !== "home_reality_connection_share") {
       // Classify while the original proof is available. The counter pass
@@ -895,35 +903,43 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
     selected = readRows(sourceRows);
   }
   const hasTrafficFacts = selected.length > 0 && !selected[0].legacy;
-  const counterSamples = new Set(selected.map(item => item.counter).filter(Boolean));
+  const counterSamples = new Set();
+  for (const { counter, fact } of selected) {
+    if (counter && fact?.measurement_role === "volume") counterSamples.add(counter);
+  }
   const rows = selected.map(item => item.fact).filter(row => row &&
     !(row.raw.allocation_basis === "home_reality_connection_share" && counterSamples.has(row.raw.sample_id)));
   selected = null;
   if (hasTrafficFacts) {
-    // A live observation extends the last retained counter interval. Once a
-    // later endpoint owns that entire interval, its earlier partial observation
-    // must not contribute another copy of the same cumulative bytes.
+    // A live observation can be replaced by a single interval or several
+    // adjacent intervals from a later publication of the same counter.
     // Completed streams can overlap or share timestamps. Their fact IDs
     // already remove replays, and their intervals own no other flow's bytes.
-    const counterIntervals = rows.filter(({ accounting_bucket, raw }) =>
-      accounting_bucket && raw.interval_start_utc && raw.interval_end_utc &&
+    const counterIntervals = rows.filter(({ accounting_bucket, measurement_role, raw }) =>
+      accounting_bucket && measurement_role === "volume" && raw.interval_start_utc && raw.interval_end_utc &&
       raw.measurement_kind !== 'completed_stream' && raw.measurement_scope !== 'completed_stream' &&
       raw.evidence_level !== 'caddy_connect_stream' && raw.allocation_basis !== 'completed_proxy_stream');
     const counterGroups = new Map();
     for (const row of counterIntervals) {
-      const key = JSON.stringify([row.client_key, row.channel, row.raw.measurement_scope, row.raw.client_ip || row.raw.source_ip || '']);
+      const source = row.raw.client_ip || row.raw.source_ip || row.raw.profile || row.raw.client_key || "";
+      const key = JSON.stringify([row.client_key, row.channel, row.raw.measurement_scope, source]);
       const list = counterGroups.get(key) || [];
       list.push(row);
       counterGroups.set(key, list);
     }
     const superseded = new Set();
     for (const list of counterGroups.values()) {
-      list.sort((a, b) => a.raw.interval_start_utc.localeCompare(b.raw.interval_start_utc)
-        || b.raw.interval_end_utc.localeCompare(a.raw.interval_end_utc) || b.rowid - a.rowid);
-      let coveredEnd = '';
+      for (const row of supersededCounters(list)) superseded.add(row);
+      // Only surviving intervals can own an equal or nested observation.
+      list.sort((a, b) => Date.parse(a.raw.interval_start_utc) - Date.parse(b.raw.interval_start_utc)
+        || Date.parse(b.raw.interval_end_utc) - Date.parse(a.raw.interval_end_utc) || b.rowid - a.rowid);
+      let coveredEnd = -Infinity;
       for (const row of list) {
-        if (row.raw.interval_end_utc <= coveredEnd) superseded.add(row);
-        else coveredEnd = row.raw.interval_end_utc;
+        if (superseded.has(row)) continue;
+        const end = Date.parse(row.raw.interval_end_utc);
+        if (!(Date.parse(row.raw.interval_start_utc) < end)) continue;
+        if (end <= coveredEnd) superseded.add(row);
+        else coveredEnd = end;
       }
     }
     const ownedRows = rows.filter((row) => !superseded.has(row));
@@ -932,13 +948,19 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
       if (superseded.has(row)) continue;
       const key = JSON.stringify([row.client_key, row.channel, row.raw.client_ip || row.raw.source_ip || '']);
       const list = intervals.get(key) || [];
-      list.push([row.raw.interval_start_utc, row.raw.interval_end_utc]);
+      list.push([Date.parse(row.raw.interval_start_utc), Date.parse(row.raw.interval_end_utc)]);
       intervals.set(key, list);
     }
-    return ownedRows.map((row) => ({ ...row, total_bytes: row.bytes,
-      measurement_role: !row.accounting_bucket && (intervals.get(JSON.stringify([row.client_key, row.channel, row.raw.client_ip || row.raw.source_ip || ''])) || [])
-        .some(([start, end]) => row.collected_at > start && row.collected_at <= end) ? 'detail' : row.measurement_role,
-    }));
+    for (const row of ownedRows) {
+      if (row.publication_time !== undefined) delete row.publication_time;
+      row.total_bytes = row.bytes;
+      if (!row.accounting_bucket) {
+        const key = JSON.stringify([row.client_key, row.channel, row.raw.client_ip || row.raw.source_ip || ""]);
+        const time = Date.parse(row.collected_at);
+        if (intervals.get(key)?.some(([start, end]) => time > start && time <= end)) row.measurement_role = "detail";
+      }
+    }
+    return ownedRows;
   }
   const grouped = new Map();
   for (const row of rows) {
@@ -989,6 +1011,8 @@ function addToGroup(map, key, seed, row) {
   current.attributed_bytes += number(row.attributed_bytes ?? (row.accounting_bucket ? 0 : rowTotal));
   current.flows += number(row.flows || 1);
   current.connections += number(row.connections);
+  if (row.last_seen > current.last_seen) current.last_seen = row.last_seen;
+  if (row.collected_at > current.collected_at) current.collected_at = row.collected_at;
   if (seed.destination_key || seed.destination) addAppEvidence(current, row);
   current.route = routeFromAggregate(current);
   map.set(key, current);
@@ -1671,6 +1695,7 @@ function topClientAnalyticsFromRows(rows, limit = 5) {
 function clientChannelObservedRows(rows) {
   const groups = new Map();
   for (const row of rows) {
+    if (row.measurement_role === "detail") continue;
     const key = [row.client_key, row.channel || "Unknown"].join("|");
     const current = groups.get(key) || {
       id: `${row.client_key}:${row.channel || "Unknown"}`,
@@ -1685,12 +1710,8 @@ function clientChannelObservedRows(rows) {
       traffic_collected_at: row.last_seen || row.collected_at,
       counter: { bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0, connections: 0 },
       accounting: { bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0, connections: 0 },
-      detail: { bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0, connections: 0 },
     };
-    const target = row.accounting_source === "device_counter_delta"
-      ? current.counter
-      : row.measurement_role === 'detail' ? current.detail
-      : row.accounting_bucket || !text(row.destination_key) ? current.accounting : current.detail;
+    const target = row.accounting_source === "device_counter_delta" ? current.counter : current.accounting;
     target.bytes += aggregateTotalBytes(row);
     target.via_vps_bytes += number(row.via_vps_bytes);
     target.direct_bytes += number(row.direct_bytes);
@@ -1704,7 +1725,7 @@ function clientChannelObservedRows(rows) {
     groups.set(key, current);
   }
   return Array.from(groups.values()).map((row) => {
-    const source = row.counter.bytes > 0 ? row.counter : row.accounting.bytes > 0 ? row.accounting : row.detail;
+    const source = row.counter.bytes > 0 ? row.counter : row.accounting;
     return {
       ...row,
       bytes: source.bytes,
@@ -1920,7 +1941,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
     unknown_bytes: number(row.unknown_bytes),
     last_seen: row.last_seen || row.collected_at,
   })).filter((row) => !row.accounting_bucket && isConcreteDestination(row.destination));
-  const dashboardAnalytics = buildDashboardAnalyticsFromRows(dashboardRows, {
+  const dashboardAnalytics = buildDashboardAnalyticsFromRows(groupedFlowRows.filter(row => row.measurement_role === "volume"), {
     now,
     period: window,
     vpsQuotaBytes: process.env.GHOSTROUTE_CONSOLE_VPS_QUOTA_BYTES,
@@ -2274,12 +2295,9 @@ function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
 
 // Keep the raw fact array local to this stage. DNS and dashboard windows
 // read the persisted layers in the same writer transaction.
-function rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, incremental) {
+function rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, previous, v3Day) {
   const from = bucketStartUtc(dirtyStart, "5min");
   const facts = flowFactsFromNormalized(db, from, computedAt);
-  const marker = db.prepare(`select detail_json from aggregate_state
-    where model='client_traffic_inputs' and window_key='all' and status='ok'`).pluck().get();
-  const previous = incremental && marker ? parseJson(marker, {}) : {};
   const { inputs, reused } = planBucketReplay(facts, previous?.v1);
   if (reused.size) {
     const actual = bucketOutputs(db, from, computedAt);
@@ -2291,7 +2309,7 @@ function rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, increme
   const outputs = bucketOutputs(db, from, computedAt);
   const metrics = { factCount: facts.length, inputBuckets: Object.keys(inputs).length, reusedBuckets: reused.size };
   writeAggregateState(db, "client_traffic_inputs", "all", computedAt, sourceVersion, "ok", {
-    v1: inputs, outputs, ...metrics,
+    v1: inputs, outputs, v3_day_start_utc: v3Day, ...metrics,
   });
   return metrics;
 }
@@ -2303,10 +2321,30 @@ export function rebuildPreparedWindows(db, computedAt = new Date().toISOString()
   // A v3 day can revise a route or recover a name before the rolling DNS
   // horizon. Do not widen DNS retention or erase retained history after a gap.
   const today = mskWindowBounds("today", computedAt).startUtc;
-  const dailyFacts = rollingStart > today && db.prepare(`select 1 from normalized_flows
+  const dailyFacts = db.prepare(`select 1 from normalized_flows
     where snapshot_type='traffic_facts' and ${FLOW_TIME} >= ? and ${FLOW_TIME} < ? limit 1`).get(today, computedAt);
-  const dirtyStart = dailyFacts ? today : rollingStart;
-  const { factCount, inputBuckets, reusedBuckets } = rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, incremental);
+  const marker = db.prepare(`select built_until_utc, detail_json from aggregate_state
+    where model='client_traffic_inputs' and window_key='all' and status='ok'`).get();
+  const previous = parseJson(marker?.detail_json, {});
+  let dirtyStart = dailyFacts && today < rollingStart ? today : rollingStart;
+  let v3Day = dailyFacts ? today : "";
+  if (!dailyFacts && rollingStart > today && marker?.built_until_utc > today && marker.built_until_utc <= computedAt) {
+    const first = Object.keys(previous?.v1 || {}).sort().find(start => start >= today && start < rollingStart
+      && start < marker.built_until_utc && previous.outputs?.[start]);
+    // Older markers lack the day field. Require retained v3 evidence in the
+    // bucket that would extend the rebuild before discarding its output.
+    const priorV3 = first && (previous?.v3_day_start_utc === undefined
+      ? db.prepare(`select 1 from traffic_facts
+          where coalesce(nullif(event_ts_utc, ''), collected_at) >= ?
+            and coalesce(nullif(event_ts_utc, ''), collected_at) < min(?, ?)
+            and collected_at <= ? limit 1`).get(first, isoPlusMs(first, 300000), marker.built_until_utc, marker.built_until_utc)
+      : previous.v3_day_start_utc === today);
+    if (priorV3) {
+      dirtyStart = first;
+      v3Day = today;
+    }
+  }
+  const { factCount, inputBuckets, reusedBuckets } = rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, incremental ? previous : {}, v3Day);
   const dnsStart = bucketStartUtc(rollingStart, "5min");
   const dnsEnd = parseSourceTimestamp(computedAt);
   rebuildDnsAggregates(db, computedAt, dnsStart, dnsEnd);

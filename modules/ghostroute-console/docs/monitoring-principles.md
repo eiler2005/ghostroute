@@ -152,7 +152,15 @@ upgrade can take longer while SQLite indexes DNS events and catalog domains.
 - Read-only derived snapshot data uses a short in-process TTL cache keyed by
   lightweight snapshot metadata, active filters and pagination args. The default
   TTL is 300 seconds and can be disabled with
-  `GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS=0`.
+  `GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS=0`. On a cache miss the reader
+  drops expired versions, including keys made obsolete by a newer snapshot.
+  Each process keeps at most 256 entries and evicts the oldest insertion
+  first. Entry size depends on the selected page and filters.
+
+  При промахе кеша Console удаляет просроченные версии, в том числе ключи
+  старых снимков. В каждом процессе хранится до 256 записей. Первыми
+  удаляются самые ранние. Расход памяти зависит от размеров страниц
+  и выбранных фильтров.
 - Health, Live, mobile pages and JSON APIs must build their chrome from
   prepared read models. Mobile Health reads `console_page_summaries.health_mobile`
   for status cards, capped alarms, Deploy Gate, health probes and leak evidence;

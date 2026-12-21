@@ -64,6 +64,57 @@ const sample = { fact_id: "one", client_key: "fixture", client_label: "Fixture",
   destination: "source.invalid", route: "Unknown", bytes: 42, unknown_bytes: 42, connections: 1 };
 const later = { ...sample, fact_id: "two", event_ts_utc: late, bytes: 15, unknown_bytes: 15 };
 
+const at = minute => new Date(Date.UTC(2026, 2, 16, 11, minute)).toISOString();
+const counter = (id, from, to, bytes) => ({
+  ...sample, fact_id: id, evidence_level: "counter", destination_kind: "unattributed_counter",
+  destination: "", bytes, unknown_bytes: bytes, measurement_scope: "lan", event_ts_utc: at(to),
+  interval_start_utc: at(from), interval_end_utc: at(to),
+});
+
+test("a later adjacent pair replaces an interim counter before checking nested intervals", t => {
+  const { db, ingest, publish, total, compare } = fixture(t);
+  ingest([counter("interim", 30, 36, 60)], at(36));
+  publish();
+  assert.equal(total(), 60);
+  const first = counter("first", 30, 35, 50);
+  const second = counter("second", 35, 40, 50);
+  ingest([first, second], at(41));
+  assert.equal(publish().factCount, 2);
+  assert.equal(total(), 100);
+  assert.deepEqual(db.prepare("select bytes from client_traffic_5min order by bucket_start_utc").pluck().all(), [50, 50]);
+  assert.equal(db.prepare("select count(*) from traffic_facts").pluck().get(), 3);
+  assert.equal(publish().reusedBuckets, 2);
+  compare();
+  for (const [minute, fact, expected] of [[42, second, 100], [43, first, 100], [44, counter("second", 35, 40, 55), 105]]) {
+    ingest([fact], at(minute));
+    assert.equal(publish().factCount, 2);
+    assert.equal(total(), expected);
+    compare();
+  }
+});
+
+test("a counter cannot claim an adjacent interval of another series or a detail row", t => {
+  for (const change of [{ measurement_scope: "other" }, { client_ip: "192.0.2.9" }, { measurement_role: "detail" }]) {
+    const { ingest, publish, total } = fixture(t);
+    ingest([counter("interim", 30, 36, 60)], at(36));
+    ingest([counter("first", 30, 35, 50), { ...counter("second", 35, 40, 50), ...change }], at(41));
+    publish();
+    assert.equal(total(), change.measurement_role ? 60 : 110);
+  }
+});
+
+test("only an eligible volume counter can replace a legacy profile sample", t => {
+  const { ingest, publish, total } = fixture(t);
+  const profile = { ...sample, event_ts_utc: at(36), sample_id: "part", allocation_basis: "home_reality_connection_share" };
+  const volume = { ...counter("volume", 30, 36, 60), sample_id: "part" };
+  ingest([profile, { ...volume, measurement_role: "detail" }], at(37));
+  publish();
+  assert.equal(total(), 42);
+  ingest([volume], at(38));
+  publish();
+  assert.equal(total(), 60);
+});
+
 function fixture(t) {
   const db = new Database(":memory:");
   t.after(() => db.close());
@@ -172,6 +223,7 @@ test("the new Moscow day keeps prior traffic history and starts a fresh marker",
   const { db, ingest, publish, total, compare } = fixture(t);
   ingest([sample, later]);
   publish();
+  db.prepare("delete from normalized_flows").run();
   const next = "2026-03-16T21:06:00.000Z";
   ingest([{ ...later, fact_id: "next", event_ts_utc: "2026-03-16T21:01:00.000Z" }], next);
   assert.equal(publish(next).reusedBuckets, 0);
@@ -210,6 +262,105 @@ test("removing the last early sample clears its prior contribution", t => {
   assert.equal(publish().reusedBuckets, 1);
   assert.equal(total(), 15);
   compare();
+});
+
+test("replay clears both fine tables when the only current-day fact disappears", t => {
+  const { db, ingest, publish, compare } = fixture(t);
+  ingest([sample]);
+  assert.equal(publish().factCount, 1);
+  db.prepare("delete from normalized_flows").run();
+
+  assert.equal(publish().factCount, 0);
+  for (const table of ["client_traffic_5min", "client_destination_traffic_5min"]) {
+    assert.equal(db.prepare(`select count(*) from ${table}`).pluck().get(), 0);
+  }
+  compare();
+});
+
+test("full replay recovers current-day coverage from the previous marker format", t => {
+  const { db, ingest, publish, total } = fixture(t);
+  ingest([sample]);
+  publish();
+  db.prepare(`update aggregate_state set detail_json=json_remove(detail_json, '$.v3_day_start_utc')
+    where model='client_traffic_inputs'`).run();
+  db.prepare("delete from normalized_flows").run();
+
+  assert.equal(rebuildPreparedWindows(db, now, { incremental: false }).factCount, 0);
+  assert.equal(total(), null);
+});
+
+for (const [report, facts] of [
+  ["an empty v3 report", []],
+  ["a v3 report from the previous Moscow day", [{ ...sample, event_ts_utc: "2026-03-15T20:50:00.000Z" }]],
+]) {
+  test(`an old marker preserves legacy history with ${report}`, t => {
+    const { db, ingest, publish, total } = fixture(t);
+    const { lastInsertRowid } = db.prepare(`insert into snapshots(type,collected_at,source,path,payload_json)
+      values('traffic',?,'test','test','{}')`).run(early);
+    db.prepare(`insert into normalized_flows(snapshot_id,snapshot_type,collected_at,
+      client,channel,destination,route,confidence,bytes,connections,traffic_class,direct_bytes,raw_json)
+      values(?,'traffic',?,'Fixture','Home Wi-Fi/LAN','source.invalid','Direct','exact',42,1,'client',42,'{}')`).run(lastInsertRowid, early);
+    ingest(facts, "2026-03-16T12:35:00.000Z");
+    db.prepare("delete from normalized_flows where snapshot_type='traffic_facts'").run();
+    assert.equal(db.prepare("select count(*) from traffic_facts").pluck().get(), facts.length);
+    assert.equal(publish().factCount, 1);
+    assert.equal(total(), 42);
+    db.prepare(`update aggregate_state set detail_json=json_remove(detail_json, '$.v3_day_start_utc')
+      where model='client_traffic_inputs'`).run();
+    db.prepare("delete from normalized_flows").run();
+
+    assert.equal(publish().factCount, 0);
+    assert.equal(total(), 42);
+  });
+}
+
+test("a late timestamp correction moves the fact in both fine tables", t => {
+  const { db, ingest, publish, compare } = fixture(t);
+  ingest([sample]);
+  publish();
+  ingest([{ ...sample, event_ts_utc: late }]);
+
+  assert.equal(publish().factCount, 1);
+  for (const table of ["client_traffic_5min", "client_destination_traffic_5min"]) {
+    assert.deepEqual(db.prepare(`select bucket_start_utc, bytes from ${table}`).all(),
+      [{ bucket_start_utc: late, bytes: 42 }]);
+  }
+  compare();
+});
+
+test("destination detail remains visible without supplying unmeasured dashboard volume", t => {
+  const { db, ingest, publish } = fixture(t);
+  const detail = { ...sample, traffic_class: "personal_cloud", measurement_role: "detail" };
+  const dashboard = trafficClass => JSON.parse(db.prepare(`select payload_json from traffic_window_snapshots
+    where kind='dashboard' and window='today' and traffic_class=?`).pluck().get(trafficClass));
+  const assertDetail = (trafficClass, volume) => {
+    const payload = dashboard(trafficClass);
+    assert.equal(payload.totals.observedBytes, volume);
+    assert.equal(payload.dashboardAnalytics.trafficToday.totalBytes, volume);
+    assert.equal(payload.detailCoverage.detailBytes, 42);
+    assert.equal(payload.dashboardAnalytics.topDestinations[0].bytes, 42);
+  };
+  ingest([detail]);
+  publish();
+  assert.equal(db.prepare("select count(*) from client_traffic_5min").pluck().get(), 0);
+  assertDetail("all", 0);
+  assertDetail("personal_cloud", 0);
+
+  ingest([{ ...later, destination: "", destination_kind: "unattributed_counter", evidence_level: "counter",
+    bytes: 100, unknown_bytes: 100, interval_start_utc: "2026-03-16T02:00:00.000Z", interval_end_utc: late }]);
+  publish();
+  assertDetail("all", 100);
+  assertDetail("personal_cloud", 0);
+});
+
+test("prepared activity uses the latest bucket across hourly and fine rows", t => {
+  const { db, ingest, publish } = fixture(t);
+  ingest([sample, later]);
+  publish();
+  const payload = JSON.parse(db.prepare(`select payload_json from traffic_window_snapshots
+    where kind='dashboard' and window='today' and traffic_class='all'`).pluck().get());
+  assert.equal(payload.devices[0].last_seen, late);
+  assert.equal(payload.flows.find(row => row.destination === sample.destination).last_seen, late);
 });
 
 test("a legacy connection share remains until an independent counter supersedes it", t => {

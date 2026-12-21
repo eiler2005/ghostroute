@@ -11,17 +11,28 @@ import { bucketStartUtc, toMskKey } from "../src/lib/time/window.mjs";
 const app = path.resolve(import.meta.dirname, "..");
 
 // Load the real server selectors without compiling Next or opening the operator DB.
-async function fixture(t, endpoint = "live") {
+async function fixture(t, endpoint = "live", { cacheTtl } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "console-queries-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   process.env.GHOSTROUTE_CONSOLE_DATA_DIR = path.join(tmp, "data");
   process.env.GHOSTROUTE_ALARM_STATE_MODE = "file";
   process.env.GHOSTROUTE_CONSOLE_REPO_ROOT = tmp;
   process.env.GHOSTROUTE_CONSOLE_BUILD_COMMIT = "fixture";
+  if (cacheTtl !== undefined) {
+    const previousTtl = process.env.GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS;
+    process.env.GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS = String(cacheTtl);
+    t.after(() => {
+      if (previousTtl === undefined) delete process.env.GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS;
+      else process.env.GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS = previousTtl;
+    });
+  }
   execFileSync(process.execPath, ["scripts/seed-gui-test-db.mjs"], { cwd: app, stdio: "pipe" });
   const lib = path.join(app, "src/lib/server");
   for (const name of ["paths", "alarm-state", "store", "selectors"]) {
-    const source = fs.readFileSync(path.join(lib, name + ".ts"), "utf8");
+    const cacheProbe = name === "selectors" && cacheTtl !== undefined
+      ? "\nexport { cacheGet, derivedCache };\n"
+      : "";
+    const source = fs.readFileSync(path.join(lib, name + ".ts"), "utf8") + cacheProbe;
     const js = stripTypeScriptTypes(source).replace(/from "([^"]+)"/g, (_, specifier) => {
       if (specifier.startsWith("./") && !specifier.endsWith(".mjs")) return 'from "' + specifier + '.mjs"';
       const url = specifier.startsWith(".") ? pathToFileURL(path.resolve(lib, specifier)) : import.meta.resolve(specifier);
@@ -43,6 +54,62 @@ async function fixture(t, endpoint = "live") {
   const { GET } = await import(pathToFileURL(path.join(tmp, endpoint + ".mjs")));
   return { db, selectors, store, tmp, GET };
 }
+
+test("DNS selector drops expired versions and bounds a burst of distinct cache keys", async t => {
+  const { db, selectors, GET } = await fixture(t, "dns", { cacheTtl: 300_000 });
+  const writer = new db.constructor(db.name);
+  t.after(() => writer.close());
+  const day = Date.parse(bucketStartUtc(new Date(), "day"));
+  t.mock.timers.enable({ apis: ["Date"], now: day + 12 * 60 * 60_000 });
+  const url = new URL("https://example.invalid/api/dns?pageSize=50");
+  const query = async () => {
+    const response = await GET({ nextUrl: url });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const initial = await query();
+  assert.ok(initial.queries.length > 0);
+  const cache = selectors.derivedCache;
+  const queryEntries = () => [...cache].filter(([key]) => key.startsWith("list-dns-query-log:"));
+  const [[initialKey, initialEntry]] = queryEntries();
+  assert.deepEqual(await query(), initial);
+  assert.equal(cache.get(initialKey), initialEntry, "an unchanged request reuses the cached result");
+
+  const publish = writer.prepare(
+    "insert into snapshots(type,collected_at,source,path,payload_json) values('traffic_facts',?,'fixture','fixture','{}')"
+  );
+  for (let count = 0; count < 12; count++) {
+    t.mock.timers.tick(60_000);
+    publish.run(new Date().toISOString());
+    assert.deepEqual(await query(), initial);
+  }
+  assert.equal(cache.has(initialKey), false);
+  assert.equal(queryEntries().length, 5, "a read after each publication caches a new DB version");
+  assert.ok([...cache.values()].every(entry => entry.expiresAt > Date.now()));
+
+  for (let page = 2; page <= 280; page++) {
+    url.searchParams.set("page", String(page));
+    await query();
+  }
+  assert.equal(cache.size, 256);
+
+  url.searchParams.delete("page");
+  url.searchParams.set("fresh", "1");
+  assert.deepEqual(await query(), initial);
+  assert.equal(queryEntries().length, 1, "fresh=1 clears then rebuilds the requested result");
+
+  const size = cache.size;
+  assert.throws(() => selectors.cacheGet("fixture-error", () => { throw new Error("fixture"); }), /fixture/);
+  assert.equal(cache.size, size, "a build failure is never cached");
+});
+
+test("disabling the derived cache skips all writes to it", async t => {
+  const { selectors, GET } = await fixture(t, "dns", { cacheTtl: 0 });
+  const nextUrl = new URL("https://example.invalid/api/dns?pageSize=50");
+  const response = await GET({ nextUrl });
+  assert.ok((await response.json()).queries.length > 0);
+  assert.equal(selectors.derivedCache.size, 0);
+});
 
 test("today's flow lists keep the last prepared sessions until the next publication and expire at Moscow midnight", async t => {
   const { db, selectors, GET } = await fixture(t, "flows");

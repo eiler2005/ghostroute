@@ -88,6 +88,7 @@ const TRAFFIC_DEVICE_TYPES = new Set(["traffic_facts", "traffic_summary", "traff
 const TRAFFIC_DNS_TYPES = new Set(["dns", "traffic_evidence", "traffic"]);
 const ALERT_CONTEXT_TYPES = new Set(["traffic_facts", "traffic_summary", "traffic_evidence", "dns", "health", "leaks", "domains"]);
 const DERIVED_CACHE_TTL_MS = Number(process.env.GHOSTROUTE_CONSOLE_DERIVED_CACHE_TTL_MS || 300_000);
+const DERIVED_CACHE_MAX_ENTRIES = 256;
 const derivedCache = new Map<string, { expiresAt: number; value: any }>();
 const USE_PREPARED_WINDOWS = process.env.GHOSTROUTE_CONSOLE_USE_PREPARED_WINDOWS !== "0";
 
@@ -104,8 +105,16 @@ function cacheGet<T>(key: string, build: () => T): T {
   const now = Date.now();
   const cached = derivedCache.get(key);
   if (cached && cached.expiresAt > now) return cached.value as T;
+  // Versioned keys may never be looked up again after a write.
+  for (const [entryKey, entry] of derivedCache) {
+    if (!(entry.expiresAt > now)) derivedCache.delete(entryKey);
+  }
   const value = build();
   derivedCache.set(key, { expiresAt: now + DERIVED_CACHE_TTL_MS, value });
+  if (derivedCache.size > DERIVED_CACHE_MAX_ENTRIES) {
+    const oldest = derivedCache.keys().next();
+    if (!oldest.done) derivedCache.delete(oldest.value);
+  }
   return value;
 }
 

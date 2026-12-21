@@ -485,7 +485,18 @@ function writeLaneStates(db, sourceVersion, dirtyStartUtc, dirtyEndUtc, updatedA
   }
 }
 
-function addRouteEvidence(map, key, seed, row) {
+const routeEvidenceMetrics = ["bytes", "via_vps_bytes", "direct_bytes", "unknown_bytes", "flows"];
+
+function routeEvidenceKey(row, bucketKey = row.bucket_key) {
+  return JSON.stringify([
+    bucketKey, row.client_key, row.channel, row.destination_key, row.traffic_lane,
+    row.dns_category, row.route_evidence, row.route, row.intended_route, row.route_verification,
+    row.route_status, row.matched_ipset,
+  ]);
+}
+
+function addRouteEvidence(map, seed, row) {
+  const key = routeEvidenceKey(seed);
   const current = map.get(key) || {
     ...seed,
     bytes: 0,
@@ -500,14 +511,34 @@ function addRouteEvidence(map, key, seed, row) {
   current.via_vps_bytes += number(row.via_vps_bytes);
   current.direct_bytes += number(row.direct_bytes);
   current.unknown_bytes += number(row.unknown_bytes);
-  current.flows += number(row.flows || 1);
+  current.flows += number(row.flows);
   const seen = text(row.collected_at || row.last_seen || "");
-  if (seen && (!current.first_seen_utc || seen < current.first_seen_utc)) current.first_seen_utc = seen;
-  if (seen && (!current.last_seen_utc || seen > current.last_seen_utc)) current.last_seen_utc = seen;
+  const firstSeen = row.first_seen_utc || seen;
+  const lastSeen = row.last_seen_utc || seen;
+  if (firstSeen && (!current.first_seen_utc || firstSeen < current.first_seen_utc)) current.first_seen_utc = firstSeen;
+  if (lastSeen && (!current.last_seen_utc || lastSeen > current.last_seen_utc)) current.last_seen_utc = lastSeen;
   map.set(key, current);
 }
 
+function addRouteEvidenceChange(changes, key, row, sign) {
+  const change = changes.get(key) || {};
+  for (const field of routeEvidenceMetrics) {
+    change[field] = number(change[field]) + sign * number(row[field]);
+  }
+  changes.set(key, change);
+}
+
 function rebuildRouteEvidenceDefects(db, facts, ranges, updatedAt) {
+  const sourceLayer = { hour: "5min", day: "hour", week: "day", month: "day" };
+  const parentLayers = { "5min": ["hour"], hour: ["day"], day: ["week", "month"] };
+  const changes = { hour: new Map(), day: new Map(), week: new Map(), month: new Map() };
+  const [dirtyStart, dirtyEnd] = ranges["5min"];
+  const readRows = db.prepare(`
+    select rowid, * from client_route_evidence_defects
+     where bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?
+     order by bucket_start_utc
+  `);
+  const deleteRow = db.prepare("delete from client_route_evidence_defects where rowid = ?");
   const ipCache = db.prepare(`
     select ip, provider, category_hint, traffic_lane_hint, dns_category_hint
       from ip_enrichment_cache
@@ -522,51 +553,88 @@ function rebuildRouteEvidenceDefects(db, facts, ranges, updatedAt) {
     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const [layer, [startUtc, endUtc]] of Object.entries(ranges)) {
-    db.prepare("delete from client_route_evidence_defects where bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?").run(layer, startUtc, endUtc);
     const grouped = new Map();
-    for (const row of facts || []) {
-      const ts = text(row.collected_at || row.last_seen || "");
-      if (!ts || Date.parse(ts) < Date.parse(startUtc) || Date.parse(ts) >= Date.parse(endUtc)) continue;
-      const bucket = bucketStartUtc(ts, layer);
-      const bucketKey = toMskKey(bucket, layer);
-      const routeEvidence = routeEvidenceFor(row);
-      const classification = routeClassificationFor(row, ipCache);
-      const key = [
-        layer,
-        bucketKey,
-        row.client_key,
-        row.channel,
-        classification.destination_key,
-        classification.traffic_lane,
-        classification.dns_category,
-        routeEvidence,
-        row.route,
-        row.intended_route,
-        row.route_verification,
-        row.route_status,
-        row.matched_ipset,
-      ].join("|");
-      addRouteEvidence(grouped, key, {
-        bucket_granularity: layer,
-        bucket_key: bucketKey,
-        bucket_start_utc: bucket,
-        client_key: text(row.client_key),
-        client_label: text(row.client_label || row.client_key),
-        channel: text(row.channel, "Unknown"),
-        destination_key: classification.destination_key,
-        destination_label: classification.destination_label,
-        traffic_lane: classification.traffic_lane,
-        dns_category: classification.dns_category,
-        category: classification.category,
-        provider: classification.provider,
-        route_evidence: routeEvidence,
-        route: text(row.route, "Unknown"),
-        intended_route: text(row.intended_route, "Unknown"),
-        route_verification: text(row.route_verification || "unknown"),
-        route_status: text(row.route_status || "unknown"),
-        matched_ipset: text(row.matched_ipset || ""),
-      }, row);
+    if (sourceLayer[layer]) {
+      const [sourceStart, sourceEnd] = ranges[sourceLayer[layer]];
+      let childBucket, bucketKey, bucketStart;
+      for (const row of readRows.iterate(sourceLayer[layer], startUtc, endUtc)) {
+        if (row.bucket_start_utc !== childBucket) {
+          childBucket = row.bucket_start_utc;
+          bucketKey = toMskKey(childBucket, layer);
+          bucketStart = toUtcIsoFromMskKey(bucketKey, layer);
+        }
+        addRouteEvidence(grouped, {
+          ...row, bucket_granularity: layer, bucket_key: bucketKey, bucket_start_utc: bucketStart,
+        }, row);
+        if (childBucket >= sourceStart && childBucket < sourceEnd) {
+          addRouteEvidenceChange(changes[layer], routeEvidenceKey(row, bucketKey), row, 1);
+        }
+      }
+    } else {
+      const start = Date.parse(startUtc);
+      const end = Date.parse(endUtc);
+      for (const row of facts) {
+        const ts = Date.parse(row.collected_at || row.last_seen || "");
+        if (!Number.isFinite(ts) || ts < start || ts >= end) continue;
+        const bucketKey = toMskKey(ts, layer);
+        addRouteEvidence(grouped, {
+          ...routeClassificationFor(row, ipCache),
+          bucket_granularity: layer,
+          bucket_key: bucketKey,
+          bucket_start_utc: toUtcIsoFromMskKey(bucketKey, layer),
+          client_key: text(row.client_key),
+          client_label: text(row.client_label || row.client_key),
+          channel: text(row.channel, "Unknown"),
+          route_evidence: routeEvidenceFor(row),
+          route: text(row.route, "Unknown"),
+          intended_route: text(row.intended_route, "Unknown"),
+          route_verification: text(row.route_verification || "unknown"),
+          route_status: text(row.route_status || "unknown"),
+          matched_ipset: text(row.matched_ipset || ""),
+        }, { ...row, flows: row.flows || 1 });
+      }
     }
+
+    const deleteIds = [];
+    const parents = parentLayers[layer] || [];
+    let oldBucket, parentKeys;
+    for (const old of readRows.iterate(layer, startUtc, endUtc)) {
+      if (parents.length && old.bucket_start_utc !== oldBucket) {
+        oldBucket = old.bucket_start_utc;
+        parentKeys = parents.map(parent => toMskKey(oldBucket, parent));
+      }
+      for (const [index, parent] of parents.entries()) {
+        addRouteEvidenceChange(changes[parent], routeEvidenceKey(old, parentKeys[index]), old, -1);
+      }
+      const key = routeEvidenceKey(old);
+      const replacement = grouped.get(key);
+      const missingFirst = old.first_seen_utc && old.first_seen_utc < dirtyStart &&
+        (!replacement?.first_seen_utc || replacement.first_seen_utc > old.first_seen_utc);
+      const missingLast = old.last_seen_utc && old.last_seen_utc >= dirtyEnd &&
+        (!replacement?.last_seen_utc || replacement.last_seen_utc < old.last_seen_utc);
+      if (missingFirst || missingLast) {
+        // Expired children still contribute to the old parent. Apply only the
+        // change from the rewritten child buckets so a replay is idempotent.
+        const change = changes[layer]?.get(key);
+        if (!change) {
+          grouped.delete(key);
+          continue;
+        }
+        const repaired = { ...old };
+        for (const field of routeEvidenceMetrics) repaired[field] += change[field];
+        if (repaired.bytes < 0 || repaired.via_vps_bytes < 0 || repaired.direct_bytes < 0 || repaired.flows < 0) {
+          grouped.delete(key);
+          continue;
+        }
+        const retained = [missingFirst && old.first_seen_utc, missingLast && old.last_seen_utc].filter(Boolean);
+        const first = [retained[0], replacement?.first_seen_utc].filter(Boolean).sort()[0];
+        const last = [retained.at(-1), replacement?.last_seen_utc].filter(Boolean).sort().at(-1);
+        grouped.set(key, { ...repaired, first_seen_utc: first, last_seen_utc: last });
+      }
+      deleteIds.push(old.rowid);
+    }
+    changes[layer]?.clear();
+    for (const id of deleteIds) deleteRow.run(id);
     for (const row of grouped.values()) {
       insert.run(row.bucket_granularity, row.bucket_key, row.bucket_start_utc, row.client_key, row.client_label,
         row.channel, row.destination_key, row.destination_label, row.traffic_lane, row.dns_category,
