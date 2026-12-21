@@ -793,6 +793,9 @@ total, and do not add synthetic `all` lanes to class-specific rows.
 
 ## Traffic Intelligence card
 
+[Stability checks](../../../docs/traffic-types.md#stability-checks) ·
+[Проверка стабильности](../../../docs/traffic-types.md#проверка-стабильности)
+
 The desktop and mobile traffic views read the private aggregate in
 `traffic-types/latest.json` under the Console data directory. This card
 covers all LAN clients across the latest nine available polls of the day,

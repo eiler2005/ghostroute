@@ -86,6 +86,22 @@ function recordLimits(dir, env) {
   return command => JSON.parse(fs.readFileSync(path.join(dir, path.basename(command) + ".limits"), "utf8"));
 }
 
+function assertPublishedTraffic(db) {
+  const rows = db.prepare("select type, path, payload_json from snapshots where type in ('traffic_evidence','traffic_facts') order by id").all();
+  assert.deepEqual(rows.map(row => row.type), ["traffic_evidence", "traffic_facts"]);
+  const [raw, facts] = rows.map(row => {
+    const payload = JSON.parse(row.payload_json);
+    assert.deepEqual(JSON.parse(fs.readFileSync(row.path, "utf8")), payload);
+    return payload;
+  });
+  assert.deepEqual(raw, evidence);
+  assert.equal(facts.schema_version, 3);
+  assert.equal(facts.source.source_report, "traffic-evidence");
+  assert.equal(facts.generated_at, raw.generated_at);
+  assert.equal(facts.traffic_facts[0].bytes, 42);
+  assert.equal("traffic_evidence" in facts, false);
+}
+
 for (const combined of [true, false]) {
   test(`full collector preserves separate evidence and facts snapshots (combined=${combined})`, t => {
     const { dir, env, facts: command, run, polls } = fixture(t);
@@ -101,19 +117,24 @@ for (const combined of [true, false]) {
       "health", "deploy_gate", "leaks", "domains", "dns",
     ]);
     assert.deepEqual(db.prepare("select ok_count, error_count from collector_runs").get(), { ok_count: 10, error_count: 0 });
-    const rows = db.prepare("select type, path, payload_json from snapshots where type in ('traffic_evidence','traffic_facts') order by id").all();
-    assert.deepEqual(rows.map(row => row.type), ["traffic_evidence", "traffic_facts"]);
-    const [raw, facts] = rows.map(row => {
-      const payload = JSON.parse(row.payload_json);
-      assert.deepEqual(JSON.parse(fs.readFileSync(row.path, "utf8")), payload);
-      return payload;
-    });
-    assert.deepEqual(raw, evidence);
-    assert.equal(facts.schema_version, 3);
-    assert.equal(facts.traffic_facts[0].bytes, 42);
-    assert.equal("traffic_evidence" in facts, false);
+    assertPublishedTraffic(db);
   });
 }
+
+test("combined collection records a failed health check and still publishes one traffic pair", t => {
+  const { dir, env, run, polls } = fixture(t);
+  const script = path.join(dir, "modules/ghostroute-health-monitor/bin/router-health-report");
+  fs.writeFileSync(script, '#!/bin/sh\necho "${0##*/}" >> "$CALLS"\nexit 1\n');
+  const db = run(true);
+  assert.deepEqual(polls(), ["traffic-evidence"]);
+  const calls = fs.readFileSync(env.CALLS, "utf8").trim().split("\n");
+  assert.equal(calls.filter(name => name === "router-health-report").length, 2);
+  assert.equal(calls.at(-1), "traffic-evidence");
+  assert.deepEqual(db.prepare("select ok_count, error_count from collector_runs").get(), { ok_count: 9, error_count: 1 });
+  assert.deepEqual(db.prepare("select type from collector_errors").pluck().all(), ["health"]);
+  assert.equal(db.prepare("select count(*) from snapshots where type = 'health'").pluck().get(), 0);
+  assertPublishedTraffic(db);
+});
 
 test("combined collection honors explicit limits and hides failed command arguments and output", t => {
   const { dir, env, facts, run, log } = fixture(t);

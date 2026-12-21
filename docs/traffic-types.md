@@ -80,6 +80,47 @@
 Только `pass` подтверждает проверенное окно и источник. Для замены сборщика
 нужны также [независимая сверка и проверенный откат](traffic-quality.md#release-decision).
 
+### Проверка стабильности
+
+После обновления запишите время начала наблюдения. Через 5–8 часов
+проверьте несколько полных циклов, затем повторите проверку за сутки,
+включая часы активного использования. Достаточно штатного сбора.
+Дополнительный пилот и постоянно включённый ноутбук не нужны.
+
+1. **Дошли ли данные?** Сравните с предыдущим циклом время последнего замера,
+   общую отметку времени двух снимков и время обработки на VPS. В журнале сборщика
+   отдельно проверьте ошибки. При отказе отчёта здоровья трафик может
+   обновиться, а полный цикл останется с ошибкой. Если обновилось только
+   время обработки, проверьте исходные замеры.
+2. **Свежи ли замеры?** При проверке допуска и снимок, и последний
+   замер должны укладываться в 10 минут включительно.
+   Более старые данные дают `insufficient` даже при высоких
+   процентах. Задержка между публикациями сама по себе не доказывает
+   пропуск опроса на роутере. Проверьте последовательность замеров.
+3. **Сохраняется ли покрытие?** Сопоставьте последние девять опросов
+   с [полным часом](traffic-quality.md#час-по-данным-штатного-сборщика).
+   Из 13 отметок первая задаёт начало часа, в сумму входят 12 приращений.
+   Для длинного периода берите непересекающиеся интервалы одного источника,
+   складывайте байты и заново вычисляйте H/F и A/H. Разделяйте дни по
+   московской полуночи. Указывайте пропуски. `pass` относится только к
+   проверенному окну. `below_minimum` означает, что измерений достаточно,
+   но хотя бы один порог не достигнут.
+4. **Сходятся ли байты?** Для одного клиента и периода сверяйте идентификаторы
+   записей и суммы по направлениям с `traffic-facts` v3. Счётчики устройств,
+   WAN и LAN могут пересекаться. Отсутствие измерения нельзя считать нулём.
+   Отдельно сравните минимум `MemAvailable`, объём и число операций
+   [записи на USB](../modules/traffic-observatory/docs/usb-polling-ru.md)
+   за равные интервалы без перезагрузок и сбросов счётчиков.
+
+В [истории за день](../modules/ghostroute-console/docs/traffic-coverage-history.md)
+смотрите `identifiedPct` и `appsOfIdentifiedPct`. Поле `appsOfNamedPct`
+учитывает только имена из DNS. История может включать менее точные
+связи с DNS. Пустой интервал возможен и при отсутствии трафика.
+
+Повторные пропуски, дубли или расхождение сумм разберите сразу.
+Сохраните границы окна и причину сбоя в закрытом отчёте. При низком
+покрытии сначала проверьте вклад крупных потоков без имени.
+
 ### Эксплуатация на VPS
 
 Запуск и возврат описаны [ниже](#operations). На VPS команда
@@ -161,6 +202,45 @@ especially after midnight. Run `./tests/run-traffic.sh --quality --summary en`
 for a fresh release decision. Only `pass` satisfies this check for that source
 and window. Replacing accounting still requires [independent controls and
 rollback](traffic-quality.md#release-decision).
+
+### Stability checks
+
+Record the start time after an update. Review several full cycles after
+5–8 hours, then check a full day including busy periods. Regular collection
+continues without an extra pilot or an operator laptop.
+
+1. **Did the data arrive?** Compare the last observation, the shared timestamp
+   of the snapshot pair and the VPS processing time with the previous cycle.
+   Check collector errors separately. A failed health report can leave a
+   valid traffic publication alongside a partial run. If only processing
+   time advances, check the source observations.
+2. **Is the data fresh?** At validation time both the snapshot and the last
+   observation must be at most ten minutes old. Exactly ten minutes qualifies.
+   Older data yields `insufficient` even with high coverage. A delay between
+   publications alone cannot establish a missed router poll. Check the
+   observation sequence.
+3. **Does coverage hold?** Compare the last nine polls with a
+   [fixed hour](traffic-quality.md#one-hour-from-the-regular-collector).
+   The first of 13 polls sets the baseline. Count the next 12 increments.
+   For longer periods sum bytes over disjoint intervals from the same
+   source and recompute H/F and A/H. Split days at Moscow midnight and
+   record gaps. A `pass` applies only to its window. A `below_minimum`
+   result means sufficient observations but at least one missed threshold.
+4. **Do the bytes reconcile?** For the same client and period compare record
+   IDs and directional byte totals with `traffic-facts` v3. Device, WAN and
+   LAN counters can overlap. Keep missing measurements distinct from zero.
+   Separately compare minimum `MemAvailable`, [USB write volume and operation
+   count](../modules/traffic-observatory/docs/usb-polling.md) over equal
+   intervals without reboots or counter resets.
+
+In [daily history](../modules/ghostroute-console/docs/traffic-coverage-history.md)
+use `identifiedPct` and `appsOfIdentifiedPct`. The `appsOfNamedPct`
+field covers DNS names only. History can include weaker DNS matches.
+An empty slot can also mean there was no traffic.
+
+Investigate recurring gaps, duplicates or mismatched totals immediately.
+Keep window boundaries and the failure reason in a private report. For low
+coverage, check how much of the volume came from large unnamed flows first.
 
 ### Operations
 

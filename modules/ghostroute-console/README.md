@@ -1,5 +1,9 @@
 # GhostRoute Console
 
+[Traffic Intelligence stability checks](../../docs/traffic-types.md#stability-checks)
+([Проверка стабильности](../../docs/traffic-types.md#проверка-стабильности))
+cover the paired snapshots, worker output and coverage card on desktop and mobile.
+
 [Coverage history](docs/traffic-coverage-history.md) provides byte-weighted
 daily and weekly diagnostics for the retained flow samples.
 

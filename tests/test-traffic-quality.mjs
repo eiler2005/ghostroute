@@ -1151,6 +1151,23 @@ test("an original answer can support a verified continuing tuple, never an IP-on
   assert.equal(checkTrafficQuality(data, now).status, "below_minimum");
 });
 
+test("a fresh snapshot cannot extend the ten-minute lifetime of its last observation", () => {
+  const cutoff = now - 60_000 + 600_000; // The last poll precedes generation by one minute.
+  const atCutoff = checkTrafficQuality(boundary, cutoff);
+  const pastCutoff = checkTrafficQuality(boundary, cutoff + 1);
+  assert.equal(atCutoff.status, "pass");
+  assert.deepEqual(atCutoff.reasons, []);
+  assert.equal(pastCutoff.status, "insufficient");
+  assert.deepEqual(pastCutoff.reasons, ["stale_or_future"]);
+  for (const result of [atCutoff, pastCutoff]) {
+    assert.equal(result.destinationsPass, true);
+    assert.equal(result.appsPass, true);
+  }
+  assert.deepEqual(pastCutoff.coverage, atCutoff.coverage);
+  assert.deepEqual(pastCutoff.blockBytes, atCutoff.blockBytes);
+  assert.equal(pastCutoff.polls, atCutoff.polls);
+});
+
 test("a future sample, a malformed time, or a stale report cannot pass with perfect percentages", () => {
   assert.equal(checkTrafficQuality(boundary, now - 900_000).status, "insufficient");
   const stale = structuredClone(boundary);
@@ -1185,6 +1202,31 @@ test("the release CLI rejects historical reports, filters and invalid input with
       rmSync(folder, { recursive: true, force: true });
     }
   }
+});
+
+test("a passing nine-poll window can hide low application coverage over the full hour", () => {
+  const data = report({
+    polls: 13,
+    bytes: poll => poll >= 1 && poll <= 3 ? [4_000_000, 16_000_000, 5_000_000] : atTarget,
+  });
+  const current = checkTrafficQuality(data, now);
+  assert.equal(current.status, "pass");
+  assert.equal(current.polls, 9);
+  assert.equal(current.coverage.flowBytes, 112_500_000);
+  assert.equal(current.coverage.applications.ofNamedPct, 80);
+
+  // Exclude the opening poll. The first three increments each carry twice the usual volume.
+  const end = now - 60_000;
+  const hour = observedInterval(data, end - 3_600_000, end);
+  assert.equal("status" in hour, false);
+  assert.equal(hour.polls, 12);
+  assert.equal(hour.up, 360);
+  assert.equal(hour.down, 187_499_640);
+  assert.equal(hour.coverage.flowBytes, 187_500_000);
+  assert.equal(hour.coverage.destinations.identifiedBytes, 150_000_000);
+  assert.equal(hour.coverage.applications.identifiedCatalogBytes, 84_000_000);
+  assert.equal(hour.coverage.applications.ofNamedPct, 56);
+  assert.ok(hour.coverage.applications.ofNamedPct < current.appsMinimumPct);
 });
 
 test("the passive hour CLI summarizes one fixed interval without promotion or identifiers", () => {

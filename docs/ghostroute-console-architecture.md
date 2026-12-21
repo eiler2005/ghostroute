@@ -152,6 +152,11 @@ Layer 3 UI read models
     -> advisory review actions
     -> dry-run only; applied=0 in this phase
 
+  Traffic Intelligence worker on the VPS (parallel to SQLite)
+    -> reads traffic_evidence and traffic_facts snapshots with matching timestamps
+    -> writes traffic-types/latest.json and bounded history
+    -> supplies the network-wide card on /traffic and /m/traffic
+
 Layer 4 request-time cache
   in-process derived selector cache
     -> keyed by read_model_state / lightweight snapshot metadata
@@ -272,13 +277,24 @@ verification, route status, DNS link confidence and DNS timestamp status.
 Every normal traffic fact must preserve the invariant
 `bytes = via_vps_bytes + direct_bytes + unknown_bytes`.
 
-Traffic Intelligence is a separate interpretation layer above those facts. It
-reads traffic facts and DNS links, then writes local deterministic labels into
+Traffic Intelligence has two consumers of the same facts. The Console
+classifier reads traffic facts and DNS links, then writes local labels into
 `destination_enrichment` and dry-run review rows into `decision_candidates`.
 Those rows can power the `/intelligence` GUI, coarse `trafficClass` filters,
 fine categories, action hints and human explanations. They must not alter fact
 bytes, route verification, DNS confidence, managed-domain policy, filter rules
 or router/VPS state.
+
+The [VPS worker](traffic-types.md#collection-and-release) runs without network
+access or router credentials. It reads snapshots through a read-only mount
+and writes diagnostics to a separate directory. With combined collection,
+Console runs the independent checks first, then requests evidence and facts
+together. A failed health report can leave a recorded error alongside a valid
+traffic pair. Check the full run and the traffic publication separately.
+An incomplete pair waits for its counterpart. If processing fails, the worker
+keeps the previous result and records the error in `watch-state.json`.
+The card shows a rolling window across the LAN. It does not change client
+totals or the accounting tables. See the [stability checks](traffic-types.md#stability-checks).
 
 Profile counter deltas measure client volume. Destination detail can overlap
 that volume and can cover a different interval. Console keeps legacy estimates

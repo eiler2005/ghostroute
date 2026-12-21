@@ -41,6 +41,28 @@ fixtures. `./tests/run-console.sh --fast` includes module JSON contracts,
 deployment and maintenance fixtures, unit checks and the build. The
 `run-traffic.sh` and `run-console.sh` flags select different suites.
 
+## Traffic publication and freshness
+
+Run these offline checks from the repository root with the Console app
+dependencies installed. The collector uses temporary reports and SQLite.
+
+```sh
+./tests/run-traffic.sh --coverage
+(
+  cd modules/ghostroute-console/app
+  node --test tests/combined-traffic.test.mjs tests/traffic-origin.test.mjs \
+    tests/network-boundary.test.mjs tests/device-counter-source.test.mjs \
+    tests/traffic-coverage-history.test.mjs
+)
+```
+
+The fixtures check whether a failed health report stays visible while a
+valid traffic pair reaches disk and SQLite. They also cover invalid pairs,
+client and network counters, the ten-minute freshness boundary and the
+difference between the last nine polls and a fixed hour. For a running
+installation follow the [stability checks](../../../docs/traffic-types.md#stability-checks).
+The separate `--quality` command reads live data.
+
 ## Refresh the Console preview
 
 From the repository root, build the local server and run the
