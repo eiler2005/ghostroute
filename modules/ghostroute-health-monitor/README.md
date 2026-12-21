@@ -84,6 +84,11 @@ evidence and never mutate routing, services, catalogs or secrets. `leak-check`
 may append health probe evidence to the router health-monitor log directory,
 which is the module-owned monitoring state.
 
+The client split probes look up the exact host and successive parent names in
+the managed and direct catalogs. A direct exception takes precedence over its
+managed parent. Keep the full log window and the service timeout intact. When
+a report slows down, compare the durations of the individual probes first.
+
 `managed-egress-check` compares the primary owned VPS path with the active
 router managed egress. It checks router TCP/TLS reachability to the primary
 cover endpoint, raw backup TCP/TLS reachability when a backup profile is

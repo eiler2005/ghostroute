@@ -433,21 +433,13 @@ analyze_client_split() {
     function line_ts() {
       return $2 " " $3
     }
-    function is_managed(host,   suffix) {
-      for (suffix in managed) {
-        if (host == suffix) return 1
-        if (length(host) > length(suffix) &&
-            substr(host, length(host) - length(suffix), 1) == "." &&
-            substr(host, length(host) - length(suffix) + 1) == suffix) return 1
-      }
-      return 0
-    }
-    function is_direct_allowed(host,   suffix) {
-      for (suffix in direct_allow) {
-        if (host == suffix) return 1
-        if (length(host) > length(suffix) &&
-            substr(host, length(host) - length(suffix), 1) == "." &&
-            substr(host, length(host) - length(suffix) + 1) == suffix) return 1
+    # Probe the exact name and its parent labels without scanning the catalog.
+    function matches_suffix(host, catalog,   dot) {
+      while (host != "") {
+        if (host in catalog) return 1
+        dot = index(host, ".")
+        if (!dot) break
+        host = substr(host, dot + 1)
       }
       return 0
     }
@@ -505,8 +497,8 @@ analyze_client_split() {
         total++
         host = host_by_id[id]
         if (host == "") host = outbound_host_by_id[id]
-        managed_host = is_managed(host)
-        direct_allowed_host = is_direct_allowed(host)
+        managed_host = matches_suffix(host, managed)
+        direct_allowed_host = matches_suffix(host, direct_allow)
         if (outbound_by_id[id] == "reality") {
           reality++
           if (direct_allowed_host || (is_direct_like(host) && !managed_host)) {

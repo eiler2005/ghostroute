@@ -255,6 +255,35 @@ EOF
 tail -1 "$RAW_FILE" | grep -F '"probe":"mobile_routing_leaks"' | grep -F '"status":"OK"' | grep -F 'managed_direct=0' >/dev/null
 unset SINGBOX_CONFIG_PATH
 
+# Match complete labels, including nested direct exceptions. Suffix lookalikes
+# must not match and the first outbound for each connection remains decisive.
+cat >> "$FIXTURE/dnsmasq.conf" <<'EOF'
+ipset=/managed.invalid/STEALTH_DOMAINS
+EOF
+printf '%s\n' 'direct.managed.invalid' > "$FIXTURE/direct-domains"
+export HEALTH_MONITOR_DIRECT_DOMAINS_FILE="$FIXTURE/direct-domains"
+cat > "$SINGBOX_LOG_PATH" <<EOF
++0300 ${TODAY} 10:06:00 INFO [110 0ms] inbound/vless[reality-in]: inbound connection to a.B.Managed.Invalid:443
++0300 ${TODAY} 10:06:00 INFO [110 1ms] outbound/direct[direct-out]: outbound connection to a.b.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [110 2ms] outbound/vless[reality-out]: outbound connection to a.b.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [111 0ms] inbound/vless[reality-in]: inbound connection to unmanaged.invalid:443
++0300 ${TODAY} 10:06:00 INFO [111 1ms] outbound/direct[direct-out]: outbound connection to unmanaged.invalid:443
++0300 ${TODAY} 10:06:00 INFO [112 0ms] inbound/vless[reality-in]: inbound connection to x.direct.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [112 1ms] outbound/direct[direct-out]: outbound connection to x.direct.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [113 0ms] inbound/vless[reality-in]: inbound connection to y.direct.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [113 1ms] outbound/vless[reality-out]: outbound connection to y.direct.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [114 0ms] inbound/vless[reality-in]: inbound connection to indirect.managed.invalid:443
++0300 ${TODAY} 10:06:00 INFO [114 1ms] outbound/vless[reality-out]: outbound connection to indirect.managed.invalid:443
+EOF
+"$MONITOR_DIR/run-probes"
+tail -1 "$RAW_FILE" | grep -F 'total=5 reality=2 direct=3 unresolved=0 managed_direct=1 direct_via_vps=1' \
+  | grep -F 'sample_managed_direct=a.b.managed.invalid sample_direct_via_vps=y.direct.managed.invalid' >/dev/null
+unset HEALTH_MONITOR_DIRECT_DOMAINS_FILE
+if grep -Eq 'for *\([^)]* in (managed|direct_allow)\)' "$MONITOR_DIR/run-probes"; then
+  echo 'Client leak checks must not iterate the entire domain catalog for each connection' >&2
+  exit 1
+fi
+
 cat > "$SINGBOX_LOG_PATH" <<EOF
 +0300 ${TODAY} 11:00:00 INFO [200 0ms] inbound/socks[dnscrypt-socks-in]: inbound connection from 127.0.0.1:50010
 +0300 ${TODAY} 11:00:00 INFO [200 0ms] inbound/socks[dnscrypt-socks-in]: inbound connection to vtb.ru:443
