@@ -84,6 +84,13 @@ test('compact limits expire paired aggregates, DNS and raw evidence without dele
 
 test('a full billing cycle survives a gap in fine history, without old destination detail', t => {
   const { db } = fixture(t);
+  const insertCounter = db.prepare(`insert into client_counter_daily(
+    day_start_utc,day_msk_key,client_key,client_label,channel,bytes,via_vps_bytes,direct_bytes,
+    unknown_bytes,flows,last_seen_utc,confidence) values(?,?,'test','Fixture','LAN',10,0,10,0,1,?,'observed')`);
+  for (const days of [32, 31, 16]) {
+    const at = ago(days);
+    insertCounter.run(at, at.slice(0, 10), now);
+  }
   for (let day = 0; day <= 30; day++) {
     const key = new Date(Date.UTC(2026, 9, day)).toISOString().slice(0, 10);
     const at = new Date(Date.UTC(2026, 9, day - 1, 21)).toISOString();
@@ -98,6 +105,7 @@ test('a full billing cycle survives a gap in fine history, without old destinati
   pruneTrafficHistory(db, now, { aggregatesOnly: true });
   assert.equal(budgetHistory(db, 'today', 'client', 1, new Date(now)).forecast, 310);
   assert.equal(db.prepare('select count(*) from client_traffic_daily').pluck().get(), 30);
+  assert.deepEqual(db.prepare('select day_start_utc from client_counter_daily order by 1').pluck().all(), [ago(31), ago(16)]);
   assert.equal(db.prepare("select count(*) from client_destination_traffic_daily where day_start_utc < ?").pluck().get(ago(14)), 0);
   assert.equal(db.prepare("select count(*) from client_traffic_by_lane where bucket_start_utc < ? and (destinations_count != 0 or top_destinations_json != '[]')").pluck().get(ago(14)), 0);
   assert.deepEqual(assertTrafficVolumeContract(db, now).excludedLaneBuckets, {});

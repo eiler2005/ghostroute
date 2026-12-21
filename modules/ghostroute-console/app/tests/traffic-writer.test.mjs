@@ -3,6 +3,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 import { ensureConsoleSchema, insertNormalizedSnapshot } from "../scripts/lib/normalize.mjs";
 import { rebuildPreparedWindows } from "../../../traffic-intelligence/lib/accounting/ledger.mjs";
+import { recordDailyCounterVolumes } from "../../../traffic-intelligence/lib/accounting/daily-counter-volume.mjs";
 
 // Exercise the application-owned writer against the real Traffic Intelligence
 // transaction. Catch unbounded reads without a platform-dependent RSS budget.
@@ -136,6 +137,146 @@ function fixture(t) {
   };
   return { db, ingest, publish, read, total, compare };
 }
+
+function counterWindowFixture(t, day) {
+  const { db, ingest, publish } = fixture(t);
+  const ip = "10.77.0.42";
+  const label = "lan-host-01";
+  const current = `2026-06-${day}T08:05:00.000Z`;
+  const collectedAt = `2026-06-${day}T08:10:00.000Z`;
+  const computedAt = `2026-06-${day}T09:00:00.000Z`;
+  const volume = { ...sample, client_key: ip, client_ip: ip, client_label: label,
+    destination: "", destination_kind: "unattributed_counter", evidence_level: "counter",
+    event_ts_utc: current };
+  const detail = { ...sample, client_key: ip, client_ip: ip, client_label: label,
+    fact_id: "detail", event_ts_utc: current, measurement_role: "detail", bytes: 12, unknown_bytes: 12 };
+  insertNormalizedSnapshot(db, {
+    type: "traffic_summary", collectedAt, command: "fixture", file: "fixture",
+    payload: { devices: [{ id: ip, ip, label, channel: sample.channel, total_bytes: 100,
+      direct_bytes: 100, evidence: ["lan-device-counters.tsv"] }] },
+  });
+  const dashboard = (window, trafficClass = "all") => JSON.parse(db.prepare(`select payload_json from traffic_window_snapshots
+    where kind='dashboard' and window=? and traffic_class=?`).pluck().get(window, trafficClass));
+  return { db, ingest, publish: (at = computedAt) => publish(at), collectedAt, dashboard, volume, detail };
+}
+
+test("dashboard windows with the same Moscow bounds use the same measured volume", t => {
+  const { ingest, publish, collectedAt, dashboard, volume, detail } = counterWindowFixture(t, "01");
+  ingest([volume, detail], collectedAt);
+  publish();
+
+  const today = dashboard("today");
+  assert.equal(today.totals.observedBytes, 100);
+  assert.equal(today.detailCoverage.detailBytes, 12);
+  const longer = ["week", "month"].map(window => dashboard(window));
+  for (const payload of longer) {
+    assert.equal(payload.windowStartUtc, today.windowStartUtc);
+    assert.equal(payload.windowEndUtc, today.windowEndUtc);
+    assert.equal(payload.detailCoverage.detailBytes, today.detailCoverage.detailBytes);
+  }
+  assert.deepEqual(longer.map(payload => payload.totals.observedBytes), [100, 100]);
+  assert.deepEqual(longer.map(payload => payload.totals.directBytes), [100, 100]);
+});
+
+test("a current-day counter replaces matching volume while preserving the previous day in longer windows", t => {
+  const { ingest, publish, collectedAt, dashboard, volume, detail } = counterWindowFixture(t, "02");
+  ingest([{ ...volume, fact_id: "previous", event_ts_utc: "2026-06-01T08:05:00.000Z",
+    bytes: 30, unknown_bytes: 30 }, volume, detail], collectedAt);
+  publish();
+
+  const today = dashboard("today");
+  assert.equal(today.totals.observedBytes, 100);
+  assert.equal(today.dashboardAnalytics.trafficToday.totalBytes, 100);
+  const longer = ["week", "month"].map(window => dashboard(window));
+  for (const payload of longer) {
+    assert.ok(payload.windowStartUtc < today.windowStartUtc);
+    assert.equal(payload.detailCoverage.detailBytes, 12);
+  }
+  assert.deepEqual(longer.map(payload => payload.totals.observedBytes), [130, 130]);
+  assert.deepEqual(longer.map(payload => payload.totals.directBytes), [100, 100]);
+  assert.deepEqual(longer.map(payload => payload.totals.unknownBytes), [30, 30]);
+});
+
+test("closed-day counter selection survives midnight, raw eviction and a new channel", t => {
+  const { db, ingest, publish, collectedAt, dashboard, volume, detail } = counterWindowFixture(t, "01");
+  const cloud = { ...volume, fact_id: "cloud", traffic_class: "personal_cloud", bytes: 17, unknown_bytes: 17 };
+  const remote = { ...volume, fact_id: "remote", channel: "Channel anyT", bytes: 8, unknown_bytes: 8 };
+  ingest([volume, cloud, detail], collectedAt);
+  publish();
+  assert.equal(dashboard("today").totals.observedBytes, 100);
+  assert.equal(dashboard("today", "personal_cloud").totals.observedBytes, 17);
+  db.prepare("delete from normalized_devices where snapshot_type='traffic_summary'").run();
+
+  const eventTs = "2026-06-02T08:05:00.000Z";
+  const next = "2026-06-02T09:00:00.000Z";
+  ingest([{ ...volume, fact_id: "next", event_ts_utc: eventTs, bytes: 30, unknown_bytes: 30 }], eventTs);
+  publish(next);
+  assert.equal(dashboard("today").totals.observedBytes, 30);
+  for (const window of ["week", "month"]) {
+    const payload = dashboard(window);
+    assert.equal(payload.totals.observedBytes, 130, window);
+    assert.equal(payload.totals.directBytes, 100, window);
+    assert.equal(payload.dashboardAnalytics.trafficToday.totalBytes, 30, window);
+    assert.equal(payload.dashboardAnalytics.topClients[0].bytes, 130, window);
+    assert.equal(payload.detailCoverage.detailBytes, 12, window);
+    assert.equal(dashboard(window, "personal_cloud").totals.observedBytes, 17, window);
+  }
+
+  ingest([{ ...remote, event_ts_utc: eventTs }], eventTs);
+  publish(next);
+  assert.equal(dashboard("today").totals.observedBytes, 38);
+  assert.equal(dashboard("week").totals.observedBytes, 138);
+  publish(next);
+  assert.equal(dashboard("month").totals.observedBytes, 138);
+
+  insertNormalizedSnapshot(db, {
+    type: "traffic_summary", collectedAt: "2026-06-02T08:30:00.000Z", command: "fixture", file: "fixture",
+    payload: { devices: [{ id: volume.client_key, ip: volume.client_ip, label: volume.client_label,
+      channel: volume.channel, total_bytes: 40, direct_bytes: 40, evidence: ["lan-device-counters.tsv"] }] },
+  });
+  publish(next);
+  assert.equal(dashboard("today").totals.observedBytes, 48);
+  assert.equal(dashboard("week").totals.observedBytes, 148);
+});
+
+test("daily selection combines distinct source deltas and rolls back an invalid replacement", t => {
+  const { db } = fixture(t);
+  const next = "2026-03-16T21:15:00.000Z";
+  const delta = {
+    client_key: "fixture", client_label: "Fixture", channel: sample.channel, confidence: "exact",
+    bytes: 42, via_vps_bytes: 0, direct_bytes: 42, unknown_bytes: 0, flows: 1, last_seen: late,
+  };
+  const read = () => db.prepare(`select day_msk_key, bytes, via_vps_bytes, direct_bytes, last_seen_utc
+    from client_counter_daily order by day_start_utc`).all();
+  const first = { ...delta, last_seen: early, direct_bytes: 0, via_vps_bytes: 42 };
+  recordDailyCounterVolumes(db, now, [delta, first]);
+  const expected = [{ day_msk_key: "2026-03-16", bytes: 84, via_vps_bytes: 42, direct_bytes: 42, last_seen_utc: late }];
+  assert.deepEqual(read(), expected);
+  recordDailyCounterVolumes(db, now, [first, delta]);
+  assert.deepEqual(read(), expected);
+  assert.throws(() => recordDailyCounterVolumes(db, now, [delta, { ...delta, bytes: 99 }]), /CHECK/);
+  assert.deepEqual(read(), expected);
+  recordDailyCounterVolumes(db, next, [{ ...delta, last_seen: "2026-03-17T00:05:00+03:00" }]);
+  assert.equal(read()[1].day_msk_key, "2026-03-17");
+  recordDailyCounterVolumes(db, next, []);
+  assert.deepEqual(read(), expected);
+});
+
+test("an unscoped summary at identical period boundaries stays a today-only fallback", t => {
+  const { db, publish } = fixture(t);
+  insertNormalizedSnapshot(db, {
+    type: "traffic_summary", collectedAt: "2026-06-01T08:00:00.000Z", command: "fixture", file: "fixture",
+    payload: { totals: { client_observed_bytes: 100, direct_bytes: 100 } },
+  });
+  publish("2026-06-01T09:00:00.000Z");
+  const rows = db.prepare(`select window, traffic_class, payload_json from traffic_window_snapshots
+    where kind='dashboard'`).all();
+  for (const { window, traffic_class: trafficClass, payload_json: json } of rows) {
+    const payload = JSON.parse(json);
+    assert.equal(payload.totals.observedBytes, window === "today" && trafficClass === "all" ? 100 : 0);
+    assert.deepEqual(payload.devices, []);
+  }
+});
 
 test("reference-only changes preserve the bucket while refreshing raw evidence", t => {
   const { db, ingest, publish, total, compare } = fixture(t);

@@ -404,6 +404,63 @@ Weekly and monthly rollups remain available for reports while retained.
 The UI reads the prepared month without substituting whole Monday-start weeks
 at a calendar boundary.
 
+### Daily client counters / Дневные счётчики клиентов
+
+The writer selects volume per Moscow day, client and channel. It reads
+trusted device deltas for today once, keeps their actual observation times
+for the chart and stores only their totals in `client_counter_daily` within
+the publication transaction. Multiple source addresses belonging to the
+same client and channel contribute their own deltas. Replaying a day replaces
+that day's selection. No raw samples or destinations enter this table.
+
+The Clients view displays the prepared amount for its selected traffic
+class, including an explicit zero. Channel application rankings use prepared
+clients for the selected period. Both verification commands compare device
+volumes, route splits and channel totals when the time range, publication
+and class match. This catches switches of source even if each individual
+view balances internally.
+
+For completed days a saved counter replaces matching client volume.
+A covered personal-cloud measurement remains available under its own filter.
+Other days and channels use their own facts. Older days without a saved
+counter keep their original daily totals. Destination evidence and the raw
+pyramid are unchanged. A whole-network summary without client ownership
+can only supply a fallback for the unfiltered Today view.
+
+Daily channel history and completed days for the budget forecast use the
+same precedence. Historical hourly charts still show the observed hourly
+samples. A daily total cannot determine the missing hourly distribution.
+An explicit history reset clears the counter table. Routine raw retention
+and bounded repairs preserve closed days.
+
+Сборщик выбирает источник объёма отдельно для каждых московских суток,
+клиента и канала. Он один раз читает доверенные приращения за сегодня.
+Время замеров используется для графика. В той же транзакции в
+`client_counter_daily` сохраняются только итоги счётчиков без исходных
+снимков и направлений. У одного клиента может быть несколько исходных
+адресов, приращения по каждому учитываются один раз. При повторном
+расчёте обновляется выбор только за пересчитываемый день.
+
+В карточке клиента для выбранного класса отображается подготовленная
+сумма, включая явный ноль. Рейтинги приложений по каналам используют
+список клиентов за выбранный период. Обе команды проверки сверяют суммы по
+устройствам, маршрутам и каналам, когда совпадают границы, время публикации
+и класс. Проверка обнаруживает смену источника даже при корректных суммах
+внутри каждого окна.
+
+За завершённые дни сохранённый счётчик заменяет соответствующий объём
+клиента. Перекрывающиеся данные личного облака доступны в своём фильтре.
+Старые дни без сохранённого счётчика сохраняют прежние дневные итоги.
+Направления и исходная пирамида измерений остаются без изменений.
+Общая сводка без привязки к клиентам применима только к итогам за сегодня
+без фильтра.
+
+Для дневной истории каналов и завершённых дней прогноза бюджета действует
+тот же приоритет. Исторический почасовой график показывает имеющиеся
+часовые замеры. По суточной сумме нельзя восстановить недостающие часы.
+Явный сброс истории удаляет дневные счётчики. Плановая очистка исходных
+данных и пересчёт ограниченного периода сохраняют закрытые дни.
+
 `Flow Explorer`, `DNS Query Log` and `Live` are detail workbenches, not
 historical aggregate surfaces. They always force `today` on the server,
 including mobile pages and `/api/flows`, `/api/dns`, `/api/live` and
@@ -618,7 +675,7 @@ five-minute limits still apply.
 | Raw client observations, event history and DNS links | 2 days |
 | Five-minute traffic totals, destinations, lanes and route evidence | 3 days |
 | Hourly, weekly and monthly buckets, DNS and remaining traffic detail | 14 days |
-| Daily client totals and the matching `day/all` projection | 31 days |
+| Daily client totals, selected device counters and the matching `day/all` projection | 31 days |
 
 The last exception covers the longest billing cycle. Daily totals have no
 destination column. After day 14 the matching `all` lane drops its destination

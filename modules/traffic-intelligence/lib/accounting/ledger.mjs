@@ -1,5 +1,6 @@
 import { bucketOutputs, planBucketReplay } from "./bucket-replay.mjs";
 import { supersededCounters } from "./counter-ownership.mjs";
+import { recordDailyCounterVolumes, retainedVolumeRows } from "./daily-counter-volume.mjs";
 import { explicitAccessChannel } from "./channels.mjs";
 import { recordNetworkBoundary } from "./network-boundary.mjs";
 import { trafficRetentionPolicy } from "./traffic-retention.mjs";
@@ -1590,18 +1591,21 @@ function aggregateRowsFromLayer(db, layer, startUtc, endUtc, detail = false, byT
   `).iterate(startUtc, endUtc);
 }
 
-function aggregateRowsForWindow(db, window, now) {
+function aggregateRowsForWindow(db, window, now, todayVolume) {
   const segments = windowAggregateSegments(window, now);
   function* rows() {
-    for (const detail of [true, false]) {
-      for (const segment of segments) {
-        yield* aggregateRowsFromLayer(db, segment.layer, segment.start, segment.end, detail);
-      }
+    for (const segment of segments) {
+      yield* aggregateRowsFromLayer(db, segment.layer, segment.start, segment.end, true);
     }
+    for (const segment of segments) {
+      if (segment.layer === "daily") yield* retainedVolumeRows(db, segment.start, segment.end);
+    }
+    yield* todayVolume;
   }
   return groupRows(
     rows(),
-    (row) => [row.client_key, row.channel, row.route, row.confidence, row.traffic_class, row.destination_key, row.measurement_role].join("|"),
+    (row) => [row.client_key, row.channel, row.route, row.confidence, row.traffic_class, row.destination_key, row.measurement_role,
+      Boolean(row.covered_by_counter)].join("|"),
     (row) => ({
       client_key: row.client_key,
       client_label: row.client_label,
@@ -1612,6 +1616,7 @@ function aggregateRowsForWindow(db, window, now) {
       destination_key: row.destination_key,
       accounting_bucket: Boolean(row.accounting_bucket),
       measurement_role: row.measurement_role,
+      covered_by_counter: Boolean(row.covered_by_counter),
       collected_at: row.collected_at,
       last_seen: row.last_seen,
     })
@@ -1659,7 +1664,7 @@ function groupRows(rows, keyFor, seedFor) {
 
 function preparedRowsForWindow(rows, trafficClass = "client") {
   return rows.filter((row) => {
-    if (!trafficClass || trafficClass === "all") return true;
+    if (!trafficClass || trafficClass === "all") return !row.covered_by_counter;
     if (trafficClass === "primary_client") return ["client", "personal_cloud"].includes(row.traffic_class);
     if (row.traffic_class === trafficClass) return true;
     return trafficClass === "client" && row.accounting_bucket && row.traffic_class === "client";
@@ -1692,11 +1697,15 @@ function topClientAnalyticsFromRows(rows, limit = 5) {
     });
 }
 
+function clientChannelKey(row) {
+  return [row.client_key, row.channel || "Unknown"].join("|");
+}
+
 function clientChannelObservedRows(rows) {
   const groups = new Map();
   for (const row of rows) {
     if (row.measurement_role === "detail") continue;
-    const key = [row.client_key, row.channel || "Unknown"].join("|");
+    const key = clientChannelKey(row);
     const current = groups.get(key) || {
       id: `${row.client_key}:${row.channel || "Unknown"}`,
       device_id: row.client_key,
@@ -1708,37 +1717,27 @@ function clientChannelObservedRows(rows) {
       last_seen: row.last_seen || row.collected_at,
       traffic_window_active: true,
       traffic_collected_at: row.last_seen || row.collected_at,
-      counter: { bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0, connections: 0 },
-      accounting: { bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0, connections: 0 },
+      bytes: 0,
+      via_vps_bytes: 0,
+      direct_bytes: 0,
+      unknown_bytes: 0,
+      flows: 0,
+      connections: 0,
     };
-    const target = row.accounting_source === "device_counter_delta" ? current.counter : current.accounting;
-    target.bytes += aggregateTotalBytes(row);
-    target.via_vps_bytes += number(row.via_vps_bytes);
-    target.direct_bytes += number(row.direct_bytes);
-    target.unknown_bytes += number(row.unknown_bytes);
-    target.flows += number(row.flows || 1);
-    target.connections += number(row.connections);
+    current.bytes += aggregateTotalBytes(row);
+    current.via_vps_bytes += number(row.via_vps_bytes);
+    current.direct_bytes += number(row.direct_bytes);
+    current.unknown_bytes += number(row.unknown_bytes);
+    current.flows += number(row.flows || 1);
+    current.connections += number(row.connections);
     if (Date.parse(row.last_seen || row.collected_at || "") > Date.parse(current.last_seen || "")) {
       current.last_seen = row.last_seen || row.collected_at;
       current.traffic_collected_at = row.last_seen || row.collected_at;
     }
     groups.set(key, current);
   }
-  return Array.from(groups.values()).map((row) => {
-    const source = row.counter.bytes > 0 ? row.counter : row.accounting;
-    return {
-      ...row,
-      bytes: source.bytes,
-      total_bytes: source.bytes,
-      via_vps_bytes: source.via_vps_bytes,
-      direct_bytes: source.direct_bytes,
-      unknown_bytes: source.unknown_bytes,
-      flows: source.flows,
-      connections: source.connections,
-      route: routeFromAggregate(source),
-      accounting_bucket: row.counter.bytes > 0 || row.accounting.bytes > 0,
-    };
-  }).filter((row) => number(row.bytes) > 0);
+  return Array.from(groups.values()).filter((row) => row.bytes > 0)
+    .map((row) => ({ ...row, total_bytes: row.bytes, route: routeFromAggregate(row), accounting_bucket: true }));
 }
 
 export function deviceCounterRowsForWindow(db, window, now, registry = loadDeviceAttributions()) {
@@ -1869,17 +1868,14 @@ function clientObservedRows(rows) {
   );
 }
 
-function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
+function buildPreparedWindowPayload(db, window, facts, now, trafficClass, todayTimeline) {
   const bounds = mskWindowBounds(window, now);
   const registry = loadDeviceAttributions();
   const rows = preparedRowsForWindow(facts, trafficClass);
   const allRows = rows.filter((row) => aggregateTotalBytes(row) > 0);
   const primaryRows = preparedRowsForWindow(rows, "primary_client").filter((row) => aggregateTotalBytes(row) > 0);
   const operatorRows = allRows.filter((row) => isOperatorTrafficRow(row, registry));
-  const counterRows = window === "today" && (trafficClass === "all" || trafficClass === "client")
-    ? deviceCounterRowsForWindow(db, window, now, registry)
-    : [];
-  const clientRows = clientObservedRows([...operatorRows, ...counterRows]).sort((a, b) => number(b.bytes) - number(a.bytes));
+  const clientRows = clientObservedRows(operatorRows).sort((a, b) => number(b.bytes) - number(a.bytes));
   const supportRows = allRows.filter((row) => !isOperatorTrafficRow(row, registry) && ["service_background", "unclassified"].includes(row.traffic_class));
   const modelRows = trafficClass === "client" || trafficClass === "personal_cloud"
     ? operatorRows
@@ -1951,19 +1947,9 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
     resetDay: process.env.GHOSTROUTE_CONSOLE_BILLING_RESET_DAY,
   });
   if (window === "today" && (clientTotals.observedBytes > 0 || factTotals.observedBytes > 0 || trafficClass !== "all")) {
-    // Reuse the client/channel source selection; retain time buckets instead of
-    // spreading a daily total or using destination popularity to invent hours.
-    const scopeKey = row => [row.client_key, row.channel || "Unknown"].join("|");
-    const scopes = new Map(clientChannelObservedRows([...operatorRows, ...counterRows])
-      .map(row => [scopeKey(row), row.counter.bytes > 0 ? "counter" : "facts"]));
-    const timedFacts = windowAggregateSegments(window, now).flatMap(segment =>
-      Array.from(aggregateRowsFromLayer(db, segment.layer, segment.start, segment.end, false, true)));
-    const volumeTimeline = [
-      ...preparedRowsForWindow(timedFacts, trafficClass).filter(row => clientTotals.observedBytes > 0
-        ? isOperatorTrafficRow(row, registry) && scopes.get(scopeKey(row)) === "facts"
-        : trafficClass !== "all" || ["client", "personal_cloud"].includes(row.traffic_class)),
-      ...counterRows.filter(row => scopes.get(scopeKey(row)) === "counter").flatMap(row => row.volume_intervals || []),
-    ];
+    const volumeTimeline = preparedRowsForWindow(todayTimeline, trafficClass).filter(row => clientTotals.observedBytes > 0
+      ? isOperatorTrafficRow(row, registry)
+      : trafficClass !== "all" || ["client", "personal_cloud"].includes(row.traffic_class));
     dashboardAnalytics.trafficToday = cumulativeClientTrafficToday(volumeTimeline, new Date(now));
   } else {
     const summaryTrafficToday = trafficClass === "all" && window === "today" ? trafficTodayFromSummarySnapshots(db, now) : [];
@@ -1973,7 +1959,7 @@ function buildPreparedWindowPayload(db, window, facts, now, trafficClass) {
     }
   }
   dashboardAnalytics.topClients = topClientAnalyticsFromRows(clientRows);
-  const channelClients = clientChannelObservedRows([...operatorRows, ...counterRows]);
+  const channelClients = clientChannelObservedRows(operatorRows);
   dashboardAnalytics.channelClients = channelClients.map(row => ({ channel:row.channel,
     client:row.client_key,label:row.client_label,bytes:row.bytes,last_seen:row.last_seen }));
   dashboardAnalytics.channelTraffic = groupRows(channelClients,row=>row.channel,row=>({channel:row.channel}))
@@ -2257,14 +2243,28 @@ function rebuildDnsPreparedWindows(db, sourceVersion, computedAt) {
 }
 
 function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
+  const counterRows = deviceCounterRowsForWindow(db, "today", computedAt);
+  recordDailyCounterVolumes(db, computedAt, counterRows);
+  const counterScopes = new Set(counterRows.map(clientChannelKey));
+  const todayFacts = windowAggregateSegments("today", computedAt).flatMap(segment =>
+    Array.from(aggregateRowsFromLayer(db, segment.layer, segment.start, segment.end, false, true)))
+    .filter(row => row.traffic_class !== "client" || !counterScopes.has(clientChannelKey(row)))
+    .map(row => row.traffic_class === "personal_cloud" && counterScopes.has(clientChannelKey(row))
+      ? { ...row, covered_by_counter: true }
+      : row);
+  const todayVolume = [...todayFacts, ...counterRows.map(row => ({ ...row, measurement_role: "volume" }))];
+  const todayTimeline = [...todayFacts, ...counterRows.flatMap(({ client_key, traffic_class, channel, confidence, volume_intervals }) => volume_intervals.map(interval => ({
+    ...interval, client_key, traffic_class, channel, confidence,
+  })))];
   const windows = [];
   const todayCharts = new Map();
   for (const window of ["today", "week", "month"]) {
     const bounds = mskWindowBounds(window, computedAt);
-    const facts = aggregateRowsForWindow(db, window, computedAt);
-    const payload = buildPreparedWindowPayload(db, window, facts, computedAt, "all");
+    const facts = aggregateRowsForWindow(db, window, computedAt, todayVolume);
+    const payload = buildPreparedWindowPayload(db, window, facts, computedAt, "all", todayTimeline);
     for (const trafficClass of PREPARED_TRAFFIC_CLASSES) {
-      const classPayload = trafficClass === "all" ? payload : buildPreparedWindowPayload(db, window, facts, computedAt, trafficClass);
+      const classPayload = trafficClass === "all" ? payload
+        : buildPreparedWindowPayload(db, window, facts, computedAt, trafficClass, todayTimeline);
       // Week and month group rows by their latest activity, which cannot
       // reconstruct an hourly series. Publish the matching daily series.
       if (window === "today") todayCharts.set(trafficClass, classPayload.dashboardAnalytics.trafficToday);

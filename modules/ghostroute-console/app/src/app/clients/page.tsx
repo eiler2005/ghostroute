@@ -147,10 +147,12 @@ function summarizeLaneRows(rows: Array<Record<string, any>>) {
 }
 
 function reconcileLaneSummary(summary: Record<string, Record<string, any>>, selected: Record<string, any> | undefined) {
-  const total = siteBytes(selected || {});
-  if (!selected || total <= 0) return summary;
+  if (!selected) return summary;
+  const preparedTotal = selected.total_bytes;
+  const total = preparedTotal == null ? siteBytes(selected) : Number(preparedTotal);
   const all = summary.all || (summary.all = { bytes: 0, flows: 0, destinations: 0, decisionHints: new Map<string, number>() });
-  if (Number(all.bytes || 0) >= total) return summary;
+  const laneTotal = Number(all.bytes || 0);
+  if (laneTotal === total || (preparedTotal == null && laneTotal > total)) return summary;
   all.bytes = total;
   all.flows = Math.max(Number(all.flows || 0), Number(selected.flows || selected.connections || selected.snapshot_samples || 0));
   all.destinations = Math.max(Number(all.destinations || 0), Number(selected.destinations_count || 0));
@@ -351,7 +353,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
   const activeRows = inventoryRows.filter((row) => Number(row.total_bytes || 0) > 0);
   const knownRows = primaryRows.filter((row: Record<string, any>) => row.client_attributed !== false && !String(row.role || row.label || "").toLowerCase().includes("unknown"));
   const selected: Record<string, any> | undefined = selectedClientParam && selectedClientParam !== "all"
-    ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, client: selectedClientParam }, showInactive: true }).rows[0]
+    ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, trafficClass: filters.trafficClass, client: selectedClientParam }, showInactive: true }).rows[0]
     : undefined;
   const selectedClientId = selectedClientValue(selected);
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });

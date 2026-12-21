@@ -75,6 +75,7 @@ const historyColumns = {
 };
 const aggregateColumns = {
   network_boundary_daily: 'day_start_utc',
+  client_counter_daily: 'day_start_utc',
   client_traffic_by_lane: 'bucket_start_utc',
   client_destination_by_lane: 'bucket_start_utc',
   client_route_evidence_defects: 'bucket_start_utc',
@@ -120,6 +121,9 @@ export function pruneTrafficHistory(db, now, { aggregatesOnly = false } = {}) {
   // Expire totals, their all-lane projection and classified detail atomically.
   db.transaction(() => {
     for (const [table, column] of Object.entries(aggregateColumns)) {
+      if (table === 'client_counter_daily' && !db.prepare(
+        "select 1 from sqlite_schema where type='table' and name=?",
+      ).get(table)) continue;
       if (compact && (table.endsWith('_by_lane') || table === 'client_route_evidence_defects')) {
         const keepBudget = table === 'client_traffic_by_lane'
           ? " and not (bucket_granularity='day' and traffic_lane='all' and bucket_start_utc>=?)" : '';
@@ -130,7 +134,7 @@ export function pruneTrafficHistory(db, now, { aggregatesOnly = false } = {}) {
       }
       let limit = cutoff;
       if (compact && table.endsWith('_5min')) limit = before(table === 'dns_log_5min' ? 1 : fineDays);
-      if (compact && ['client_traffic_daily', 'network_boundary_daily'].includes(table)) limit = before(dailyDays);
+      if (compact && ['client_traffic_daily', 'network_boundary_daily', 'client_counter_daily'].includes(table)) limit = before(dailyDays);
       deleted[table] = db.prepare(`delete from ${table} where ${column} < ?`).run(limit).changes;
     }
     if (compact) {

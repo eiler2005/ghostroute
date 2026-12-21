@@ -30,6 +30,12 @@ removes the last fact of the current Moscow day, it also clears the affected
 volume and destination buckets. Replaying a previous marker format requires
 retained v3 evidence in the affected period before extending the rebuild.
 
+[Daily client volume](lib/accounting/daily-counter-volume.mjs) uses a trusted
+device counter for one Moscow day, client and channel. Other channels and
+days keep their own measurements. The day, week and month views apply this
+choice before summing. Daily channel history and the [budget forecast](lib/accounting/budget-history.mjs)
+read the same selection. The forecast uses completed days only.
+
 The isolated worker reads the paired snapshots independently for the rolling
 Traffic Intelligence card. Neither path changes routing.
 
@@ -77,6 +83,13 @@ installation, running web server, router or VPS.
 интервалы объёма и направлений. При старом формате маркера для расширения
 пересчёта нужны сохранившиеся данные v3 за соответствующий период.
 
+Для [дневного объёма](lib/accounting/daily-counter-volume.mjs) приоритет
+счётчика устройства действует в пределах одних московских суток, одного
+клиента и одного канала. У других дней и каналов остаются свои измерения.
+Для дня, недели и месяца источник выбирается до сложения. Дневная история
+каналов и [прогноз бюджета](lib/accounting/budget-history.mjs) используют
+тот же выбор. В прогноз входят только завершённые дни.
+
 Отдельный процесс читает пары снимков для скользящего окна Traffic Intelligence.
 Маршрутизация остаётся за пределами обоих расчётов.
 
@@ -113,10 +126,16 @@ The [counter tests](tests/counter-ownership.test.mjs) cover interval replacement
 gaps and duplicates. The [route history tests](../ghostroute-console/app/tests/route-evidence-history.test.mjs)
 exercise repairs across midnight, independent week and month summaries,
 and missing historical inputs.
+The [day boundary tests](tests/daily-counter-volume.test.mjs) isolate a counter
+replacement to its owner. The SQLite tests also check coincident periods,
+rollover after raw expiry, partial history and repeated publication.
 
 Тесты счётчиков проверяют замену интервалов, пропуски и повторы. Тесты
 истории маршрутов охватывают пересчёт через полночь, независимые сводки
 за неделю и месяц и отсутствие старых исходных данных.
+Тесты дневных объёмов ограничивают замену её владельцем. Проверки SQLite
+сравнивают периоды с совпадающими границами, переход через полночь после
+удаления исходных показаний, неполную историю и повторную публикацию.
 
 | Check / Проверка | What the tests protect / Что проверяют тесты |
 |---|---|

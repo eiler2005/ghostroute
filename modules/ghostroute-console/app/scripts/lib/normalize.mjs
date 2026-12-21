@@ -7,6 +7,7 @@ import { APP_EVIDENCE_TABLES } from "../../src/lib/app-evidence.mjs";
 import { loadDeviceAttributions, observedDeviceRow } from "../../src/lib/device-attribution.mjs";
 import { mskWindowBounds } from "../../src/lib/time/window.mjs";
 import { normalizeRouterRollups } from "./router-rollups.mjs";
+import { DAILY_COUNTER_VOLUME_TABLE } from "../../../../traffic-intelligence/lib/accounting/daily-counter-volume.mjs";
 import {
   FLOW_TIME, SESSION_TIME, json, confidence, text, number, parseJson, lower, inferChannel,
   routeFromTraffic, destinationIp, resolvedDnsQname, resolvedTrafficDestination, eventTimestamp,
@@ -581,6 +582,7 @@ export function ensureConsoleSchema(db) {
         updated_at text not null
       );
       ${NETWORK_BOUNDARY_TABLE}
+      ${DAILY_COUNTER_VOLUME_TABLE}
       create table if not exists console_page_summaries (
         page text primary key,
         source_version text not null default '',

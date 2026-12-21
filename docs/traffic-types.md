@@ -105,6 +105,13 @@ Console показывает результат. Метка **Prepared** ука�
 Обнуление базы удалит историю и не восстановит пропущенные измерения.
 Для проверки допуска используйте свежие доказательства из девяти опросов.
 
+В понедельник сравните **Today** и **Week** с одинаковым фильтром и временем
+подготовки. Первого числа это же можно сделать для **Today** и **Month**.
+У измеренных клиентов должны совпадать суммы по устройствам, каналам
+и маршрутам. Приоритет счётчика действует отдельно за каждые московские
+сутки. История до появления дневных счётчиков опирается на сохранённые
+факты. Сводка без привязки к устройствам доступна только за сегодня.
+
 ### Проверка стабильности
 
 После обновления запишите время начала наблюдения. Через 5–8 часов
@@ -251,6 +258,13 @@ library derives the ratio from retained detail totals. Missing inputs or a
 zero denominator leave the percentage unavailable. Resetting the database
 would discard history without recovering missing observations. Use fresh
 evidence from nine polls for the separate release check.
+
+On Mondays compare **Today** and **Week** using the same filter and
+publication time. On the first day of a month compare **Today** and **Month**.
+Measured totals by device, channel and route must agree. Counter precedence
+is scoped to a single Moscow day. History from before daily counter
+selection uses retained facts. A summary with no client ownership can
+only supply today's unfiltered view.
 
 ### Stability checks
 

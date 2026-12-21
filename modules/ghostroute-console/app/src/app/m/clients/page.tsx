@@ -15,7 +15,7 @@ export default async function MobileClientsPage({ searchParams }: { searchParams
   const pageSize = mobilePageSize(scalar(params.pageSize));
   const clientsPage = listClientInventory({ page, pageSize, filters: { ...filters, client: "all" }, showInactive });
   const selected = filters.client && filters.client !== "all"
-    ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, client: filters.client }, showInactive: true }).rows[0]
+    ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, trafficClass: filters.trafficClass, client: filters.client }, showInactive: true }).rows[0]
     : undefined;
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });
   const scope = {

@@ -258,6 +258,18 @@ test("client sites do not manufacture byte-attributed domains from DNS interest"
   expect(domainLabels.length).toBeLessThan(10);
 });
 
+test("mobile client detail keeps the inventory counter and traffic class", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "mobile client selection");
+  await page.goto("/m/clients?trafficClass=client&period=week");
+  const link = page.locator("a.mobile-row").first();
+  const amount = await link.locator("b").first().innerText();
+  await link.click();
+  const usage = page.getByRole("region", { name: "Client usage" });
+  await expect(usage.getByRole("group", { name: "Traffic measurements" }).locator("strong").first()).toHaveText(amount);
+  expect(new URL(page.url()).searchParams.get("trafficClass")).toBe("client");
+  expect(new URL(page.url()).searchParams.get("period")).toBe("week");
+});
+
 test("client usage follows the selected device and drills into the same app bytes", async ({ page, isMobile }) => {
   await page.goto((isMobile ? "/m/clients" : "/clients") + "?period=week&search=Heavy");
   const clientLink = page.locator('a[href*="client=test-iphone-heavy"]').first();
@@ -597,16 +609,22 @@ test("clients row selection updates the detail panel", async ({ page, isMobile }
 
 test("clients expose lane drilldown and route evidence", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop-only client lane panel");
-  await page.goto("/clients");
+  await page.goto("/clients?trafficClass=client");
   await expect(page.getByText("Select a device to inspect details", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Traffic lanes" })).toHaveCount(0);
-  await page.locator(".clients-card tbody tr .row-link").first().click();
+  const firstClient = page.locator(".clients-card tbody tr").first();
+  const inventoryBytes = await firstClient.getByRole("cell").nth(2).innerText();
+  await firstClient.locator(".row-link").first().click();
   await expect(page.getByRole("heading", { name: "Traffic lanes" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Destinations by lane" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Route evidence" })).toBeVisible();
-  await expect(page.locator(".side-panel")).toContainText("Counter allocated");
+  const panel = page.locator(".side-panel");
+  await expect(panel).toContainText("Counter allocated");
+  await expect(panel.locator(".detail-row").filter({ has: page.getByText("Window traffic", { exact: true }) }).locator("strong")).toHaveText(inventoryBytes);
+  await expect(panel.locator(".detail-row").filter({ has: page.getByRole("link", { name: "All", exact: true }) }).locator("strong")).toHaveText(inventoryBytes);
   await page.getByRole("link", { name: /Service\/system/ }).first().click();
   await expect(page).toHaveURL(/lane=service_system/);
+  expect(new URL(page.url()).searchParams.get("trafficClass")).toBe("client");
 });
 
 test("traffic and live primary destinations hide raw IP labels", async ({ page, isMobile }) => {

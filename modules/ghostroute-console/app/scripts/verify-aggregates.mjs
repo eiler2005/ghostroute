@@ -7,6 +7,7 @@ import { loadDeviceAttributions } from "../src/lib/device-attribution.mjs";
 import { bucketStartUtc, mskWindowBounds } from "../src/lib/time/window.mjs";
 import { deviceCounterRowsForWindow } from "./lib/normalize.mjs";
 import { assertTrafficVolumeContract } from "./lib/traffic-volume-contract.mjs";
+import { observedVolume } from "../../../traffic-intelligence/lib/accounting/verify-aggregate-volume.mjs";
 
 const appDir = path.resolve(import.meta.dirname, "..");
 const moduleDir = path.resolve(appDir, "..");
@@ -95,48 +96,17 @@ function trafficClassPredicate(trafficClass) {
   return { sql: "and traffic_class = ?", params: [trafficClass] };
 }
 
-function segmentRows(segment, trafficClass = "client") {
-  const detailTable = segment.layer === "weekly" ? "client_destination_traffic_weekly" : segment.layer === "daily" ? "client_destination_traffic_daily" : segment.layer === "hourly" ? "client_destination_traffic_hourly" : "client_destination_traffic_5min";
-  const totalTable = segment.layer === "weekly" ? "client_traffic_weekly" : segment.layer === "daily" ? "client_traffic_daily" : segment.layer === "hourly" ? "client_traffic_hourly" : "client_traffic_5min";
-  const timeColumn = segment.layer === "weekly" ? "week_start_utc" : segment.layer === "daily" ? "day_start_utc" : segment.layer === "hourly" ? "hour_start_utc" : "bucket_start_utc";
+function destinationRows(segment, trafficClass) {
+  const table = `client_destination_traffic_${segment.layer}`;
+  const timeColumn = segment.layer === "daily" ? "day_start_utc" : segment.layer === "hourly" ? "hour_start_utc" : "bucket_start_utc";
   const classPredicate = trafficClassPredicate(trafficClass);
-  const detailRows = db.prepare(`
-    select client_key, channel, destination_key, traffic_class, confidence, bytes, via_vps_bytes, direct_bytes, unknown_bytes,
-           attributed_bytes, case when attributed_bytes <= 0 or destination_key = '' or destination_key = 'unknown destination' then 1 else 0 end as accounting_bucket
-      from ${detailTable}
+  return db.prepare(`
+    select client_key, destination_key, traffic_class, attributed_bytes
+      from ${table}
      where ${timeColumn} >= ?
        and ${timeColumn} < ?
        ${classPredicate.sql}
   `).all(segment.start, segment.end, ...classPredicate.params);
-  const totalRows = db.prepare(`
-    select client_key, channel, '' as destination_key, traffic_class, confidence, bytes, via_vps_bytes, direct_bytes, unknown_bytes,
-           attributed_bytes, 1 as accounting_bucket
-      from ${totalTable}
-     where ${timeColumn} >= ?
-       and ${timeColumn} < ?
-       ${classPredicate.sql}
-  `).all(segment.start, segment.end, ...classPredicate.params);
-  return [...detailRows, ...totalRows];
-}
-
-function composedRows(window, now, trafficClass = "client") {
-  return aggregateSegments(window, now).flatMap((segment) => segmentRows(segment, trafficClass));
-}
-
-function observedBytes(rows, allowedClientKeys = null) {
-  const groups = new Map();
-  for (const row of rows) {
-    if (!row.client_key) continue;
-    if (allowedClientKeys && !allowedClientKeys.has(row.client_key)) continue;
-    if (String(row.confidence || "").toLowerCase() === "dns-interest") continue;
-    const key = [row.client_key, row.channel || ""].join("|");
-    const current = groups.get(key) || { counter: 0, accounting: 0, detail: 0 };
-    if (row.accounting_source === "device_counter_delta") current.counter += number(row.bytes);
-    else if (row.accounting_bucket) current.accounting += number(row.bytes);
-    else current.detail += number(row.bytes);
-    groups.set(key, current);
-  }
-  return Array.from(groups.values()).reduce((sum, row) => sum + (row.counter > 0 ? row.counter : row.accounting > 0 ? row.accounting : row.detail), 0);
 }
 
 function rowTotalBytes(row) {
@@ -178,22 +148,24 @@ function repairHint(window, dashboard) {
   return `./modules/ghostroute-console/bin/ghostroute-console repair-aggregates --from ${dashboard.windowStartUtc} --to ${dashboard.windowEndUtc}`;
 }
 
+const countersByEnd = new Map();
 for (const window of ["today", "week", "month"]) {
   for (const trafficClass of trafficClasses) {
     const dashboard = payload("dashboard", window, trafficClass);
     assert.ok(dashboard, `missing prepared dashboard ${window}/${trafficClass}`);
     assert.ok(payload("clients", window, trafficClass), `missing prepared clients ${window}/${trafficClass}`);
     assert.ok(payload("reports_llm_safe", window, trafficClass), `missing prepared reports_llm_safe ${window}/${trafficClass}`);
-    const rows = composedRows(window, dashboard.windowEndUtc, trafficClass);
+    const segments = aggregateSegments(window, dashboard.windowEndUtc);
     if (driftCheckedClasses.has(trafficClass)) {
       const preparedDevices = dashboard.devices || [];
       const preparedClientKeys = new Set(preparedDevices.map((row) => row.client_key).filter(Boolean));
-      const counterRows = window === "today" && ["all", "client"].includes(trafficClass)
-        ? deviceCounterRowsForWindow(db, window, dashboard.windowEndUtc, registry)
-        : [];
-      const aggregateBytes = observedBytes([...rows, ...counterRows], preparedClientKeys);
+      if (!countersByEnd.has(dashboard.windowEndUtc)) {
+        countersByEnd.set(dashboard.windowEndUtc, deviceCounterRowsForWindow(db, "today", dashboard.windowEndUtc, registry));
+      }
+      const counterRows = countersByEnd.get(dashboard.windowEndUtc);
+      const aggregateBytes = observedVolume(db, segments, trafficClass, preparedClientKeys, counterRows);
       const preparedBytes = preparedDevices.reduce((sum, row) => sum + rowTotalBytes(row), 0)
-        || number(dashboard.destinationAttributionCoverage?.observed_bytes || dashboard.totals?.observedBytes);
+        || number(dashboard.totals?.observedBytes);
       const allowed = Math.max(1, aggregateBytes * 0.01);
       if (Math.abs(aggregateBytes - preparedBytes) > allowed) {
         console.warn(`${window}/${trafficClass} aggregate drift: aggregate=${aggregateBytes} prepared=${preparedBytes}; repair: ${repairHint(window, dashboard)}`);
@@ -206,7 +178,7 @@ for (const window of ["today", "week", "month"]) {
     assert.ok(state, `missing aggregate_state dashboard/${window}; repair: ${repairHint(window, dashboard)}`);
     assert.ok(["ok", "partial"].includes(state.status), `aggregate_state dashboard/${window} status=${state.status}; repair: ${repairHint(window, dashboard)}`);
 
-    const concreteOperatorBytes = rows
+    const concreteOperatorBytes = segments.flatMap((segment) => destinationRows(segment, trafficClass))
       .filter((row) => registry.clients[row.client_key] && concreteDestination(row) && number(row.attributed_bytes) > 0)
       .reduce((sum, row) => sum + number(row.attributed_bytes), 0);
     const topDestinations = dashboard.dashboardAnalytics?.topDestinations || [];

@@ -55,6 +55,37 @@ async function fixture(t, endpoint = "live", { cacheTtl } = {}) {
   return { db, selectors, store, tmp, GET };
 }
 
+test("channel apps rank prepared clients before reading destination evidence", async t => {
+  const { db, selectors } = await fixture(t);
+  const day = Date.parse(bucketStartUtc(new Date(), "day"));
+  t.mock.timers.enable({ apis: ["Date"], now: day + 12 * 60 * 60_000 });
+  const bucket = new Date(Date.now() - 300_000).toISOString();
+  const channel = "Fixture channel";
+  const rawClient = "raw-fixture-client";
+  const preferred = "prepared-fixture-client";
+  db.prepare(`insert into client_traffic_5min
+      (bucket_start_utc,bucket_msk_key,client_key,channel,bytes,unknown_bytes) values (?,?,?,?,120,120)`).run(bucket, bucket, rawClient, channel);
+  const addEvidence = db.prepare(`insert into client_destination_by_lane
+     (bucket_granularity,bucket_key,bucket_start_utc,client_key,channel,traffic_class,traffic_lane,destination_key,bytes,unknown_bytes)
+     values ('5min',?,?,?,?,'client','client_observed','youtube.com',?,?)`);
+  addEvidence.run(bucket, bucket, rawClient, channel, 120, 120);
+  addEvidence.run(bucket, bucket, preferred, channel, 60, 60);
+  const prepared = [
+    ...Array.from({ length: 20 }, (_, index) => ({ channel, client: `low-${index}`, bytes: 1 })),
+    { channel, client: preferred, label: "Prepared", bytes: 100 },
+  ];
+  db.prepare(`update traffic_window_snapshots
+     set payload_json=json_set(payload_json,'$.dashboardAnalytics.channelClients',json(?))
+     where kind='dashboard' and window='today' and traffic_class='all'`).run(JSON.stringify(prepared));
+  const options = { channel };
+  const appBytes = period => selectors.channelAppsForPeriod(period, options).map(row => [row.client, row.bytes]);
+  assert.deepEqual(appBytes("today"), [[preferred, 60]]);
+  assert.deepEqual(selectors.channelClientsForPeriod("today"), prepared, "app ranking leaves the cached order intact");
+  assert.deepEqual(appBytes("last7"), [[rawClient, 120]]);
+  db.exec("delete from traffic_window_snapshots where kind='dashboard' and window='today' and traffic_class='all'");
+  assert.deepEqual(appBytes("today"), [[rawClient, 120]]);
+});
+
 test("DNS selector drops expired versions and bounds a burst of distinct cache keys", async t => {
   const { db, selectors, GET } = await fixture(t, "dns", { cacheTtl: 300_000 });
   const writer = new db.constructor(db.name);

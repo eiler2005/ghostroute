@@ -1,6 +1,7 @@
 import { classifyAppFamily, isObservedClientApp } from './app-family.mjs';
 import { splitAppEvidence } from './app-evidence.mjs';
 import { observedClientLabel } from './device-attribution.mjs';
+import { dailyVolumeSource } from './daily-counter-volume.mjs';
 
 function totalSource(db, granularity) {
   const layer = { '5min':['5min','bucket_start_utc','bucket_msk_key'], hour:['hourly','hour_start_utc','hour_msk_key'], day:['daily','day_start_utc','day_msk_key'], week:['weekly','week_start_utc','week_msk_key'] }[granularity];
@@ -27,15 +28,16 @@ export function channelTrafficFromSegments(db, segments) {
 
 export function channelTrafficHistory(db, start, end, client = 'all') {
   const src = totalSource(db, 'day');
+  const table = src.table === 'client_traffic_daily' ? dailyVolumeSource(db) : src.table;
   const daily = db.prepare(`
     select ${src.day} as day, channel, sum(bytes) as bytes
-      from ${src.table}
+      from ${table}
      where ${src.time} >= ? and ${src.time} < ? ${src.filter} and (? = 'all' or client_key = ?)
      group by ${src.day}, channel having sum(bytes) > 0 order by ${src.day} desc, bytes desc
   `).all(start, end, ...src.args, client, client);
   const clients = db.prepare(`
     select client_key as client, max(client_label) as label, sum(bytes) as bytes
-      from ${src.table}
+      from ${table}
      where ${src.time} >= ? and ${src.time} < ? ${src.filter} and client_key != '' and (? = 'all' or client_key = ?)
      group by client_key having sum(bytes) > 0 order by bytes desc limit 10
   `).all(start, end, ...src.args, client, client);

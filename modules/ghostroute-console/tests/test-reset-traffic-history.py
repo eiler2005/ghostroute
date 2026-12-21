@@ -65,6 +65,11 @@ class ResetTest(unittest.TestCase):
                 create table client_traffic_hourly(id integer primary key, bytes integer);
                 create table network_boundary_daily(day_start_utc text, total_bytes integer);
                 insert into network_boundary_daily values('2026-06-01', 900);
+                create table client_counter_daily(
+                    day_start_utc text, day_msk_key text not null, client_key text, channel text, bytes integer,
+                    primary key (day_start_utc, client_key, channel)) without rowid;
+                insert into client_counter_daily(day_start_utc,day_msk_key,client_key,channel,bytes)
+                    values('2026-05-31T21:00:00.000Z','2026-06-01','fixture','LAN',100);
                 create table console_settings(key text primary key, value text);
                 create table audit_log(id integer primary key, action text);
                 create table custom_operator_state(id integer primary key, payload blob);
@@ -79,10 +84,12 @@ class ResetTest(unittest.TestCase):
             db.close()
             result = module.reset(path)
             self.assertLess(result['bytes_after'], result['bytes_before'])
+            self.assertIn('client_counter_daily', result['cleared_tables'])
             db = sqlite3.connect(path)
             self.assertEqual(db.execute('select count(*) from traffic_facts').fetchone()[0], 0)
             self.assertEqual(db.execute('select count(*) from client_traffic_hourly').fetchone()[0], 0)
             self.assertEqual(db.execute('select count(*) from network_boundary_daily').fetchone()[0], 0)
+            self.assertEqual(db.execute('select count(*) from client_counter_daily').fetchone()[0], 0)
             self.assertEqual(db.execute('select type from snapshots order by id').fetchall(), [('health',), ('channel_health',)])
             self.assertEqual(db.execute('select value from console_settings').fetchone()[0], 'keep')
             self.assertEqual(db.execute('select action from audit_log').fetchone()[0], 'review')

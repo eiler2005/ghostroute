@@ -4832,7 +4832,9 @@ export function channelClientsForPeriod(period = "today") {
 
 export function channelAppsForPeriod(period = "today", options: { channel?: string; client?: string; search?: string } = {}) {
   const segments = windowAggregateSegmentsForSelector(period).map((segment) => ({ ...segment, granularity: laneGranularity(segment.layer) }));
-  const clients = channelClientsFromSegments(getDb(), segments);
+  const clients = ["today", "week", "month"].includes(period)
+    ? channelClientsForPeriod(period).slice().sort((a, b) => b.bytes - a.bytes)
+    : channelClientsFromSegments(getDb(), segments);
   return channelAppEvidence(getDb(), segments, clients, options) as Array<{ channel: string; client: string; label: string; app: string; bytes: number; last_seen: string }>;
 }
 

@@ -113,6 +113,81 @@ test('coarse layers and classified destination evidence stay strict', t => {
   assert.throws(verify, /classified lanes differ/);
 });
 
+test('coincident Monday windows reject a source switch despite internally consistent totals', t => {
+  const { db } = fixture(t);
+  const generatedAt = '2026-11-23T12:00:00.000Z';
+  const windowStartUtc = '2026-11-22T21:00:00.000Z';
+  const today = {
+    window: 'today', trafficClass: 'all', generatedAt, windowStartUtc, windowEndUtc: generatedAt,
+    totals: { observedBytes: 120, viaVpsBytes: 30, directBytes: 80, unknownBytes: 10 },
+    devices: [
+      { client_key: 'fixture-a', bytes: 100, via_vps_bytes: 20, direct_bytes: 80, unknown_bytes: 0 },
+      { client_key: 'fixture-b', bytes: 20, via_vps_bytes: 10, direct_bytes: 0, unknown_bytes: 10 },
+    ],
+    dashboardAnalytics: {
+      channelTraffic: [{ channel: 'LAN', bytes: 100 }, { channel: 'Remote', bytes: 20 }],
+      channelClients: [
+        { channel: 'LAN', client: 'fixture-a', bytes: 80 },
+        { channel: 'Remote', client: 'fixture-a', bytes: 20 },
+        { channel: 'LAN', client: 'fixture-b', bytes: 20 },
+      ],
+      trafficToday: { totalBytes: 120 },
+    },
+  };
+  const save = db.prepare(`insert or replace into traffic_window_snapshots(
+    kind,window,traffic_class,window_start_utc,window_end_utc,source_version,computed_at_utc,payload_json)
+    values('dashboard',?,'all',?,?,'fixture',?,?)`);
+  const store = (window, payload) => save.run(window, payload.windowStartUtc || windowStartUtc,
+    payload.windowEndUtc, payload.generatedAt, JSON.stringify(payload));
+  const verify = () => assertTrafficVolumeContract(db, generatedAt);
+  store('today', today);
+  const week = { ...today, window: 'week', devices: [...today.devices].reverse() };
+  store('week', week);
+  assert.doesNotThrow(verify);
+
+  const factTotals = structuredClone(week);
+  factTotals.devices[1].bytes = 50;
+  factTotals.devices[1].direct_bytes = 30;
+  factTotals.totals.observedBytes = 70;
+  factTotals.totals.directBytes = 30;
+  factTotals.dashboardAnalytics.channelTraffic[0].bytes = 50;
+  store('week', factTotals);
+  assert.throws(verify, /coincident dashboard windows/);
+
+  const changedRoute = structuredClone(week);
+  ++changedRoute.devices[1].via_vps_bytes;
+  --changedRoute.devices[1].direct_bytes;
+  ++changedRoute.totals.viaVpsBytes;
+  --changedRoute.totals.directBytes;
+  store('week', changedRoute);
+  assert.throws(verify, /coincident dashboard windows/);
+
+  const changedChannel = structuredClone(week);
+  ++changedChannel.dashboardAnalytics.channelTraffic[0].bytes;
+  --changedChannel.dashboardAnalytics.channelTraffic[1].bytes;
+  store('week', changedChannel);
+  assert.throws(verify, /coincident dashboard windows/);
+
+  const changedChannelClients = structuredClone(week);
+  changedChannelClients.dashboardAnalytics.channelClients = [
+    { channel: 'LAN', client: 'fixture-a', bytes: 90 },
+    { channel: 'Remote', client: 'fixture-a', bytes: 10 },
+    { channel: 'LAN', client: 'fixture-b', bytes: 10 },
+    { channel: 'Remote', client: 'fixture-b', bytes: 10 },
+  ];
+  store('week', changedChannelClients);
+  assert.throws(verify, /client volume by channel/);
+
+  store('week', { ...factTotals, generatedAt: '2026-11-23T12:00:01.000Z' });
+  assert.doesNotThrow(verify);
+  store('week', { ...factTotals, windowStartUtc: undefined });
+  assert.doesNotThrow(verify);
+  store('week', factTotals);
+  store('today', { ...today, devices: [],
+    totals: { observedBytes: 999, viaVpsBytes: 0, directBytes: 999, unknownBytes: 0 } });
+  assert.doesNotThrow(verify);
+});
+
 test('both read-only verification commands report older buckets and reject a current mismatch', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'volume-verification-'));
   const previous = process.env.GHOSTROUTE_CONSOLE_DATA_DIR;

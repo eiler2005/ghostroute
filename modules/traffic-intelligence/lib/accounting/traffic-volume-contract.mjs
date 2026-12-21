@@ -7,6 +7,57 @@ export function assertTrafficVolumeContract(db, now = new Date().toISOString()) 
   return db.transaction(() => verifyVolume(db, Date.parse(now)))();
 }
 
+function groupedBytes(rows, keyOf, fields) {
+  const grouped = new Map();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const amounts = grouped.get(key) || fields.map(() => 0);
+    fields.forEach((field, index) => { amounts[index] += Number(row[field] || 0); });
+    grouped.set(key, amounts);
+  }
+  return grouped;
+}
+
+function equalGroupedBytes(current, previous) {
+  if (current.size !== previous.size) return false;
+  for (const [key, amounts] of current) {
+    const expected = previous.get(key);
+    if (!expected || !amounts.every((amount, index) => amount === expected[index])) return false;
+  }
+  return true;
+}
+
+function verifyCoincidentWindows(windows, model, clients) {
+  const times = [model.windowStartUtc, model.windowEndUtc, model.generatedAt];
+  if (!times.every(time => typeof time === 'string' && Number.isFinite(Date.parse(time))) ||
+      typeof model.trafficClass !== 'string' || !model.trafficClass) return;
+
+  const key = JSON.stringify([...times.map(time => Date.parse(time)), model.trafficClass]);
+  const totals = model.totals;
+  const route = [totals.viaVpsBytes, totals.directBytes, totals.unknownBytes];
+  const client = groupedBytes(clients, row => row.client_key || row.device_id || row.id,
+    ['bytes', 'via_vps_bytes', 'direct_bytes', 'unknown_bytes']);
+  const channels = groupedBytes(model.dashboardAnalytics.channelTraffic, row => row.channel, ['bytes']);
+  const channelClients = Array.isArray(model.dashboardAnalytics.channelClients)
+    ? groupedBytes(model.dashboardAnalytics.channelClients, row => JSON.stringify([row.channel, row.client]), ['bytes'])
+    : null;
+  const previous = windows.get(key);
+  if (!previous) {
+    windows.set(key, { route, client, channels, channelClients });
+    return;
+  }
+
+  assert.ok(equalGroupedBytes(client, previous.client), 'coincident dashboard windows differ in client volume or route split');
+  assert.ok(equalGroupedBytes(channels, previous.channels), 'coincident dashboard windows differ in channel volume');
+  assert.ok(route.every((amount, index) => amount === previous.route[index]),
+    'coincident dashboard windows differ in total route split');
+  if (channelClients && previous.channelClients) {
+    assert.ok(equalGroupedBytes(channelClients, previous.channelClients),
+      'coincident dashboard windows differ in client volume by channel');
+  }
+  previous.channelClients ||= channelClients;
+}
+
 function verifyVolume(db, nowMs) {
   assert.ok(Number.isFinite(nowMs), 'invalid volume verification time');
   const sum = (table, where = '') => db.prepare(`select coalesce(sum(bytes),0) bytes from ${table} ${where}`).safeIntegers().get().bytes;
@@ -47,6 +98,7 @@ function verifyVolume(db, nowMs) {
     assert.ok(index === totals.length, `${mismatch} (missing all-lane bucket)`);
   }
   assert.equal(sum('client_traffic_by_lane', "where traffic_lane='all'"), volumeBytes + excludedBytes, 'all lanes differ from measured volume');
+  const coincidentWindows = new Map();
   for (const {payload_json} of db.prepare("select payload_json from traffic_window_snapshots where kind='dashboard'").all()) {
     const saved = JSON.parse(payload_json);
     const model = readDashboardSnapshot(saved), clients = model.devices || [];
@@ -65,6 +117,7 @@ function verifyVolume(db, nowMs) {
     if (model.window==='today') {
       assert.equal(model.dashboardAnalytics.trafficToday.totalBytes,total,'dashboard chart differs from client volume');
     }
+    verifyCoincidentWindows(coincidentWindows, model, clients);
   }
   return { volumeBytes: Number(volumeBytes), detailBytes: Number(detailBytes), excludedLaneBuckets };
 }
