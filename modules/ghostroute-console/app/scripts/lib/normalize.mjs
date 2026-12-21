@@ -1,4 +1,5 @@
 import { NETWORK_BOUNDARY_TABLE } from "../../src/lib/network-boundary.mjs";
+import { VISIBLE_FLOW_INDEX } from "../../src/lib/flow-session-sql.mjs";
 import { LIVE_CLASS_INDEXES } from "../../src/lib/live-events.mjs";
 import { trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./traffic-retention.mjs";
 import { pruneSnapshotPayloads } from "./snapshot-retention.mjs";
@@ -1306,6 +1307,7 @@ export function ensureConsoleSchema(db) {
     create unique index if not exists idx_events_event_id on events(event_id) where event_id != '';
     create index if not exists idx_events_live_dns on events(occurred_at desc, id desc) where event_type in ('dns.query','dns.answer');
     ${LIVE_CLASS_INDEXES}
+    ${VISIBLE_FLOW_INDEX}
     create index if not exists idx_catalog_domain_time on normalized_catalog(${CATALOG_DOMAIN}, collected_at);
     create unique index if not exists idx_route_decisions_event_id on route_decisions(event_id) where event_id != '';
     create index if not exists idx_flow_sessions_time on flow_sessions(last_seen desc, first_seen desc);

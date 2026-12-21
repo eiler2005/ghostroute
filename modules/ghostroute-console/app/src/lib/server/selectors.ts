@@ -39,6 +39,10 @@ import {
   trafficClassLabel,
   trafficClasses,
 } from "../traffic-classification.mjs";
+import {
+  flowTimeSql, FLOW_SEEN_JD, isUsefulClientSql, notSystemDestinationSql,
+  notSyntheticAccountingBucketSql, VISIBLE_FLOW_FILTERS,
+} from "../flow-session-sql.mjs";
 import { liveClassificationFields, liveClassCount } from "../live-events.mjs";
 import {
   applyDeviceAttribution,
@@ -1911,34 +1915,6 @@ function addCommonFilters(where: string[], params: any[], filters: ConsoleFilter
   }
 }
 
-function isUsefulClientSql(column = "client") {
-  return `trim(${column}) != '' and lower(trim(${column})) not in ('unknown','client','not observed') and lower(trim(${column})) not glob '[0-9]*ms'`;
-}
-
-function notSystemDestinationSql(destination = "destination", dns = "dns_qname") {
-  return `coalesce(${destination}, destination_ip, ${dns}, '') != ''
-    and ${destination} not like '192.168.%'
-    and ${destination} not like '10.%'
-    and ${destination} not like '172.16.%'
-    and ${destination} not like '172.17.%'
-    and ${destination} not like '172.18.%'
-    and ${destination} not like '172.19.%'
-    and ${destination} not like '172.2_.%'
-    and ${destination} not like '172.30.%'
-    and ${destination} not like '172.31.%'
-    and ${destination} not like '127.%'
-    and ${destination} not like '169.254.%'
-    and ${destination} not like '0.%'
-    and lower(${destination}) not like '%localhost%'
-    and lower(${destination}) not like '%router.local%'
-    and lower(${destination}) not like '%sslip.io%'`;
-}
-
-function notSyntheticAccountingBucketSql(evidenceColumn = "evidence_json") {
-  return `coalesce(${evidenceColumn}, '') not like '%"accounting_bucket":true%'
-    and coalesce(${evidenceColumn}, '') not like '%"device_counter":true%'`;
-}
-
 function flowSelect() {
   return `rowid as rowid, 'flow:' || rowid as id, snapshot_id, snapshot_type, collected_at,
     client, client_ip, channel, destination, destination_ip, destination_port, route, intended_route, confidence,
@@ -2422,13 +2398,6 @@ function flowListVersion(period = "today") {
   return period === "today" ? `${moscowDateKey(new Date())}:${dbContentVersion()}` : latestSnapshotVersion();
 }
 
-function flowTimeSql(column: string) {
-  // SQLite accepts ISO offsets with a colon. Legacy imports also use +0300.
-  return `julianday(case when substr(${column}, -5) glob '[+-][0-9][0-9][0-9][0-9]'
-    then substr(${column}, 1, length(${column}) - 2) || ':' || substr(${column}, -2)
-    else ${column} end)`;
-}
-
 function flowSessionWindow(period = "today") {
   if (period !== "today") return idWhereForWindow(period, TRAFFIC_DETAIL_TYPES);
   const { startUtc } = mskWindowBounds("today");
@@ -2444,9 +2413,8 @@ function flowSessionWindow(period = "today") {
       and ${collected} between julianday(?) and julianday(?)
       and exists (select 1 from flow_sessions f where f.snapshot_id = s.id)
     order by ${collected} desc, s.id desc limit 1)`;
-  const seen = flowTimeSql("coalesce(nullif(event_ts_utc,''), nullif(display_ts_utc,''), nullif(last_seen,''), collected_at)");
   return {
-    sql: `snapshot_id in (${types.map(() => preparedId).join(",")}) and ${seen} between julianday(?) and julianday(?)`,
+    sql: `snapshot_id in (${types.map(() => preparedId).join(",")}) and ${FLOW_SEEN_JD} between julianday(?) and julianday(?)`,
     params: [...types.flatMap(type => [type, ...range, ...day]), ...day],
   };
 }
@@ -2491,12 +2459,7 @@ function listFlowSessionsUncached(args: PageArgs = {}, previewOnly = false) {
     )`);
     params.push(needle, needle, needle, needle, needle, needle, needle, needle, needle);
   }
-  if (!args.diagnostics) {
-    where.push(isUsefulClientSql());
-    where.push("(bytes > 0 or connections > 1 or (connections > 0 and json_valid(evidence_json) and json_extract(evidence_json, '$.evidence_level') = 'proxy_connection_event'))");
-    where.push(notSystemDestinationSql("destination", "destination"));
-    where.push(notSyntheticAccountingBucketSql("evidence_json"));
-  }
+  if (!args.diagnostics) where.push(...VISIBLE_FLOW_FILTERS);
   const whereSql = where.map((item) => `(${item})`).join(" and ");
   const offset = (page - 1) * pageSize;
   const trafficClass = filters.trafficClass || "client";

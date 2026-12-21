@@ -92,6 +92,8 @@ test("today's flow lists keep the last prepared sessions until the next publicat
   await check(["previous"]);
   assert.ok(plans.length && plans.every(plan => /SEARCH s USING .*idx_snapshots_type_collected/.test(plan)
     && /SEARCH f .*idx_flow_sessions_snapshot_bytes/.test(plan)), JSON.stringify(plans[0]));
+  assert.ok(plans.every(plan => /SEARCH flow_sessions USING .*idx_flow_sessions_visible_day/.test(plan)),
+    "Live and Flow Explorer must use the visible session range instead of decoding every evidence payload");
   assert.ok(!queries.some(sql => /from normalized_flows|payload_json.*from snapshots/is.test(sql)));
   assert.deepEqual(ids(selectors.listFlowSessions({ filters: { ...filters, trafficClass: "client" }, fastList: true }).rows), ["previous"]);
   assert.deepEqual(ids(selectors.listFlowSessions({ filters, fastList: true, diagnostics: true }).rows).sort(), ["previous", "system"]);

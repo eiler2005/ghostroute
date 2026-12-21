@@ -758,11 +758,24 @@ show covering range searches for today's background count on both streams.
 An empty page keeps the event total from Traffic Intelligence. DNS interest
 has a separate display. The indexes need no router changes or history reset.
 
+The same schema check builds `idx_flow_sessions_visible_day` for Flow Explorer
+and the Live preview. It records the snapshot, time, ordering and display keys
+for eligible rows. Keep the eligibility predicate in Traffic Intelligence.
+When changing it, update the index definition and its migration together.
+Test both old and new schemas with `tests/catalog-live-queries.test.mjs`
+and the Traffic Intelligence flow session tests.
+
 При первом обновлении схемы сборщик на VPS создаёт два индекса для Live.
 Первое построение может занять время. Тест списка проверяет, что SQLite
 считает фоновые события за день по индексам обоих потоков. Пустая страница
 сохраняет итог Traffic Intelligence. DNS-запросы отображаются отдельно.
 Изменять роутер и сбрасывать историю не требуется.
+
+При обновлении схемы создаётся и индекс `idx_flow_sessions_visible_day`
+для Flow Explorer и краткого списка Live. Он хранит ключи отбора и сортировки
+видимых сеансов. Правило отбора принадлежит Traffic Intelligence. При его
+изменении обновите индекс и миграцию вместе. Сверьте обе схемы в тестах
+сеансов Traffic Intelligence и в `tests/catalog-live-queries.test.mjs`.
 
 Operator client attribution is registry-first. Keep real household MAC/IP/host
 aliases in gitignored `device-attribution.local.json` in the Console data

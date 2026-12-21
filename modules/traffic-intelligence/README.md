@@ -21,6 +21,11 @@ inputs as the event list. The VPS writer adds a covering index per stream.
 The reader counts repeated events in each group and keeps the original
 order for the visible page. Raw evidence stays outside the indexes.
 
+[Flow sessions](lib/accounting/flow-session-sql.mjs) share the same eligibility
+rules for the daily list and its SQLite index. The index selects visible
+sessions by snapshot and observation time. The diagnostic view can still
+read every row. An observation needs an absolute timestamp.
+
 Console reads these results. The [measurement guide](../../docs/traffic-types.md#dashboard-measurements)
 defines each denominator and explains how earlier snapshots remain usable.
 Test the data layer from the repository root with the pinned Node version.
@@ -46,6 +51,11 @@ installation, running web server, router or VPS.
 Порядок строк на странице сохраняется. Исходные данные диагностики
 в индексы не попадают.
 
+Дневной список [сеансов](lib/accounting/flow-session-sql.mjs) и его индекс
+используют одни правила отбора. Индекс помогает выбрать видимые сеансы
+по снимку и времени события. Диагностике по-прежнему доступны все строки.
+Для отнесения события к суткам нужна абсолютная отметка времени.
+
 Console получает готовые показатели. [Описание измерений](../../docs/traffic-types.md#измерения-на-dashboard)
 помогает сверить суммы и старые снимки. Команда выше запускает тесты
 данных на синтетических примерах с SQLite в памяти. Для них достаточно
@@ -56,6 +66,7 @@ Console получает готовые показатели. [Описание 
 | Check / Проверка | What the tests protect / Что проверяют тесты |
 |---|---|
 | [Live](tests/live-events.test.mjs) | Counts match event rows before and after the index upgrade. Проверяются одинаковые метки времени, фильтры, границы суток и планы запросов SQLite. |
+| [Flow Explorer](tests/flow-session-sql.test.mjs) | The same rows remain in the same order during an index upgrade or rollback. Проверяются часовые пояса, повторы, повреждённые данные и исключение служебных счётчиков. |
 | [Client counters / Счётчики](tests/accounting.test.mjs) | Replays cannot restart a daily baseline. Повтор старой сводки не увеличивает объём. Сутки определяются по времени Москвы. |
 | [Network / Сеть](tests/network-windows.test.mjs) | A partial zero differs from missing data. Нулевое наблюдение LAN отличается от отсутствия данных. Обе стороны WAN должны совпасть со сводкой. |
 | [Volume / Объём](tests/volume-invariants.test.mjs) | Route bytes reconcile even after rounding. Сумма маршрутов совпадает с объёмом, а доля известных назначений не зависит от WAN, устройств и длины списка. |
