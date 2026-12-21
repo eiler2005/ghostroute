@@ -33,7 +33,7 @@ test("Console traffic adapters only expose the Traffic Intelligence data layer",
   for (const adapter of [
     "src/lib/dashboard-analytics.mjs", "src/lib/client-usage.mjs", "src/lib/network-boundary.mjs",
     "src/lib/server/traffic-types.mjs", "src/lib/traffic-window.mjs", "scripts/lib/client-traffic-lanes.mjs",
-    "scripts/lib/traffic-volume-contract.mjs", "scripts/lib/router-rollups.mjs",
+    "scripts/lib/traffic-volume-contract.mjs", "scripts/lib/router-rollups.mjs", "src/lib/live-events.mjs",
   ]) {
     const file = path.join(app, adapter);
     const target = path.relative(path.dirname(file), path.join(accounting, path.basename(file)));

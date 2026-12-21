@@ -485,6 +485,28 @@ test("flow layout and row selection stay stable on desktop", async ({ page, isMo
   }
 });
 
+test("Live background totals match the API even on an empty page", async ({ page, request, isMobile }) => {
+  const query = "trafficClass=service_background&pageSize=10";
+  const response = await request.get(`/api/live?${query}`);
+  expect(response.ok()).toBeTruthy();
+  const { pagination: { total }, events } = await response.json();
+  expect(total).toBeGreaterThan(0);
+  if (isMobile) {
+    await page.goto(`/m/live?${query}`);
+    await expect(page.getByText(`${total} events`, { exact: true })).toBeVisible();
+    await page.goto(`/m/live?${query}&page=9999`);
+    await expect(page.getByText(`${total} events`, { exact: true })).toBeVisible();
+    return;
+  }
+  const card = page.locator(".service-events-card");
+  await page.goto("/live?servicePageSize=10");
+  await expect(card).toContainText(`showing ${events.length} of ${total}`);
+  await expect(card.locator("tbody tr")).toHaveCount(events.length);
+  await page.goto("/live?servicePageSize=10&servicePage=9999");
+  await expect(card).toContainText(`showing 0 of ${total}`);
+  await expect(card.locator("tbody tr")).toHaveCount(0);
+});
+
 test("live filters keep event pagination scoped", async ({ page, isMobile }) => {
   await page.goto(isMobile ? "/live?client=__no_such_client__&desktop=1" : "/live?client=__no_such_client__");
   await expect(page.getByRole("heading", { name: "Live event stream" })).toBeVisible();

@@ -913,7 +913,10 @@ function seed(db) {
   ) values (@snapshot_id,@occurred_at,@client,@channel,@destination,@route,@outbound,@matched_rule,@visible_ip,@event_id,@client_ip,@destination_ip,@destination_port,@dns_qname,@dns_answer_ip,@sni,@rule_set,@source_log,@confidence,@evidence_json)`);
   for (let i = 0; i < 360; i++) {
     const client = generatedTrafficClients[i % generatedTrafficClients.length];
-    const [destLabel, domain, ip] = destinations[i % destinations.length];
+    // Keep a background event on today's first page, including at the day boundary.
+    const [destLabel, domain, ip] = i === 0
+      ? ["Fixture", "ocsp.apple.com", "203.0.113.10"]
+      : destinations[i % destinations.length];
     const route = routes[i % routes.length];
     const occurredAt = iso(now, i * 777 + (i % 9));
     const eventType = i % 3 === 0 ? "dns.query" : i % 3 === 1 ? "dns.answer" : "route.decision";

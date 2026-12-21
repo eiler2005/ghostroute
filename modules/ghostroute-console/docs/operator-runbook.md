@@ -751,6 +751,19 @@ queries without extending the normal cache lifetime.
 Existence checks stop after the first row instead of counting entire read-model
 tables; exact pagination counts are unchanged.
 
+The VPS schema writer adds `idx_events_live_class` and
+`idx_route_decisions_live_class` on its first run after upgrade. Allow for
+a one-time index build. In the seeded list test, `EXPLAIN QUERY PLAN` must
+show covering range searches for today's background count on both streams.
+An empty page keeps the event total from Traffic Intelligence. DNS interest
+has a separate display. The indexes need no router changes or history reset.
+
+При первом обновлении схемы сборщик на VPS создаёт два индекса для Live.
+Первое построение может занять время. Тест списка проверяет, что SQLite
+считает фоновые события за день по индексам обоих потоков. Пустая страница
+сохраняет итог Traffic Intelligence. DNS-запросы отображаются отдельно.
+Изменять роутер и сбрасывать историю не требуется.
+
 Operator client attribution is registry-first. Keep real household MAC/IP/host
 aliases in gitignored `device-attribution.local.json` in the Console data
 directory, with public shape documented by

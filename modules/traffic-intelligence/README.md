@@ -16,6 +16,11 @@ groups client, channel and destination bytes and prepares dashboard windows.
 The isolated worker reads the paired snapshots independently for the rolling
 Traffic Intelligence card. Neither path changes routing.
 
+[Live totals](lib/accounting/live-events.mjs) use the same classification
+inputs as the event list. The VPS writer adds a covering index per stream.
+The reader counts repeated events in each group and keeps the original
+order for the visible page. Raw evidence stays outside the indexes.
+
 Console reads these results. The [measurement guide](../../docs/traffic-types.md#dashboard-measurements)
 defines each denominator and explains how earlier snapshots remain usable.
 Test the data layer from the repository root with the pinned Node version.
@@ -35,6 +40,12 @@ installation, running web server, router or VPS.
 Отдельный процесс читает пары снимков для скользящего окна Traffic Intelligence.
 Маршрутизация остаётся за пределами обоих расчётов.
 
+[Счётчики Live](lib/accounting/live-events.mjs) и строки списка используют
+одни и те же признаки классификации. Сборщик на VPS создаёт покрывающий
+индекс для каждого потока. Подсчёт учитывает каждое событие в группе.
+Порядок строк на странице сохраняется. Исходные данные диагностики
+в индексы не попадают.
+
 Console получает готовые показатели. [Описание измерений](../../docs/traffic-types.md#измерения-на-dashboard)
 помогает сверить суммы и старые снимки. Команда выше запускает тесты
 данных на синтетических примерах с SQLite в памяти. Для них достаточно
@@ -44,6 +55,7 @@ Console получает готовые показатели. [Описание 
 
 | Check / Проверка | What the tests protect / Что проверяют тесты |
 |---|---|
+| [Live](tests/live-events.test.mjs) | Counts match event rows before and after the index upgrade. Проверяются одинаковые метки времени, фильтры, границы суток и планы запросов SQLite. |
 | [Client counters / Счётчики](tests/accounting.test.mjs) | Replays cannot restart a daily baseline. Повтор старой сводки не увеличивает объём. Сутки определяются по времени Москвы. |
 | [Network / Сеть](tests/network-windows.test.mjs) | A partial zero differs from missing data. Нулевое наблюдение LAN отличается от отсутствия данных. Обе стороны WAN должны совпасть со сводкой. |
 | [Volume / Объём](tests/volume-invariants.test.mjs) | Route bytes reconcile even after rounding. Сумма маршрутов совпадает с объёмом, а доля известных назначений не зависит от WAN, устройств и длины списка. |

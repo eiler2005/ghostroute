@@ -38,21 +38,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
   const activeFlows = trafficPage.rows;
   const activeClients = model.devices;
   const dnsRows = aggregateDnsInterest(model.dnsQueries, 8);
-  const serviceRows = serviceEvents.rows.length > 0
-    ? serviceEvents.rows
-    : model.dnsQueries.slice((servicePage - 1) * servicePageSize, servicePage * servicePageSize).map((row, idx) => ({
-        id: `dns-service:${row.id || idx}`,
-        event_type: "dns.query",
-        occurred_at: row.event_ts || row.collected_at,
-        origin: row.client || row.client_ip || "Router DNS service",
-        client: row.client || "",
-        summary: row.domain || row.answer_ip || "",
-        destination: row.domain || row.dns_qname || row.answer_ip || "",
-        destinationLabel: row.domain || row.dns_qname || row.answer_ip,
-        channel: row.channel || "Service/background",
-        route: row.route || "Unknown",
-      }));
-  const serviceTotal = serviceEvents.rows.length > 0 ? serviceEvents.total : model.dnsQueries.length;
+  const { rows: serviceRows, total: serviceTotal } = serviceEvents;
   const filterParams = {
     desktop: mobile ? "1" : undefined,
     route: filters.route !== "all" ? filters.route : undefined,
@@ -257,7 +243,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
             pageSizeParam="servicePageSize"
             pageSize={servicePageSize}
             total={serviceTotal}
-            totalPages={Math.max(1, Math.ceil(serviceTotal / servicePageSize))}
+            totalPages={serviceEvents.totalPages}
             extraParams={{ ...filterParams, eventsPage: liveEvents.page, activityPage: trafficPage.page }}
           />
         </div>

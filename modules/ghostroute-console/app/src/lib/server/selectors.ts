@@ -39,6 +39,7 @@ import {
   trafficClassLabel,
   trafficClasses,
 } from "../traffic-classification.mjs";
+import { liveClassificationFields, liveClassCount } from "../live-events.mjs";
 import {
   applyDeviceAttribution,
   canonicalDeviceKey,
@@ -6032,17 +6033,6 @@ function originForLive(row: Record<string, any>) {
   return "System";
 }
 
-function liveClassificationFields(row: any) {
-  return {
-    source_kind: row.kind,
-    client: row.client,
-    client_ip: row.client_ip,
-    channel: row.channel,
-    destination: row.destination || row.dns_qname || row.summary || row.destination_ip,
-    source_log: row.source_log || "",
-  };
-}
-
 function mapLiveRow(row: any) {
   const eventType = row.event_type || "route.decision";
   return decorateTrafficRow({
@@ -6066,23 +6056,6 @@ export function listLiveEvents(args: PageArgs = {}) {
   const version = `${dbContentVersion()}:${start}`;
   return cacheGet(`list-live-events:${version}:${pageArgsKey(args)}`, () =>
     withSnapshotVersion(() => listLiveEventsUncached(args, start, version)));
-}
-
-// Counts do not depend on event order. Project exactly the inputs used by
-// liveClassificationFields and let SQL group identical keys, so repeated
-// observations share one classification and only a page of events needs the
-// wide, time-ordered query.
-function liveClassCount(source: string, params: any[], trafficClass: string) {
-  const projection = `select json_array(kind, client, client_ip, channel,
-    coalesce(nullif(destination, ''), nullif(dns_qname, ''), nullif(summary, ''), destination_ip), source_log) as class_key,
-    count(*) as n
-    from (${source}) group by class_key`;
-  let total = 0;
-  for (const row of getDb().prepare(projection).iterate(...params, ...params) as Iterable<{ class_key: string; n: number }>) {
-    const [source_kind, client, client_ip, channel, destination, source_log] = JSON.parse(row.class_key);
-    if (trafficClassFor({ source_kind, client, client_ip, channel, destination, source_log }) === trafficClass) total += Number(row.n);
-  }
-  return total;
 }
 
 function listLiveEventsUncached(args: PageArgs, start: string, version: string) {
@@ -6116,7 +6089,7 @@ function listLiveEventsUncached(args: PageArgs, start: string, version: string) 
     rows.push(...db.prepare(stream + " limit ? offset ?").all(...params, ...params, pageSize, offset).map(mapLiveRow));
   } else if ((!filter.client || filter.client === "all") && ["service_background", "unclassified"].includes(filter.trafficClass)) {
     const key = `live-count:${version}:${filtersKey(filter)}`;
-    total = cacheGet(key, () => liveClassCount(source, params, filter.trafficClass));
+    total = cacheGet(key, () => liveClassCount(db, whereSql, params, filter.trafficClass));
     if (total > offset) {
       let seen = 0;
       for (const raw of db.prepare(stream).iterate(...params, ...params)) {

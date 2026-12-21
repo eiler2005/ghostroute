@@ -123,8 +123,13 @@ test("Live count and final page stay scoped across the retained streams", t => {
     select occurred_at,client,destination from events order by id limit 5000`);
   const prepare = db.prepare.bind(db);
   let orderedReads = 0;
+  const countPlans = [];
   t.mock.method(db, "prepare", sql => {
     const statement = prepare(sql);
+    if (/from (events|route_decisions)\b/i.test(sql) && /group by/i.test(sql)) {
+      const placeholders = Array(sql.match(/\?/g)?.length || 0).fill("");
+      countPlans.push(...prepare("explain query plan " + sql).all(...placeholders).map(row => row.detail));
+    }
     if (/from events[\s\S]*order by occurred_at desc, id desc, kind asc/i.test(sql)) {
       const iterate = statement.iterate.bind(statement);
       statement.iterate = function* (...params) {
@@ -136,10 +141,14 @@ test("Live count and final page stay scoped across the retained streams", t => {
     }
     return statement;
   });
-  const first = selectors.listLiveEvents({ filters: { ...filters, trafficClass: "service_background" }, pageSize: 50 });
+  const first = selectors.listLiveEvents({ filters: { ...filters, period: "today", trafficClass: "service_background" }, pageSize: 50 });
   assert.equal(first.total, 27500);
   assert.equal(first.rows.length, 50);
   assert.ok(orderedReads >= 50 && orderedReads <= 102, "stop the wide stream after one page of matches");
+  for (const table of ["events", "route_decisions"]) {
+    assert.ok(countPlans.some(plan => plan.includes(`SEARCH ${table} USING COVERING INDEX idx_${table}_live_class`)),
+      `Live total must skip evidence payloads in ${table}: ${countPlans.join(", ")}`);
+  }
   const query = { ...filters, search: "apple.com", trafficClass: "service_background" };
   const page = selectors.listLiveEvents({ filters: query, page: 550, pageSize: 50 });
   assert.equal(page.total, 27500);
