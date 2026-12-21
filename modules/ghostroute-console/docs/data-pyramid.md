@@ -502,12 +502,33 @@ Normal collection has separate jobs:
 - Backfill/repair: rebuild missing or suspect historical chunks separately.
   Deploy/startup should not wait for full historical repair.
 
-The usual correction range starts at the later of Moscow midnight and
-`GHOSTROUTE_ROLLUP_REBUILD_HOURS` hours ago (default six). A superseding
-counter interval can extend that range. In compact mode an extension beyond
-raw retention falls back to today. After a gap that expires every fine bucket
-but leaves daily totals, the full collector rebuilds today and keeps earlier
-billing days.
+The rolling range for DNS and legacy sources starts at the later of Moscow
+midnight and `GHOSTROUTE_ROLLUP_REBUILD_HOURS` hours ago (default six).
+For current-day v3 traffic the writer also checks earlier buckets back to
+Moscow midnight. A superseding counter can extend the range. In compact mode
+an extension beyond raw retention falls back to today. After a gap that expires
+every fine bucket but leaves daily totals, the writer keeps earlier billing days.
+
+Traffic Intelligence processes each new fact and resolves identity, app
+evidence, byte splits and overlapping counters before deciding what to reuse.
+It compares ordered contributions and both stored five-minute outputs with
+the previous signatures in `aggregate_state` under `client_traffic_inputs/all`.
+A missing marker, changed input or damaged output forces reconstruction.
+The writer always refreshes parent periods, lane enrichment and published
+windows. All these writes and the new marker commit together. Historical
+traffic repair invalidates the marker. When changing the meaning of a
+contribution or the grouping rules, bump the signature version.
+
+Для трафика v3 сборщик проверяет все интервалы текущих московских суток.
+Скользящее окно DNS остаётся прежним. Сначала Traffic Intelligence определяет
+клиента, приложение, маршрут и вклад пересекающихся счётчиков. Затем сверяет
+подписи входных данных, итогов и назначений за каждые пять минут. При
+расхождении или отсутствии подписи сборщик пересчитывает интервал.
+Пропажа последнего факта также убирает его вклад в проверяемом диапазоне.
+Сводки за более длинные периоды, классификация и данные для экранов
+обновляются каждый раз в той же транзакции. При восстановлении истории
+трафика подписи сбрасываются. При изменении правил группировки или состава
+вклада нужно сменить версию подписей.
 
 `aggregate_state(model, window_key, source_snapshot_id, built_until_utc, status)`
 tracks 5-minute, hourly, daily, weekly, monthly, DNS and prepared-window layers.

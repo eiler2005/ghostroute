@@ -251,6 +251,9 @@ try {
     }
 
     publishSnapshot(db, entry);
+    // Drop each parsed report as soon as both durable copies are published.
+    // The full rebuild reads SQLite and must not pin the entire day's JSON.
+    entry.payload = null;
     ok += 1;
     console.log(`stored ${entry.type}: ${entry.file}`);
   }

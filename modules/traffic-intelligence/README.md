@@ -13,10 +13,15 @@ The same calculations are available from the offline CLI.
 The collector supplies transport, the existing database connection and a
 single writer. The library normalizes v3 facts, reconciles counter intervals,
 groups client, channel and destination bytes and prepares dashboard windows.
-The writer releases source rows as it projects facts. It keeps raw evidence
-through application attribution and streams destination rows into rollups
-and lane groups. The group maps still scale with distinct destinations.
-Later windows read the persisted layers in the same transaction.
+The writer prepares recurring SQL inserts once per connection. It reads
+normalized flows with a cursor and reduces sample evidence to the application
+contribution before grouping. Lane summaries use one time bucket at a time.
+Memory still depends on the number of winning facts and distinct destinations.
+The [replay check](lib/accounting/bucket-replay.mjs) compares the ordered
+contributions and both persisted five-minute tables. A match saves two
+rewrites. An updated raw reference remains available in the source fact.
+Later windows read the persisted layers in the same transaction. See the
+[collector contract](../ghostroute-console/docs/data-pyramid.md#collector-contract).
 The isolated worker reads the paired snapshots independently for the rolling
 Traffic Intelligence card. Neither path changes routing.
 
@@ -46,11 +51,15 @@ installation, running web server, router or VPS.
 сборщика. Сборщик отвечает за доставку и единственное подключение для записи.
 Библиотека обрабатывает факты v3, устраняет повторы, сверяет интервалы,
 группирует байты по клиентам, каналам и назначениям и готовит сводки.
-Сборщик освобождает исходные строки по мере обработки. Данные для определения
-приложений хранятся до завершения атрибуции. Строки назначений для сводок
-и каналов читаются по одной. Размер групп в памяти по-прежнему зависит от
-числа уникальных назначений. Остальные сводки используют сохранённые данные
-внутри той же транзакции.
+Сборщик готовит повторяющиеся SQL-команды один раз на подключение. Он читает
+нормализованные потоки по одному, определяет приложение до группировки и
+обрабатывает сводки по каналам по одному интервалу. Расход памяти зависит
+от числа отобранных фактов и уникальных назначений.
+[Проверка интервалов](lib/accounting/bucket-replay.mjs) сверяет вклад фактов
+в исходном порядке и обе сохранённые пятиминутные таблицы. При совпадении
+интервал можно использовать повторно. Новая ссылка на строку журнала
+сохраняется в исходном факте. Остальные сводки читают сохранённые данные
+в той же транзакции. Подробнее в [описании сборщика](../ghostroute-console/docs/data-pyramid.md#collector-contract).
 Отдельный процесс читает пары снимков для скользящего окна Traffic Intelligence.
 Маршрутизация остаётся за пределами обоих расчётов.
 
@@ -71,6 +80,17 @@ Console получает готовые показатели. [Описание 
 версии Node из `.nvmrc`.
 
 ### Regression tests / Регрессионные проверки
+
+The [replay tests](tests/incremental-windows.test.mjs) check which changes
+invalidate a bucket. The [SQLite writer tests](../ghostroute-console/app/tests/traffic-writer.test.mjs)
+compare 45 traffic and three DNS payloads to forced recomputation with the same
+inputs and clock. Run both suites with `./tests/run-traffic.sh --code-coverage`
+after installing Console dependencies.
+
+Тесты интервалов проверяют, когда нужен пересчёт. Тесты записи в SQLite
+сравнивают содержимое 45 сводок трафика и трёх сводок DNS с принудительным
+пересчётом при одинаковом времени и входных данных. Команда выше запускает
+обе группы после установки зависимостей Console.
 
 | Check / Проверка | What the tests protect / Что проверяют тесты |
 |---|---|

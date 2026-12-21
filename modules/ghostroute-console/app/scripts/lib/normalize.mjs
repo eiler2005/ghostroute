@@ -79,6 +79,7 @@ export function ensureConsoleSchema(db) {
       payload_json text not null
     );
     create index if not exists idx_snapshots_type_collected on snapshots(type, collected_at desc);
+    create index if not exists idx_snapshots_expiry on snapshots(collected_at, type);
 
     create table if not exists collector_runs (
       id integer primary key autoincrement,
@@ -152,9 +153,6 @@ export function ensureConsoleSchema(db) {
       raw_json text not null
     );
     create index if not exists idx_normalized_flows_snapshot on normalized_flows(snapshot_id);
-    create index if not exists idx_normalized_flows_fact_identity
-      on normalized_flows(json_extract(raw_json, '$.fact_id'))
-      where snapshot_type = 'traffic_facts' and json_valid(raw_json);
 
     create table if not exists traffic_facts (
       fact_id text primary key,
@@ -1313,6 +1311,16 @@ export function ensureConsoleSchema(db) {
     create index if not exists idx_flow_sessions_time on flow_sessions(last_seen desc, first_seen desc);
     create index if not exists idx_normalized_flows_fact_id on normalized_flows(json_extract(raw_json, '$.fact_id'))
       where snapshot_type = 'traffic_facts' and json_valid(raw_json);
+    -- Older writers created this identical partial index under both names.
+    drop index if exists idx_normalized_flows_fact_identity;
+    create index if not exists idx_traffic_facts_snapshot on traffic_facts(snapshot_id);
+    create index if not exists idx_traffic_facts_expiry
+      on traffic_facts(coalesce(nullif(event_ts_utc, ''), collected_at), traffic_class);
+    create index if not exists idx_normalized_flows_expiry
+      on normalized_flows(coalesce(nullif(event_ts_utc, ''), collected_at), traffic_class);
+    create index if not exists idx_traffic_dns_links_snapshot on traffic_dns_links(snapshot_id);
+    create index if not exists idx_traffic_dns_links_expiry on traffic_dns_links(collected_at);
+    create index if not exists idx_normalized_alerts_snapshot on normalized_alerts(snapshot_id);
     create index if not exists idx_flow_sessions_mobile_time on flow_sessions(
       coalesce(nullif(display_ts_utc, ''), nullif(last_seen, ''), collected_at) desc, id desc);
     create index if not exists idx_flow_sessions_snapshot_bytes on flow_sessions(snapshot_id, bytes desc, last_seen desc, collected_at desc, id);
@@ -2102,6 +2110,17 @@ function refreshCompactModels(db, type, id) {
   writeReadModelState(db, "console_page_summaries", source, writePageSummaries(db, now, source), started);
 }
 
+// A writer cannot insert while a better-sqlite3 read cursor is open. The
+// source is stable within the transaction. Bound wide JSON rows per page.
+function* recentModelRows(db, table, limit) {
+  const page = db.prepare(`select rowid, * from ${table} order by collected_at desc, rowid desc limit ? offset ?`);
+  for (let offset = 0; offset < limit; offset += 512) {
+    const rows = page.all(Math.min(512, limit - offset), offset);
+    yield* rows;
+    if (rows.length < 512) break;
+  }
+}
+
 export function rebuildObservabilityReadModels(db) {
   const startedAt = Date.now();
   const sourceVersion = readModelSourceVersion(db);
@@ -2123,7 +2142,7 @@ export function rebuildObservabilityReadModels(db) {
     db.prepare("delete from alarm_events").run();
     db.prepare("delete from console_page_summaries").run();
 
-    const catalogRows = db.prepare("select rowid, * from normalized_catalog order by collected_at desc, rowid desc").all();
+    const catalogRows = db.prepare("select rowid, * from normalized_catalog order by collected_at desc, rowid desc").iterate();
     const catalogMatch = buildCatalogMatcher(catalogRows);
       const flowInsert = db.prepare(`
         insert into flow_sessions(id, snapshot_id, collected_at, first_seen, last_seen,
@@ -2135,7 +2154,7 @@ export function rebuildObservabilityReadModels(db) {
         duration_seconds, duration_confidence, risk, risk_reason, confidence, source_kind, evidence_json)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
-    const flowRows = db.prepare("select rowid, * from normalized_flows order by collected_at desc, rowid desc limit ?").all(flowLimit);
+    const flowRows = recentModelRows(db, "normalized_flows", flowLimit);
     const flowTopDomains = new Map();
     for (const row of flowRows) {
       const raw = parseJson(row.raw_json, {});
@@ -2213,7 +2232,7 @@ export function rebuildObservabilityReadModels(db) {
     }
 
     const dnsInsert = dnsLogInsert(db);
-    const dnsRows = db.prepare("select rowid, * from normalized_dns order by collected_at desc, rowid desc limit ?").all(dnsLimit);
+    const dnsRows = recentModelRows(db, "normalized_dns", dnsLimit);
     for (const row of dnsRows) {
       const match = catalogMatchFor(row.domain, catalogMatch);
       const status = queryStatusForDns(match, row);

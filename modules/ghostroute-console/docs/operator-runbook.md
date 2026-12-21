@@ -278,6 +278,33 @@ JSON is only short-term troubleshooting material.
 
 ## Read Models And Accounting
 
+To check the last completed traffic projection, run this query on a read-only
+connection. It returns counts only. A cold start or late corrections can
+legitimately give zero reuse. Compare the publication time with the latest
+successful collection. Retained buckets keep their original write time.
+
+Эта проверка через подключение только для чтения показывает количество фактов
+и интервалов последнего расчёта. Первый запуск и поздние исправления могут дать
+ноль повторно использованных интервалов. Для проверки свежести сопоставьте
+время публикации с последним успешным сбором. Сохранённые интервалы остаются
+с прежним временем записи.
+
+```sql
+select built_until_utc, json_extract(detail_json, '$.factCount') as facts,
+       json_extract(detail_json, '$.inputBuckets') as buckets,
+       json_extract(detail_json, '$.reusedBuckets') as reused
+from aggregate_state
+where model = 'client_traffic_inputs' and window_key = 'all' and status = 'ok';
+```
+
+Compare writer RSS, available memory, swap reads and writes, and request
+latency over three complete cycles. Compare equivalent phases, including idle
+intervals. Occupied swap alone cannot establish active paging.
+
+За три полных цикла сопоставьте RSS сборщика, доступную память, объём чтения
+и записи в swap и задержку запросов. Сравнивайте одинаковые этапы и периоды
+покоя. Объём занятого swap сам по себе не показывает интенсивность подкачки.
+
 The observability read models are bounded caches for the Console UI: by default
 they keep the most recent 5,000 flow rows, 20,000 DNS rows, 10,000 live DNS
 rows, 5,000 device rows and 2,000 alarm rows while raw snapshots remain under
@@ -379,10 +406,10 @@ missing, render a bounded empty/fallback state until collection rebuilds it. The
 diagnostic rollback switch is `GHOSTROUTE_CONSOLE_USE_PREPARED_WINDOWS=0`; it is
 not the production data path for large databases.
 
-After the first backfill, the full collector normally rebuilds the most recent
-six hours within the current Moscow day. An extended counter interval or
-an expired fine layer can change the [rebuild range](data-pyramid.md#collector-contract).
-The collector updates five-minute buckets, rolls them into hourly and daily
+After the first backfill the writer checks the current Moscow day for v3
+traffic corrections. DNS normally keeps its six-hour range. An extended
+counter or expired fine layer can change the [rebuild range](data-pyramid.md#collector-contract).
+The collector updates changed five-minute buckets, rolls them into hourly and daily
 aggregates, and then rewrites the small prepared
 `today`/`week`/`month` payloads. Historical week/month views therefore come from
 the aggregate pyramid, not from a fresh raw scan on every deploy or restart. If

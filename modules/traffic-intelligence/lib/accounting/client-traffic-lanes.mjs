@@ -396,7 +396,7 @@ function insertGroupedRows(db, detailRows, totalRows, layer, updatedAt) {
   }
 }
 
-function sourceRows(db, meta, startUtc, endUtc) {
+function sourceRows(db, meta) {
   return db.prepare(`
     select d.${meta.sourceKey} as bucket_key,
            d.${meta.sourceTime} as bucket_start_utc,
@@ -437,7 +437,8 @@ function sourceRows(db, meta, startUtc, endUtc) {
      where d.${meta.sourceTime} >= ?
        and d.${meta.sourceTime} < ?
        and coalesce(d.destination_key, '') != ''
-  `).iterate(startUtc, endUtc);
+       and d.${meta.sourceKey} = ?
+  `);
 }
 
 function writeAggregateState(db, model, windowKey, builtUntilUtc, sourceVersion, status, detail, updatedAt) {
@@ -599,10 +600,21 @@ export function rebuildClientTrafficLaneReadModels(db, options = {}) {
     const [startUtc, endUtc] = ranges[layer];
     db.prepare("delete from client_traffic_by_lane where bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?").run(layer, startUtc, endUtc);
     db.prepare("delete from client_destination_by_lane where bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?").run(layer, startUtc, endUtc);
+    // A group never crosses a bucket. Include both sources so a counter
+    // without destinations and a detail-only sample each keep their lane.
+    // Close both read cursors before writing through this SQLite connection.
+    const totalTable = meta.sourceTable.replace("client_destination_traffic_", "client_traffic_");
+    const keys = db.prepare(`
+      select ${meta.sourceKey} from ${meta.sourceTable} where ${meta.sourceTime} >= ? and ${meta.sourceTime} < ?
+      union
+      select ${meta.sourceKey} from ${totalTable} where ${meta.sourceTime} >= ? and ${meta.sourceTime} < ?
+    `).pluck().all(startUtc, endUtc, startUtc, endUtc);
+    const details = sourceRows(db, meta);
     const totals = db.prepare(`select *, ${meta.sourceTime} as bucket_start_utc, ${meta.sourceKey} as bucket_key
-      from ${meta.sourceTable.replace('client_destination_traffic_', 'client_traffic_')}
-      where ${meta.sourceTime} >= ? and ${meta.sourceTime} < ?`).all(startUtc, endUtc);
-    insertGroupedRows(db, sourceRows(db, meta, startUtc, endUtc), totals, layer, updatedAt);
+      from ${totalTable} where ${meta.sourceTime} >= ? and ${meta.sourceTime} < ? and ${meta.sourceKey} = ?`);
+    for (const key of keys) {
+      insertGroupedRows(db, details.iterate(startUtc, endUtc, key), totals.all(startUtc, endUtc, key), layer, updatedAt);
+    }
     summaryRows += number(db.prepare("select count(*) as count from client_traffic_by_lane where bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?").get(layer, startUtc, endUtc)?.count);
     detailRows += number(db.prepare("select count(*) as count from client_destination_by_lane where bucket_granularity = ? and bucket_start_utc >= ? and bucket_start_utc < ?").get(layer, startUtc, endUtc)?.count);
   }
