@@ -150,6 +150,44 @@ test("Live count and final page stay scoped across the retained streams", t => {
   assert.equal(selectors.listLiveEvents({ filters: { period: "today" } }).total, 0);
 });
 
+test("Live today keeps only the current Moscow day across both streams", t => {
+  db.exec("delete from events; delete from route_decisions");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-11T20:59:59.999Z") });
+  const dayMs = 24 * 60 * 60 * 1000;
+  const mskOffsetMs = 3 * 60 * 60 * 1000;
+  const startMs = Math.floor((Date.now() + mskOffsetMs) / dayMs) * dayMs - mskOffsetMs;
+  const boundary = new Date(startMs).toISOString();
+  const priorDay = new Date(startMs - 1000).toISOString();
+  const insertEvent = db.prepare("insert into events(event_type,occurred_at,client,destination) values('fixture', ?, 'Test/Home Laptop', 'ocsp.apple.com')");
+  const insertRoute = db.prepare("insert into route_decisions(occurred_at,client,destination) values(?, 'Test/Home Laptop', ?)");
+  const tomorrow = new Date(startMs + dayMs).toISOString();
+  insertEvent.run(tomorrow);
+  insertEvent.run(tomorrow);
+  insertEvent.run(priorDay);
+  insertEvent.run(boundary);
+  insertRoute.run(priorDay, "ocsp.apple.com");
+  insertRoute.run(boundary, "fixture.icloud.com");
+  const today = { period: "today", client: "all", trafficClass: "all" };
+  const live = selectors.listLiveEvents({ filters: today });
+  assert.equal(live.total, 2);
+  assert.equal(live.rows.length, 2);
+  assert.ok(live.rows.every(row => row.occurred_at === boundary));
+  const service = selectors.listLiveEvents({ filters: { ...today, trafficClass: "service_background" } });
+  assert.equal(service.total, 1);
+  assert.equal(service.rows.length, 1);
+  assert.ok(service.rows.every(row => row.trafficClass === "service_background"));
+  const retained = { ...today, period: "all" };
+  assert.equal(selectors.listLiveEvents({ filters: retained }).total, 6);
+  assert.equal(selectors.listLiveEvents({ filters: { ...retained, trafficClass: "service_background" } }).total, 5);
+
+  // The next day must invalidate the rows and grouped counts without a write.
+  t.mock.timers.tick(1);
+  assert.equal(selectors.listLiveEvents({ filters: today }).total, 2);
+  const next = selectors.listLiveEvents({ filters: { ...today, trafficClass: "service_background" } });
+  assert.equal(next.total, 2);
+  assert.ok(next.rows.every(row => row.occurred_at === tomorrow));
+});
+
 test("Apps filter lane evidence before merging domains and keep the client total out of slices", () => {
   const client = "fixture-app";
   const target = { client_key: client, id: client, aliases: ["secondary-device"], total_bytes: 10_000_000 };

@@ -6048,29 +6048,30 @@ function mapLiveRow(row: any) {
 }
 
 export function listLiveEvents(args: PageArgs = {}) {
-  return cacheGet(`list-live-events:${dbContentVersion()}:${pageArgsKey(args)}`, () => withSnapshotVersion(() => listLiveEventsUncached(args)));
+  const start = args.filters?.period === "today" ? mskWindowBounds("today").startUtc : "";
+  const version = `${dbContentVersion()}:${start}`;
+  return cacheGet(`list-live-events:${version}:${pageArgsKey(args)}`, () =>
+    withSnapshotVersion(() => listLiveEventsUncached(args, start, version)));
 }
 
 // Counts do not depend on event order. Project exactly the inputs used by
-// liveClassificationFields, so repeated observations share one classification
-// and only a page of events needs the wide, time-ordered query.
+// liveClassificationFields and let SQL group identical keys, so repeated
+// observations share one classification and only a page of events needs the
+// wide, time-ordered query.
 function liveClassCount(source: string, params: any[], trafficClass: string) {
   const projection = `select json_array(kind, client, client_ip, channel,
-    coalesce(nullif(destination, ''), nullif(dns_qname, ''), nullif(summary, ''), destination_ip), source_log)
-    from (${source})`;
-  const matches = new Map<string, boolean>();
+    coalesce(nullif(destination, ''), nullif(dns_qname, ''), nullif(summary, ''), destination_ip), source_log) as class_key,
+    count(*) as n
+    from (${source}) group by class_key`;
   let total = 0;
-  for (const key of getDb().prepare(projection).pluck().iterate(...params, ...params) as Iterable<string>) {
-    if (!matches.has(key)) {
-      const [source_kind, client, client_ip, channel, destination, source_log] = JSON.parse(key);
-      matches.set(key, trafficClassFor({ source_kind, client, client_ip, channel, destination, source_log }) === trafficClass);
-    }
-    if (matches.get(key)) total++;
+  for (const row of getDb().prepare(projection).iterate(...params, ...params) as Iterable<{ class_key: string; n: number }>) {
+    const [source_kind, client, client_ip, channel, destination, source_log] = JSON.parse(row.class_key);
+    if (trafficClassFor({ source_kind, client, client_ip, channel, destination, source_log }) === trafficClass) total += Number(row.n);
   }
   return total;
 }
 
-function listLiveEventsUncached(args: PageArgs = {}) {
+function listLiveEventsUncached(args: PageArgs, start: string, version: string) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 150, 1000);
   const offset = (page - 1) * pageSize;
@@ -6078,6 +6079,11 @@ function listLiveEventsUncached(args: PageArgs = {}) {
   const hasPostFilter = Boolean(filter.client && filter.client !== "all") || Boolean(filter.trafficClass && filter.trafficClass !== "all");
   const where: string[] = [];
   const params: any[] = [];
+  if (start) {
+    // Both event writers store UTC ISO instants. Keep the range indexable.
+    where.push("occurred_at >= ? and occurred_at < ?");
+    params.push(start, isoPlusMs(start, 86_400_000));
+  }
   addCommonFilters(where, params, filter);
   const whereSql = where.length ? `where ${where.map((item) => `(${item})`).join(" and ")}` : "";
   const db = getDb();
@@ -6095,7 +6101,7 @@ function listLiveEventsUncached(args: PageArgs = {}) {
       (select count(*) from route_decisions ${whereSql})`).pluck().get(...params, ...params));
     rows.push(...db.prepare(stream + " limit ? offset ?").all(...params, ...params, pageSize, offset).map(mapLiveRow));
   } else if ((!filter.client || filter.client === "all") && ["service_background", "unclassified"].includes(filter.trafficClass)) {
-    const key = `live-count:${dbContentVersion()}:${filtersKey(filter)}`;
+    const key = `live-count:${version}:${filtersKey(filter)}`;
     total = cacheGet(key, () => liveClassCount(source, params, filter.trafficClass));
     if (total > offset) {
       let seen = 0;

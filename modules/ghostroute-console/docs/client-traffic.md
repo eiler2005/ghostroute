@@ -113,6 +113,14 @@ each group. Repeat snapshots, nested time levels and these two measurement
 families cannot be added together. Passing these checks confirms consistency
 of the recorded data. Accelerated or short-lived connections may be absent.
 
+## Comparing a client with Live
+
+Clients can show a day, a week or a month. Live shows just the current
+Moscow day. Both its event list and its background totals use the same
+half-open interval, from midnight up to the following midnight. Counts and
+pages refresh at the date change even before a new collection. Event counts
+describe activity and cannot be added to byte totals.
+
 ## Verification
 
 Run the following groups from `modules/ghostroute-console/app` using the
@@ -121,6 +129,7 @@ repository Node version and local test data.
 | Group | Command | Contract |
 | --- | --- | --- |
 | Accounting and identity | `node --test tests/client-usage.test.mjs` | Same-label devices remain separate in SQLite, route filters hold, host and DNS portions reconcile, unknown bytes remain unknown, and totals survive pagination. |
+| Live day boundary | `node --test tests/list-pagination.test.mjs` | Both event sources, repeated background events and midnight rollover without a new snapshot. |
 | Application recognition | `node --test tests/application-coverage.test.mjs` | Consensus, continuation, host evidence and service exclusions. |
 | Desktop and mobile | `npm run test:e2e:gui` | Seeded browser tests cover selection, app-to-domain navigation, matching volumes, search and period retention, overflow and DNS-only negatives. |
 
