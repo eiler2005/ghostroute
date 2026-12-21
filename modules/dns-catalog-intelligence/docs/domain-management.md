@@ -109,8 +109,9 @@ RU/direct/default domains -> dnsmasq default home/RF resolver
 ```
 
 `dnsmasq-vps-managed.conf.add` генерируется из managed catalog автоматически.
-RU TLD и `configs/domains-no-vpn.txt` туда не попадают. Ручное правило
-для домена в `.ru` меняет маршрут трафика, но не DNS-резолвер. Домены из
+Из правил `server=` исключены региональные зоны и `configs/domains-no-vpn.txt`.
+Для регионального домена может существовать правило `ipset=` при сохранении
+домашнего DNS. Домены из
 `configs/domains-no-vpn.txt` также вырезаются из mobile
 `stealth-domains.json`, чтобы stale auto-discovery не отправлял direct/control
 plane хосты через Channels A/B/C.
@@ -124,8 +125,9 @@ ansible-playbook playbooks/20-stealth-router.yml
 ansible-playbook playbooks/99-verify.yml
 ```
 
-`deploy.sh` installs `/jffs/configs/dnsmasq-stealth.conf.add` and keeps only this
-include in the aggregate dnsmasq config:
+Ansible подключает ручной каталог и сгенерированные правила к dnsmasq.
+`deploy.sh` сохраняет ранее подключённые сгенерированные правила и подключает
+их при наличии установленного managed DNS resolver.
 
 ```text
 conf-file=/jffs/configs/dnsmasq-stealth.conf.add
@@ -137,6 +139,8 @@ The same repo catalogs feed mobile Home Reality split routing. During deploy,
 
 - `configs/dnsmasq-stealth.conf.add` -> `stealth-domains.json`
 - `/jffs/configs/dnsmasq-autodiscovered.conf.add` -> `stealth-domains.json`
+  и LAN ipset-правила в `dnsmasq-vps-managed.conf.add`
+- `configs/auto-domain-boundaries.txt` -> границы допустимых auto-суффиксов
 - `configs/domains-no-vpn.txt` -> исключения из `stealth-domains.json`
 - `configs/static-networks.txt` -> `stealth-static.json`
 - live/snapshotted `STEALTH_DOMAINS` IPv4 entries -> `stealth-static.json`
@@ -144,11 +148,22 @@ The same repo catalogs feed mobile Home Reality split routing. During deploy,
 Do not edit `/opt/etc/sing-box/rule-sets/*.json` manually; they are generated
 artifacts and will be overwritten.
 
-При обновлении только каталога проверьте сгенерированные доменные правила
-установленным production-бинарником sing-box до перезапуска. После обновления
-проверьте несколько IPv4-ответов через DNS роутера и их попадание в
-`STEALTH_DOMAINS`. Изменение каталога не требует обновления VPS-выхода или
-переимпорта клиентских профилей.
+При автоматическом обновлении генератор вызывает `check-config` штатного
+init-скрипта sing-box. Он проверяет конфигурацию тем же бинарником, которым
+запускается служба. При ошибке перезапуск не выполняется. Для старого init
+без этой команды остаётся проверка через `sing-box check`.
+
+Перед заменой правил проверьте [контроллер аварийного выхода](../../routing-core/docs/emergency-egress.md)
+и [условия обслуживания anyT](../../routing-core/docs/channel-anytls-lab.md#maintenance-acceptance-checklist).
+Изменение содержимого общего файла правил запускает защиту anyT даже при
+`--no-restart`. Заранее согласуйте перерыв, сохраните рабочую копию и
+проверьте кандидат в отдельном каталоге. При откате восстановите одним
+комплектом каталоги, список границ, генератор и сгенерированные файлы.
+Повторите проверки служб и DNS после восстановления.
+
+После обновления проверьте несколько IPv4-ответов через DNS роутера и их
+попадание в `STEALTH_DOMAINS`. Изменение каталога не требует обновления
+VPS-выхода или переимпорта клиентских профилей.
 
 `api.ipify.org` is intentionally covered by `ipset=/ipify.org/STEALTH_DOMAINS`
 only as a managed-split parity checker. The real invariant is broader:
@@ -280,6 +295,30 @@ ipset, перезапуска или истечения.
 ipset=/auto-example.com/STEALTH_DOMAINS
 ```
 
+Генератор проверяет имена и набор `STEALTH_DOMAINS` перед публикацией
+LAN ipset-правил и правил sing-box. Запись должна содержать полное доменное
+имя. Политика `auto-domain-boundaries.txt` исключает общие границы
+автодобавления, сохраняя разрешённые имена сервисов под ними. Правила auto
+также пропускают прямые исключения из `domains-no-vpn.txt`, их поддомены и
+автоматические родительские записи, которые захватили бы прямое исключение.
+При отсутствии файла границ генератор сохраняет действующие правила и
+возвращает ошибку, если входной автокаталог содержит записи.
+
+dnsmasq загружает проверенные правила из `dnsmasq-vps-managed.conf.add`.
+Этот файл также содержит правила `server=` для managed DNS с отдельной
+фильтрацией прямых исключений и российских DNS-зон. Добавление и очистка
+пересобирают проекции перед их загрузкой. Команда `--reset` удаляет исходный
+автокаталог и сразу пересобирает правила. Уже накопленные IPv4-записи могут
+сохраняться до истечения их таймаута или планового восстановления ipset.
+
+Запуск генератора с `--no-restart` обновляет файлы на диске. Изменения
+dnsmasq вступают в силу при следующей штатной перезагрузке dnsmasq. Роль
+`stealth_routing` пересобирает правила после установки каталогов и перед
+штатной перезагрузкой dnsmasq. Если обновление завершилось ошибкой после
+записи, проверьте файлы и примените
+их через штатное управление затронутыми сервисами или восстановите
+последнюю проверенную конфигурацию.
+
 Скрипт больше не пишет `VPN_DOMAINS` и не генерирует `server=...@wgc1`.
 Geo-probe по-прежнему может добавить домен, но только в `STEALTH_DOMAINS`.
 
@@ -291,6 +330,32 @@ Geo-probe по-прежнему может добавить домен, но т�
 ./modules/dns-catalog-intelligence/bin/domain-report --cleanup
 ./modules/dns-catalog-intelligence/bin/domain-report --candidates
 ```
+
+### Обновление границ автодобавления
+
+Роутер читает локальный снимок `configs/auto-domain-boundaries.txt`.
+Этот список ограничивает только автоматические правила. В него входят
+многокомпонентные суффиксы из разделов ICANN и PRIVATE
+[Public Suffix List](https://publicsuffix.org/list/) и дополнительные общие
+домены CDN. Однокомпонентное имя отклоняется отдельно. Для `*.example.invalid`
+исключаются сама граница и один уровень над ней. Исключения PSL с префиксом
+`!` не разрешают автоматическое расширение правила.
+
+Чтобы обновить снимок, сохраните исходный файл PSL в локальный каталог
+`reports/`. Из корня репозитория подготовьте отдельный файл для сравнения.
+
+```bash
+python3 modules/dns-catalog-intelligence/bin/build-auto-domain-boundaries \
+  reports/public_suffix_list.dat > reports/auto-domain-boundaries.candidate.txt
+diff -u configs/auto-domain-boundaries.txt reports/auto-domain-boundaries.candidate.txt
+python3 modules/dns-catalog-intelligence/tests/test-auto-domain-boundaries.py
+sh tests/test-autodiscovered-lan-ipset.sh
+```
+
+Сверьте версию и SHA-256 исходника в заголовке, изучите изменения и проверьте
+пересечение с локальным автокаталогом до замены снимка. При изменении
+политики проверьте активные каналы, включая anyT. Если граница отсекает
+нужный сервис, рассмотрите узкое правило для его проверенного имени.
 
 ## Cold Fallback
 

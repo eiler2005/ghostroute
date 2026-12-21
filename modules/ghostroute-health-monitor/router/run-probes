@@ -590,65 +590,49 @@ extract_direct_domains() {
   } | awk '{ print tolower($0) }' | sort -u
 }
 
-extract_rule_domains() {
-  sed -n 's/.*"\([^"]*\)".*/\1/p' "$1" 2>/dev/null |
-    grep -Ev '^(version|rules|domain_suffix|ip_cidr)$' |
-    sort -u
-}
+hm_dns_probe() (
+  python="$(hm_command python3)" || return 1
+  helper="$(dirname "$0")/dns-policy-probe.py"
+  [ -r "$helper" ] || return 1
+  export HEALTH_MONITOR_DNSMASQ_FILE HEALTH_MONITOR_DNSMASQ_AUTO_FILE
+  export HEALTH_MONITOR_DNSMASQ_MANAGED_FILE HEALTH_MONITOR_RULESET_FILE
+  export HEALTH_MONITOR_NO_VPN_FILE HEALTH_MONITOR_AUTO_BOUNDARIES_FILE SINGBOX_CONFIG_PATH
+  "$python" "$helper" "$1" 2>/dev/null
+)
 
-probe_rule_set_sync() {
+probe_rule_set_sync() (
   should_run rule_set_sync || return 0
-  dnsmasq_file="${HEALTH_MONITOR_DNSMASQ_FILE:-/jffs/configs/dnsmasq-stealth.conf.add}"
-  auto_file="${HEALTH_MONITOR_DNSMASQ_AUTO_FILE:-/jffs/configs/dnsmasq-autodiscovered.conf.add}"
-  ruleset_file="${HEALTH_MONITOR_RULESET_FILE:-/opt/etc/sing-box/rule-sets/stealth-domains.json}"
-  tmp_prefix="/tmp/health-monitor-rules.$$"
-  dns_tmp="${tmp_prefix}.dns"
-  rule_tmp="${tmp_prefix}.rules"
-  only_dns="${tmp_prefix}.only_dns"
-  only_rule="${tmp_prefix}.only_rule"
+  result="$(hm_dns_probe catalog)" || result="UNKNOWN helper_unavailable"
+  case "$result" in
+    'OK '*)
+      hm_emit rule_set_sync OK "rule-set drift" \
+        "dnsmasq STEALTH catalog and sing-box domain_suffix rule-set are in sync." \
+        "${result#* }" "No action." ;;
+    'CRIT '*)
+      hm_emit rule_set_sync CRIT "rule-set drift" \
+        "The filtered dnsmasq STEALTH catalog and sing-box source rule-set cannot be reconciled." \
+        "${result#* }" "Check router deploy state and review the policy inputs." ;;
+    *)
+      hm_emit rule_set_sync UNKNOWN "rule-set drift" \
+        "Rule-set check could not establish catalog state." \
+        "${result#* }" "Review the installed health monitor scripts and policy inputs." ;;
+  esac
+)
 
-  if [ ! -r "$dnsmasq_file" ]; then
-    hm_emit rule_set_sync CRIT "rule-set drift" \
-      "dnsmasq STEALTH catalog is missing." \
-      "path=$dnsmasq_file" \
-      "Check router deploy state."
-    return 0
-  fi
-  if [ ! -r "$ruleset_file" ]; then
-    hm_emit rule_set_sync CRIT "rule-set drift" \
-      "sing-box source rule-set is missing." \
-      "path=$ruleset_file" \
-      "Run update-singbox-rule-sets.sh with operator approval."
-    return 0
-  fi
-
-  extract_stealth_domains "$dnsmasq_file" "$auto_file" > "$dns_tmp"
-  extract_rule_domains "$ruleset_file" > "$rule_tmp"
-
-  awk 'NR==FNR { a[$0]=1; next } $0 != "" && !($0 in a) { print }' "$rule_tmp" "$dns_tmp" > "$only_dns"
-  awk 'NR==FNR { a[$0]=1; next } $0 != "" && !($0 in a) { print }' "$dns_tmp" "$rule_tmp" > "$only_rule"
-
-  dns_count="$(wc -l < "$dns_tmp" 2>/dev/null | tr -d ' ')"
-  rule_count="$(wc -l < "$rule_tmp" 2>/dev/null | tr -d ' ')"
-  only_dns_count="$(wc -l < "$only_dns" 2>/dev/null | tr -d ' ')"
-  only_rule_count="$(wc -l < "$only_rule" 2>/dev/null | tr -d ' ')"
-  only_dns_sample="$(head -5 "$only_dns" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
-  only_rule_sample="$(head -5 "$only_rule" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
-
-  rm -f "$dns_tmp" "$rule_tmp" "$only_dns" "$only_rule"
-
-  if [ "${only_dns_count:-0}" -gt 0 ] || [ "${only_rule_count:-0}" -gt 0 ]; then
-    hm_emit rule_set_sync CRIT "rule-set drift" \
-      "dnsmasq STEALTH catalog and sing-box rule-set differ." \
-      "dnsmasq=$dns_count ruleset=$rule_count only_dns=$only_dns_count only_rule=$only_rule_count sample_dns=$only_dns_sample sample_rule=$only_rule_sample" \
-      "Regenerate sing-box rule-sets after confirming the catalog change."
-  else
-    hm_emit rule_set_sync OK "rule-set drift" \
-      "dnsmasq STEALTH catalog and sing-box domain_suffix rule-set are in sync." \
-      "domains=$dns_count" \
-      "No action."
-  fi
-}
+probe_dns_policy() (
+  probe_name="$1"
+  probe_mode="$2"
+  should_run "$probe_name" || return 0
+  result="$(hm_dns_probe "$probe_mode")" || result="UNKNOWN helper_unavailable"
+  case "$result" in
+    'OK '*) status=OK; message="DNS checks passed."; action="No action." ;;
+    'WARN '*) status=WARN; message="DNS consistency or availability check reported a deviation."; action="Review the DNS policy runbook and compare local resolver evidence." ;;
+    'UNKNOWN '*) status=UNKNOWN; message="DNS check could not establish runtime state."; action="Review local health monitor inputs and resolver state." ;;
+    *) status=UNKNOWN; result="UNKNOWN helper_unavailable"; message="DNS probe helper is unavailable."; action="Check the installed health monitor scripts and Python 3." ;;
+  esac
+  hm_emit "$probe_name" "$status" "DNS policy and resolution" \
+    "$message" "${result#* }" "$action"
+)
 
 probe_dns_ipv6_leaks() {
   should_run dns_ipv6_leaks || return 0
@@ -964,6 +948,8 @@ probe_mobile_routing_leaks
 probe_channel_b_routing_leaks
 probe_channel_c_routing_leaks
 probe_rule_set_sync
+probe_dns_policy dns_policy_runtime policy
+probe_dns_policy dns_canary_path canary
 probe_dns_ipv6_leaks
 probe_wireguard_resurrection
 probe_catalog_health

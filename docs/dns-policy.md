@@ -100,6 +100,56 @@ listener.
 
 DoH/DoT generated inside an app is not force-blocked in v1. It remains a
 residual risk and should be checked during BrowserLeaks/app proof testing.
+
+## Checking the managed DNS path
+
+The router uses dnscrypt-proxy as a DoH client over the managed SOCKS
+listener. The DNSCrypt transport stays disabled. A change to this transport
+needs separate reachability and recovery evidence. Keep certificate checks
+enabled and keep ordinary WAN DNS out of managed failover.
+
+Check three things independently.
+
+1. **Catalog coverage.** The rule-set generator writes filtered automatic
+   `ipset=` entries alongside the managed `server=` directives. dnsmasq
+   loads the manual catalog and this generated file. It must never load the
+   raw discovery file directly. Regional DNS exceptions can still have a
+   traffic rule. [Catalog management](../modules/dns-catalog-intelligence/docs/domain-management.md#auto-discovery)
+   describes the exact exclusions and the shared-domain boundary list.
+2. **Runtime evidence.** The hourly `rule_set_sync` and `dns_policy_runtime`
+   probes compare expected domains, forwarding targets and active config
+   references. `dns_canary_path` checks actual local A answers and kernel set
+   membership. A discrepancy raises an alert. The monitor never switches
+   upstreams or restarts services. Use the
+   [health runbook](../modules/ghostroute-health-monitor/docs/stealth-monitor-runbook.md)
+   to interpret the result. A negative answer alone cannot establish
+   interception. A positive answer can also come from an unexpected server.
+3. **Resolver readiness.** The watchdog checks the listener. Before accepting
+   a restart, require a successful managed lookup as well. A listening socket
+   can precede usable upstream connections. The
+   [offline cold-start test](../tests/README.md#dns-routing-and-resolver-startup)
+   checks the transport with ordinary bootstrap DNS unavailable. Separately
+   verify that the signed resolver list and its signature survive recovery,
+   the system clock supports certificate verification and the managed SOCKS
+   listener is available. Do not remove the production cache to test startup.
+
+When reviewing a named pool, inspect each resolver's published stamp and
+check each endpoint through the configured SOCKS path. The
+[upstream configuration reference](https://github.com/DNSCrypt/dnscrypt-proxy/blob/master/dnscrypt-proxy/example-dnscrypt-proxy.toml)
+explains that explicit server names bypass the `require_*` selection filters.
+A declared no-logging or filtering policy is separate from the observed
+answer. Check positive controls, a known DNSSEC failure and relevant service
+names. Never infer a failure solely from different CDN addresses.
+
+For a direct-DNS trial, keep the production default unchanged. Use an isolated
+loopback listener on a test client, verify its path through the home WAN,
+require a trusted TLS peer and query only public test names. Compare cold
+and warm answers with the existing default. Confirm local names, split
+exceptions and independence from the managed tunnel before considering
+a change. Private Relay and app-owned resolvers need separate device tests.
+
+## Client configuration checks
+
 For Shadowrocket proof tests, the endpoint Config must therefore be strict and
 universal: `FINAL,PROXY`, `bypass-system = false`,
 explicit foreign DoH `dns-server` / `fallback-dns-server`,

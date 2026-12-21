@@ -74,7 +74,7 @@ assert_contains "$RULESET_SCRIPT" "DNSMASQ_VPS_DNS_CONF"
 assert_contains "$RULESET_SCRIPT" "GHOSTROUTE_MANAGED_DNS_FORWARD_PORT"
 assert_contains "$RULESET_SCRIPT" "filter_vps_dns_domains"
 assert_contains "$RULESET_SCRIPT" "server=/%s/%s#%s"
-assert_contains "$RULESET_SCRIPT" "return domain ~ /(^|[.])(ru|su|рф)$/"
+assert_contains "$RULESET_SCRIPT" '(^|[.])(ru|su|рф|xn--p1ai)$'
 
 assert_contains "$SINGBOX_TEMPLATE" '"tag": "vps-dns-in"'
 assert_contains "$SINGBOX_TEMPLATE" '"tag": "cover-dns-server"'

@@ -132,6 +132,13 @@
     - { src: domain-auto-add.sh, dest: "{{ domain_auto_add_script }}" }
     - { src: update-blocked-list.sh, dest: "{{ update_blocked_list_script }}" }
 
+- name: Generate fresh managed rules before loading the dnsmasq catalogs
+  ansible.builtin.raw: >
+    MANAGED_DNS_FORWARD_HOST='{{ router_managed_dns_forward_host | default("127.0.0.1") }}'
+    MANAGED_DNS_FORWARD_PORT='{{ router_managed_dns_forward_port | default(dnscrypt_port) }}'
+    /jffs/scripts/update-singbox-rule-sets.sh --no-restart
+  changed_when: false
+
 - name: Remove retired inline dnsmasq managed blocks
   ansible.builtin.raw: |
     CONF=/jffs/configs/dnsmasq.conf.add
@@ -148,7 +155,7 @@
       ' "$CONF" > "${CONF}.tmp" && mv "${CONF}.tmp" "$CONF"
     done
 
-- name: Ensure dnsmasq loads stealth catalog
+- name: Ensure dnsmasq loads curated and generated stealth rules
   ansible.builtin.raw: |
     CONF=/jffs/configs/dnsmasq.conf.add
     touch $CONF
@@ -156,8 +163,20 @@
     touch {{ channel_a_selected_full_vps_dnsmasq_conf_path }}
     grep -q '^conf-file={{ stealth_dnsmasq_conf_path }}$' $CONF || \
       echo 'conf-file={{ stealth_dnsmasq_conf_path }}' >> $CONF
-    grep -q '^conf-file={{ router_vps_dnsmasq_conf_path }}$' $CONF || \
-      echo 'conf-file={{ router_vps_dnsmasq_conf_path }}' >> $CONF
+    awk -v managed='conf-file={{ router_vps_dnsmasq_conf_path }}' '
+      /^[[:space:]]*conf-file[[:space:]]*=/ {
+        line = $0
+        sub(/^[[:space:]]*conf-file[[:space:]]*=[[:space:]]*/, "", line)
+        sub(/[[:space:]]*(#.*)?$/, "", line)
+        if (line == "/jffs/configs/dnsmasq-autodiscovered.conf.add") next
+        if ("conf-file=" line == managed) {
+          if (!seen++) print managed
+          next
+        }
+      }
+      { print }
+      END { if (!seen) print managed }
+    ' "$CONF" > "${CONF}.tmp" && mv "${CONF}.tmp" "$CONF" || exit 1
     grep -q '^conf-file={{ channel_a_selected_full_vps_dnsmasq_conf_path }}$' $CONF || \
       echo 'conf-file={{ channel_a_selected_full_vps_dnsmasq_conf_path }}' >> $CONF
     sed -i '\|^tcp-upstream$|d' $CONF

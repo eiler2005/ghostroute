@@ -47,6 +47,7 @@ class LastGood(unittest.TestCase):
             "jffs/configs/dnsmasq-autodiscovered.conf.add", "jffs/configs/dnsmasq.conf.add",
             "jffs/configs/dnsmasq-stealth.conf.add", "jffs/configs/dnsmasq-vpn-upstream.conf.add",
             "jffs/configs/dnsmasq-vps-managed.conf.add", "jffs/configs/domains-no-vpn.txt",
+            "jffs/configs/auto-domain-boundaries.txt",
             "jffs/configs/router_configuration.static_nets", "jffs/configs/router_configuration.no_vpn_ip_ports",
             "jffs/scripts/ghostroute-runtime.env", "jffs/scripts/health-monitor/env",
             "jffs/scripts/stealth-route-init.sh", "opt/etc/sing-box/config.json",

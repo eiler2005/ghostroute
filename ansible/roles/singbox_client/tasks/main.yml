@@ -433,6 +433,17 @@
   when: channel_m_maxtg_enabled | default(false) | bool
   no_log: true
 
+- name: Ensure the router policy directory exists
+  ansible.builtin.file:
+    path: /jffs/configs
+    state: directory
+
+- name: Install public suffix boundaries for the automatic catalog
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../configs/auto-domain-boundaries.txt"
+    dest: /jffs/configs/auto-domain-boundaries.txt
+    mode: "0644"
+
 - name: Install sing-box rule-set generator
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../../modules/routing-core/router/update-singbox-rule-sets.sh"

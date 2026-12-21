@@ -19,6 +19,8 @@ ACTIVITY="${DOMAIN_AUTO_ADD_ACTIVITY_LOG_FILE:-/opt/var/log/domain-activity.log}
 MANAGED="${DOMAIN_AUTO_ADD_MANAGED_FILE:-/jffs/configs/dnsmasq-stealth.conf.add}"
 AUTO="${DOMAIN_AUTO_ADD_AUTO_FILE:-/jffs/configs/dnsmasq-autodiscovered.conf.add}"
 NO_VPN="${DOMAIN_AUTO_ADD_NO_VPN_FILE:-/jffs/configs/domains-no-vpn.txt}"
+AUTO_DOMAIN_BOUNDARIES="${AUTO_DOMAIN_BOUNDARIES:-$(dirname "$NO_VPN")/auto-domain-boundaries.txt}"
+RULESET_SCRIPT="${DOMAIN_AUTO_ADD_RULESET_SCRIPT:-/jffs/scripts/update-singbox-rule-sets.sh}"
 BLOCKED_LIST="${DOMAIN_AUTO_ADD_BLOCKED_LIST_FILE:-/opt/tmp/blocked-domains.lst}"
 LEASES_FILE="${DOMAIN_AUTO_ADD_LEASES_FILE:-/var/lib/misc/dnsmasq.leases}"
 FORENSICS_DIR="${DOMAIN_AUTO_ADD_FORENSICS_DIR:-$STATE_DIR_DEFAULT}"
@@ -270,10 +272,41 @@ extract_ipset_domains() {
     | sort -u
 }
 
+extract_auto_domains() {
+  [ -f "$AUTO" ] || return 0
+  # Apply the same hostname and set constraints as the rule-set generator.
+  LC_ALL=C awk -v target_set="$STEALTH_IPSET" '
+    /^ipset=\// {
+      sub(/\r$/, "")
+      sub(/[[:space:]]*#.*/, "")
+      sub(/[[:space:]]+$/, "")
+      n = split($0, parts, "/")
+      if (n < 3 || parts[n] != target_set) next
+      for (i = 2; i < n; i++) {
+        parts[i] = tolower(parts[i])
+        sub(/^[.]+/, "", parts[i])
+        count = split(parts[i], labels, /[.]/)
+        if (count < 2 || length(parts[i]) > 253 || labels[count] !~ /^[a-z]/) next
+        for (j = 1; j <= count; j++) {
+          if (length(labels[j]) > 63 || labels[j] !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) next
+        }
+      }
+      for (i = 2; i < n; i++) print parts[i]
+    }
+  ' "$AUTO" | sort -u
+}
+
 extract_literal_domains() {
   file="$1"
   [ -f "$file" ] || return 0
-  grep -vE '^[[:space:]]*#|^[[:space:]]*$' "$file" 2>/dev/null | sort -u
+  awk '
+    {
+      sub(/[[:space:]]*#.*/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      sub(/^[.]+/, "")
+      if ($0 != "" && $0 !~ /[*]/) print tolower($0)
+    }
+  ' "$file" | sort -u
 }
 
 domain_in_list_exact() {
@@ -305,6 +338,68 @@ is_domain_covered_by_lists() {
   domain="$1"
   shift
   find_covering_domain_in_lists "$domain" "$@" >/dev/null 2>&1
+}
+
+has_direct_child() {
+  awk -v suffix=".$1" '
+    length($0) > length(suffix) && substr($0, length($0) - length(suffix) + 1) == suffix { found = 1 }
+    END { exit !found }
+  ' "$NO_VPN_DOMAINS"
+}
+
+is_auto_boundary() {
+  case "$1" in
+    *.*) ;;
+    *) return 0 ;;
+  esac
+  grep -qixF "$1" "$ACTIVE_AUTO_BOUNDARIES"
+}
+
+load_active_auto_boundaries() {
+  # Every family target is a suffix of an observed name. Keep only applicable
+  # boundary matches for the shell-level cleanup and promotion checks.
+  LC_ALL=C awk '
+    FILENAME == ARGV[1] {
+      sub(/[[:space:]]*#.*/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      if ($0 != "") boundary[$0] = 1
+      next
+    }
+    function record_boundaries(domain, parent) {
+      parent = domain
+      while (sub(/^[^.]+[.]/, "", parent)) {
+        if ((domain in boundary || ("*." domain) in boundary || ("*." parent) in boundary) && !printed[domain]++) {
+          print domain
+        }
+        domain = parent
+      }
+    }
+    FILENAME == ARGV[2] { record_boundaries($0); next }
+    { record_boundaries(tolower($2)) }
+  ' "$AUTO_DOMAIN_BOUNDARIES" "$AUTO_DOMAINS" "$QUERY_DOMAINS"
+}
+
+select_auto_domain() {
+  requested="$1"
+  family="$2"
+  is_auto_boundary "$requested" && return 1
+  ancestor="$requested"
+  while [ "$ancestor" != "$family" ] && [ "$ancestor" != "${ancestor#*.}" ]; do
+    ancestor="${ancestor#*.}"
+    if is_auto_boundary "$ancestor"; then
+      family="$requested"
+      break
+    fi
+  done
+  if is_auto_boundary "$family" || has_direct_child "$family" ||
+     is_domain_covered_by_lists "$family" "$NO_VPN_DOMAINS"; then
+    family="$requested"
+  fi
+  if is_auto_boundary "$family" || has_direct_child "$family" ||
+     is_domain_covered_by_lists "$family" "$NO_VPN_DOMAINS"; then
+    return 1
+  fi
+  printf '%s\n' "$family"
 }
 
 sort_domains_by_breadth() {
@@ -344,6 +439,11 @@ cleanup_auto_config() {
 
   while IFS= read -r auto_domain; do
     [ -n "$auto_domain" ] || continue
+
+    if is_auto_boundary "$auto_domain" || has_direct_child "$auto_domain"; then
+      printf '%s\tunsafe-boundary\t%s\n' "$auto_domain" "$auto_domain" >> "$AUTO_DROP"
+      continue
+    fi
 
     if echo "$auto_domain" | grep -qE "$RU_TLDS"; then
       printf '%s\trussian-tld\t%s\n' "$auto_domain" "${auto_domain##*.}" >> "$AUTO_DROP"
@@ -400,6 +500,19 @@ cleanup_auto_config() {
   fi
 
   rm -f "$AUTO_ORDERED" "$AUTO_KEEP" "$AUTO_DROP"
+}
+
+refresh_rule_sets() {
+  if AUTO_DNSMASQ="$AUTO" MANUAL_DNSMASQ="$MANAGED" DOMAINS_NO_VPN="$NO_VPN" \
+    AUTO_DOMAIN_BOUNDARIES="$AUTO_DOMAIN_BOUNDARIES" \
+    "$RULESET_SCRIPT" --restart-if-changed >/tmp/domain-auto-add.singbox-rules.log 2>&1; then
+    if [ -f "$CHANGED" ]; then
+      logger -t domain-auto-add "$(cat /tmp/domain-auto-add.singbox-rules.log 2>/dev/null | tr '\n' ';' | sed 's/;*$//')"
+    fi
+  else
+    logger -t domain-auto-add "Rule-set refresh failed; see /tmp/domain-auto-add.singbox-rules.log"
+    return 1
+  fi
 }
 
 refresh_candidate_events_state() {
@@ -551,6 +664,11 @@ if [ "$MODE" = "--forensics-only" ]; then
   exit 0
 fi
 
+if [ ! -x "$RULESET_SCRIPT" ] || [ ! -s "$AUTO_DOMAIN_BOUNDARIES" ] || [ ! -r "$AUTO_DOMAIN_BOUNDARIES" ]; then
+  logger -t domain-auto-add "The rule-set generator or domain boundaries are unavailable; leaving current rules in place."
+  exit 1
+fi
+
 # Temp files — pre-created so subshell (pipe) can append to them
 CHANGED=/tmp/daa-changed.$$
 CNT_ADD=/tmp/daa-add.$$
@@ -578,16 +696,24 @@ CLEANUP_LIST=/tmp/daa-cleanup.$$
 MANAGED_DOMAINS=/tmp/daa-managed.$$
 AUTO_DOMAINS=/tmp/daa-auto.$$
 NO_VPN_DOMAINS=/tmp/daa-no-vpn.$$
+ACTIVE_AUTO_BOUNDARIES=/tmp/daa-active-auto-boundaries.$$
+QUERY_DOMAINS=/tmp/daa-queries.$$
 : > "$CNT_ADD"; : > "$CNT_KNW"; : > "$CNT_SKP"; : > "$CNT_CND"; : > "$CNT_GEO"; : > "$CNT_CLN"
 : > "$ADDED_LIST"; : > "$CANDIDATES"; : > "$CANDIDATES_PROBE"; : > "$CANDIDATE_EVENTS_NEW"; : > "$CANDIDATE_COUNT24"; : > "$CANDIDATE_COUNT7"; : > "$CANDIDATE_DAYS7"
 : > "$PROBE_ELIGIBLE"; : > "$PROBE_SELECTED_INTEREST"; : > "$PROBE_SELECTED_TOP"; : > "$PROBE_SELECTED_FAIR"; : > "$PROBE_SELECTED_ALL"; : > "$PROBE_SELECTED_DOMAINS"; : > "$PROBE_REMAINING"
 : > "$GEO_LIST"; : > "$CLEANUP_LIST"
 : > "$MANAGED_DOMAINS"; : > "$AUTO_DOMAINS"; : > "$NO_VPN_DOMAINS"
-trap 'rm -f "$CHANGED" "$CNT_ADD" "$CNT_KNW" "$CNT_SKP" "$CNT_CND" "$CNT_GEO" "$CNT_CLN" "$ADDED_LIST" "$CANDIDATES" "$CANDIDATES_PROBE" "$CANDIDATE_EVENTS_NEW" "$CANDIDATE_COUNT24" "$CANDIDATE_COUNT7" "$CANDIDATE_DAYS7" "$PROBE_ELIGIBLE" "$PROBE_SELECTED_INTEREST" "$PROBE_SELECTED_TOP" "$PROBE_SELECTED_FAIR" "$PROBE_SELECTED_ALL" "$PROBE_SELECTED_DOMAINS" "$PROBE_REMAINING" "$GEO_LIST" "$CLEANUP_LIST" "$MANAGED_DOMAINS" "$AUTO_DOMAINS" "$NO_VPN_DOMAINS"' 0
+trap 'rm -f "$CHANGED" "$CNT_ADD" "$CNT_KNW" "$CNT_SKP" "$CNT_CND" "$CNT_GEO" "$CNT_CLN" "$ADDED_LIST" "$CANDIDATES" "$CANDIDATES_PROBE" "$CANDIDATE_EVENTS_NEW" "$CANDIDATE_COUNT24" "$CANDIDATE_COUNT7" "$CANDIDATE_DAYS7" "$PROBE_ELIGIBLE" "$PROBE_SELECTED_INTEREST" "$PROBE_SELECTED_TOP" "$PROBE_SELECTED_FAIR" "$PROBE_SELECTED_ALL" "$PROBE_SELECTED_DOMAINS" "$PROBE_REMAINING" "$GEO_LIST" "$CLEANUP_LIST" "$MANAGED_DOMAINS" "$AUTO_DOMAINS" "$NO_VPN_DOMAINS" "$ACTIVE_AUTO_BOUNDARIES" "$QUERY_DOMAINS"' 0
 
 extract_ipset_domains "$MANAGED" > "$MANAGED_DOMAINS"
-extract_ipset_domains "$AUTO" > "$AUTO_DOMAINS"
+extract_auto_domains > "$AUTO_DOMAINS"
 extract_literal_domains "$NO_VPN" > "$NO_VPN_DOMAINS"
+: > "$QUERY_DOMAINS"
+if [ "$MODE" = "run" ]; then
+  awk 'NF >= 8 && $(NF-3) ~ /^query\[A[^]]*\]$/ && $(NF-1) == "from" {print $(NF-2)}' "$LOG" \
+    | sort | uniq -c | sort -rn > "$QUERY_DOMAINS"
+fi
+load_active_auto_boundaries > "$ACTIVE_AUTO_BOUNDARIES" || exit 1
 
 cleanup_before=0
 cleanup_after=0
@@ -595,8 +721,8 @@ cleanup_removed=0
 cleanup_auto_config
 
 if [ "$MODE" = "--cleanup-only" ]; then
-  if [ -f "$CHANGED" ]; then
-    service restart_dnsmasq
+  if [ "${DOMAIN_AUTO_ADD_DEFER_REFRESH:-0}" != "1" ]; then
+    refresh_rule_sets || exit 1
   fi
   printf 'Auto cleanup: %d -> %d (removed %d redundant entries)\n' \
     "$cleanup_before" "$cleanup_after" "$cleanup_removed"
@@ -608,9 +734,7 @@ if [ "$MODE" = "--cleanup-only" ]; then
 fi
 
 # ── Process each unique domain ──────────────────────────────────────────────
-awk 'NF >= 8 && $(NF-3) ~ /^query\[A[^]]*\]$/ && $(NF-1) == "from" {print $(NF-2)}' "$LOG" \
-  | sort | uniq -c | sort -rn \
-  | while read count domain; do
+while read count domain; do
 
       echo "$domain" | grep -q '\.' || continue
       case "$domain" in *.local|*.lan|*.arpa|*.home|*.internal) continue ;; esac
@@ -689,7 +813,7 @@ awk 'NF >= 8 && $(NF-3) ~ /^query\[A[^]]*\]$/ && $(NF-1) == "from" {print $(NF-2
 
       # Prefer a service-family domain for subdomains, but keep IP-encoded
       # dynamic DNS families narrower than the public suffix.
-      write_domain="$family_domain"
+      write_domain=$(select_auto_domain "$domain" "$family_domain") || continue
 
       # If reg_domain differs from domain, do an exact check for the write target
       if [ "$write_domain" != "$domain" ] && \
@@ -712,7 +836,7 @@ awk 'NF >= 8 && $(NF-3) ~ /^query\[A[^]]*\]$/ && $(NF-1) == "from" {print $(NF-2
       sort -u "$AUTO_DOMAINS" -o "$AUTO_DOMAINS"
       touch "$CHANGED"
       logger -t domain-auto-add "Added: $domain (queries: $count)"
-    done
+    done < "$QUERY_DOMAINS"
 
 # ── ISP probe for high-priority candidates (geo-blocked sites) ───────────────
 # Tests candidates via ISP.
@@ -786,7 +910,7 @@ while IFS='	' read -r cand_effective_score cand_count24 cand_count7 cand_days7 c
   [ "$probe_count" -ge "$PROBE_MAX_PER_RUN" ] && break
 
   # Determine write target (same family-domain logic as main loop)
-  cand_write=$(get_family_domain "$cand_domain")
+  cand_write=$(select_auto_domain "$cand_domain" "$(get_family_domain "$cand_domain")") || continue
 
   # Skip if already covered in any config
   if is_domain_covered_by_lists "$cand_write" "$MANAGED_DOMAINS" "$AUTO_DOMAINS"; then
@@ -880,16 +1004,9 @@ n_cln=$(wc -l < "$CNT_CLN"  2>/dev/null | tr -d ' '); n_cln=${n_cln:-0}
 } >> "$ACTIVITY"
 
 # ── Reload dnsmasq if needed ─────────────────────────────────────────────────
+refresh_status=0
 if [ -f "$CHANGED" ]; then
-  service restart_dnsmasq
-  logger -t domain-auto-add "dnsmasq reloaded, $n_add domains added"
-  if [ -x /jffs/scripts/update-singbox-rule-sets.sh ]; then
-    if /jffs/scripts/update-singbox-rule-sets.sh --restart-if-changed >/tmp/domain-auto-add.singbox-rules.log 2>&1; then
-      logger -t domain-auto-add "$(cat /tmp/domain-auto-add.singbox-rules.log 2>/dev/null | tr '\n' ';' | sed 's/;*$//')"
-    else
-      logger -t domain-auto-add "sing-box rule-set refresh failed; see /tmp/domain-auto-add.singbox-rules.log"
-    fi
-  fi
+  refresh_rule_sets || refresh_status=$?
 fi
 
 # ── Rotate dnsmasq log ───────────────────────────────────────────────────────
@@ -911,3 +1028,4 @@ if [ -f "$ACTIVITY" ]; then
 fi
 
 logger -t domain-auto-add "Done. Added=$n_add, Geo=$n_geo, Cleanup=$n_cln, Known=$n_knw, Skipped=$n_skp, Candidates=$n_cnd"
+exit "$refresh_status"

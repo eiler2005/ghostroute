@@ -267,6 +267,35 @@ The bridge keeps the root test layer as the orchestrator while
 `modules/ghostroute-console/app` remains the owner of npm scripts, Playwright
 configuration, seeded GUI data and Console fixtures.
 
+### DNS routing and resolver startup
+
+The fast runner includes these offline checks. Run them individually from the
+repository root when changing DNS policy.
+
+```bash
+sh tests/test-autodiscovered-lan-ipset.sh
+python3 modules/dns-catalog-intelligence/tests/test-auto-domain-boundaries.py
+bash tests/test-managed-domain-policy-static.sh
+bash tests/test-dns-policy-split-static.sh
+python3 modules/ghostroute-health-monitor/tests/test-dns-policy-probe.py
+python3 tests/test-dnscrypt-cold-start.py
+```
+
+The last command checks the rendered DoH settings with Python 3.11 or newer.
+For a process-level test, supply a local dnscrypt-proxy binary and OpenSSL
+with `req -addext` support.
+
+```bash
+python3 tests/test-dnscrypt-cold-start.py --binary /path/to/dnscrypt-proxy
+```
+
+This test uses temporary loopback sockets, a test-only trust root and three
+synthetic resolver entries. It expects a DNS answer over authenticated HTTPS
+through SOCKS while the UDP and TCP bootstrap listeners remain unused.
+The fixture disables the connectivity probe and system resolver. Signed
+catalog refresh, production tunnel startup and recovery on the router need
+separate checks. See [DNS operations](../docs/dns-policy.md#checking-the-managed-dns-path).
+
 ### Console data and GUI checks
 
 [Console testing and release acceptance](../modules/ghostroute-console/docs/testing.md)

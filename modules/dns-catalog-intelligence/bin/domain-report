@@ -189,9 +189,10 @@ case "$MODE" in
   reset)
     echo "Удаляю все авто-добавленные домены..."
     router_ssh \
-      'rm -f /jffs/configs/dnsmasq-autodiscovered.conf.add
-       service restart_dnsmasq
-       echo "Готово. Все авто-добавленные домены удалены, dnsmasq перезапущен."'
+      'test -x /jffs/scripts/update-singbox-rule-sets.sh &&
+       rm -f /jffs/configs/dnsmasq-autodiscovered.conf.add &&
+       /jffs/scripts/update-singbox-rule-sets.sh --restart-if-changed &&
+       echo "Готово. Автокаталог удалён, правила обновлены."'
     ;;
 
   cleanup)
@@ -199,7 +200,7 @@ case "$MODE" in
     router_ssh \
       'AUTO=/jffs/configs/dnsmasq-autodiscovered.conf.add
        BEFORE=$( [ -f "$AUTO" ] && grep -c "^ipset=" "$AUTO" || echo 0 )
-       /jffs/addons/x3mRouting/domain-auto-add.sh --cleanup-only
+       /jffs/addons/x3mRouting/domain-auto-add.sh --cleanup-only || exit 1
        AFTER=$( [ -f "$AUTO" ] && grep -c "^ipset=" "$AUTO" || echo 0 )
        echo ""
        echo "Auto-domains: ${BEFORE} -> ${AFTER}"'

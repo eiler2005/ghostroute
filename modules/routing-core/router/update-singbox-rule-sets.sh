@@ -19,6 +19,7 @@ DNSMASQ_VPS_DNS_CONF="${DNSMASQ_VPS_DNS_CONF:-/jffs/configs/dnsmasq-vps-managed.
 MANUAL_DNSMASQ="${MANUAL_DNSMASQ:-/jffs/configs/dnsmasq-stealth.conf.add}"
 AUTO_DNSMASQ="${AUTO_DNSMASQ:-/jffs/configs/dnsmasq-autodiscovered.conf.add}"
 DOMAINS_NO_VPN="${DOMAINS_NO_VPN:-/jffs/configs/domains-no-vpn.txt}"
+AUTO_DOMAIN_BOUNDARIES="${AUTO_DOMAIN_BOUNDARIES:-$(dirname "$DOMAINS_NO_VPN")/auto-domain-boundaries.txt}"
 STATIC_NETS="${STATIC_NETS:-/jffs/configs/router_configuration.static_nets}"
 for runtime_env in /jffs/scripts/ghostroute-runtime.env /jffs/scripts/ghostroute-runtime-env; do
   if [ -r "$runtime_env" ]; then
@@ -27,6 +28,11 @@ for runtime_env in /jffs/scripts/ghostroute-runtime.env /jffs/scripts/ghostroute
     break
   fi
 done
+
+if [ -s "$AUTO_DNSMASQ" ] && { [ ! -s "$AUTO_DOMAIN_BOUNDARIES" ] || [ ! -r "$AUTO_DOMAIN_BOUNDARIES" ]; }; then
+  echo "Autodiscovered domain boundaries are unavailable; leaving current rules in place." >&2
+  exit 1
+fi
 
 MANAGED_DNS_FORWARD_HOST="${MANAGED_DNS_FORWARD_HOST:-${GHOSTROUTE_MANAGED_DNS_FORWARD_HOST:-127.0.0.1}}"
 MANAGED_DNS_FORWARD_PORT="${MANAGED_DNS_FORWARD_PORT:-${GHOSTROUTE_MANAGED_DNS_FORWARD_PORT:-${GHOSTROUTE_DNSCRYPT_PORT:-5354}}}"
@@ -41,6 +47,8 @@ DNSMASQ_RESTART="${DNSMASQ_RESTART:-service restart_dnsmasq}"
 
 TMP_PREFIX="/tmp/singbox-rule-sets.$$"
 DOMAINS_ALL_TXT="${TMP_PREFIX}.domains-all"
+MANUAL_DOMAINS_TXT="${TMP_PREFIX}.manual-domains"
+AUTO_DOMAINS_TXT="${TMP_PREFIX}.auto-domains"
 DOMAINS_TXT="${TMP_PREFIX}.domains"
 DIRECT_DOMAINS_TXT="${TMP_PREFIX}.direct-domains"
 VPS_DNS_DOMAINS_TXT="${TMP_PREFIX}.vps-dns-domains"
@@ -52,29 +60,42 @@ CHANGED=0
 DNSMASQ_CHANGED=0
 
 cleanup() {
-  rm -f "$DOMAINS_ALL_TXT" "$DOMAINS_TXT" "$DIRECT_DOMAINS_TXT" "$VPS_DNS_DOMAINS_TXT" "$STATIC_TXT" "$DOMAINS_NEW" "$STATIC_NEW" "$DNSMASQ_VPS_DNS_NEW"
+  rm -f "$DOMAINS_ALL_TXT" "$MANUAL_DOMAINS_TXT" "$AUTO_DOMAINS_TXT" "$DOMAINS_TXT" "$DIRECT_DOMAINS_TXT" "$VPS_DNS_DOMAINS_TXT" "$STATIC_TXT" "$DOMAINS_NEW" "$STATIC_NEW" "$DNSMASQ_VPS_DNS_NEW"
 }
 trap cleanup EXIT
 
 mkdir -p "$RULE_DIR"
 
 extract_stealth_domains() {
-  awk -v target_set="STEALTH_DOMAINS" '
+  strict="$1"
+  shift
+  LC_ALL=C awk -v target_set="STEALTH_DOMAINS" -v strict="$strict" '
+    function valid_domain(domain, labels, count, j) {
+      count = split(domain, labels, /[.]/)
+      if (count < 2 || length(domain) > 253 || labels[count] !~ /^[a-z]/) return 0
+      for (j = 1; j <= count; j++) {
+        if (length(labels[j]) > 63 || labels[j] !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) return 0
+      }
+      return 1
+    }
     /^ipset=\// {
       line = $0
-      gsub(/\r/, "", line)
+      sub(/\r$/, "", line)
       sub(/[[:space:]]*#.*/, "", line)
+      sub(/[[:space:]]+$/, "", line)
       n = split(line, parts, "/")
       if (n < 3) next
       set_name = parts[n]
       if (set_name != target_set) next
       for (i = 2; i < n; i++) {
-        domain = parts[i]
+        domain = tolower(parts[i])
         gsub(/^[.]+/, "", domain)
-        gsub(/[[:space:]]/, "", domain)
-        if (domain != "" && domain !~ /[*]/) {
-          print tolower(domain)
-        }
+        if (strict && !valid_domain(domain)) next
+        if (!strict) gsub(/[[:space:]]/, "", domain)
+        parts[i] = domain
+      }
+      for (i = 2; i < n; i++) {
+        if (parts[i] != "" && parts[i] !~ /[*]/) print parts[i]
       }
     }
   ' "$@" 2>/dev/null | sort -u
@@ -104,35 +125,38 @@ extract_direct_domains() {
   ' "$@" 2>/dev/null | sort -u
 }
 
-filter_vps_dns_domains() {
-  managed_file="$1"
-  direct_file="$2"
-
+filter_auto_domains() {
+  # A positive dnsmasq ipset suffix cannot carve out a direct child.
   awk '
     FILENAME == ARGV[1] {
-      direct[$0] = 1
+      sub(/[[:space:]]*#.*/, "", $0)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $0)
+      if ($0 != "") boundary[$0] = 1
       next
     }
-    function covered_by_direct(domain, d) {
-      return domain == d || domain ~ ("\\." d "$")
+    FILENAME == ARGV[2] {
+      direct[$0] = 1
+      parent = $0
+      while (sub(/^[^.]+[.]/, "", parent)) direct_parent[parent] = 1
+      next
     }
-    function is_direct(domain, d) {
-      for (d in direct) {
-        if (covered_by_direct(domain, d)) return 1
-      }
+    FILENAME == ARGV[3] {
+      manual[$0] = 1
+      next
+    }
+    function is_direct(domain) {
+      do {
+        if (domain in direct) return 1
+      } while (sub(/^[^.]+[.]/, "", domain))
       return 0
     }
-    function is_ru_domain(domain) {
-      return domain ~ /(^|[.])(ru|su|рф)$/
+    function is_boundary(domain, suffix) {
+      suffix = domain
+      sub(/^[^.]+[.]/, "", suffix)
+      return domain in boundary || ("*." domain) in boundary || ("*." suffix) in boundary
     }
-    {
-      domain = tolower($0)
-      if (domain == "") next
-      if (is_ru_domain(domain)) next
-      if (is_direct(domain)) next
-      print domain
-    }
-  ' "$direct_file" "$managed_file" | sort -u
+    !($0 in manual) && !($0 in direct_parent) && !is_direct($0) && !is_boundary($0)
+  ' "$AUTO_DOMAIN_BOUNDARIES" "$1" "$2" "$3"
 }
 
 filter_direct_domains() {
@@ -144,13 +168,10 @@ filter_direct_domains() {
       direct[$0] = 1
       next
     }
-    function covered_by_direct(domain, d) {
-      return domain == d || domain ~ ("\\." d "$")
-    }
-    function is_direct(domain, d) {
-      for (d in direct) {
-        if (covered_by_direct(domain, d)) return 1
-      }
+    function is_direct(domain) {
+      do {
+        if (domain in direct) return 1
+      } while (sub(/^[^.]+[.]/, "", domain))
       return 0
     }
     {
@@ -160,6 +181,10 @@ filter_direct_domains() {
       print domain
     }
   ' "$direct_file" "$managed_file" | sort -u
+}
+
+filter_vps_dns_domains() {
+  awk '$0 !~ /(^|[.])(ru|su|рф|xn--p1ai)$/' "$1"
 }
 
 extract_stealth_ipset_cidrs() {
@@ -211,7 +236,8 @@ write_source_rule_set() {
 
 write_dnsmasq_vps_dns() {
   input_file="$1"
-  output_file="$2"
+  auto_file="$2"
+  output_file="$3"
 
   {
     printf '# Generated by update-singbox-rule-sets.sh; do not edit.\n'
@@ -222,6 +248,8 @@ write_dnsmasq_vps_dns() {
         printf "server=/%s/%s#%s\n", $0, host, port
       }
     ' "$input_file"
+    printf '# Autodiscovered LAN routing rules. Manual rules use the stealth catalog include.\n'
+    awk '{ printf "ipset=/%s/STEALTH_DOMAINS\n", $0 }' "$auto_file"
   } > "$output_file"
 }
 
@@ -263,10 +291,16 @@ install_dnsmasq_if_changed() {
   fi
 }
 
-extract_stealth_domains "$MANUAL_DNSMASQ" "$AUTO_DNSMASQ" > "$DOMAINS_ALL_TXT"
+extract_stealth_domains 0 "$MANUAL_DNSMASQ" > "$MANUAL_DOMAINS_TXT"
 extract_direct_domains "$DOMAINS_NO_VPN" > "$DIRECT_DOMAINS_TXT"
+: > "$AUTO_DOMAINS_TXT"
+if [ -s "$AUTO_DNSMASQ" ]; then
+  extract_stealth_domains 1 "$AUTO_DNSMASQ" |
+    filter_auto_domains "$DIRECT_DOMAINS_TXT" "$MANUAL_DOMAINS_TXT" - > "$AUTO_DOMAINS_TXT"
+fi
+sort -u "$MANUAL_DOMAINS_TXT" "$AUTO_DOMAINS_TXT" > "$DOMAINS_ALL_TXT"
 filter_direct_domains "$DOMAINS_ALL_TXT" "$DIRECT_DOMAINS_TXT" > "$DOMAINS_TXT"
-filter_vps_dns_domains "$DOMAINS_TXT" "$DIRECT_DOMAINS_TXT" > "$VPS_DNS_DOMAINS_TXT"
+filter_vps_dns_domains "$DOMAINS_TXT" > "$VPS_DNS_DOMAINS_TXT"
 {
   extract_static_cidrs "$STATIC_NETS"
   extract_stealth_ipset_cidrs
@@ -274,7 +308,7 @@ filter_vps_dns_domains "$DOMAINS_TXT" "$DIRECT_DOMAINS_TXT" > "$VPS_DNS_DOMAINS_
 
 write_source_rule_set "$DOMAINS_TXT" "$DOMAINS_NEW" "domain_suffix"
 write_source_rule_set "$STATIC_TXT" "$STATIC_NEW" "ip_cidr"
-write_dnsmasq_vps_dns "$VPS_DNS_DOMAINS_TXT" "$DNSMASQ_VPS_DNS_NEW"
+write_dnsmasq_vps_dns "$VPS_DNS_DOMAINS_TXT" "$AUTO_DOMAINS_TXT" "$DNSMASQ_VPS_DNS_NEW"
 
 install_if_changed "$DOMAINS_NEW" "$DOMAINS_JSON"
 install_if_changed "$STATIC_NEW" "$STATIC_JSON"
@@ -291,7 +325,12 @@ echo "sing-box rule-sets: domains=${domain_count}, static=${static_count}, chang
 echo "dnsmasq managed DNS: domains=${vps_dns_domain_count}, changed=${DNSMASQ_CHANGED}, target=${DNSMASQ_VPS_DNS_CONF}, forward=${VPS_DNS_FORWARD_HOST}#${VPS_DNS_FORWARD_PORT}"
 
 if [ "$MODE" = "--restart-if-changed" ] && [ "$CHANGED" = "1" ]; then
-  "$SINGBOX_BIN" check -C "$SINGBOX_DIR" >/dev/null
+  # The managed init checks with the same verified binary it uses at startup.
+  if grep -qE '^[[:space:]]*check-config[[:space:]]*\)' "$SINGBOX_INIT" 2>/dev/null; then
+    "$SINGBOX_INIT" check-config >/dev/null
+  else
+    "$SINGBOX_BIN" check -C "$SINGBOX_DIR" >/dev/null
+  fi
   "$SINGBOX_INIT" restart
   echo "sing-box restarted after rule-set update"
 fi

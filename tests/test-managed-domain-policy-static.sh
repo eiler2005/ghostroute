@@ -173,7 +173,8 @@ assert_contains_fixed "$NO_VPN_CATALOG" "sslip.io"
 assert_not_contains_fixed "$NO_VPN_CATALOG" "meduza.io"
 assert_contains_fixed "$AUTO_ADD_SCRIPT" 'RU_TLDS="\.ru$|\.su$|\.xn--p1ai$|\.xn--80adxhks$|\.xn--d1acj3b$|\.xn--p1acf$|\.tatar$|\.moscow$"'
 assert_contains_fixed "$AUTO_ADD_SCRIPT" 'is_domain_covered_by_lists "$domain" "$NO_VPN_DOMAINS"'
-assert_contains_fixed "$AUTO_ADD_SCRIPT" 'update-singbox-rule-sets.sh --restart-if-changed'
+assert_contains_fixed "$AUTO_ADD_SCRIPT" '/jffs/scripts/update-singbox-rule-sets.sh'
+assert_contains_fixed "$AUTO_ADD_SCRIPT" '"$RULESET_SCRIPT" --restart-if-changed'
 
 # Deploy must install all policy sources, including private/local extensions.
 assert_contains_fixed "$STEALTH_TASKS" "configs/dnsmasq-stealth.conf.add"
@@ -307,20 +308,36 @@ Apr 29 10:00:04 dnsmasq[100]: query[A] api.existing-auto.example from 192.168.50
 Apr 29 10:00:05 dnsmasq[100]: 31 192.0.2.2/49321 query[A] serialized.example from 192.0.2.2
 Apr 29 10:00:06 dnsmasq[100]: query[A] serialized.example from 192.0.2.1
 Apr 29 10:00:07 dnsmasq[100]: 32 192.0.2.2/49321 query[AAAA] serialized.example from 192.0.2.2
+Apr 29 10:00:08 dnsmasq[100]: query[A] tenant.boundary.example from 192.0.2.2
+Apr 29 10:00:09 dnsmasq[100]: query[A] unsafe.wild.example from 192.0.2.2
+Apr 29 10:00:10 dnsmasq[100]: query[A] service.tenant.wild.example from 192.0.2.2
+Apr 29 10:00:11 dnsmasq[100]: query[A] tenant.host.shared.example from 192.0.2.2
+Apr 29 10:00:12 dnsmasq[100]: query[A] host.shared.example from 192.0.2.2
 EOF_LOG
 cat > "$TMPDIR/auto-runtime.conf" <<'EOF_AUTO_RUNTIME'
 ipset=/existing-auto.example/STEALTH_DOMAINS
+ipset=/boundary.example/STEALTH_DOMAINS
+ipset=/bad.example/OTHER_SET
 EOF_AUTO_RUNTIME
 cat > "$TMPDIR/no-vpn.txt" <<'EOF_NO_VPN'
 championat.com
 vtb.ru
 EOF_NO_VPN
+cat > "$TMPDIR/auto-domain-boundaries.txt" <<'EOF_BOUNDARIES'
+boundary.example # keep valid tenant names
+*.wild.example
+host.shared.example
+EOF_BOUNDARIES
 cat > "$TMPDIR/blocked-list.txt" <<'EOF_BLOCKED'
 blocked.example
 serialized.example
+boundary.example
+wild.example
+shared.example
 EOF_BLOCKED
 
 PATH="$TMPDIR/fakebin:$PATH" \
+DOMAIN_AUTO_ADD_RULESET_SCRIPT="$TMPDIR/fakebin/service" \
 DOMAIN_AUTO_ADD_LOG_FILE="$TMPDIR/dnsmasq.log" \
 DOMAIN_AUTO_ADD_ACTIVITY_LOG_FILE="$TMPDIR/activity.log" \
 DOMAIN_AUTO_ADD_MANAGED_FILE="$TMPDIR/manual.conf" \
@@ -341,5 +358,13 @@ assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/existing-auto.exa
 assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "telegram.org"
 assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "mobile-bank.ru"
 assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "championat.com"
+assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/tenant.boundary.example/STEALTH_DOMAINS"
+assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/service.tenant.wild.example/STEALTH_DOMAINS"
+assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/boundary.example/"
+assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/bad.example/STEALTH_DOMAINS"
+assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/unsafe.wild.example/"
+assert_file_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/tenant.host.shared.example/STEALTH_DOMAINS"
+assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/shared.example/"
+assert_file_not_contains_fixed "$TMPDIR/auto-runtime.conf" "ipset=/host.shared.example/"
 
 echo "managed domain policy static tests passed"

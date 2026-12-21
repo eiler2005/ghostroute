@@ -215,6 +215,7 @@ upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/mobile-reality-a
 upload_file "${PROJECT_ROOT}/modules/traffic-observatory/router/mobile-reality-counters-snapshot" "${REMOTE_STAGE}/scripts/mobile-reality-counters-snapshot"
 upload_file "${PROJECT_ROOT}/modules/ghostroute-health-monitor/router/lib.sh" "${REMOTE_STAGE}/scripts/health-monitor/lib.sh"
 upload_file "${PROJECT_ROOT}/modules/ghostroute-health-monitor/router/run-probes" "${REMOTE_STAGE}/scripts/health-monitor/run-probes"
+upload_file "${PROJECT_ROOT}/modules/ghostroute-health-monitor/router/dns-policy-probe.py" "${REMOTE_STAGE}/scripts/health-monitor/dns-policy-probe.py"
 upload_file "${PROJECT_ROOT}/modules/ghostroute-health-monitor/router/aggregate" "${REMOTE_STAGE}/scripts/health-monitor/aggregate"
 upload_file "${PROJECT_ROOT}/modules/ghostroute-health-monitor/router/daily-digest" "${REMOTE_STAGE}/scripts/health-monitor/daily-digest"
 upload_file "${PROJECT_ROOT}/modules/ghostroute-health-monitor/router/run-once" "${REMOTE_STAGE}/scripts/health-monitor/run-once"
@@ -223,6 +224,7 @@ upload_file "${PROJECT_ROOT}/modules/dns-catalog-intelligence/router/domain-auto
 upload_file "${PROJECT_ROOT}/modules/dns-catalog-intelligence/router/update-blocked-list.sh" "${REMOTE_STAGE}/scripts/update-blocked-list.sh"
 upload_file "${PROJECT_ROOT}/modules/recovery-verification/router/restore-last-good-runtime.sh" "${REMOTE_STAGE}/scripts/restore-last-good-runtime.sh"
 upload_file "${PROJECT_ROOT}/configs/domains-no-vpn.txt" "${REMOTE_STAGE}/configs/domains-no-vpn.txt"
+upload_file "${PROJECT_ROOT}/configs/auto-domain-boundaries.txt" "${REMOTE_STAGE}/configs/auto-domain-boundaries.txt"
 if [ "${ENABLE_DNSMASQ_LOGGING}" = "1" ]; then
   upload_file "${PROJECT_ROOT}/configs/dnsmasq-logging.conf.add" "${REMOTE_STAGE}/configs/dnsmasq-logging.conf.add"
 fi
@@ -327,6 +329,20 @@ install_fully_managed_script() {
   cp "$source_file" "$target_file"
   chmod a+rx "$target_file"
 }
+
+managed_dns_init=$(
+  if [ -r /jffs/scripts/ghostroute-runtime.env ]; then
+    . /jffs/scripts/ghostroute-runtime.env
+  fi
+  printf '%s\n' "${GHOSTROUTE_DNSCRYPT_INIT:-/opt/etc/init.d/S09dnscrypt-proxy2}"
+)
+managed_dns_ready=0
+if [ -x "$managed_dns_init" ]; then
+  managed_dns_ready=1
+elif grep -Eq '^[[:space:]]*conf-file[[:space:]]*=[[:space:]]*/jffs/configs/dnsmasq-autodiscovered\.conf\.add[[:space:]]*(#.*)?$' /jffs/configs/dnsmasq.conf.add 2>/dev/null; then
+  echo "Managed DNS is required before replacing the active raw autodiscovered include. Use the Channel A Ansible deployment." >&2
+  exit 1
+fi
 
 create_last_good_bundle
 
@@ -459,7 +475,7 @@ install_fully_managed_script \
   /jffs/scripts/mobile-reality-counters-snapshot
 
 mkdir -p /jffs/scripts/health-monitor
-for health_monitor_script in lib.sh run-probes aggregate daily-digest run-once; do
+for health_monitor_script in lib.sh run-probes dns-policy-probe.py aggregate daily-digest run-once; do
   install_fully_managed_script \
     "$REMOTE_STAGE/scripts/health-monitor/$health_monitor_script" \
     "/jffs/scripts/health-monitor/$health_monitor_script"
@@ -490,7 +506,9 @@ chmod +x /jffs/addons/x3mRouting/domain-auto-add.sh
 cp "$REMOTE_STAGE/scripts/update-blocked-list.sh" /jffs/addons/x3mRouting/update-blocked-list.sh
 chmod +x /jffs/addons/x3mRouting/update-blocked-list.sh
 cp "$REMOTE_STAGE/configs/domains-no-vpn.txt" /jffs/configs/domains-no-vpn.txt
-/jffs/addons/x3mRouting/domain-auto-add.sh --cleanup-only
+backup_if_present /jffs/configs/auto-domain-boundaries.txt
+cp "$REMOTE_STAGE/configs/auto-domain-boundaries.txt" /jffs/configs/auto-domain-boundaries.txt
+DOMAIN_AUTO_ADD_DEFER_REFRESH=1 /jffs/addons/x3mRouting/domain-auto-add.sh --cleanup-only
 
 if [ "${ENABLE_DNSMASQ_LOGGING:-1}" = "1" ]; then
   mkdir -p /opt/var/log
@@ -503,6 +521,21 @@ fi
 sh /jffs/scripts/nat-start
 sh /jffs/scripts/firewall-start
 /jffs/scripts/update-singbox-rule-sets.sh --no-restart
+CONF=/jffs/configs/dnsmasq.conf.add
+awk -v ready="$managed_dns_ready" -v managed="conf-file=/jffs/configs/dnsmasq-vps-managed.conf.add" '
+  /^[[:space:]]*conf-file[[:space:]]*=/ {
+    line = $0
+    sub(/^[[:space:]]*conf-file[[:space:]]*=[[:space:]]*/, "", line)
+    sub(/[[:space:]]*(#.*)?$/, "", line)
+    if (line == "/jffs/configs/dnsmasq-autodiscovered.conf.add") next
+    if ("conf-file=" line == managed) {
+      if (!seen++) print managed
+      next
+    }
+  }
+  { print }
+  END { if (ready && !seen) print managed }
+' "$CONF" > "${CONF}.tmp" && mv "${CONF}.tmp" "$CONF" || exit 1
 sh /jffs/scripts/services-start
 service restart_dnsmasq
 
