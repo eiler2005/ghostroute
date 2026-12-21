@@ -103,6 +103,8 @@ residual risk and should be checked during BrowserLeaks/app proof testing.
 
 ## Checking the managed DNS path
 
+The offline boundary generator rejects impossible dates and times in the
+source version with `invalid PSL VERSION timestamp` and emits no rules.
 The scheduled auto-catalog update serializes changes with a nonblocking
 lock. If the service rejects the generated rules, the updater restores the
 previous JSON and holds the generated DNS include. A pending marker allows

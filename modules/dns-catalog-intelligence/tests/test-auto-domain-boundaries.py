@@ -59,7 +59,8 @@ class BoundariesTest(unittest.TestCase):
     def test_rejects_invalid_input_without_emitting_output(self):
         cases = {
             b"not a suffix list": b"missing MPL notice",
-            PSL.replace(b"2026-01-02", b"2026-02-31"): b"day is out of range",
+            PSL.replace(b"2026-01-02", b"2026-02-31"): b"invalid PSL VERSION timestamp",
+            PSL.replace(b"03-04-05", b"25-04-05"): b"invalid PSL VERSION timestamp",
             PSL.replace(b"// ===END PRIVATE DOMAINS===", b""): b"incomplete PSL sections",
             PSL.replace(b"// ===END ICANN DOMAINS===", b"// ===END PRIVATE DOMAINS==="): b"unexpected PSL section",
             PSL.replace(b"private.example", b"bad/name.example"): b"invalid PSL rule",

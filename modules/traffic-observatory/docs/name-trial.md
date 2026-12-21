@@ -46,7 +46,7 @@ start at 180 MiB or above with I/O wait below 10%. The previous batch can
 wait up to 30 seconds for the ordinary sampler. Readers pause below 150 MiB
 or after five seconds below 180 MiB. After a memory pause they can resume
 on a later slot once memory recovers to 200 MiB. Sustained I/O wait also
-pauses a slot (10% for 12 seconds, 35% for five or 60% for three).
+pauses a slot (10% for 12 seconds, 35% for eight or 60% for seven).
 Missing RSS readings for a running process or combined supervisor and
 reader RSS above 64 MiB stop the trial.
 It ends the trial below 100 MiB immediately or below 128 MiB continuously
@@ -109,7 +109,7 @@ separately. This diagnostic never replaces the [live quality check](../../../doc
 доступна штатному сборщику до 30 секунд. Ниже 150 МиБ или через пять секунд
 ниже 180 МиБ дополнительные процессы останавливаются до следующего интервала
 и восстановления памяти до 200 МиБ. Интервал также пропускается при ожидании
-диска от 10% за 12 секунд, от 35% за пять или от 60% за три секунды подряд.
+диска от 10% за 12 секунд, от 35% за восемь или от 60% за семь секунд подряд.
 Если сумма RSS превысила 64 МиБ или память работающего процесса измерить
 не удалось, опыт завершается. Ниже 100 МиБ он завершается сразу, ниже 128 МиБ —
 через десять секунд непрерывной просадки. Для ручной остановки создайте

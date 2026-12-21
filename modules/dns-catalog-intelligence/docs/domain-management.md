@@ -360,6 +360,8 @@ python3 modules/dns-catalog-intelligence/tests/test-auto-domain-boundaries.py
 sh tests/test-autodiscovered-lan-ipset.sh
 ```
 
+При невозможной дате или времени в метке версии генератор сообщит
+`invalid PSL VERSION timestamp` и оставит выходной файл пустым.
 Сверьте версию и SHA-256 исходника в заголовке, изучите изменения и проверьте
 пересечение с локальным автокаталогом до замены снимка. При изменении
 политики проверьте активные каналы, включая anyT. Если граница отсекает

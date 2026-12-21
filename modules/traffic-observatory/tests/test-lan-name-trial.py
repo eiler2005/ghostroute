@@ -265,14 +265,14 @@ class TrialTest(unittest.TestCase):
     def test_running_readers_survive_short_memory_and_iowait_bursts(self):
         def pressure(at):
             self.gauges(ram=172 if 10 <= at < 12 else 205)
-            self.iowait = 49 if 13 <= at < 17 else 85 if 18 <= at < 20 else 0
+            self.iowait = 49 if 13 <= at < 20 else 96 if 22 <= at < 28 else 0
 
         self.release_readers_at(40, pressure)
         self.assertEqual(self.runner.run(), 0)
         row, = self.rows()
         self.assertEqual(row["outcome"], "complete")
         self.assertEqual(row["min_ram_kib"], 172 * 1024)
-        self.assertEqual(row["max_iowait_pct"], 85)
+        self.assertEqual(row["max_iowait_pct"], 96)
         self.assertGreaterEqual(row["low_mem_s"], 1)
         self.assertLess(row["start_s"], 10)
         self.assertGreaterEqual(row["stop_s"], 40)
@@ -295,7 +295,7 @@ class TrialTest(unittest.TestCase):
                 self.new_fixture()
 
     def test_running_readers_pause_on_sustained_iowait(self):
-        for percent, duration in ((10, 12), (35, 5), (60, 3)):
+        for percent, duration in ((10, 12), (35, 8), (60, 7)):
             with self.subTest(percent=percent):
                 def pressure(at):
                     self.iowait = percent if 10 <= at < 30 else 0

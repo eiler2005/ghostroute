@@ -38,7 +38,10 @@ def build(raw):
     if len(versions) != 1 or not re.fullmatch(timestamp, versions[0]):
         raise ValueError("expected one PSL VERSION timestamp")
     version = versions[0]
-    datetime.strptime(version, "%Y-%m-%d_%H-%M-%S_UTC")
+    try:
+        datetime.strptime(version, "%Y-%m-%d_%H-%M-%S_UTC")
+    except ValueError as error:
+        raise ValueError("invalid PSL VERSION timestamp") from error
 
     section = 0
     counts = [0, 0]

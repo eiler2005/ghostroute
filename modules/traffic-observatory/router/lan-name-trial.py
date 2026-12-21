@@ -30,7 +30,9 @@ START_WINDOW = 25
 HANDOFF_WINDOW = 30
 MAX_JOURNAL = 192 * 1024
 MAX_RSS_KIB = 64 * MIB
-IOWAIT_LIMITS = ((10, 12), (35, 5), (60, 3))
+# Short I/O bursts also occur in baseline slots. Require sustained wait
+# for an active interval, while keeping the stricter start gate.
+IOWAIT_LIMITS = ((10, 12), (35, 8), (60, 7))
 OWNER = 0
 
 
