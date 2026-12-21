@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { recordSchemaVersions } from "../schema-versions.mjs";
+import { observedDeviceRow } from "../device-attribution.mjs";
 import { APP_EVIDENCE_TABLES } from "../app-evidence.mjs";
 import { NETWORK_BOUNDARY_TABLE } from "../network-boundary.mjs";
 import path from "node:path";
@@ -1540,7 +1541,10 @@ export function knownDeviceRows(limit = 1000) {
           limit ?`
       )
       .all(limit)
-      .map((row: any) => ({ ...row, raw: parseRaw(row) }));
+      .map((row: any) => {
+        const raw = parseRaw(row);
+        return { ...observedDeviceRow(row, raw), raw };
+      });
   } catch {
     return [];
   }

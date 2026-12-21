@@ -7,7 +7,7 @@ import { classifyDestination } from "../../../../traffic-intelligence/lib/classi
 import { hasConnectionHost } from "../../../../traffic-intelligence/lib/app-family.mjs";
 import { APP_EVIDENCE_TABLES, addAppEvidence, splitAppEvidence } from "../../src/lib/app-evidence.mjs";
 import { cumulativeClientTrafficToday, buildDashboardAnalyticsFromRows, preparedEvidenceRankings } from "../../src/lib/dashboard-analytics.mjs";
-import { lanReportAddress, loadDeviceAttributions, observedClientLabel, resolveClient } from "../../src/lib/device-attribution.mjs";
+import { addressKeyedClient, lanReportAddress, loadDeviceAttributions, observedClientLabel, observedDeviceRow, resolveClient } from "../../src/lib/device-attribution.mjs";
 import { trafficClassFor } from "../../src/lib/traffic-classification.mjs";
 import { bucketStartUtc, mskWindowBounds, mskWindowLabel, parseSourceTimestamp, toMskKey, toUtcIsoFromMskKey } from "../../src/lib/time/window.mjs";
 import { CLIENT_TRAFFIC_LANE_TABLES, rebuildClientTrafficLaneReadModels } from "./client-traffic-lanes.mjs";
@@ -583,8 +583,12 @@ function registeredClientResult(registry, key, row, matchedBy = "runtime_hint") 
 function buildInventoryNetworkHints(db, registry = loadDeviceAttributions()) {
   const hints = new Map();
   try {
-    const rows = db.prepare("select device_key, label, ip, hostname, mac, aliases_json, profile, channel from device_inventory").all();
-    for (const row of rows) {
+    const rows = db.prepare("select device_key, label, ip, hostname, mac, aliases_json, profile, channel, evidence_json from device_inventory").all();
+    for (const device of rows) {
+      // Only an independently registered address or MAC can resolve a
+      // previous address-only observation, never its projected owner.
+      const raw = parseJson(device.evidence_json, {});
+      const row = addressKeyedClient(raw) ? { ip: raw.client_ip, mac: raw.mac || raw.mac_address || device.mac } : device;
       const aliases = parseJson(row.aliases_json, []);
       if (lanReportAddress({ ...row, aliases })) continue;
       const resolved = resolveClient({
@@ -610,7 +614,7 @@ function buildInventoryNetworkHints(db, registry = loadDeviceAttributions()) {
 function resolveOperatorClient(row, registry = loadDeviceAttributions(), networkHints = new Map()) {
   const raw = row?.raw || {};
   // Never reuse an earlier display identity when replaying an address-keyed fact.
-  if (raw.client_ip && raw.client_ip === raw.client_key && isPrivateNetworkAddress(raw.client_ip) && !raw.profile) {
+  if (addressKeyedClient(raw)) {
     row = { ...raw, raw };
   }
   const sourceChannel = explicitAccessChannel(row);
@@ -4376,9 +4380,10 @@ function fillDeviceInventory(db, flowTopDomains, cutoff = "") {
       evidence_json = excluded.evidence_json
   `);
   const deviceRows = db.prepare("select rowid, * from normalized_devices order by collected_at desc, rowid desc limit ?").all(deviceLimit);
-  for (const row of deviceRows) {
-    if (row.collected_at < cutoff) break;
-    const raw = parseJson(row.raw_json, {});
+  for (const device of deviceRows) {
+    if (device.collected_at < cutoff) break;
+    const raw = parseJson(device.raw_json, {});
+    const row = observedDeviceRow(device, raw);
     const key = identityKey(row);
     const vps = number(row.via_vps_bytes);
     const direct = number(row.direct_bytes);

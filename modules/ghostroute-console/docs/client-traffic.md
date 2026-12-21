@@ -125,6 +125,11 @@ Replaying an address-keyed LAN observation uses the original source fields
 instead of trusting an old derived label. Keep legacy profile imports that
 have their own identity.
 
+When an observation identifies a device only by its address, an old display
+label or an inferred profile cannot establish ownership. Import, inventory
+rebuilds and fallback reads use the original network identifiers. Explicit
+IP and MAC bindings still apply. An unconfirmed source keeps its own traffic.
+
 The normal collector rebuilds retained intervals inside its refresh window.
 For older summaries, verify that the original measurements still cover each
 interval before considering a repair. A historical label alone cannot

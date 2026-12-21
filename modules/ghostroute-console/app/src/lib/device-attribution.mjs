@@ -305,6 +305,20 @@ function fallbackResolution(value) {
 
 // Redacted LAN names are positions in a sorted report, not device IDs.
 // Keep explicit profile imports without an address compatible.
+// A projected owner is not a second source of identity. Old inventory rows
+// can contain a label and profile inferred from a now-retired LAN alias.
+export function addressKeyedClient(raw) {
+  const ip = clean(raw?.client_ip);
+  return IP_RE.test(ip) && raw.client_key === ip && !raw.profile
+    && (!raw.device_key || raw.device_key === ip) && (!raw.device_id || raw.device_id === ip)
+    && (!raw.id || raw.id === ip);
+}
+
+export function observedDeviceRow(row, raw) {
+  if (!addressKeyedClient(raw)) return row;
+  return { ...row, device_id: raw.client_ip, label: raw.client_ip, mac: raw.mac || raw.mac_address || row.mac };
+}
+
 export function lanReportAddress(value) {
   if (!value || typeof value !== "object") return "";
   const raw = value.raw || {};
@@ -321,7 +335,7 @@ export function lanReportAddress(value) {
 }
 
 export function resolveClient(value, registry = loadDeviceAttributions()) {
-  const address = lanReportAddress(value);
+  const address = addressKeyedClient(value?.raw) ? value.raw.client_ip : lanReportAddress(value);
   if (address) {
     value = { ip: address, label: address, mac: value.mac || value.raw?.mac || value.raw?.mac_address };
   }

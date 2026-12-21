@@ -23,7 +23,7 @@ const hooks = registerHooks({
     return next(/^\.{1,2}\/\w[\w-]*$/.test(specifier) && context.parentURL?.endsWith(".ts") ? specifier + ".ts" : specifier, context);
   },
 });
-const { getDb } = await import("../src/lib/server/store.ts");
+const { getDb, knownDeviceRows } = await import("../src/lib/server/store.ts");
 const selectors = await import("../src/lib/server/selectors.ts");
 const { appEvidence, appFilterParams } = await import("../src/lib/server/selectors/apps.ts");
 hooks.deregister();
@@ -331,4 +331,17 @@ test("active unassigned LAN devices keep distinct masked labels over inactive re
     assert.equal(result.rows[0].total_bytes, 120);
     assert.equal(result.rows[0].client_attributed, false);
   }
+});
+
+test("server fallback reads the original address instead of a previous owner", () => {
+  const ip = "10.0.0.43";
+  const raw = { client_key: ip, client_label: ip, client_ip: ip, mac_address: "02:00:00:00:00:43" };
+  db.prepare(`insert into normalized_devices(snapshot_id,snapshot_type,collected_at,device_id,label,ip,channel,raw_json)
+    values(1,'traffic_facts',?,'inactive','Test/Inactive',?,'Home Wi-Fi/LAN',?)`)
+    .run(new Date().toISOString(), ip, JSON.stringify(raw));
+  const row = knownDeviceRows().find(device => device.ip === ip);
+  assert.equal(row.device_id, ip);
+  assert.equal(row.label, ip);
+  assert.equal(row.mac, raw.mac_address);
+  assert.deepEqual(row.raw, raw);
 });
