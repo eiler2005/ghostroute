@@ -44,6 +44,18 @@ STEALTH_IPSET_SNAPSHOT="${STEALTH_IPSET_SNAPSHOT:-}"
 SINGBOX_BIN="${SINGBOX_BIN:-/opt/bin/sing-box}"
 SINGBOX_INIT="${SINGBOX_INIT:-/opt/etc/init.d/S99sing-box}"
 DNSMASQ_RESTART="${DNSMASQ_RESTART:-service restart_dnsmasq}"
+DNSMASQ_ROTATE_LOG="${DNSMASQ_ROTATE_LOG:-}"
+DNSMASQ_RELOAD_PENDING="$DNSMASQ_VPS_DNS_CONF.reload-pending"
+
+lock_python=/opt/bin/python3
+[ -x "$lock_python" ] || lock_python=python3
+# The shell owns the descriptor. The kernel releases this RAM-backed lock
+# when the last descriptor closes, including on an unclean exit.
+exec 8>>"${SINGBOX_RULESET_LOCK:-/tmp/ghostroute-rule-sets.lock}"
+if ! "$lock_python" -I -S -B -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)'; then
+  echo "Cannot acquire rule-set update lock" >&2
+  exit 1
+fi
 
 TMP_PREFIX="/tmp/singbox-rule-sets.$$"
 DOMAINS_ALL_TXT="${TMP_PREFIX}.domains-all"
@@ -56,15 +68,38 @@ STATIC_TXT="${TMP_PREFIX}.static"
 DOMAINS_NEW="${TMP_PREFIX}.domains.json"
 STATIC_NEW="${TMP_PREFIX}.static.json"
 DNSMASQ_VPS_DNS_NEW="${TMP_PREFIX}.vps-dns.conf"
-CHANGED=0
+DOMAINS_CHANGED=0
+STATIC_CHANGED=0
 DNSMASQ_CHANGED=0
+ROLLBACK_RULES=0
+
+restore_rule() {
+  target_file="$1"
+  if [ -f "$target_file.last-good.$$" ]; then
+    mv -f "$target_file.last-good.$$" "$target_file"
+  else
+    rm -f "$target_file"
+  fi
+}
 
 cleanup() {
+  if [ "$ROLLBACK_RULES" = 1 ]; then
+    if [ "$DOMAINS_CHANGED" = 1 ]; then
+      restore_rule "$DOMAINS_JSON" || echo "Could not restore $DOMAINS_JSON" >&2
+    fi
+    if [ "$STATIC_CHANGED" = 1 ]; then
+      restore_rule "$STATIC_JSON" || echo "Could not restore $STATIC_JSON" >&2
+    fi
+  else
+    rm -f "$DOMAINS_JSON.last-good.$$" "$STATIC_JSON.last-good.$$"
+  fi
+  rm -f "$DOMAINS_JSON.pending.$$" "$STATIC_JSON.pending.$$" "$DNSMASQ_VPS_DNS_CONF.pending.$$"
   rm -f "$DOMAINS_ALL_TXT" "$MANUAL_DOMAINS_TXT" "$AUTO_DOMAINS_TXT" "$DOMAINS_TXT" "$DIRECT_DOMAINS_TXT" "$VPS_DNS_DOMAINS_TXT" "$STATIC_TXT" "$DOMAINS_NEW" "$STATIC_NEW" "$DNSMASQ_VPS_DNS_NEW"
 }
-trap cleanup EXIT
 
 mkdir -p "$RULE_DIR"
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 extract_stealth_domains() {
   strict="$1"
@@ -253,41 +288,17 @@ write_dnsmasq_vps_dns() {
   } > "$output_file"
 }
 
-install_if_changed() {
+stage_file() {
   new_file="$1"
   target_file="$2"
-  target_dir="$(dirname "$target_file")"
-  target_base="$(basename "$target_file")"
-  tmp_target="${target_dir}/.${target_base}.$$"
-
-  mkdir -p "$target_dir"
-  cp "$new_file" "$tmp_target"
-  chmod 0644 "$tmp_target" 2>/dev/null || true
-
-  if [ ! -f "$target_file" ] || ! cmp -s "$tmp_target" "$target_file"; then
-    mv "$tmp_target" "$target_file"
-    CHANGED=1
-  else
-    rm -f "$tmp_target"
-  fi
+  mkdir -p "$(dirname "$target_file")"
+  cp "$new_file" "$target_file.pending.$$"
+  chmod 0644 "$target_file.pending.$$" 2>/dev/null || true
 }
 
-install_dnsmasq_if_changed() {
-  new_file="$1"
-  target_file="$2"
-  target_dir="$(dirname "$target_file")"
-  target_base="$(basename "$target_file")"
-  tmp_target="${target_dir}/.${target_base}.$$"
-
-  mkdir -p "$target_dir"
-  cp "$new_file" "$tmp_target"
-  chmod 0644 "$tmp_target" 2>/dev/null || true
-
-  if [ ! -f "$target_file" ] || ! cmp -s "$tmp_target" "$target_file"; then
-    mv "$tmp_target" "$target_file"
-    DNSMASQ_CHANGED=1
-  else
-    rm -f "$tmp_target"
+backup_rule() {
+  if [ -f "$1" ]; then
+    cp -p "$1" "$1.last-good.$$"
   fi
 }
 
@@ -310,9 +321,52 @@ write_source_rule_set "$DOMAINS_TXT" "$DOMAINS_NEW" "domain_suffix"
 write_source_rule_set "$STATIC_TXT" "$STATIC_NEW" "ip_cidr"
 write_dnsmasq_vps_dns "$VPS_DNS_DOMAINS_TXT" "$AUTO_DOMAINS_TXT" "$DNSMASQ_VPS_DNS_NEW"
 
-install_if_changed "$DOMAINS_NEW" "$DOMAINS_JSON"
-install_if_changed "$STATIC_NEW" "$STATIC_JSON"
-install_dnsmasq_if_changed "$DNSMASQ_VPS_DNS_NEW" "$DNSMASQ_VPS_DNS_CONF"
+if ! cmp -s "$DOMAINS_NEW" "$DOMAINS_JSON"; then
+  stage_file "$DOMAINS_NEW" "$DOMAINS_JSON"
+  backup_rule "$DOMAINS_JSON"
+  DOMAINS_CHANGED=1
+fi
+if ! cmp -s "$STATIC_NEW" "$STATIC_JSON"; then
+  stage_file "$STATIC_NEW" "$STATIC_JSON"
+  backup_rule "$STATIC_JSON"
+  STATIC_CHANGED=1
+fi
+if ! cmp -s "$DNSMASQ_VPS_DNS_NEW" "$DNSMASQ_VPS_DNS_CONF"; then
+  stage_file "$DNSMASQ_VPS_DNS_NEW" "$DNSMASQ_VPS_DNS_CONF"
+  DNSMASQ_CHANGED=1
+fi
+
+CHANGED=0
+if [ "$DOMAINS_CHANGED" = 1 ] || [ "$STATIC_CHANGED" = 1 ]; then
+  CHANGED=1
+  # sing-box checks the rule-sets at their configured paths. Keep the
+  # previous JSON until the new rules are accepted and the restart succeeds.
+  ROLLBACK_RULES=1
+  if [ "$DOMAINS_CHANGED" = 1 ]; then
+    mv -f "$DOMAINS_JSON.pending.$$" "$DOMAINS_JSON"
+  fi
+  if [ "$STATIC_CHANGED" = 1 ]; then
+    mv -f "$STATIC_JSON.pending.$$" "$STATIC_JSON"
+  fi
+  if [ "$MODE" = "--restart-if-changed" ]; then
+    # The managed init checks with the same verified binary it uses at startup.
+    if grep -qE '^[[:space:]]*check-config[[:space:]]*\)' "$SINGBOX_INIT" 2>/dev/null; then
+      "$SINGBOX_INIT" check-config >/dev/null
+    else
+      "$SINGBOX_BIN" check -C "$SINGBOX_DIR" >/dev/null
+    fi
+    "$SINGBOX_INIT" restart 8>&-
+    echo "sing-box restarted after rule-set update"
+  fi
+  ROLLBACK_RULES=0
+fi
+
+if [ "$DNSMASQ_CHANGED" = 1 ]; then
+  if [ "$MODE" = "--restart-if-changed" ]; then
+    touch "$DNSMASQ_RELOAD_PENDING"
+  fi
+  mv -f "$DNSMASQ_VPS_DNS_CONF.pending.$$" "$DNSMASQ_VPS_DNS_CONF"
+fi
 
 domain_count=$(wc -l < "$DOMAINS_TXT" 2>/dev/null | tr -d ' ')
 vps_dns_domain_count=$(wc -l < "$VPS_DNS_DOMAINS_TXT" 2>/dev/null | tr -d ' ')
@@ -324,18 +378,12 @@ static_count=${static_count:-0}
 echo "sing-box rule-sets: domains=${domain_count}, static=${static_count}, changed=${CHANGED}"
 echo "dnsmasq managed DNS: domains=${vps_dns_domain_count}, changed=${DNSMASQ_CHANGED}, target=${DNSMASQ_VPS_DNS_CONF}, forward=${VPS_DNS_FORWARD_HOST}#${VPS_DNS_FORWARD_PORT}"
 
-if [ "$MODE" = "--restart-if-changed" ] && [ "$CHANGED" = "1" ]; then
-  # The managed init checks with the same verified binary it uses at startup.
-  if grep -qE '^[[:space:]]*check-config[[:space:]]*\)' "$SINGBOX_INIT" 2>/dev/null; then
-    "$SINGBOX_INIT" check-config >/dev/null
-  else
-    "$SINGBOX_BIN" check -C "$SINGBOX_DIR" >/dev/null
+if [ "$MODE" = "--restart-if-changed" ] && { [ -f "$DNSMASQ_RELOAD_PENDING" ] || [ -f "$DNSMASQ_ROTATE_LOG" ]; }; then
+  touch "$DNSMASQ_RELOAD_PENDING"
+  if [ -f "$DNSMASQ_ROTATE_LOG" ]; then
+    mv -f "$DNSMASQ_ROTATE_LOG" "$DNSMASQ_ROTATE_LOG.prev"
   fi
-  "$SINGBOX_INIT" restart
-  echo "sing-box restarted after rule-set update"
-fi
-
-if [ "$MODE" = "--restart-if-changed" ] && [ "$DNSMASQ_CHANGED" = "1" ]; then
-  $DNSMASQ_RESTART
-  echo "dnsmasq restarted after managed DNS include update"
+  $DNSMASQ_RESTART 8>&-
+  rm -f "$DNSMASQ_RELOAD_PENDING"
+  echo "dnsmasq restarted"
 fi

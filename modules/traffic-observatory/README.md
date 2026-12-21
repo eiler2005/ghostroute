@@ -1,5 +1,8 @@
 # Traffic Observatory Module Overview
 
+[Temporary DNS and connection name trial](docs/name-trial.md) ·
+[Проверка источников имён](docs/name-trial.md#проверка-источников-имён)
+
 LAN route-counter deltas carry explicit interval bounds and are emitted as
 volume facts independently of sampled connection detail. A covered connection
 sample is detail evidence and must not be added to its owning volume interval.

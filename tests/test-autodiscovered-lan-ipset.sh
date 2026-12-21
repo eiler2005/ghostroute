@@ -15,6 +15,8 @@ export STATIC_NETS="$WORK/static.txt"
 export SINGBOX_BIN="$WORK/check-singbox"
 export SINGBOX_INIT="$WORK/restart-singbox"
 export DNSMASQ_RESTART="$WORK/restart-dnsmasq"
+export SINGBOX_RULESET_LOCK="$WORK/rule-sets.lock"
+export DOMAIN_AUTO_ADD_LOCK="$WORK/domain-auto-add.lock"
 export RESTART_LOG="$WORK/restart.log"
 export CHECK_LOG="$WORK/check.log"
 export VPS_DNS_FORWARD_HOST=127.0.0.1 VPS_DNS_FORWARD_PORT=5354
@@ -25,7 +27,18 @@ printf 'legacy check\n' >> "$CHECK_LOG"
 test "$#" = 3 && test "$1" = check && test "$2" = -C && test "$3" = "$SINGBOX_DIR"
 EOF
 printf '#!/bin/sh\nprintf "sing-box\\n" >> "$RESTART_LOG"\n' > "$SINGBOX_INIT"
-printf '#!/bin/sh\nprintf "dnsmasq\\n" >> "$RESTART_LOG"\n' > "$DNSMASQ_RESTART"
+cat > "$DNSMASQ_RESTART" <<'EOF'
+#!/bin/sh
+printf 'dnsmasq\n' >> "$RESTART_LOG"
+if [ "$EXPECT_ROTATED_LOG" = 1 ]; then
+  test -f "$DOMAIN_AUTO_ADD_LOG_FILE.prev" && test ! -f "$DOMAIN_AUTO_ADD_LOG_FILE" || exit 2
+fi
+if [ "$DNSMASQ_RESTART_EXIT" = 0 ] && [ "$EXPECT_ROTATED_LOG" = 1 ]; then
+  : > "$DOMAIN_AUTO_ADD_LOG_FILE"
+fi
+exit "$DNSMASQ_RESTART_EXIT"
+EOF
+export DNSMASQ_RESTART_EXIT=0 EXPECT_ROTATED_LOG=0
 chmod +x "$SINGBOX_BIN" "$SINGBOX_INIT" "$DNSMASQ_RESTART"
 
 cat > "$MANUAL_DNSMASQ" <<'EOF'
@@ -174,6 +187,14 @@ cat > "$SINGBOX_INIT" <<'EOF'
 case "$1" in
   check-config)
     printf 'strict check\n' >> "$CHECK_LOG"
+    if [ -n "${CHECK_DOMAIN:-}" ]; then
+      grep -qF "$CHECK_DOMAIN" "$SINGBOX_DIR/rule-sets/stealth-domains.json" || exit 2
+      grep -qF '192.0.2.0/24' "$SINGBOX_DIR/rule-sets/stealth-static.json" || exit 2
+      printf 'checked new rules\n' >> "$CHECK_LOG"
+      if grep -qF "$CHECK_DOMAIN" "$DNSMASQ_VPS_DNS_CONF"; then
+        exit 2
+      fi
+    fi
     exit "${STRICT_CHECK_EXIT:-0}"
     ;;
   restart) printf 'sing-box\n' >> "$RESTART_LOG" ;;
@@ -195,14 +216,118 @@ test "$(grep -xcF 'dnsmasq' "$RESTART_LOG")" = 1
 
 : > "$CHECK_LOG"
 : > "$RESTART_LOG"
-printf 'ipset=/strict-failure.example/STEALTH_DOMAINS\n' > "$AUTO_DNSMASQ"
-export STRICT_CHECK_EXIT=1 LEGACY_CHECK_EXIT=0
-if generate --restart-if-changed; then
+cp "$DNSMASQ_VPS_DNS_CONF" "$WORK/old-managed.conf"
+cp "$SINGBOX_DIR/rule-sets/stealth-domains.json" "$WORK/old-domains.json"
+cp "$SINGBOX_DIR/rule-sets/stealth-static.json" "$WORK/old-static.json"
+printf 'ipset=/strict-failure.example/STEALTH_DOMAINS\nipset=/manual.example/STEALTH_DOMAINS\n' > "$AUTO_DNSMASQ"
+printf '192.0.2.0/24\n' > "$STATIC_NETS"
+export STRICT_CHECK_EXIT=1 LEGACY_CHECK_EXIT=0 CHECK_DOMAIN=strict-failure.example
+
+mkdir "$WORK/bin"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/logger"
+cat > "$WORK/bin/service" <<'EOF'
+#!/bin/sh
+test "$#" = 1 && test "$1" = restart_dnsmasq || exit 2
+printf 'log rotation\n' >> "$RESTART_LOG"
+EOF
+chmod +x "$WORK/bin/logger" "$WORK/bin/service"
+export DOMAIN_AUTO_ADD_LOG_FILE="$WORK/dns.log"
+printf 'Jan  1 00:00:00 dnsmasq[1]: query[A] manual.example from 192.0.2.1\n' > "$DOMAIN_AUTO_ADD_LOG_FILE"
+
+auto_add() {
+  PATH="$WORK/bin:$PATH" DOMAIN_AUTO_ADD_ACTIVITY_LOG_FILE="$WORK/activity.log" \
+    DOMAIN_AUTO_ADD_MANAGED_FILE="$MANUAL_DNSMASQ" DOMAIN_AUTO_ADD_AUTO_FILE="$AUTO_DNSMASQ" \
+    DOMAIN_AUTO_ADD_NO_VPN_FILE="$DOMAINS_NO_VPN" DOMAIN_AUTO_ADD_LEASES_FILE="$WORK/leases" \
+    DOMAIN_AUTO_ADD_BLOCKED_LIST_FILE="$WORK/blocked-domains" DOMAIN_AUTO_ADD_FORENSICS_DIR="$WORK/forensics" \
+    CANDIDATE_EVENTS_STATE="$WORK/events" PROBE_HISTORY_STATE="$WORK/probes" \
+    DOMAIN_AUTO_ADD_RULESET_SCRIPT="$ROOT/modules/routing-core/router/update-singbox-rule-sets.sh" \
+    sh "$ROOT/modules/dns-catalog-intelligence/router/domain-auto-add.sh" "$@"
+}
+
+if auto_add; then
   echo 'A failed strict configuration check must abort the restart' >&2
   exit 1
 fi
-test "$(cat "$CHECK_LOG")" = 'strict check'
+test "$(grep -xcF 'checked new rules' "$CHECK_LOG")" = 1
+cmp "$WORK/old-managed.conf" "$DNSMASQ_VPS_DNS_CONF"
+cmp "$WORK/old-domains.json" "$SINGBOX_DIR/rule-sets/stealth-domains.json"
+cmp "$WORK/old-static.json" "$SINGBOX_DIR/rule-sets/stealth-static.json"
 test ! -s "$RESTART_LOG"
+test -f "$DOMAIN_AUTO_ADD_LOG_FILE"
+
+cp "$AUTO_DNSMASQ" "$WORK/retry-auto.conf"
+unset STRICT_CHECK_EXIT
+export DNSMASQ_RESTART_EXIT=1 EXPECT_ROTATED_LOG=1
+if auto_add; then
+  echo 'A failed dnsmasq restart must leave the refresh pending' >&2
+  exit 1
+fi
+cmp "$WORK/retry-auto.conf" "$AUTO_DNSMASQ"
+printf 'sing-box\ndnsmasq\n' > "$WORK/expected-restarts"
+cmp "$WORK/expected-restarts" "$RESTART_LOG"
+grep -qxF 'ipset=/strict-failure.example/STEALTH_DOMAINS' "$DNSMASQ_VPS_DNS_CONF"
+
+# A stopped dnsmasq may leave no current log. Retry the published include
+# without requiring another catalog change or another sing-box restart.
+rm -f "$DOMAIN_AUTO_ADD_LOG_FILE"
+export DNSMASQ_RESTART_EXIT=0 EXPECT_ROTATED_LOG=0
+auto_add
+cmp "$WORK/retry-auto.conf" "$AUTO_DNSMASQ"
+test "$(grep -xcF 'strict check' "$CHECK_LOG")" = 2
+test "$(grep -xcF 'checked new rules' "$CHECK_LOG")" = 2
+printf 'sing-box\ndnsmasq\ndnsmasq\n' > "$WORK/expected-restarts"
+cmp "$WORK/expected-restarts" "$RESTART_LOG"
+
+# The explicit cleanup path must likewise retry a published DNS include.
+printf 'ipset=/cleanup-retry.example/STEALTH_DOMAINS\n' > "$AUTO_DNSMASQ"
+unset CHECK_DOMAIN
+export DNSMASQ_RESTART_EXIT=1
+if auto_add --cleanup-only; then
+  echo 'Cleanup must report a failed dnsmasq restart' >&2
+  exit 1
+fi
+export DNSMASQ_RESTART_EXIT=0
+auto_add --cleanup-only
+printf 'sing-box\ndnsmasq\ndnsmasq\nsing-box\ndnsmasq\ndnsmasq\n' > "$WORK/expected-restarts"
+cmp "$WORK/expected-restarts" "$RESTART_LOG"
+
+hold_fixture_lock() {
+  exec 7>>"$1"
+  python3 - <<'PY'
+import fcntl
+fcntl.flock(7, fcntl.LOCK_EX | fcntl.LOCK_NB)
+PY
+}
+
+printf 'ipset=/cleanup-retry.example/STEALTH_DOMAINS\nipset=/manual.example/STEALTH_DOMAINS\n' > "$AUTO_DNSMASQ"
+cp "$AUTO_DNSMASQ" "$WORK/locked-auto.conf"
+hold_fixture_lock "$DOMAIN_AUTO_ADD_LOCK"
+if auto_add --cleanup-only 2>"$WORK/lock-error"; then
+  echo 'A second catalog writer must be rejected' >&2
+  exit 1
+fi
+cmp "$WORK/locked-auto.conf" "$AUTO_DNSMASQ"
+exec 7>&-
+
+printf 'ipset=/lock-released.example/STEALTH_DOMAINS\nipset=/manual.example/STEALTH_DOMAINS\n' > "$AUTO_DNSMASQ"
+cp "$DNSMASQ_VPS_DNS_CONF" "$WORK/locked-managed.conf"
+hold_fixture_lock "$SINGBOX_RULESET_LOCK"
+if generate --restart-if-changed 2>"$WORK/lock-error"; then
+  echo 'A second rule-set publisher must be rejected' >&2
+  exit 1
+fi
+cmp "$WORK/locked-managed.conf" "$DNSMASQ_VPS_DNS_CONF"
+exec 7>&-
+
+# Both lock files still exist, but the next run can acquire both locks.
+# Its one DNS restart recreates the active log.
+printf 'Jan  1 00:00:00 dnsmasq[1]: query[A] manual.example from 192.0.2.1\n' > "$DOMAIN_AUTO_ADD_LOG_FILE"
+export EXPECT_ROTATED_LOG=1
+: > "$RESTART_LOG"
+auto_add
+test -f "$DOMAIN_AUTO_ADD_LOG_FILE"
+printf 'sing-box\ndnsmasq\n' > "$WORK/expected-restarts"
+cmp "$WORK/expected-restarts" "$RESTART_LOG"
 
 awk '
   /dest: "{{ stealth_dnsmasq_conf_path }}"/ { manual = NR }

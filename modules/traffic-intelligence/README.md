@@ -7,6 +7,10 @@ The isolated worker in `vps/` reads the existing paired Console snapshots.
 It publishes diagnostic aggregates for the desktop and mobile traffic views.
 The same calculations are available from the offline CLI.
 
+The [name observation trial](../traffic-observatory/docs/name-trial.md#measurement)
+compares the usual collector, additional DNS replies, connection names
+and both readers together. [Сравнение источников имён](../traffic-observatory/docs/name-trial.md#проверка-источников-имён).
+
 ## Data ownership
 
 [Accounting](lib/accounting/) runs on the VPS inside the scheduled collector.

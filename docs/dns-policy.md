@@ -103,6 +103,15 @@ residual risk and should be checked during BrowserLeaks/app proof testing.
 
 ## Checking the managed DNS path
 
+The scheduled auto-catalog update serializes changes with a nonblocking
+lock. If the service rejects the generated rules, the updater restores the
+previous JSON and holds the generated DNS include. A pending marker allows
+another attempt with an unchanged catalog. Successful changes combine DNS
+log rotation and activation in one reload. A failed reload remains pending.
+Keep the previous files until validation and service readiness checks pass.
+After a power loss or a failed service restart, check the active processes,
+pending markers and saved rules before attempting recovery.
+
 The router uses dnscrypt-proxy as a DoH client over the managed SOCKS
 listener. The DNSCrypt transport stays disabled. A change to this transport
 needs separate reachability and recovery evidence. Keep certificate checks

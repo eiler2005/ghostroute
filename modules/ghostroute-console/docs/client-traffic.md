@@ -81,6 +81,13 @@ can replace an older link. Explicit rejection or a conflicting name clears
 that proof. If the journal simply rotates, one verified link may survive
 with the original timestamp. Other samples keep their own evidence.
 
+Both schema initializers create `idx_traffic_dns_links_client_dest_id`
+after migrating the link ID. This lets SQLite find the exact client,
+destination and link ID in timestamp order during replay. The older
+client and destination index still serves time-range lookups.
+`tests/read-model-source-indexes.test.mjs` checks the migration and
+query plan, including the absence of a temporary sort.
+
 1. `listClientInventory` resolves the selected inventory row. Its
    `client_key` owns the observations, even if a different device has the
    same display label or device ID. Links use the client key. An older

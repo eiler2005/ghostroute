@@ -18,15 +18,25 @@ LOG="${DOMAIN_AUTO_ADD_LOG_FILE:-/opt/var/log/dnsmasq.log}"
 ACTIVITY="${DOMAIN_AUTO_ADD_ACTIVITY_LOG_FILE:-/opt/var/log/domain-activity.log}"
 MANAGED="${DOMAIN_AUTO_ADD_MANAGED_FILE:-/jffs/configs/dnsmasq-stealth.conf.add}"
 AUTO="${DOMAIN_AUTO_ADD_AUTO_FILE:-/jffs/configs/dnsmasq-autodiscovered.conf.add}"
+REFRESH_PENDING="$AUTO.refresh-pending"
 NO_VPN="${DOMAIN_AUTO_ADD_NO_VPN_FILE:-/jffs/configs/domains-no-vpn.txt}"
 AUTO_DOMAIN_BOUNDARIES="${AUTO_DOMAIN_BOUNDARIES:-$(dirname "$NO_VPN")/auto-domain-boundaries.txt}"
 RULESET_SCRIPT="${DOMAIN_AUTO_ADD_RULESET_SCRIPT:-/jffs/scripts/update-singbox-rule-sets.sh}"
+DNSMASQ_RESTART="${DNSMASQ_RESTART:-service restart_dnsmasq}"
 BLOCKED_LIST="${DOMAIN_AUTO_ADD_BLOCKED_LIST_FILE:-/opt/tmp/blocked-domains.lst}"
 LEASES_FILE="${DOMAIN_AUTO_ADD_LEASES_FILE:-/var/lib/misc/dnsmasq.leases}"
 FORENSICS_DIR="${DOMAIN_AUTO_ADD_FORENSICS_DIR:-$STATE_DIR_DEFAULT}"
 STEALTH_IPSET=STEALTH_DOMAINS
 MIN_COUNT=1
 MODE="${1:-run}"
+lock_python=/opt/bin/python3
+[ -x "$lock_python" ] || lock_python=python3
+exec 9>>"${DOMAIN_AUTO_ADD_LOCK:-/tmp/ghostroute-domain-auto-add.lock}" || exit 1
+if ! "$lock_python" -I -S -B -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)'; then
+  logger -t domain-auto-add "Cannot acquire auto-catalog update lock"
+  exit 1
+fi
+
 CANDIDATE_EVENTS_STATE="${CANDIDATE_EVENTS_STATE:-/opt/tmp/domain-auto-add-candidate-events.tsv}"
 PROBE_HISTORY_STATE="${PROBE_HISTORY_STATE:-/opt/tmp/domain-auto-add-probe-history.tsv}"
 CANDIDATE_WINDOW_24H_SEC=86400
@@ -503,12 +513,18 @@ cleanup_auto_config() {
 }
 
 refresh_rule_sets() {
+  rotate_log=
+  if [ "$MODE" = run ]; then
+    rotate_log="$LOG"
+  fi
+  touch "$REFRESH_PENDING" || return 1
   if AUTO_DNSMASQ="$AUTO" MANUAL_DNSMASQ="$MANAGED" DOMAINS_NO_VPN="$NO_VPN" \
-    AUTO_DOMAIN_BOUNDARIES="$AUTO_DOMAIN_BOUNDARIES" \
-    "$RULESET_SCRIPT" --restart-if-changed >/tmp/domain-auto-add.singbox-rules.log 2>&1; then
+    AUTO_DOMAIN_BOUNDARIES="$AUTO_DOMAIN_BOUNDARIES" DNSMASQ_ROTATE_LOG="$rotate_log" \
+    "$RULESET_SCRIPT" --restart-if-changed 9>&- >/tmp/domain-auto-add.singbox-rules.log 2>&1; then
     if [ -f "$CHANGED" ]; then
       logger -t domain-auto-add "$(cat /tmp/domain-auto-add.singbox-rules.log 2>/dev/null | tr '\n' ';' | sed 's/;*$//')"
     fi
+    rm -f "$REFRESH_PENDING"
   else
     logger -t domain-auto-add "Rule-set refresh failed; see /tmp/domain-auto-add.singbox-rules.log"
     return 1
@@ -653,7 +669,7 @@ else
   DATE_HDR=""
 fi
 
-if [ "$MODE" = "run" ] && [ ! -f "$LOG" ]; then
+if [ "$MODE" = "run" ] && [ ! -f "$LOG" ] && [ ! -f "$REFRESH_PENDING" ]; then
   logger -t domain-auto-add "No log at $LOG — is dnsmasq logging enabled?"
   exit 0
 fi
@@ -709,7 +725,7 @@ extract_ipset_domains "$MANAGED" > "$MANAGED_DOMAINS"
 extract_auto_domains > "$AUTO_DOMAINS"
 extract_literal_domains "$NO_VPN" > "$NO_VPN_DOMAINS"
 : > "$QUERY_DOMAINS"
-if [ "$MODE" = "run" ]; then
+if [ "$MODE" = "run" ] && [ -f "$LOG" ]; then
   awk 'NF >= 8 && $(NF-3) ~ /^query\[A[^]]*\]$/ && $(NF-1) == "from" {print $(NF-2)}' "$LOG" \
     | sort | uniq -c | sort -rn > "$QUERY_DOMAINS"
 fi
@@ -1005,14 +1021,16 @@ n_cln=$(wc -l < "$CNT_CLN"  2>/dev/null | tr -d ' '); n_cln=${n_cln:-0}
 
 # ── Reload dnsmasq if needed ─────────────────────────────────────────────────
 refresh_status=0
-if [ -f "$CHANGED" ]; then
+if [ -f "$CHANGED" ] || [ -f "$REFRESH_PENDING" ]; then
   refresh_rule_sets || refresh_status=$?
-fi
-
-# ── Rotate dnsmasq log ───────────────────────────────────────────────────────
-if [ -f "$LOG" ]; then
-  mv "$LOG" "${LOG}.prev"
-  service restart_dnsmasq
+elif [ -f "$LOG" ]; then
+  if ! mv -f "$LOG" "$LOG.prev"; then
+    refresh_status=1
+  elif ! $DNSMASQ_RESTART 9>&-; then
+    [ -f "$LOG" ] || mv -f "$LOG.prev" "$LOG"
+    logger -t domain-auto-add "dnsmasq restart after log rotation failed"
+    refresh_status=1
+  fi
 fi
 
 # ── Rotate activity log if > 5 MB ────────────────────────────────────────────

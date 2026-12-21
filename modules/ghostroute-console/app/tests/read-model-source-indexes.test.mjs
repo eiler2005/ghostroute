@@ -1,7 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, rebuildObservabilityReadModels } from "../scripts/lib/normalize.mjs";
+import { ensureConsoleSchema, normalizeSnapshot, rebuildObservabilityReadModels } from "../scripts/lib/normalize.mjs";
+
+function isolatedDataDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "console-sample-link-index-"));
+  const previous = process.env.GHOSTROUTE_CONSOLE_DATA_DIR;
+  process.env.GHOSTROUTE_CONSOLE_DATA_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GHOSTROUTE_CONSOLE_DATA_DIR;
+    else process.env.GHOSTROUTE_CONSOLE_DATA_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
 
 test("read model source limits use timestamp indexes without sorting retained history", () => {
   const db = new Database(":memory:");
@@ -52,6 +68,63 @@ test("upgrading the writer retains a single fact identity index and bounds expir
     const plan = db.prepare(`explain query plan select rowid from ${table} where ${predicate}`).all("fixture");
     assert.ok(plan.some(row => row.detail.includes(`SEARCH ${table} USING`)), JSON.stringify(plan));
   }
+});
+
+test("replacing a sample DNS link searches by its full identity without a sort", t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  isolatedDataDir(t);
+  ensureConsoleSchema(db);
+  db.exec("drop index if exists idx_traffic_dns_links_client_dest_id");
+
+  const prepare = db.prepare.bind(db);
+  let sampleLinkSql;
+  db.prepare = sql => {
+    if (/select l\.rowid from traffic_facts f join traffic_dns_links l/.test(sql)) sampleLinkSql = sql;
+    return prepare(sql);
+  };
+  normalizeSnapshot(db, 1, "traffic_facts", "2026-01-01T00:00:00.000Z", {});
+  assert.ok(sampleLinkSql, "sample link replacement must be prepared by the writer");
+  const plan = offset => prepare(`explain query plan ${sampleLinkSql}`).all("fixture-fact", offset).map(row => row.detail);
+  const before = plan(0);
+  assert.ok(before.some(row => /USING INDEX idx_traffic_dns_links_client_dest\b/.test(row)), before.join("\n"));
+  assert.ok(before.some(row => /TEMP B-TREE/.test(row)), before.join("\n"));
+
+  db.exec("alter table traffic_dns_links drop column id");
+  ensureConsoleSchema(db);
+  for (const offset of [0, 1]) {
+    const after = plan(offset);
+    assert.ok(after.some(row => /USING COVERING INDEX idx_traffic_dns_links_client_dest_id \(client_ip=\? AND destination_ip=\? AND id=\?\)/.test(row)), after.join("\n"));
+    assert.ok(after.every(row => !/TEMP B-TREE/.test(row)), after.join("\n"));
+  }
+  assert.ok(db.pragma("index_list(traffic_dns_links)").some(row => row.name === "idx_traffic_dns_links_client_dest"));
+});
+
+test("the server initializer adds the sample-link index after migrating the legacy columns", async t => {
+  let serverDb;
+  t.after(() => serverDb?.close());
+  const dir = isolatedDataDir(t);
+  const legacyDb = new Database(join(dir, "ghostroute.db"));
+  try {
+    ensureConsoleSchema(legacyDb);
+    legacyDb.exec(`drop index idx_traffic_dns_links_client_dest_id;
+      alter table traffic_dns_links drop column id;`);
+  } finally {
+    legacyDb.close();
+  }
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      return next(/^\.\/\w[\w-]*$/.test(specifier) && context.parentURL?.endsWith(".ts") ? specifier + ".ts" : specifier, context);
+    },
+  });
+  try {
+    const { getDb } = await import("../src/lib/server/store.ts");
+    serverDb = getDb();
+  } finally {
+    hooks.deregister();
+  }
+  const fields = serverDb.pragma("index_info(idx_traffic_dns_links_client_dest_id)").map(row => row.name);
+  assert.deepEqual(fields, ["client_ip", "destination_ip", "id", "collected_at"]);
 });
 
 test("a timestamp tie across 512-row pages keeps each session exactly once", t => {

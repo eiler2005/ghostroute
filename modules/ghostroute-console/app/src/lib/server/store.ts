@@ -1319,6 +1319,7 @@ export function getDb() {
       create index if not exists idx_dlm_msk on dns_log_monthly(month_msk_key desc);
       create index if not exists idx_tws_window on traffic_window_snapshots(kind, window, traffic_class, computed_at_utc desc);
       create index if not exists idx_traffic_dns_links_client_dest on traffic_dns_links(client_ip, destination_ip, collected_at desc);
+      create index if not exists idx_traffic_dns_links_client_dest_id on traffic_dns_links(client_ip, destination_ip, id, collected_at);
       create index if not exists idx_traffic_dns_links_domain_answer on traffic_dns_links(domain, dns_answer_ip, collected_at desc);
       create index if not exists idx_traffic_facts_client_dest on traffic_facts(client_ip, destination_ip, event_ts_utc desc);
       create index if not exists idx_destination_enrichment_class on destination_enrichment(traffic_class, category, last_seen desc);
