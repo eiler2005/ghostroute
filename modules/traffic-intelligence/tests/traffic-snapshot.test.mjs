@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkTrafficQuality } from "../modules/traffic-intelligence/lib/traffic-quality.mjs";
+import { checkTrafficQuality } from "../lib/traffic-quality.mjs";
 
-const cli = fileURLToPath(new URL("../modules/traffic-intelligence/bin/traffic-snapshot.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/traffic-snapshot.mjs", import.meta.url));
 const marker = "private-snapshot-marker";
 const iso = time => new Date(time).toISOString();
 const stamp = value => value.replace(/[:.]/g, "-");

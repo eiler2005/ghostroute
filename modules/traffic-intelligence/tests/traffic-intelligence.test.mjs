@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadTrafficTypes } from "../src/lib/server/traffic-types.mjs";
+import { loadTrafficTypes } from "../lib/accounting/traffic-types.mjs";
 
 const now = Date.parse("2026-01-02T03:04:05.000Z");
 const time = minutesAgo => new Date(now - minutesAgo * 60_000).toISOString();

@@ -28,6 +28,19 @@ test("pages use server models, and data modules do not import the renderer", () 
   assert.deepEqual(violations, []);
 });
 
+test("Console traffic adapters only expose the Traffic Intelligence data layer", () => {
+  const accounting = path.resolve(app, "../../traffic-intelligence/lib/accounting");
+  for (const adapter of [
+    "src/lib/dashboard-analytics.mjs", "src/lib/client-usage.mjs", "src/lib/network-boundary.mjs",
+    "src/lib/server/traffic-types.mjs", "src/lib/traffic-window.mjs", "scripts/lib/client-traffic-lanes.mjs",
+    "scripts/lib/traffic-volume-contract.mjs", "scripts/lib/router-rollups.mjs",
+  ]) {
+    const file = path.join(app, adapter);
+    const target = path.relative(path.dirname(file), path.join(accounting, path.basename(file)));
+    assert.equal(fs.readFileSync(file, "utf8").trim(), `export * from "${target}";`, adapter);
+  }
+});
+
 test("seeding refuses a populated custom directory without removing its files", t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "console-seed-guard-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -6,14 +6,15 @@ import {assertTrafficVolumeContract} from '../scripts/lib/traffic-volume-contrac
 import {localIpContext, withLocalIpContext} from '../src/lib/ip-context.mjs';
 import {destinationEvidence} from '../src/lib/traffic-window.mjs';
 
-test('overnight rankings retain IP bytes without turning a local provider estimate into a domain or app',()=>{
+for (const volume of [10*1024**3, 1024**2]) {
+test(`overnight destination coverage uses flow bytes with a ${volume}-byte client counter`,()=>{
  const db=new Database(':memory:');
  try {
   ensureConsoleSchema(db);
   db.prepare("insert into ip_enrichment_cache(ip,provider,lookup_status,confidence,source) values (?,'Apple Inc.','hit','estimated','fixture')").run('192.0.2.20');
   const at='2026-11-17T00:05:00.000Z', now='2026-11-17T06:07:00.000Z';
   const common={client_key:'192.0.2.10',client_ip:'192.0.2.10',client_label:'Fixture',channel:'Home Wi-Fi/LAN',route:'VPS',traffic_class:'client',confidence:'observed',event_ts_utc:at,allocation_basis:'observed_delta',evidence_level:'flow_sample',sources:['traffic-evidence']};
-  const volume=10*1024**3,domainBytes=5*1024**2,providerBytes=2*1024**2;
+  const domainBytes=5*1024**2,providerBytes=2*1024**2;
   const facts=[
    {...common,fact_id:'volume',bytes:volume,via_vps_bytes:volume,direct_bytes:0,unknown_bytes:0,destination:'',destination_kind:'unattributed_counter',measurement_role:'volume',measurement_scope:'lan_route_counter',interval_start_utc:'2026-11-16T21:00:00.000Z',interval_end_utc:at},
    {...common,fact_id:'domain',bytes:domainBytes,via_vps_bytes:domainBytes,destination:'api.x.com',dns_qname:'api.x.com',destination_kind:'domain',measurement_role:'detail'},
@@ -26,6 +27,10 @@ test('overnight rankings retain IP bytes without turning a local provider estima
   assert.equal(prepared.totals.observedBytes,volume,'detail must not inflate volume');
   assert.equal(prepared.dashboardAnalytics.trafficReconciliation.destinationEvidenceBytes,domainBytes+providerBytes);
   assert.deepEqual(prepared.detailCoverage,{detailBytes:domainBytes+providerBytes,destinationBytes:domainBytes,appBytes:domainBytes});
+  assert.deepEqual(prepared.destinationAttributionCoverage, {
+   observed_bytes:domainBytes+providerBytes, attributed_bytes:domainBytes,
+   unattributed_bytes:providerBytes, coverage_pct:71.4, denominator:'flow_detail',
+  });
   const destinations=prepared.dashboardAnalytics.topDestinations;
   assert.deepEqual(destinations.map(r=>r.label),['api.x.com']);
   assert.ok(prepared.dashboardAnalytics.topAppFamilies.some(r=>r.app_family==='X / Twitter'),'prepared app ranking must not depend on request-time fallback');
@@ -38,3 +43,4 @@ test('overnight rankings retain IP bytes without turning a local provider estima
   assert.equal(destinationEvidence(details).exact,false);
  } finally {db.close()}
 });
+}

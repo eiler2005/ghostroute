@@ -463,6 +463,7 @@ function seed(db) {
     },
     totals: {
       client_observed_bytes: seededObservedBytes,
+      unprofiled_home_reality_bytes: 2 * 1024 ** 3,
       via_vps_bytes: seededViaVpsBytes,
       direct_bytes: seededDirectBytes,
       unknown_bytes: seededUnknownBytes,

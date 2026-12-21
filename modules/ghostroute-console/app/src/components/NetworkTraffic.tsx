@@ -5,6 +5,25 @@ import { bytes, shortDateTime } from "./Widgets";
 type Boundary = ReturnType<typeof networkBoundaryForPeriod>;
 type Reading = Boundary["local"];
 
+type FlowCoverage = {
+  denominator: string;
+  observed_bytes: number;
+  attributed_bytes: number;
+  coverage_pct: number | null;
+};
+
+export function FlowSample({ coverage, preparedAt }: { coverage?: FlowCoverage | null; preparedAt?: string }) {
+  if (coverage?.denominator !== "flow_detail" || coverage.coverage_pct === null) {
+    return <p className="subtle">Flow sample unavailable for this period.</p>;
+  }
+  return (
+    <p className="subtle rank-coverage" data-flow-coverage={coverage.observed_bytes} data-labelled-bytes={coverage.attributed_bytes}>
+      Flow sample · <strong>{bytes(coverage.attributed_bytes)} of {bytes(coverage.observed_bytes)}</strong> with a destination label ({coverage.coverage_pct}%)
+      {preparedAt && <> · Prepared <time dateTime={preparedAt}>{shortDateTime(preparedAt).slice(0, 11)} MSK</time></>}
+    </p>
+  );
+}
+
 function volume(reading: Reading, amount: number | null) {
   return reading.status === "unavailable" || amount === null ? "—" : bytes(amount);
 }
@@ -56,7 +75,10 @@ export function NetworkTraffic({ boundary }: { boundary: Boundary }) {
       </div>
       <footer>
         <strong>{today ? "Today" : period === "week" ? "This week" : "This month"} · Whole network</strong>
-        <span>Only the period filter applies. These measurements can overlap with client and proxy totals.</span>
+        {boundary.unprofiledIngressBytes !== null && boundary.unprofiledIngressBytes > 0 && (
+          <span>Remote traffic without a confirmed profile · <strong>{bytes(boundary.unprofiledIngressBytes)}</strong> excluded from client totals</span>
+        )}
+        <span>Only the period filter applies. WAN counts every crossing, including router and tunnel traffic. Accelerated flows can bypass device counters.</span>
       </footer>
     </section>
   );

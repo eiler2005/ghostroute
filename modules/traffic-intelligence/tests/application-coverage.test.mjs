@@ -1,10 +1,10 @@
-import { trafficCoverage, meetingRanges } from '../../../traffic-intelligence/lib/traffic-coverage.mjs';
-import { enrich } from '../../../traffic-intelligence/lib/client-day.mjs';
-import { clientUsage } from '../src/lib/client-usage.mjs';
+import { trafficCoverage, meetingRanges } from '../lib/traffic-coverage.mjs';
+import { enrich } from '../lib/client-day.mjs';
+import { clientUsage } from '../lib/accounting/client-usage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appFamilyRules, classifyAppFamily, isClientFacingAppFamily } from '../src/lib/app-family.mjs';
-import { preparedEvidenceRankings } from '../src/lib/dashboard-analytics.mjs';
+import { appFamilyRules, classifyAppFamily, isClientFacingAppFamily } from '../lib/accounting/app-family.mjs';
+import { preparedEvidenceRankings } from '../lib/accounting/dashboard-analytics.mjs';
 
 test('meeting services match their own DNS boundaries before broad suites', () => {
   for (const [host, family] of [

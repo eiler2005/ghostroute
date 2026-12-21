@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { channelColors } from "@/lib/channel-colors";
 import { ConsoleShell } from "@/components/ConsoleShell";
-import { NetworkTraffic } from "@/components/NetworkTraffic";
+import { FlowSample, NetworkTraffic } from "@/components/NetworkTraffic";
 import { networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
 import { bytes, compactBytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
 import { dashboardView } from "@/lib/server/selectors/dashboard-view";
@@ -110,13 +110,14 @@ function TrafficTodayChart({ points }: { points: Array<Record<string, any>> }) {
   );
 }
 
-function RouteSplit({ observed, viaVps, direct, windowLabel }: {
+function RouteSplit({ observed, viaVps, direct, unknown, windowLabel, children }: {
   observed: number;
   viaVps: number;
   direct: number;
+  unknown: number;
   windowLabel: string;
+  children: React.ReactNode;
 }) {
-  const unknown = Math.max(0, observed - viaVps - direct);
   const routes = [
     { ...series[1], value: viaVps },
     { ...series[2], value: direct },
@@ -130,7 +131,7 @@ function RouteSplit({ observed, viaVps, direct, windowLabel }: {
         <h2>Route split</h2>
         <span className="dashboard-caption">{windowLabel}</span>
       </div>
-      <div className="split-total"><strong>{bytes(observed)}</strong><span>Client traffic</span></div>
+      <div className="split-total"><strong>{bytes(observed)}</strong><span>Device and profile counters</span></div>
       <div className="split-layout">
         <div className="split-graphic">
           {observed > 0 ? (
@@ -165,6 +166,7 @@ function RouteSplit({ observed, viaVps, direct, windowLabel }: {
           ))}
         </dl>
       </div>
+      {children}
     </section>
   );
 }
@@ -305,7 +307,7 @@ function UsageChart({ points, note }: { points: Array<Record<string, any>>; note
 export default async function Dashboard({ searchParams }: { searchParams?: SearchParams }) {
   const filters = await filtersFromSearchParams(searchParams);
   const {
-    model, analytics, channelTraffic, channelHistory, trafficWindowText, todayPoints, detailCoverage, appsHref,
+    model, analytics, channelTraffic, channelHistory, trafficWindowText, todayPoints, detailCoverage, flowCoverage, appsHref,
     inventoryTopClients, topDestinations, topApps, serviceTraffic, needsAttribution,
     latestDecisions, intelligenceSummary,
   } = dashboardView(filters);
@@ -317,7 +319,9 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
         <NetworkTraffic boundary={networkBoundaryForPeriod(filters.period || "today")} />
         <div className="dashboard-hero">
           <TrafficTodayChart points={todayPoints} />
-          <RouteSplit observed={total} viaVps={model.totals.viaVpsBytes} direct={model.totals.directBytes} windowLabel={trafficWindowText} />
+          <RouteSplit observed={total} viaVps={model.totals.viaVpsBytes} direct={model.totals.directBytes} unknown={model.totals.unknownBytes} windowLabel={trafficWindowText}>
+            <FlowSample coverage={flowCoverage} preparedAt={model.generatedAt} />
+          </RouteSplit>
         </div>
         <section className="card dashboard-channels">
           <div className="dashboard-card-head">
@@ -377,11 +381,15 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
         <div className="dashboard-evidence">
           {analytics.trafficReconciliation && <section className="card">
             <h2>Traffic accounting coverage</h2>
-            <p>Totals and rankings use client volumes. Destination evidence covers a separately measured subset.</p>
+            <p>Client totals and flow samples can overlap. Either can be larger. Destination coverage uses the flow sample alone.</p>
             <div className="detail-list">
               <div className="detail-row"><span>Router summary · LAN and Home Reality</span><strong>{analytics.trafficReconciliation.summaryBytes === null ? "Not observed" : bytes(analytics.trafficReconciliation.summaryBytes)}</strong></div>
               <div className="detail-row"><span>Prepared client evidence</span><strong>{bytes(analytics.trafficReconciliation.clientEvidenceBytes)}</strong></div>
-              <div className="detail-row"><span>Destination evidence</span><strong>{bytes(analytics.trafficReconciliation.destinationEvidenceBytes)}</strong></div>
+              <div className="detail-row">
+                <span>Flow sample including unlabelled traffic</span>
+                <strong>{analytics.trafficReconciliation.destinationEvidenceBytes == null
+                  ? "Not observed" : bytes(analytics.trafficReconciliation.destinationEvidenceBytes)}</strong>
+              </div>
             </div>
           </section>}
           <section className="card">

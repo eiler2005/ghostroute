@@ -33,9 +33,21 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-lan-dns-answers.py"
     bash "$ROOT/tests/test-traffic-evidence-v3.sh"
     ;;
+  --intelligence)
+    echo '[traffic/intelligence] Traffic Intelligence data contracts, offline'
+    cd "$ROOT"
+    node --test modules/traffic-intelligence/tests/*.test.mjs
+    ;;
   --coverage)
-    echo '[traffic/coverage] Offline catalog and release threshold fixtures'
-    node --test "$ROOT/modules/ghostroute-console/app/tests/application-coverage.test.mjs" "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-type-summary.mjs" "$ROOT/tests/test-traffic-snapshot.mjs" "$ROOT/tests/test-traffic-watch.mjs" "$ROOT/tests/test-traffic-webrtc.mjs" "$ROOT/tests/test-traffic-streams.mjs" "$ROOT/tests/test-client-day.mjs" "$ROOT/tests/test-pilot-summary.mjs"
+    "$0" --intelligence
+    echo '[traffic/coverage] Cross-module evidence, catalog and release thresholds'
+    node --test "$ROOT/tests/test-traffic-quality.mjs" "$ROOT/tests/test-traffic-type-summary.mjs" "$ROOT/tests/test-traffic-streams.mjs"
+    ;;
+  --code-coverage)
+    echo '[traffic/code-coverage] Traffic Intelligence library exercised by module, evidence and SQLite integration tests'
+    cd "$ROOT/modules/ghostroute-console/app"
+    node --test --experimental-test-coverage --test-coverage-include='**/modules/traffic-intelligence/lib/**/*.mjs' \
+      ../../traffic-intelligence/tests/*.test.mjs ../../../tests/test-traffic-{quality,type-summary,streams}.mjs tests/*.test.mjs
     ;;
   --lab)
     echo '[traffic/lab] Volatile observers, acceleration and classifier comparisons'
@@ -83,7 +95,7 @@ case "${1:-}" in
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
     ;;
   --data)
-    echo '[traffic/data] SQLite normalization, aggregate ownership, prepared windows and reconciliation'
+    echo '[traffic/data] Console integration with the collector, SQLite and prepared windows'
     npm --prefix "$ROOT/modules/ghostroute-console/app" test
     ;;
   --gui)
@@ -96,5 +108,5 @@ case "${1:-}" in
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--intelligence|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
 esac

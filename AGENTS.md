@@ -242,6 +242,21 @@ hidden assumptions, over-engineering, broad diffs, and weak verification.
 - Public docs should describe stable behavior, interfaces, and recovery paths.
   Incident snapshots and one-off execution plans should remain local or be
   summarized into stable docs.
+- Traffic Intelligence owns traffic data processing on the VPS. Put ingestion
+  rules, counter selection, deduplication, attribution, aggregation, historical
+  windows and coverage in `modules/traffic-intelligence/lib`. Keep that library
+  independent of Console, React and Next.js. The existing collector supplies
+  transport, scheduling and a single SQLite writer. Keep source facts intact.
+- GhostRoute Console presents prepared traffic data. UI work may format values,
+  paginate, filter or scale a chart. Do not select a new source of bytes,
+  calculate a coverage denominator, classify a destination or repair history
+  in a page, API route or selector. Keep WAN, client counters, LAN forwarding
+  and flow samples separate. Never assign the difference to unknown apps.
+- Test data changes in `modules/traffic-intelligence/tests` with
+  `node --test modules/traffic-intelligence/tests/*.test.mjs` before Console
+  integration and GUI tests. Include a regression with different client and
+  flow volumes when changing coverage. Preserve historical observations when
+  correcting a derived value. A reset is a separate operator action.
 - Traffic accounting machine contract is `traffic-facts --json`
   (`schema_version: 3`) reading raw `traffic-evidence --json`. `traffic-report`
   is operator-facing/debug only and **must not** be added as a new machine

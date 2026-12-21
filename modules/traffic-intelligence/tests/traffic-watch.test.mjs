@@ -8,10 +8,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { trafficStatus, watchTrafficOnce } from "../modules/traffic-intelligence/bin/traffic-watch.mjs";
+import { trafficStatus, watchTrafficOnce } from "../bin/traffic-watch.mjs";
 
-const command = fileURLToPath(new URL("../modules/traffic-intelligence/bin/traffic-watch.mjs", import.meta.url));
-const formatter = fileURLToPath(new URL("../modules/traffic-intelligence/lib/traffic-type-summary.mjs", import.meta.url));
+const command = fileURLToPath(new URL("../bin/traffic-watch.mjs", import.meta.url));
+const formatter = fileURLToPath(new URL("../lib/traffic-type-summary.mjs", import.meta.url));
 const now = Date.parse("2026-03-16T08:42:00.000Z");
 const iso = ms => new Date(ms).toISOString();
 const nameAt = (kind, time = now) => `traffic_${kind}-${iso(time).replace(/[:.]/g, "-")}.json`;

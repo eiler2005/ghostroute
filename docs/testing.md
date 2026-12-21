@@ -21,6 +21,22 @@ CI**, without touching a live router or VPS.
 
 ## Test pyramid
 
+### Traffic accounting
+
+| Layer | Command | Acceptance |
+|---|---|---|
+| Router collection | `./tests/run-traffic.sh --collection` | Synthetic observations preserve source times, direction, reset gaps and counter ownership |
+| [Traffic Intelligence](../modules/traffic-intelligence/tests/) | `./tests/run-traffic.sh --intelligence` | Pure data and in-memory SQLite fixtures require only Node. Keep WAN, client volume and destination detail independent |
+| Cross-module traffic | `./tests/run-traffic.sh --coverage` | Runs the module gate and then exercises exported facts and attribution quality |
+| Console integration | `./tests/run-traffic.sh --data` | Prepared data survives persistence and matches the API |
+| Console GUI | `./tests/run-traffic.sh --gui` | Desktop and mobile show the prepared values, dates and empty states |
+
+`./tests/run-traffic.sh --code-coverage` measures execution of
+`modules/traffic-intelligence/lib` across the module, evidence and Console
+Node tests. Its percentages refer to code. Destination coverage measures
+labelled bytes in the selected flow sample. The live quality check uses
+its own observation interval. Report each separately.
+
 ```text
             Playwright Console GUI         (browser, slow)        run-traffic --gui
                   ^

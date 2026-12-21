@@ -1,17 +1,19 @@
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
-import { NetworkTraffic } from "@/components/NetworkTraffic";
+import { FlowSample, NetworkTraffic } from "@/components/NetworkTraffic";
 import { bytes, compactBytes } from "@/components/Widgets";
 import { dashboardChannels } from "@/lib/dashboard-view.mjs";
 import { channelColors } from "@/lib/channel-colors";
 import { buildLightweightShellModel, getConsolePageSummary } from "@/lib/server/selectors/shell";
-import { channelTrafficForPeriod, networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
+import { channelTrafficForPeriod, networkBoundaryForPeriod, preparedDashboard } from "@/lib/server/selectors/dashboard";
 import { mobileDestinations } from "@/lib/server/selectors/mobile-destinations";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { MobileAlarmList, MobileClientList, MobileDnsList, MobileFlowList, MobileLiveList, MobileSection } from "./mobile-ui";
 
 function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }> }) {
-  const { total, parts } = dashboardChannels(rows);
+  const prepared = preparedDashboard("today", "all");
+  const { parts } = dashboardChannels(rows);
+  const total = prepared?.totals?.observedBytes ?? null;
   const [amount, unit] = total === null ? ["—", ""] : bytes(total).split(" ");
   return (
     <section className="mobile-card mobile-daily">
@@ -43,7 +45,8 @@ function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }
           <strong>{bytes(volume)}</strong>
         </div>
       )) : <p>No channel traffic observed</p>}
-      <p>Client evidence may be incomplete or estimated. VPS traffic is measured separately.</p>
+      <FlowSample coverage={prepared?.destinationAttributionCoverage} preparedAt={prepared?.generatedAt} />
+      <p>Client evidence may be incomplete. Device counters and flow samples overlap.</p>
       <a className="mobile-history-link" href="/m/channels?period=last30&view=history"><History size={16} aria-hidden />30-day history</a>
     </section>
   );

@@ -23,10 +23,12 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 |---|---|---|
 | Accounting | `./tests/run-traffic.sh --accounting` | WAN and local forwarding separation, hairpins, observer startup, tuple reuse, directional resets, replay, gaps and route sums |
 | DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
-| Coverage | `./tests/run-traffic.sh --coverage` | Local catalog boundaries and synthetic v3 tests of percentage thresholds and evidence quality |
+| Traffic Intelligence | `./tests/run-traffic.sh --intelligence` | Independent Node and in-memory SQLite tests for client volumes, dates, daily WAN/LAN, naming, applications, confidence, history and the rolling report |
+| Traffic evidence | `./tests/run-traffic.sh --coverage` | Runs Intelligence first, then checks the v3 exporter, catalog boundaries, release thresholds and evidence quality across modules |
+| Traffic Intelligence code coverage | `./tests/run-traffic.sh --code-coverage` | V8 line, branch and function coverage of the data library across module, evidence and Console integration tests. Requires Console dependencies |
 | Router lab | `./tests/run-traffic.sh --lab` | Synthetic classifier conflicts, stable hardware counters, SQLite snapshots, memory guards, isolation, slot timing, DNS lifetime limits, FC pairing, classifier provenance, process joins, five quality ratios and bundle validation |
 | Collection | `./tests/run-traffic.sh --collection` | Router cadence/read-only boundary, DNS cursor replay/rotation/incomplete lines, bounded catch-up after skipped polls, source timestamps and source JSON/counter contracts |
-| Data | `./tests/run-traffic.sh --data` | SQLite normalization, daily WAN/LAN readings, volume/detail ownership, midnight windows, channel/client reconciliation and prepared destination/application rankings |
+| Console integration | `./tests/run-traffic.sh --data` | SQLite ingestion, reporting, prepared windows, client and channel contracts and rendering models |
 | GUI/API | `./tests/run-traffic.sh --gui` | Seeded desktop/mobile/iPhone rendering, API-to-card parity, filters and selected-client DNS/application separation |
 
 Run the smallest relevant layer first. Collection includes Accounting and DNS.
@@ -54,10 +56,10 @@ The offline tests require neither native wheels nor access to the router.
   IDs, lease formats and changes, new and closed flows, replay, name conflicts
   and expiry of the rolling day. A valid idle baseline can still receive
   short flows. A truncated file cannot.
-- Coverage runs `test-client-day.mjs` against private-report fixtures.
+- [Traffic Intelligence](../modules/traffic-intelligence/tests/) runs `client-day.test.mjs` against synthetic report fixtures.
   It checks client totals, unnamed bytes, background exclusions, malformed
   reports and the distinction between no data and zero measured bytes.
-  `test-pilot-summary.mjs` checks the allowlist of aggregate fields, revision,
+  `pilot-summary.test.mjs` checks the allowlist of aggregate fields, revision,
   timestamp, interval bounds and byte reconciliation before journal export.
   Coverage also checks background exclusions for shared and individual names.
   Separate fixtures verify that consensus can add app bytes only within
@@ -199,7 +201,7 @@ CNAME chains across a cursor boundary. `test-traffic-evidence-v3.sh` compares
 byte and replay identifiers. Run the DNS forensics and managed-domain policy
 fixtures before switching the resolver log format.
 
-Console `application-coverage.test.mjs` distinguishes coverage of all sampled
+Traffic Intelligence `application-coverage.test.mjs` distinguishes coverage of all sampled
 bytes from coverage of named bytes. It checks catalog suffix boundaries,
 conflicting names, separate estimates and duplicate facts.
 `overnight-detail.test.mjs` and `dashboard-view.test.mjs` guard against

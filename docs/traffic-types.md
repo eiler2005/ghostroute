@@ -80,6 +80,31 @@
 Только `pass` подтверждает проверенное окно и источник. Для замены сборщика
 нужны также [независимая сверка и проверенный откат](traffic-quality.md#release-decision).
 
+### Измерения на Dashboard
+
+У трёх чисел на главной странице разные источники и время обновления.
+
+| Показатель | Какие байты входят |
+| --- | --- |
+| **Internet (WAN)** | Приём и передача на внешнем интерфейсе. Включает службы роутера. При ретрансляции через домашний роутер оба пересечения WAN входят в сумму. |
+| **Route split** | Учтённый объём устройств и профилей по маршрутам. Ускоренные соединения могут обходить часть счётчиков. В **Unknown** уже входят измеренные байты с неизвестным маршрутом. |
+| **Flow sample** | Потоки за выбранный период, включая соединения без имени. Доля подписанных назначений равна их байтам, делённым на весь объём этой же выборки. |
+
+Например, при 32 ГиБ на WAN, 4 ГиБ по счётчикам клиентов и 6 ГиБ
+с именем из 10 ГиБ потоков доля составляет **60%**. Из этих чисел
+нельзя определить долю распознанного WAN. Выборки пересекаются.
+Удалённый трафик без подтверждённого профиля показан отдельно за сегодня,
+если он был в той же сводке, что и WAN. Его нельзя прибавлять к клиентам
+или приписывать конкретному устройству.
+
+На VPS [библиотека Traffic Intelligence](../modules/traffic-intelligence/README.md)
+готовит данные в существующей базе через единственный процесс записи.
+Console показывает результат. Метка **Prepared** указывает время расчёта.
+Для старой сводки библиотека восстанавливает долю по сохранённой паре
+счётчиков выборки. При отсутствии пары или нулевом объёме процент недоступен.
+Обнуление базы удалит историю и не восстановит пропущенные измерения.
+Для проверки допуска используйте свежие доказательства из девяти опросов.
+
 ### Проверка стабильности
 
 После обновления запишите время начала наблюдения. Через 5–8 часов
@@ -202,6 +227,30 @@ especially after midnight. Run `./tests/run-traffic.sh --quality --summary en`
 for a fresh release decision. Only `pass` satisfies this check for that source
 and window. Replacing accounting still requires [independent controls and
 rollback](traffic-quality.md#release-decision).
+
+### Dashboard measurements
+
+The home page shows three measurements with separate sources and update times.
+
+| Reading | Bytes included |
+| --- | --- |
+| **Internet (WAN)** | Receive and transmit increments at the provider interface, including router services. Relaying through the home router can cross WAN twice. |
+| **Route split** | Measured device and profile volumes by route. Acceleration can bypass some counters. **Unknown** already includes measured bytes with an unresolved route. |
+| **Flow sample** | Observed flows over the selected period, including flows without names. Destination label coverage divides labelled bytes by all bytes in that same sample. |
+
+For example, with 32 GiB at WAN, 4 GiB on client counters and 6 GiB labelled
+out of 10 GiB of flows, label coverage is **60%**. The share of identified
+WAN traffic cannot be inferred. The sources overlap. Remote traffic without
+a confirmed profile appears separately for today when it comes from the
+same summary as WAN. Do not assign it to a device or add it to client totals.
+
+The [Traffic Intelligence library](../modules/traffic-intelligence/README.md)
+prepares data through the existing SQLite writer on the VPS. Console displays
+the result. **Prepared** gives the computation time. For older snapshots the
+library derives the ratio from retained detail totals. Missing inputs or a
+zero denominator leave the percentage unavailable. Resetting the database
+would discard history without recovering missing observations. Use fresh
+evidence from nine polls for the separate release check.
 
 ### Stability checks
 

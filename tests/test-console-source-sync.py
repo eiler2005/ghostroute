@@ -84,6 +84,12 @@ class ConsoleSourceSync(unittest.TestCase):
                                           'traffic-name-evidence.mjs'])
         for name in libraries:
             (shared / name).write_text('export {}')
+        accounting = shared / 'accounting'
+        accounting.mkdir()
+        (accounting / 'ledger.mjs').write_text('export {}')
+        sync = PLAYBOOK.split('- name: Sync the verified Traffic Intelligence accounting', 1)[1].split('    - name:', 1)[0]
+        self.assertIn('tags: [never, console_ui]', sync)
+        self.assertEqual(sync.count('/modules/traffic-intelligence/lib/accounting/'), 2)
         for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
                                                    'commit', '-qm', 'Fixture']):
             subprocess.run(['git', *args], cwd=self.source, check=True, capture_output=True)
@@ -94,6 +100,15 @@ class ConsoleSourceSync(unittest.TestCase):
             return subprocess.run([sys.executable, '-I', '-B', '-c', code, str(self.dest)],
                                   cwd=self.source, capture_output=True, text=True)
 
+        self.assertEqual(check().returncode, 0)
+        ledger = library.parent / 'accounting/ledger.mjs'
+        ledger.write_text('stale ledger')
+        self.assertNotEqual(check().returncode, 0)
+        ledger.write_text('export {}')
+        injected = ledger.with_name('unreviewed.mjs')
+        injected.write_text('export {}')
+        self.assertNotEqual(check().returncode, 0)
+        injected.unlink()
         self.assertEqual(check().returncode, 0)
         library.write_text('old release')
         self.assertNotEqual(check().returncode, 0)

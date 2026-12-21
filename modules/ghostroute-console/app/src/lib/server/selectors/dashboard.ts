@@ -1,5 +1,5 @@
-export { buildDashboardModel, channelTrafficForPeriod, recentChannelTraffic } from "../selectors";
-import { networkBoundary } from "../../network-boundary.mjs";
+export { buildDashboardModel, channelTrafficForPeriod, preparedDashboard, recentChannelTraffic } from "../selectors";
+import { networkOverview } from "../../network-boundary.mjs";
 import { getDb } from "../store";
 
 type BoundaryReading = {
@@ -12,9 +12,10 @@ type BoundaryReading = {
 };
 
 export function networkBoundaryForPeriod(period = "today") {
-  return networkBoundary(getDb(), period) as {
+  return networkOverview(getDb(), period) as {
     period: "today" | "week" | "month";
     days: number;
+    unprofiledIngressBytes: number | null;
     internet: BoundaryReading;
     local: BoundaryReading;
   };

@@ -118,7 +118,8 @@
                     if not entry.isfile() or path.is_symlink() or not path.is_file() or path.read_bytes() != tar.extractfile(entry).read():
                         raise SystemExit('Export differs from Console HEAD')
                     files.add(path)
-            if any(p.is_symlink() or (not p.is_dir() and p not in files) for p in app.rglob('*')):
+            if any(p.is_symlink() or (not p.is_dir() and p not in files)
+                   for directory in (app, shared) for p in directory.rglob('*')):
                 raise SystemExit('Unexpected files in Console export')
           - "{{ ghostroute_console_release_root }}"
       delegate_to: localhost
@@ -606,6 +607,21 @@
         - classification.mjs
         - traffic-coverage.mjs
         - traffic-name-evidence.mjs
+
+    - name: Sync the verified Traffic Intelligence accounting library
+      tags: [never, console_ui]
+      ansible.builtin.command:
+        argv:
+          - rsync
+          - -azc
+          - -e
+          - ssh -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=30
+          - --rsync-path=sudo rsync
+          - "{{ ghostroute_console_release_root }}/modules/traffic-intelligence/lib/accounting/"
+          - "{{ ansible_user }}@{{ ansible_host }}:{{ console_root }}/repo/modules/traffic-intelligence/lib/accounting/"
+      delegate_to: localhost
+      become: false
+      changed_when: true
 
     - name: Build Console image before touching the running container
       tags: [console_ui]

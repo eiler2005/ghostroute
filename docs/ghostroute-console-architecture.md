@@ -11,9 +11,10 @@ second source of truth for router runtime state.
 
 Console v2 shares a server-side data model between the
 [desktop and mobile interfaces](../modules/ghostroute-console/README.md#console-preview).
-The collector validates traffic facts and retains verified DNS matches for
-identical samples. SQLite stores device volume separately from destination
-detail. Selectors apply the requested scope and prepare totals before pagination.
+The collector calls the [Traffic Intelligence accounting library](../modules/traffic-intelligence/lib/accounting/)
+to validate traffic facts and retain verified DNS matches for identical
+samples. SQLite stores device volume separately from destination detail.
+Selectors read the requested scope and paginate the prepared result.
 The JSON API and server-rendered pages read those results independently.
 
 Prepared aggregates can change between source snapshots. Dashboard and Budget
@@ -53,6 +54,7 @@ Layer 0 source modules
 Layer 1 collectors, serialized by a shared queue and writer lock
   ghostroute-console collect-once
     -> runs read-only module commands
+    -> passes snapshots to the Traffic Intelligence library in the same process
     -> stores raw JSON snapshots under data/snapshots/
     -> records collector errors instead of publishing invalid snapshots
     -> rebuilds bounded SQLite read models
@@ -277,8 +279,8 @@ verification, route status, DNS link confidence and DNS timestamp status.
 Every normal traffic fact must preserve the invariant
 `bytes = via_vps_bytes + direct_bytes + unknown_bytes`.
 
-Traffic Intelligence has two consumers of the same facts. The Console
-classifier reads traffic facts and DNS links, then writes local labels into
+Traffic Intelligence has two consumers of the same facts. Its accounting
+library reads traffic facts and DNS links, then writes local labels into
 `destination_enrichment` and dry-run review rows into `decision_candidates`.
 Those rows can power the `/intelligence` GUI, coarse `trafficClass` filters,
 fine categories, action hints and human explanations. They must not alter fact

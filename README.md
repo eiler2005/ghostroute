@@ -400,8 +400,9 @@ volume totals. If EXT4 reports errors, follow the
 [offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
 before relying on the volume again.
 
-[Traffic Intelligence](docs/traffic-types.md#english) uses the regular
-router observations on the VPS. The Console traffic pages show verified
+[Traffic Intelligence](docs/traffic-types.md#dashboard-measurements) prepares
+WAN, client and flow measurements on the VPS. Console reads the prepared
+windows and displays each source separately. The traffic pages show verified
 names, traffic types, tentative classifications and unknown bytes for the
 whole LAN. The operator laptop can be off.
 

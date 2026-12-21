@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { analyzeTrafficWebrtc } from "../modules/traffic-intelligence/lib/traffic-webrtc.mjs";
+import { analyzeTrafficWebrtc } from "../lib/traffic-webrtc.mjs";
 
 const poll = Date.parse("2026-01-02T03:04:05Z");
 const iso = time => new Date(time).toISOString();
@@ -230,7 +230,7 @@ test("the library reports malformed dump JSON without private fragments", () => 
 
 test("CLI accepts plain and gzip files, rejects links and oversized inputs, and keeps errors generic", () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "traffic-webrtc-fixture-"));
-  const cli = fileURLToPath(new URL("../modules/traffic-intelligence/bin/traffic-webrtc.mjs", import.meta.url));
+  const cli = fileURLToPath(new URL("../bin/traffic-webrtc.mjs", import.meta.url));
   const scopePath = join(dir, "private-scope.json");
   const textPath = join(dir, "private-dump.txt");
   const gzipPath = join(dir, "private-dump.gz");

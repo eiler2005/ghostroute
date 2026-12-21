@@ -485,8 +485,9 @@ that combining it with another tag fails.
 
 `console_ui` checks the exported app and shared Traffic Intelligence library
 against Git HEAD. It synchronizes `modules/ghostroute-console/app/` with deletion
-limited to that directory. It also copies the four imported classification
-and coverage files into the Console build context. These copies do not
+limited to that directory. It also copies the four shared classification
+and coverage files and the verified `traffic-intelligence/lib/accounting/`
+tree into the Console build context. These copies do not
 replace the separately running analyzer or the router report commands. It
 keeps the existing database, collector settings, report commands, service keys
 and networking in place. The playbook temporarily tags the running image

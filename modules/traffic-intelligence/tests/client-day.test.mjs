@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { trafficCoverage } from "../modules/traffic-intelligence/lib/traffic-coverage.mjs";
-import { classifyAppFamily, isClientFacingAppFamily } from "../modules/traffic-intelligence/lib/app-family.mjs";
+import { trafficCoverage } from "../lib/traffic-coverage.mjs";
+import { classifyAppFamily, isClientFacingAppFamily } from "../lib/app-family.mjs";
 
-const cli = fileURLToPath(new URL("../modules/traffic-intelligence/bin/client-day.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/client-day.mjs", import.meta.url));
 
 function run(report) {
   return spawnSync(process.execPath, [cli], {input: JSON.stringify(report), encoding: "utf8"});

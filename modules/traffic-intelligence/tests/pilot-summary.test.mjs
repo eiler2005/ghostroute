@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { enrich } from "../modules/traffic-intelligence/lib/client-day.mjs";
+import { enrich } from "../lib/client-day.mjs";
 
-const cli = fileURLToPath(new URL("../modules/traffic-intelligence/bin/pilot-summary.mjs", import.meta.url));
+const cli = fileURLToPath(new URL("../bin/pilot-summary.mjs", import.meta.url));
 const at = "2026-01-01T10:00:00Z";
 const revision = "abcd".repeat(10);
 const args = ["--at", at, "--revision", revision];

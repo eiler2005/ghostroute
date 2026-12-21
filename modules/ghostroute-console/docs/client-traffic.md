@@ -149,6 +149,9 @@ of the recorded data. Accelerated or short-lived connections may be absent.
 
 ## Comparing a client with Dashboard and Traffic Intelligence
 
+See [Dashboard measurements](../../../docs/traffic-types.md#dashboard-measurements)
+for the distinction between WAN, the client route split and sampled flows.
+
 Dashboard reads the whole network for the selected period, even when a
 client filter is active. **Internet (WAN)** adds receive and transmit
 increments at the provider interface. **Local network (LAN)** counts
@@ -195,7 +198,7 @@ repository Node version and local test data.
 | Accounting and identity | `node --test tests/client-usage.test.mjs` | Same-label devices remain separate in SQLite, route filters hold, host and DNS portions reconcile, unknown bytes remain unknown, and totals survive pagination. |
 | Sorted LAN sources | `node --test tests/device-counter-source.test.mjs tests/dashboard-volume-contract.test.mjs` | Changing sort position, explicit address mapping, replay and distinct source baselines. |
 | Live day boundary | `node --test tests/list-pagination.test.mjs` | Both event sources, repeated background events and midnight rollover without a new snapshot. |
-| Application recognition | `node --test tests/application-coverage.test.mjs` | Consensus, continuation, host evidence and service exclusions. |
+| Application recognition | `node --test ../../traffic-intelligence/tests/application-coverage.test.mjs` | Consensus, continuation, host evidence and service exclusions. |
 | Desktop and mobile | `npm run test:e2e:gui` | Seeded browser tests cover selection, app-to-domain navigation, matching volumes, search and period retention, overflow and DNS-only negatives. |
 
 See the [data pyramid](data-pyramid.md) and [coverage criteria](../../../docs/traffic-quality.md).

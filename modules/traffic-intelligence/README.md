@@ -7,10 +7,60 @@ The isolated worker in `vps/` reads the existing paired Console snapshots.
 It publishes diagnostic aggregates for the desktop and mobile traffic views.
 The same calculations are available from the offline CLI.
 
-Traffic Intelligence is the local, deterministic interpretation layer above
-`traffic-facts`. It classifies destinations for review surfaces and future GUI
-grouping, but it does not own byte accounting, route verification, blocking or
-router/VPS control-plane changes.
+## Data ownership
+
+[Accounting](lib/accounting/) runs on the VPS inside the scheduled collector.
+The collector supplies transport, the existing database connection and a
+single writer. The library normalizes v3 facts, reconciles counter intervals,
+groups client, channel and destination bytes and prepares dashboard windows.
+The isolated worker reads the paired snapshots independently for the rolling
+Traffic Intelligence card. Neither path changes routing.
+
+Console reads these results. The [measurement guide](../../docs/traffic-types.md#dashboard-measurements)
+defines each denominator and explains how earlier snapshots remain usable.
+Test the data layer from the repository root with the pinned Node version.
+The tests use synthetic data and in-memory SQLite. They need no Console
+installation, running web server, router or VPS.
+
+```sh
+./tests/run-traffic.sh --intelligence
+```
+
+## Ответственность за данные
+
+Библиотека [учёта трафика](lib/accounting/) работает на VPS внутри штатного
+сборщика. Сборщик отвечает за доставку и единственное подключение для записи.
+Библиотека обрабатывает факты v3, устраняет повторы, сверяет интервалы,
+группирует байты по клиентам, каналам и назначениям и готовит сводки.
+Отдельный процесс читает пары снимков для скользящего окна Traffic Intelligence.
+Маршрутизация остаётся за пределами обоих расчётов.
+
+Console получает готовые показатели. [Описание измерений](../../docs/traffic-types.md#измерения-на-dashboard)
+помогает сверить суммы и старые снимки. Команда выше запускает тесты
+данных на синтетических примерах с SQLite в памяти. Для них достаточно
+версии Node из `.nvmrc`.
+
+### Regression tests / Регрессионные проверки
+
+| Check / Проверка | What the tests protect / Что проверяют тесты |
+|---|---|
+| [Client counters / Счётчики](tests/accounting.test.mjs) | Replays cannot restart a daily baseline. Повтор старой сводки не увеличивает объём. Сутки определяются по времени Москвы. |
+| [Network / Сеть](tests/network-windows.test.mjs) | A partial zero differs from missing data. Нулевое наблюдение LAN отличается от отсутствия данных. Обе стороны WAN должны совпасть со сводкой. |
+| [Volume / Объём](tests/volume-invariants.test.mjs) | Route bytes reconcile even after rounding. Сумма маршрутов совпадает с объёмом, а доля известных назначений не зависит от WAN, устройств и длины списка. |
+| [History / История](tests/coverage-history.test.mjs) | Missing slots, invalid evidence and batching retain their meaning. Смена недели, пропуски и разбиение на пакеты не искажают результат. |
+| [Applications / Приложения](tests/application-coverage.test.mjs) | A service hint cannot prove a domain. Оценка типа трафика не увеличивает долю подтверждённых доменов. |
+
+`./tests/run-traffic.sh --coverage` also tests the exporter boundary.
+`./tests/run-traffic.sh --code-coverage` reports V8 coverage of this library
+including the Console SQLite integrations and requires the app dependencies.
+Keep GUI assertions in [Console](../ghostroute-console/app/tests/e2e/dashboard-volume.spec.ts).
+
+Команда `--coverage` дополнительно проверяет обмен фактами между модулями.
+Отдельный прогон `--code-coverage` измеряет исполнение кода библиотеки
+с учётом интеграционных тестов SQLite и требует установленных зависимостей
+Console. Для проверки экрана используйте `./tests/run-traffic.sh --gui`.
+
+## Application catalog
 
 The application catalog uses reviewed hostname suffixes on label boundaries.
 For example, dedicated media, API and legacy names in the

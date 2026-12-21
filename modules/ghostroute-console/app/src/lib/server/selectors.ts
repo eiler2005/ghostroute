@@ -72,7 +72,7 @@ import {
   isServiceEvidenceRow,
   isUsefulCoarseAttribution,
 } from "../attribution-eligibility.mjs";
-import { buildDashboardAnalyticsFromRows, dashboardDestinationName, rankAppFamilyEvidence } from "../dashboard-analytics.mjs";
+import { buildDashboardAnalyticsFromRows, dashboardDestinationName, readDashboardSnapshot, rankAppFamilyEvidence } from "../dashboard-analytics.mjs";
 import { normalizeChannelLabel } from "../channel-labels.mjs";
 import { bucketStartUtc, mskWindowBounds, rollingMskDayStart, newestSourceTimestamp, toMskKey } from "../time/window.mjs";
 import { budgetHistory } from "./budget-history.mjs";
@@ -256,7 +256,8 @@ function getPreparedWindowSnapshot(kind: string, period = "today", trafficClass 
 }
 
 export function preparedDashboard(period = "today", trafficClass = "all") {
-  return getPreparedWindowSnapshot("dashboard", period, trafficClass || "all")?.payload || null;
+  const saved = getPreparedWindowSnapshot("dashboard", period, trafficClass || "all")?.payload;
+  return readDashboardSnapshot(saved);
 }
 
 function filtersKey(filters: ConsoleFilters = {}) {
@@ -1281,7 +1282,7 @@ function authoritativeTotalsForPeriod(period = "today", trafficClass = "all") {
 function destinationAttributionCoverageForPeriod(period = "today") {
   return cacheGet(`destination-coverage:${latestSnapshotVersion()}:${period}`, () => {
     const prepared = preparedDashboard(period, "all");
-    if (prepared?.destinationAttributionCoverage) return prepared.destinationAttributionCoverage;
+    if (prepared) return prepared.destinationAttributionCoverage;
     if (USE_PREPARED_WINDOWS && period !== "today") return null;
     const rows = getDb()
       .prepare("select type, collected_at, payload_json from snapshots where type in ('traffic_facts', 'traffic') order by collected_at desc limit 50")
@@ -4022,7 +4023,7 @@ function buildDashboardModelUncached(filters: ConsoleFilters = {}): ConsoleModel
       ...shell,
       generatedAt: prepared.generatedAt || shell.generatedAt,
       totals: prepared.totals || shell.totals,
-      destinationAttributionCoverage: prepared.destinationAttributionCoverage || shell.destinationAttributionCoverage,
+      destinationAttributionCoverage: prepared.destinationAttributionCoverage,
       dashboardAnalytics: mergeDashboardAnalyticsWithEvidence(prepared.dashboardAnalytics || {}, filters, { allowEvidenceFallback: false }),
     };
   }

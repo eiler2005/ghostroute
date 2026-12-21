@@ -12,6 +12,8 @@ Run the bridge from the repository root or the equivalent npm script from
 
 | Goal | Repository root | App directory | Scope |
 |---|---|---|---|
+| Verify traffic accounting independently | `./tests/run-traffic.sh --intelligence` | No app required | [Traffic Intelligence fixtures](../../traffic-intelligence/tests/) use Node and in-memory SQLite |
+| Measure data library code coverage | `./tests/run-traffic.sh --code-coverage` | Install dependencies first | Module, evidence and SQLite integration tests. Browser counts are separate |
 | Check facts, prepared data and server models | `./tests/run-console.sh --data` | `npm run test:data` | Node and synthetic SQLite, no browser or running Next server |
 | Check the served application | `./tests/run-console.sh --gui` | `npm run test:gui` | Functional browser/API checks followed by performance checks |
 | Run both before a Console release | `./tests/run-console.sh --all` | `npm run test:gui:all` | Data first, then GUI. A failed stage stops the sequence |
@@ -40,6 +42,15 @@ particular, `./tests/run-traffic.sh --collection` exercises the router reader
 fixtures. `./tests/run-console.sh --fast` includes module JSON contracts,
 deployment and maintenance fixtures, unit checks and the build. The
 `run-traffic.sh` and `run-console.sh` flags select different suites.
+
+## Traffic Intelligence data tests
+
+Run `node --test modules/traffic-intelligence/tests/*.test.mjs` from the
+repository root before testing the integration. This suite uses Node alone.
+It checks identity, replay, separate measurement sources, conversion of
+earlier snapshots, missing data and the independence of the library.
+The [measurement guide](../../../docs/traffic-types.md#dashboard-measurements)
+defines the API denominator `flow_detail`.
 
 ## Traffic publication and freshness
 
@@ -114,7 +125,7 @@ can still compare those outputs when their scopes match.
 | Owner | Input | Output and responsibility |
 |---|---|---|
 | Source modules and collector | Module-owned JSON, cursors, counters and timestamps | Validate source contracts, freshness and measurement roles before publication. Keep the operator traffic report outside the machine path |
-| [Normalization](../app/scripts/lib/normalize.mjs) and SQLite | Accepted snapshots and identity evidence | Facts, measured sessions, DNS rows, client and destination aggregates, prepared windows and compact page summaries |
+| [Traffic Intelligence](../../traffic-intelligence/lib/accounting/) and [collector](../app/scripts/lib/normalize.mjs) | Accepted snapshots and identity evidence | Traffic Intelligence prepares facts, DNS rows, client totals, flow rankings and windows. The collector supplies the SQLite writer |
 | [Server selectors](../app/src/lib/server/selectors.ts) and [page parameters](../app/src/lib/server/page.ts) | Prepared data, period, class, route, channel, client, search and pagination where supported | Scoped totals, rows and evidence. Keep accounting, attribution and database access on the server |
 | [App Router pages](../app/src/app) and [components](../app/src/components) | View models and URL state | Accessible HTML, native forms and links, chart readouts, explicit empty or unmeasured states and selected-row details |
 | [API handlers](../app/src/app/api) | Request parameters and server results | JSON contracts, field selection, redaction and pagination metadata |
@@ -270,6 +281,16 @@ target one project. Review failures and unexpected skips by project.
 | `universal-measurement.spec.ts` | Unmeasured connections remain distinct from measured zero in the UI and the flows API omits raw evidence |
 | `performance.spec.ts` | Separate `test:perf` run. Page markers must appear in under 2.5 seconds, API responses in under 1.5 seconds. The rapid sidebar hop to Live allows 3 seconds |
 | `public-delivery.spec.ts` | Separate authenticated post-deployment checks for the public delivery path |
+
+Dashboard acceptance compares the displayed client volume, unknown route,
+labelled bytes, denominator, percentage and preparation time against the same
+API window. Exercise the narrow mobile layout and switch through an empty
+class on desktop. The whole-network reading must survive a class filter.
+
+На Dashboard сверяйте объём клиентов, неизвестный маршрут, подписанные
+байты, знаменатель, процент и время подготовки с API за тот же период.
+Проверьте узкий экран и переход к пустой категории. При смене категории
+общая статистика сети должна сохраняться.
 
 For Apps, include a device with destinations beyond the first page. Check
 that changing the family page preserves the named, unassigned and overall

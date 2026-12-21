@@ -9,7 +9,7 @@ separately so they do not hide the client picture.
 
 The [network panel](../app/src/components/NetworkTraffic.tsx) reads a
 [server selector](../app/src/lib/server/selectors/dashboard.ts). The
-[shared data model](../app/src/lib/network-boundary.mjs) accepts only
+[shared data model](../../traffic-intelligence/lib/accounting/network-boundary.mjs) accepts only
 `traffic-summary` observations for today. It replaces the latest cumulative
 reading per Moscow day and scope in `network_boundary_daily`. Replaying
 a summary cannot add volume. A later partial reading can replace a full

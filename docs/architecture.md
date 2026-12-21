@@ -562,11 +562,11 @@ traffic-facts --json --with-evidence
   one pull, two snapshots, factual contract v3
   bytes == via_vps_bytes + direct_bytes + unknown_bytes
         ↓
-Console SQLite factual read models
+Traffic Intelligence accounting library in the VPS collector
   traffic_facts, traffic_dns_links, normalized_flows, flow_sessions,
   eligible client_traffic_5min -> hourly -> daily, DNS rollups
         ↓
-Traffic Intelligence read model
+Prepared traffic windows in the existing SQLite database
   destination_enrichment + dry-run decision_candidates
   separate domain and application coverage for measured flow bytes
         ↓
@@ -635,15 +635,18 @@ Console. При остановке пилота штатный сбор прод
 вне Git с указанием ревизии и времени замера. В журнале нет имён и адресов
 устройств. Для возврата к штатному сбору достаточно остановить пилот.
 
-[Traffic Intelligence](traffic-types.md#english) runs in an isolated
-container on the Console VPS. It checks paired v3 snapshots from the
-existing collector, then publishes an aggregate for the desktop and mobile
-traffic pages. It has no network access or router keys. Domain coverage and
-type confidence are independent. The primary accounting path stays intact.
+[Traffic Intelligence](traffic-types.md#english) has two paths on the VPS.
+Its [accounting library](../modules/traffic-intelligence/lib/accounting/)
+prepares client, network and destination data through the existing SQLite
+writer. A separate container checks paired v3 snapshots and publishes the
+rolling aggregate for the desktop and mobile traffic pages. The container
+has no network access or router keys. Console displays both results.
 
 [Схема Traffic Intelligence](traffic-types.md#русский) показывает путь
 от ограниченных окон RAM на роутере через сборщик и анализатор на VPS
-к сводке в Console. Гипотезы о типе не повышают долю подтверждённых имён.
+к сводке в Console. Библиотека учёта готовит данные в существующей SQLite.
+Отдельный процесс рассчитывает скользящую сводку по парным снимкам.
+Гипотезы о типе не повышают долю подтверждённых имён.
 
 The [release check](traffic-quality.md) validates byte arithmetic and live
 data sufficiency before requiring 45% name coverage and 80% application
