@@ -137,6 +137,36 @@ each group. Repeat snapshots, nested time levels and these two measurement
 families cannot be added together. Passing these checks confirms consistency
 of the recorded data. Accelerated or short-lived connections may be absent.
 
+## Comparing a client with Dashboard and Traffic Intelligence
+
+Dashboard reads the whole network for the selected period, even when a
+client filter is active. **Internet (WAN)** adds receive and transmit
+increments at the provider interface. **Local network (LAN)** counts
+IPv4 packets forwarded back to the LAN once at their source. A switch
+or access point may deliver a local transfer without involving that path.
+These measurements overlap device counters. Keep the totals separate.
+
+A dash means there is no usable pair of readings. **0 B** means the
+counter did not advance between valid readings. **Partial** limits the
+claim to the displayed interval and the available sources. After an
+upgrade, check the `network_boundary` fields of the next
+`traffic-summary --json today` and the corresponding rows in
+`network_boundary_daily`. A fresh dashboard timestamp alone says
+nothing about either reading.
+
+Traffic Intelligence measures a rolling window of nine polls. Compare
+only matching time ranges. Divide confirmed destination bytes by sampled
+flow bytes to check the 45% minimum. The application criterion uses
+confirmed destination bytes as its denominator and requires 80%.
+Also report application bytes as a share of all sampled bytes. Type
+estimates and DNS queries alone never increase confirmed coverage.
+
+When a connection start is available, the router can retain an answer
+for that client and stream. The VPS checks the timestamp, address and
+stream identity before accepting the name. Old samples may lack this
+evidence. Compare the number of witnessed starts and their byte share
+separately. A short burst of named transfers can move the ratio sharply.
+
 ## Comparing a client with Live
 
 Clients can show a day, a week or a month. Live shows just the current
