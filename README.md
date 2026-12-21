@@ -266,6 +266,10 @@ for the next run to finish, then reload the page to see the new totals.
 [Check when traffic was calculated](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
 if the number stays the same.
 
+If Console stalls at home, [check the public address from the VPS](modules/ghostroute-console/docs/operator-runbook.md#browser-loading-diagnostics)
+and test the application there separately. If both pass, stop retrying from
+home. Provider filtering is one possible explanation for the timeout.
+
 ## Key Features
 
 - Domain-based routing with `dnsmasq` + `ipset`.

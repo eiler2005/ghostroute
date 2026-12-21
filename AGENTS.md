@@ -86,6 +86,14 @@ hidden assumptions, over-engineering, broad diffs, and weak verification.
   public browser-compressed requests stay fast. Do not "fix" Console browser
   delivery by changing Channel A/B/C/D/M ownership, managed DNS, sing-box,
   dnsmasq or router firewall state.
+- If Console stalls on the home network, use the first failed attempt as
+  evidence. Skip home checks when the operator asks. Run the same browser
+  scenario against the public URL from the VPS or another independent network,
+  and check the application on the VPS separately. If both pass, record the
+  home path as unresolved and stop retrying from home. ISP filtering is one
+  possible cause. A timeout alone cannot establish blocking. If a control
+  fails, investigate that failure. Keep the browser and performance checks
+  above and report which path passed. See the [runbook](modules/ghostroute-console/docs/operator-runbook.md#browser-loading-diagnostics).
 - Prefer the narrowest check that proves the current change. Do not run broad
   suites such as `./tests/run-all.sh`, full Ansible verification, live reports,
   or long browser/e2e checks unless the user explicitly asks for them or the

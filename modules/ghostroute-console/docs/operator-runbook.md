@@ -918,6 +918,23 @@ snapshot total rather than pretending to know the earlier peak time.
 
 ## Browser Loading Diagnostics
 
+When Console stalls at home, keep the first failure and move the checks to
+the VPS. Skip the home attempt if the operator has already reported it or
+asked to exclude that path.
+
+1. From the VPS or another network, repeat the same browser navigation at
+   the public HTTPS address. Keep the hostname, certificate verification,
+   browser profile and normal compression. Check the rendered content.
+2. Separately run the [live performance gate](#live-vps-performance-gate)
+   on the VPS. A local response alone cannot verify public delivery.
+3. If both pass, stop home retries. Record the paths tested, the failed step
+   and which checks passed. Leave home connectivity unresolved. Filtering
+   by an access provider is possible, as are other transport problems.
+   Resume home checks only on new evidence or an operator request.
+4. If the public check also fails, investigate delivery. If the local check
+   fails, investigate the application and host load. Keep the original test
+   thresholds. A home timeout alone does not justify routing or VPN changes.
+
 If `/health` or another Console page appears blank or takes much longer than the
 usual first render, do not tune nginx, Caddy, Next.js or router runtime blindly.
 First collect browser evidence, then compare it with the server-side baseline.
