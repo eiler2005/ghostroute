@@ -5,13 +5,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-}" in
   --usb)
     echo '[traffic/usb] Local spool, counters and USB observer fixtures'
-    for suite in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport; do
-      python3 "$ROOT/modules/traffic-observatory/tests/test_${suite}.py"
+    for fixture in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport; do
+      python3 "$ROOT/modules/traffic-observatory/tests/test_$fixture.py"
     done
     bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
     bash "$ROOT/modules/traffic-observatory/tests/test-traffic-facts-isolated-channels.sh"
-    for suite in traffic-usb-io usb-io-watch lan-ram-usb; do
-      python3 "$ROOT/tests/test-${suite}.py"
+    for fixture in traffic-usb-io usb-io-watch lan-ram-usb; do
+      python3 "$ROOT/tests/test-$fixture.py"
     done
     ;;
   --accounting)

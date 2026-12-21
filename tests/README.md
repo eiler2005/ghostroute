@@ -23,6 +23,7 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 |---|---|---|
 | Accounting | `./tests/run-traffic.sh --accounting` | WAN and local forwarding separation, hairpins, observer startup, tuple reuse, directional resets, replay, gaps and route sums |
 | DNS | `./tests/run-traffic.sh --dns` | Plain and numbered query logs, aliases, rotation, cross-poll context and connection identity |
+| USB traffic storage | `./tests/run-traffic.sh --usb` | Offline channel transport, replay and spooling, RAM limits, USB counters and the write observer |
 | Traffic Intelligence | `./tests/run-traffic.sh --intelligence` | Independent Node and in-memory SQLite tests for client volumes, dates, daily WAN/LAN, naming, applications, confidence, history and the rolling report |
 | Traffic evidence | `./tests/run-traffic.sh --coverage` | Runs Intelligence first, then checks the v3 exporter, catalog boundaries, release thresholds and evidence quality across modules |
 | Traffic Intelligence code coverage | `./tests/run-traffic.sh --code-coverage` | V8 line, branch and function coverage of the data library across module, evidence and Console integration tests. Requires Console dependencies |
