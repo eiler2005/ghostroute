@@ -13,6 +13,10 @@ The same calculations are available from the offline CLI.
 The collector supplies transport, the existing database connection and a
 single writer. The library normalizes v3 facts, reconciles counter intervals,
 groups client, channel and destination bytes and prepares dashboard windows.
+The writer releases source rows as it projects facts. It keeps raw evidence
+through application attribution and streams destination rows into rollups
+and lane groups. The group maps still scale with distinct destinations.
+Later windows read the persisted layers in the same transaction.
 The isolated worker reads the paired snapshots independently for the rolling
 Traffic Intelligence card. Neither path changes routing.
 
@@ -42,6 +46,11 @@ installation, running web server, router or VPS.
 сборщика. Сборщик отвечает за доставку и единственное подключение для записи.
 Библиотека обрабатывает факты v3, устраняет повторы, сверяет интервалы,
 группирует байты по клиентам, каналам и назначениям и готовит сводки.
+Сборщик освобождает исходные строки по мере обработки. Данные для определения
+приложений хранятся до завершения атрибуции. Строки назначений для сводок
+и каналов читаются по одной. Размер групп в памяти по-прежнему зависит от
+числа уникальных назначений. Остальные сводки используют сохранённые данные
+внутри той же транзакции.
 Отдельный процесс читает пары снимков для скользящего окна Traffic Intelligence.
 Маршрутизация остаётся за пределами обоих расчётов.
 
@@ -67,6 +76,7 @@ Console получает готовые показатели. [Описание 
 |---|---|
 | [Live](tests/live-events.test.mjs) | Counts match event rows before and after the index upgrade. Проверяются одинаковые метки времени, фильтры, границы суток и планы запросов SQLite. |
 | [Flow Explorer](tests/flow-session-sql.test.mjs) | The same rows remain in the same order during an index upgrade or rollback. Проверяются часовые пояса, повторы, повреждённые данные и исключение служебных счётчиков. |
+| [Writer integration / Запись сводок](../ghostroute-console/app/tests/traffic-writer.test.mjs) | The real SQLite writer streams destination rows. Повторный запуск сохраняет суммы по каналам, счётчик фактов и содержимое сводок. |
 | [Client counters / Счётчики](tests/accounting.test.mjs) | Replays cannot restart a daily baseline. Повтор старой сводки не увеличивает объём. Сутки определяются по времени Москвы. |
 | [Network / Сеть](tests/network-windows.test.mjs) | A partial zero differs from missing data. Нулевое наблюдение LAN отличается от отсутствия данных. Обе стороны WAN должны совпасть со сводкой. |
 | [Volume / Объём](tests/volume-invariants.test.mjs) | Route bytes reconcile even after rounding. Сумма маршрутов совпадает с объёмом, а доля известных назначений не зависит от WAN, устройств и длины списка. |

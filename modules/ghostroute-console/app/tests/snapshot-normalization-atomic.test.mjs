@@ -31,6 +31,7 @@ for (const auto of [true, false]) {
       payload: { devices: [{ id: "fixture", label: "Fixture", total_bytes: i }] },
     });
     const first = publishSnapshot(db, entry(1));
+    assert.equal(fs.readFileSync(entry(1).file, "utf8"), JSON.stringify(entry(1).payload));
     const historical = entry(2);
     deletes.length = 0;
     normalizeSnapshot(db, first, historical.type, historical.collectedAt, historical.payload);

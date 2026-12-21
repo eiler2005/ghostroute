@@ -437,7 +437,7 @@ function sourceRows(db, meta, startUtc, endUtc) {
      where d.${meta.sourceTime} >= ?
        and d.${meta.sourceTime} < ?
        and coalesce(d.destination_key, '') != ''
-  `).all(startUtc, endUtc);
+  `).iterate(startUtc, endUtc);
 }
 
 function writeAggregateState(db, model, windowKey, builtUntilUtc, sourceVersion, status, detail, updatedAt) {

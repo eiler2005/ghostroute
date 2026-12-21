@@ -51,6 +51,50 @@ test("file archive prunes old JSON duplicates but retains boundary files and col
   } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("compact retention rolls duplicate evidence files while keeping the latest, the boundary and SQLite history", t => {
+  const db = new Database(":memory:");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "traffic-archive-"));
+  const prev = process.env.GHOSTROUTE_TRAFFIC_RETENTION_DAYS;
+  t.after(() => {
+    if (prev === undefined) delete process.env.GHOSTROUTE_TRAFFIC_RETENTION_DAYS;
+    else process.env.GHOSTROUTE_TRAFFIC_RETENTION_DAYS = prev;
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  ensureConsoleSchema(db);
+  const now = "2026-11-20T12:00:00.000Z";
+  const insert = db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values(?,?,'test',?,'{\"ok\":true}')");
+  function write(type, at, name, publish = true) {
+    const file = path.join(dir, type + "-" + name + ".json");
+    fs.writeFileSync(file, '{"ok":true}');
+    fs.utimesSync(file, new Date(at), new Date(at));
+    if (publish) insert.run(type, at, file);
+    return file;
+  }
+  const old = "2026-11-20T09:59:59.000Z";
+  const duplicate = write("traffic_facts", old, "duplicate");
+  const boundary = write("traffic_facts", "2026-11-20T10:00:00.000Z", "boundary");
+  const latest = write("traffic_facts", now, "latest");
+  const evidence = write("traffic_evidence", old, "last");
+  const other = write("health", old, "prior");
+  const orphan = write("traffic_facts", old, "unknown", false);
+  write("health", now, "latest");
+  delete process.env.GHOSTROUTE_TRAFFIC_RETENTION_DAYS;
+  assert.equal(pruneSnapshotFiles(db, dir, now), 0);
+  process.env.GHOSTROUTE_TRAFFIC_RETENTION_DAYS = "14";
+  assert.equal(pruneSnapshotFiles(db, dir, now, "traffic_summary"), 0);
+  fs.renameSync(latest, latest + ".tmp");
+  assert.equal(pruneSnapshotFiles(db, dir, now), 0);
+  assert.ok(fs.existsSync(duplicate));
+  fs.renameSync(latest + ".tmp", latest);
+  assert.equal(pruneSnapshotFiles(db, dir, now), 1);
+  assert.ok(!fs.existsSync(duplicate));
+  assert.ok([boundary, latest, evidence, other, orphan].every(file => fs.existsSync(file)));
+  assert.equal(pruneSnapshotFiles(db, dir, now), 0);
+  assert.equal(pruneSnapshotPayloads(db, now), 0);
+  assert.equal(db.prepare("select count(*) n from snapshots where payload_json != '{}'").get().n, 6);
+});
+
 test("operational pruning bounds old catalog and health rows while keeping each latest source", () => {
   const db = new Database(":memory:");
   try {

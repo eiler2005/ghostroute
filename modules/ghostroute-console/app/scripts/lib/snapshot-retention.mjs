@@ -3,6 +3,7 @@ import path from "node:path";
 import { TRAFFIC_SNAPSHOT_TYPES, trafficRetentionPolicy } from "./traffic-retention.mjs";
 
 export const SNAPSHOT_ARCHIVE_HOURS = 6;
+const DUPLICATE_TRAFFIC_FILE_HOURS = 2;
 
 function latestSnapshots(db, now, type = "") {
   const types = type ? [{ type }] : db.prepare("select distinct type from snapshots").all();
@@ -33,13 +34,28 @@ export function pruneSnapshotFiles(db, snapshotDir, now = new Date().toISOString
   const latest = latestSnapshots(db, now, type);
   const keep = new Set(latest.map(row => path.basename(row.path)));
   const cutoff = Date.parse(now) - SNAPSHOT_ARCHIVE_HOURS * 3600000;
+  const duplicateCutoff = Date.parse(now) - DUPLICATE_TRAFFIC_FILE_HOURS * 3600000;
+  const duplicates = new Set();
+  // Only roll a known copy early when a newer file for that source is
+  // available. Keep the six-hour payload in SQLite for replay and diagnosis.
+  if (trafficRetentionPolicy().compact) {
+    for (const row of latest) {
+      if (!["traffic_facts", "traffic_evidence"].includes(row.type)) continue;
+      if (path.dirname(row.path) !== snapshotDir) continue;
+      const current = fs.lstatSync(row.path, { throwIfNoEntry: false });
+      if (!current?.isFile() || !current.size) continue;
+      for (const prior of db.prepare("select path from snapshots where type=? and collected_at < ?").iterate(row.type, row.collected_at)) {
+        if (path.basename(prior.path).startsWith(`${row.type}-`)) duplicates.add(prior.path);
+      }
+    }
+  }
   let deleted = 0;
   for (const name of fs.readdirSync(snapshotDir)) {
     if (type && !name.startsWith(`${type}-`)) continue;
     if (!name.endsWith(".json") || keep.has(name)) continue;
     const file = path.join(snapshotDir, name);
     const stat = fs.lstatSync(file);
-    if (stat.isFile() && stat.mtimeMs < cutoff) {
+    if (stat.isFile() && (stat.mtimeMs < cutoff || (stat.mtimeMs < duplicateCutoff && duplicates.has(file)))) {
       fs.unlinkSync(file);
       deleted++;
     }

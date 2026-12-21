@@ -808,7 +808,10 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
     const raw = parseJson(row.raw_json, {});
     return raw.destination_kind === 'unattributed_counter' && raw.sample_id ? [raw.sample_id] : [];
   }));
-  const rows = sourceRows.map((row) => {
+  const rows = sourceRows.map((row, index) => {
+      // The deduplication pass is complete. Release this wide SQLite row
+      // before retaining its parsed evidence in the projected fact.
+      sourceRows[index] = undefined;
       const raw = parseJson(row.raw_json, {});
       if (raw.accounting_bucket) return null;
       if (raw.allocation_basis === 'home_reality_connection_share') {
@@ -1042,7 +1045,7 @@ function rollupDestinationTraffic(db, period, startUtc, endUtc, now) {
     select * from ${meta.sourceTable}
      where ${meta.sourceTime} >= ?
        and ${meta.sourceTime} < ?
-  `).all(startUtc, endUtc);
+  `).iterate(startUtc, endUtc);
   const grouped = new Map();
   for (const row of sourceRows) {
     const windowStart = bucketStartUtc(row[meta.sourceTime], meta.granularity);
@@ -1178,6 +1181,9 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
         attributed_bytes: 0,
       }, row);
     }
+    // Only the projected routing fields are used by the lane pass below.
+    // The writer owns these facts and has already reduced app evidence.
+    row.raw = undefined;
   }
   for (const row of totalBuckets.values()) {
     insertTotal5.run(row.bucket_start_utc, row.bucket_msk_key, row.client_key, row.client_label, row.channel, row.route, row.confidence, row.traffic_class, row.bytes, row.via_vps_bytes, row.direct_bytes, row.unknown_bytes, row.flows, row.connections, row.observed_bytes, row.attributed_bytes, now);
@@ -1185,6 +1191,9 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
   for (const row of detailBuckets.values()) {
     insertDetail5.run(row.bucket_start_utc, row.bucket_msk_key, row.client_key, row.client_label, row.channel, row.route, row.confidence, row.traffic_class, row.destination_key, row.bytes, row.via_vps_bytes, row.direct_bytes, row.unknown_bytes, row.flows, row.connections, row.observed_bytes, row.attributed_bytes, now, row.app_parts ? json(row.app_parts) : "");
   }
+
+  totalBuckets.clear();
+  detailBuckets.clear();
 
   const insertTotalHour = db.prepare(`
     insert into client_traffic_hourly(hour_msk_key, hour_start_utc, client_key, client_label, channel, route,
@@ -2215,15 +2224,22 @@ function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
   return windows;
 }
 
+// Keep the raw fact array local to this stage. DNS and dashboard windows
+// read the persisted layers in the same writer transaction.
+function rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion) {
+  const facts = flowFactsFromNormalized(db, bucketStartUtc(dirtyStart, "5min"), computedAt);
+  rebuildTrafficAggregates(db, facts, computedAt, dirtyStart, computedAt, sourceVersion);
+  return facts.length;
+}
+
 export function rebuildPreparedWindows(db, computedAt = new Date().toISOString()) {
   const sourceVersion = compactSourceVersion(readModelSourceVersion(db));
   const dirtyStart = aggregateDirtyStart(db, computedAt);
-  const facts = flowFactsFromNormalized(db, bucketStartUtc(dirtyStart, "5min"), computedAt);
-  rebuildTrafficAggregates(db, facts, computedAt, dirtyStart, computedAt, sourceVersion);
+  const factCount = rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion);
   const dnsStart = bucketStartUtc(dirtyStart, "5min");
   const dnsEnd = parseSourceTimestamp(computedAt);
   rebuildDnsAggregates(db, computedAt, dnsStart, dnsEnd);
-  writeAggregateLayerStates(db, { model: "client_traffic_5min", table: "client_traffic_5min", timeColumn: "bucket_start_utc", mskKeyColumn: "bucket_msk_key", startUtc: bucketStartUtc(dirtyStart, "5min"), endUtc: computedAt, sourceVersion, detail: { dirty_start_utc: dirtyStart, fact_count: facts.length } });
+  writeAggregateLayerStates(db, { model: "client_traffic_5min", table: "client_traffic_5min", timeColumn: "bucket_start_utc", mskKeyColumn: "bucket_msk_key", startUtc: bucketStartUtc(dirtyStart, "5min"), endUtc: computedAt, sourceVersion, detail: { dirty_start_utc: dirtyStart, fact_count: factCount } });
   writeAggregateLayerStates(db, { model: "client_traffic_hourly", table: "client_traffic_hourly", timeColumn: "hour_start_utc", mskKeyColumn: "hour_msk_key", startUtc: bucketStartUtc(dirtyStart, "hour"), endUtc: bucketRangeEndUtc(computedAt, "hour"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "hour") } });
   writeAggregateLayerStates(db, { model: "client_traffic_daily", table: "client_traffic_daily", timeColumn: "day_start_utc", mskKeyColumn: "day_msk_key", startUtc: bucketStartUtc(dirtyStart, "day"), endUtc: bucketRangeEndUtc(computedAt, "day"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "day") } });
   writeAggregateLayerStates(db, { model: "client_traffic_weekly", table: "client_traffic_weekly", timeColumn: "week_start_utc", mskKeyColumn: "week_msk_key", startUtc: bucketStartUtc(dirtyStart, "week"), endUtc: bucketRangeEndUtc(computedAt, "week"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "week") } });
@@ -2239,7 +2255,7 @@ export function rebuildPreparedWindows(db, computedAt = new Date().toISOString()
   writeAggregateLayerStates(db, { model: "dns_log_weekly", table: "dns_log_weekly", timeColumn: "week_start_utc", mskKeyColumn: "week_msk_key", metricColumn: "query_count", startUtc: bucketStartUtc(dirtyStart, "week"), endUtc: bucketRangeEndUtc(computedAt, "week"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "week") } });
   writeAggregateLayerStates(db, { model: "dns_log_monthly", table: "dns_log_monthly", timeColumn: "month_start_utc", mskKeyColumn: "month_msk_key", metricColumn: "query_count", startUtc: bucketStartUtc(dirtyStart, "month"), endUtc: bucketRangeEndUtc(computedAt, "month"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "month") } });
   const windows = rebuildPreparedWindowPayloads(db, sourceVersion, computedAt);
-  return { factCount: facts.length, sourceVersion, windows };
+  return { factCount, sourceVersion, windows };
 }
 
 export function repairAggregateRange(db, options = {}) {

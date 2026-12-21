@@ -17,7 +17,8 @@ records the last success in `traffic_maintenance.completed_at`.
 
 | Data | Maximum age in the deployed profile |
 |---|---|
-| Live snapshots, superseded JSON files and heavy SQLite payloads | 6 hours. The full collector keeps the latest traffic sample for up to 24 hours. |
+| Superseded traffic evidence and facts files in the compact profile | 2 hours when SQLite records the file and a newer file for that source exists. Current files stay available for fallback. |
+| Live snapshots, other superseded JSON files and heavy SQLite payloads | 6 hours. The full collector keeps the latest traffic sample for up to 24 hours. |
 | Small counter summaries, service and unclassified detail | 24 hours |
 | Normalized traffic, DNS, event detail and traffic snapshot metadata | 2 days |
 | Fine traffic and DNS buckets | 3 days for traffic and 1 day for DNS |
@@ -96,6 +97,21 @@ production assets. Router traffic evidence remains read-only relative to routing
 ## Traffic reset and backup lifecycle
 
 Routine aging is automatic and preserves the traffic baseline.
+The VPS collector writes compact JSON and rolls files during normal collection.
+SQLite reuses freed pages inside the database. Check page size, page count,
+free pages and WAL size separately from the external archive. On an existing
+database with auto-vacuum off, pruning alone may leave the file size unchanged.
+Avoid a full database rewrite during a low-space alert.
+
+В компактном режиме сборщик VPS хранит заменённые JSON-файлы фактов и
+свидетельств трафика два часа, если старый путь зарегистрирован в SQLite
+и доступен более новый файл того же источника. Для остальных файлов действует
+обычный шестичасовой срок. Содержимое тяжёлых снимков в SQLite хранится
+шесть часов. Последний снимок трафика при сбое источника сохраняется до суток.
+Сроки для деталей, сводок и месячного бюджета остаются прежними.
+SQLite может повторно использовать освободившиеся страницы внутри файла.
+При нехватке места проверяйте архив, WAL и свободные страницы отдельно.
+Для полной перезаписи базы нужен запас места и отдельное окно обслуживания.
 For an explicitly requested full history reset, use the
 [Console runbook](../modules/ghostroute-console/docs/operator-runbook.md#explicit-traffic-history-reset)
 and [`reset-traffic-history`](../modules/ghostroute-console/bin/reset-traffic-history).

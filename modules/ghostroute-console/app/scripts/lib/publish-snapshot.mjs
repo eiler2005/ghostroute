@@ -7,7 +7,7 @@ export function publishSnapshot(db, { type, collectedAt, command, file, payload 
   // replacement can become visible, even for retries of the same timestamp.
   const staged = `${file}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(staged, JSON.stringify(payload, null, 2), { flag: "wx", mode: 0o600 });
+    fs.writeFileSync(staged, JSON.stringify(payload), { flag: "wx", mode: 0o600 });
     const snapshotId = insertNormalizedSnapshot(db, { type, collectedAt, command, file, payload });
     try {
       fs.renameSync(staged, file);

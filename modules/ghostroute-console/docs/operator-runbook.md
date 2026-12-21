@@ -232,9 +232,20 @@ without a second router poll. To roll back, set the flag to `0` and recreate
 only Console before restoring the old facts command. Leave RAM access and
 both traffic-origin markers intact.
 
-Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. Raw JSON files and heavy
-SQLite snapshot payloads expire after six hours. During a source outage
+Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. The full collector rotates
+superseded `traffic_evidence` and `traffic_facts` JSON files after two hours
+when the previous path is recorded and the newer file is present. It writes
+compact JSON. Other raw files and heavy SQLite snapshot payloads expire
+after six hours. During a source outage
 the latest traffic observation lasts at most one day.
+See the [retention and disk checks](../../../docs/maintenance-and-retention.md).
+
+В компактном режиме на VPS заменённые файлы фактов и свидетельств трафика
+хранятся два часа при наличии новой копии и записи старого пути в SQLite.
+Обычный срок для других файлов и содержимого снимков в SQLite составляет
+шесть часов. При недоступности источника последний снимок трафика сохраняется
+до суток. Ротация выполняется автоматически при сборе.
+
 Small `traffic_summary` payloads retain one day for independent counter diagnostics
 and summary-only chart fallback. The normal Dashboard chart follows the same
 prepared client-volume sources as its KPI and complete client list, including
