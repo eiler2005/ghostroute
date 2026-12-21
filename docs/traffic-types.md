@@ -51,6 +51,11 @@
    и обновление карточки могут происходить в разное время. При стандартной
    настройке следующий полный цикл стартует через 15 минут после окончания
    предыдущего. К интервалу добавляется время обработки.
+   При совместном сборе Console сначала заканчивает независимые проверки
+   и последним запрашивает трафик. Так пара меньше времени ждёт записи.
+   Порядок публикации сохраняется. Для приёмки от последнего измерения
+   до проверки должно пройти не более десяти минут. Длительная обработка
+   на VPS всё ещё может привести к статусу `insufficient`.
 3. Раз в минуту отдельный контейнер Traffic Intelligence на VPS проверяет
    наличие новой пары. Он работает без сети и без ключей роутера. Снимки
    доступны только для чтения. Процесс проверяет источник, период,
@@ -131,6 +136,11 @@ WebRTC verification remains an optional manual check on the Mac.
    cadence can differ from the router sampling interval. By default the next
    full cycle starts 15 minutes after the previous run finishes. Processing
    time adds to the interval.
+   With combined collection enabled, Console runs independent checks first
+   and requests traffic last to shorten the wait before storage. Snapshot
+   publication order stays the same. Acceptance requires a measurement no
+   more than ten minutes old at validation time. Slow VPS processing can
+   still produce an `insufficient` result.
 3. Once a minute an isolated Traffic Intelligence container checks for a
    new pair. It has read-only snapshot access, no network and no router
    credentials. It validates sources, intervals, identifiers and counters.

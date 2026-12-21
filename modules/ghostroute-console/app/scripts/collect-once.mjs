@@ -39,12 +39,13 @@ let db = null;
 const combinedTraffic = process.env.GHOSTROUTE_COMBINED_TRAFFIC === "1";
 const period = process.env.GHOSTROUTE_CONSOLE_PERIOD || "today";
 const evidenceCommand = ["traffic_evidence", "modules/traffic-observatory/bin/traffic-evidence", ["--json", period], { allowFailure: true, retries: 1 }];
+const factsCommand = ["traffic_facts", "modules/traffic-observatory/bin/traffic-facts", ["--json", period, ...(combinedTraffic ? ["--with-evidence"] : [])]];
 const commands = [
   ["channel_health", "modules/ghostroute-health-monitor/bin/channel-health-report", ["--json"], { retries: 1 }],
   ["traffic_summary", "modules/traffic-observatory/bin/traffic-summary", ["--json", "today"]],
   ["router_rollups", "modules/traffic-observatory/bin/traffic-rollup-export", ["--json", period], { allowFailure: true, retries: 1 }],
   evidenceCommand,
-  ["traffic_facts", "modules/traffic-observatory/bin/traffic-facts", ["--json", period, ...(combinedTraffic ? ["--with-evidence"] : [])]],
+  factsCommand,
   ["health", "modules/ghostroute-health-monitor/bin/router-health-report", ["--json"], { allowFailure: true, retries: 1 }],
   ["deploy_gate", "modules/ghostroute-health-monitor/bin/live-check", ["--json", "--active-probe", "--deploy-gate", "--no-log"], { allowFailure: true, retries: 1 }],
   ["leaks", "modules/ghostroute-health-monitor/bin/leak-check", ["--json"], { timeoutMs: 300000 }],
@@ -172,8 +173,12 @@ function prepareSnapshot([type, command, args], value) {
 }
 
 const collected = [];
-for (const job of commands) {
-  if (combinedTraffic && job === evidenceCommand) continue;
+// Fetch the age-sensitive pair after the independent reports. Keep one
+// evidence read and the original publication order for SQLite and disk.
+const pollOrder = combinedTraffic
+  ? [...commands.filter(job => job !== evidenceCommand && job !== factsCommand), factsCommand]
+  : commands;
+for (const job of pollOrder) {
   const [type, command, args, options = {}] = job;
   const combined = combinedTraffic && type === "traffic_facts";
   let received = false;
@@ -208,6 +213,11 @@ for (const job of commands) {
       console.error(`skipped ${type}: ${error.message}`);
     }
   }
+}
+
+if (combinedTraffic) {
+  const position = new Map(commands.map(([type], index) => [type, index]));
+  collected.sort((a, b) => position.get(a.type) - position.get(b.type));
 }
 
 const writerRelease = acquireSharedCollectorLock(dataDir, "collector");

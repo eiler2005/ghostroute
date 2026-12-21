@@ -94,6 +94,12 @@ for (const combined of [true, false]) {
     assert.deepEqual(limits(command), { maxBuffer: (combined ? 256 : 128) * 1024 * 1024, timeout: combined ? 240000 : 120000 });
     assert.deepEqual(limits("traffic-summary"), { maxBuffer: 128 * 1024 * 1024, timeout: 120000 });
     assert.deepEqual(polls(), combined ? ["traffic-evidence"] : ["traffic-evidence", "traffic-evidence"]);
+    const calls = fs.readFileSync(env.CALLS, "utf8").trim().split("\n");
+    assert.equal(calls.at(-1), combined ? "traffic-evidence" : "dns-forensics-report");
+    assert.deepEqual(db.prepare("select type from snapshots order by id").pluck().all(), [
+      "channel_health", "traffic_summary", "router_rollups", "traffic_evidence", "traffic_facts",
+      "health", "deploy_gate", "leaks", "domains", "dns",
+    ]);
     assert.deepEqual(db.prepare("select ok_count, error_count from collector_runs").get(), { ok_count: 10, error_count: 0 });
     const rows = db.prepare("select type, path, payload_json from snapshots where type in ('traffic_evidence','traffic_facts') order by id").all();
     assert.deepEqual(rows.map(row => row.type), ["traffic_evidence", "traffic_facts"]);
