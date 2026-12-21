@@ -86,6 +86,14 @@ describe older retained rows. Neither check deletes history or starts repair.
 Before any repair, confirm source coverage and take a checked backup. A full
 rebuild from shorter-lived raw data can discard otherwise valid history.
 
+### LAN identity and counter continuity
+
+The [client traffic guide](client-traffic.md#identifying-a-lan-source)
+describes the address and measured channel used to match cumulative LAN
+readings. A redacted report position can change between snapshots. It must
+never restart the byte sequence or establish a network alias for an
+address-keyed observation. Explicit profile identities retain their own keys.
+
 ### Interval ownership
 
 The rebuild range expands to the latest counter snapshot's original interval

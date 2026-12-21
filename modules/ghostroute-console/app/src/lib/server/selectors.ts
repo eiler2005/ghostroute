@@ -43,6 +43,7 @@ import {
   applyDeviceAttribution,
   canonicalDeviceKey,
   displayDeviceLabel,
+  lanReportAddress,
   loadDeviceAttributions,
   observedClientLabel,
   resolveClient,
@@ -667,12 +668,15 @@ function inventoryNetworkHints(registry = loadDeviceAttributions()) {
   const clients = registry.clients as Record<string, Record<string, any>>;
   try {
     for (const row of knownDeviceRows(2000) as Array<Record<string, any>>) {
+      if (lanReportAddress(row)) continue;
       const resolved = resolveClient({ ...row, raw: { profile: row.profile, ip: row.ip, mac: row.mac } }, registry);
       if (!clients[String(resolved.client_key || "")]) continue;
       const aliases = Array.isArray(row.aliases) ? row.aliases : [];
       for (const candidate of [row.ip, row.mac, row.hostname, row.device_key, row.id, row.label, row.profile, ...aliases]) {
         const key = normalizedNetworkHint(candidate);
-        if (key) hints.set(key, resolved.client_key);
+        if (!key) continue;
+        if (hints.has(key) && hints.get(key) !== resolved.client_key) hints.set(key, "");
+        else hints.set(key, resolved.client_key);
       }
     }
   } catch {
@@ -1403,19 +1407,20 @@ function deviceDeltaRowsForPeriod(period = "today") {
       profile: row.raw?.profile,
     }))
     .filter((row) => !isUnprofiledHomeRealityCounterRow(row));
-  const byKey = new Map<string, Map<string, Array<Record<string, any>>>>();
-  for (const row of rows) {
+  const byKey = new Map<string, Array<Record<string, any>>>();
+  const previousBySource = new Map<string, Record<string, any>>();
+  for (const row of rows.sort((a, b) => Date.parse(a.collected_at) - Date.parse(b.collected_at))) {
     const key = keyForDevice(row);
     if (!key || key === "unknown-device") continue;
-    const bySource = byKey.get(key) || new Map<string, Array<Record<string, any>>>();
-    const sourceKey = rawDeviceKey(row) || key;
-    const list = bySource.get(sourceKey) || [];
-    list.push(row);
-    bySource.set(sourceKey, list);
-    byKey.set(key, bySource);
+    const source = lanReportAddress(row) || rawDeviceKey(row) || key;
+    const sourceKey = JSON.stringify([row.channel, source]);
+    const list = byKey.get(key) || [];
+    list.push({ row, previous: previousBySource.get(sourceKey) });
+    previousBySource.set(sourceKey, row);
+    byKey.set(key, list);
   }
   const deltas: Array<Record<string, any>> = [];
-  for (const [key, sourceGroups] of byKey) {
+  for (const [key, samples] of byKey) {
     let latest: Record<string, any> | null = null;
     const acc = {
       total_bytes: 0,
@@ -1425,28 +1430,23 @@ function deviceDeltaRowsForPeriod(period = "today") {
       delta_samples: 0,
     };
     const aliases = new Set<string>();
-    for (const list of sourceGroups.values()) {
-      const ordered = list.sort((a, b) => Date.parse(a.collected_at || "") - Date.parse(b.collected_at || ""));
-      let previous: Record<string, any> | null = null;
-      for (const sample of ordered) {
-        aliases.add(rawDeviceKey(sample));
-        if (!latest || Date.parse(sample.collected_at || "") >= Date.parse(latest.collected_at || "")) latest = sample;
-        const first = !previous;
-        const deltaTotal = first ? Number(sample.total_bytes || 0) : Math.max(0, Number(sample.total_bytes || 0) - Number(previous?.total_bytes || 0));
-        let deltaVps = first ? Number(sample.via_vps_bytes || 0) : Math.max(0, Number(sample.via_vps_bytes || 0) - Number(previous?.via_vps_bytes || 0));
-        let deltaDirect = first ? Number(sample.direct_bytes || 0) : Math.max(0, Number(sample.direct_bytes || 0) - Number(previous?.direct_bytes || 0));
-        if (deltaVps + deltaDirect > deltaTotal) {
-          deltaVps = 0;
-          deltaDirect = 0;
-        }
-        if (deltaTotal > 0 || deltaVps > 0 || deltaDirect > 0) {
-          acc.total_bytes += deltaTotal;
-          acc.via_vps_bytes += deltaVps;
-          acc.direct_bytes += deltaDirect;
-          if (first) acc.snapshot_samples += 1;
-          else acc.delta_samples += 1;
-        }
-        previous = sample;
+    for (const { row: sample, previous } of samples) {
+      aliases.add(rawDeviceKey(sample));
+      if (!latest || Date.parse(sample.collected_at || "") >= Date.parse(latest.collected_at || "")) latest = sample;
+      const first = !previous;
+      const deltaTotal = first ? Number(sample.total_bytes || 0) : Math.max(0, Number(sample.total_bytes || 0) - Number(previous?.total_bytes || 0));
+      let deltaVps = first ? Number(sample.via_vps_bytes || 0) : Math.max(0, Number(sample.via_vps_bytes || 0) - Number(previous?.via_vps_bytes || 0));
+      let deltaDirect = first ? Number(sample.direct_bytes || 0) : Math.max(0, Number(sample.direct_bytes || 0) - Number(previous?.direct_bytes || 0));
+      if (deltaVps + deltaDirect > deltaTotal) {
+        deltaVps = 0;
+        deltaDirect = 0;
+      }
+      if (deltaTotal > 0 || deltaVps > 0 || deltaDirect > 0) {
+        acc.total_bytes += deltaTotal;
+        acc.via_vps_bytes += deltaVps;
+        acc.direct_bytes += deltaDirect;
+        if (first) acc.snapshot_samples += 1;
+        else acc.delta_samples += 1;
       }
     }
     if (!latest) continue;
@@ -4705,7 +4705,8 @@ function needsAttributionClientRow(row: Record<string, any>) {
   const unknownBytes = Number(row.unknown_bytes || Math.max(0, total - viaVpsBytes - directBytes));
   const rawLabel = String(row.client_label || row.client || row.label || clientKey);
   const rawLooksLikeIp = isIpv4Literal(rawLabel) || isIpv4Literal(clientKey) || isIpv4Literal(row.ip) || isIpv4Literal(row.client_ip);
-  const label = rawLooksLikeIp ? "Unknown LAN device" : rawLabel;
+  const label = isIpv4Literal(clientKey) && isPrivateAddress(clientKey) ? `LAN device · …${clientKey.split(".").pop()}`
+    : rawLooksLikeIp ? "Unknown LAN device" : rawLabel;
   return {
     ...row,
     id: clientKey,
@@ -4714,7 +4715,7 @@ function needsAttributionClientRow(row: Record<string, any>) {
     client_key: clientKey,
     client_label: label,
     device_key: row.device_key || clientKey,
-    device_label: rawLooksLikeIp ? "Unknown LAN device" : (row.device_label || label),
+    device_label: rawLooksLikeIp ? label : (row.device_label || label),
     role: "Needs attribution",
     owner: "",
     device_type: "Needs attribution",
@@ -4897,6 +4898,12 @@ function mergeInventoryRows(rows: Array<Record<string, any>>): Array<Record<stri
       current.registry_registered = row.registry_registered || current.registry_registered;
     }
     if (rowBytes > currentBytes) {
+      // A zero-byte history row can carry yesterday's report position.
+      if (!currentBytes && !current.registry_registered && row.client_attributed === false && isIpv4Literal(key)) {
+        current.label = current.client_label = current.client = row.label;
+        current.device_label = row.device_label;
+        current.client_attributed = false;
+      }
       current.total_bytes = row.total_bytes || row.bytes || 0;
       current.bytes = current.total_bytes;
       current.via_vps_bytes = row.via_vps_bytes || 0;

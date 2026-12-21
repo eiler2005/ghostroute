@@ -101,6 +101,30 @@ with the original timestamp. Other samples keep their own evidence.
    The buffer proxy includes that sheet once in the initial HTML. Verify the
    list and the detail in the same mobile session with external CSS blocked.
 
+## Identifying a LAN source
+
+A redacted summary sorts the observed addresses and assigns labels such as
+`lan-host-02` for that report. A newly active neighbour can change the
+number. For an address-keyed source, Console ignores this position when
+matching profiles or learning network aliases. An explicit network binding
+can still identify a registered client. Without one, the inventory can show
+a masked address suffix to distinguish local sources. The suffix is a display
+hint. Address reuse or several subnets can make it ambiguous.
+
+Console compares consecutive cumulative readings on the same source and
+measured channel before grouping the increments by client. The first
+reading contributes once. Changing the display label or profile cannot
+restart that baseline. For example, a reading of 100 followed by 130 adds
+30 on the second observation. Another source starts its own sequence.
+Replaying an address-keyed LAN observation uses the original source fields
+instead of trusting an old derived label. Keep legacy profile imports that
+have their own identity.
+
+The normal collector rebuilds retained intervals inside its refresh window.
+For older summaries, verify that the original measurements still cover each
+interval before considering a repair. A historical label alone cannot
+establish who used an address at the time.
+
 ## Reconciling counters
 
 Within a completed interval, match flow facts by ID and compare upload,
@@ -129,6 +153,7 @@ repository Node version and local test data.
 | Group | Command | Contract |
 | --- | --- | --- |
 | Accounting and identity | `node --test tests/client-usage.test.mjs` | Same-label devices remain separate in SQLite, route filters hold, host and DNS portions reconcile, unknown bytes remain unknown, and totals survive pagination. |
+| Sorted LAN sources | `node --test tests/device-counter-source.test.mjs tests/dashboard-volume-contract.test.mjs` | Changing sort position, explicit address mapping, replay and distinct source baselines. |
 | Live day boundary | `node --test tests/list-pagination.test.mjs` | Both event sources, repeated background events and midnight rollover without a new snapshot. |
 | Application recognition | `node --test tests/application-coverage.test.mjs` | Consensus, continuation, host evidence and service exclusions. |
 | Desktop and mobile | `npm run test:e2e:gui` | Seeded browser tests cover selection, app-to-domain navigation, matching volumes, search and period retention, overflow and DNS-only negatives. |

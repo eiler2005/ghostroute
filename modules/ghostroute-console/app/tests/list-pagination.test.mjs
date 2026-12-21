@@ -309,3 +309,22 @@ test("Apps links preserve device, window and DNS mode without duplicate or stale
   assert.equal(links.size, Object.keys(query).length + 1);
   assert.deepEqual(appFilterParams({ ...filters, client: "all", search: "Test" }, false), { search: "Test" });
 });
+
+test("active unassigned LAN devices keep distinct masked labels over inactive report history", () => {
+  const now = new Date().toISOString();
+  const sources = ["10.0.0.42", "10.0.0.27"];
+  const rows = sources.map(ip => {
+    db.prepare(`insert into normalized_devices(snapshot_id,snapshot_type,collected_at,device_id,label,ip,channel,raw_json)
+      values(1,'traffic_summary',?,?,'lan-host-01',?,'Home Wi-Fi/LAN','{}')`).run(now, ip, ip);
+    return { client_key: ip, client_label: "Unknown LAN device", bytes: 120, direct_bytes: 120 };
+  });
+  db.prepare("insert or replace into traffic_window_snapshots values('clients','today','all',?,?,?,?,?)")
+    .run(now, now, "lan-labels", now, JSON.stringify({ rows }));
+  for (const client of sources) {
+    const result = selectors.listClientInventory({ filters: { ...filters, client } });
+    assert.equal(result.total, 1);
+    assert.equal(result.rows[0].device_label, "LAN device · …" + client.split(".").pop());
+    assert.equal(result.rows[0].total_bytes, 120);
+    assert.equal(result.rows[0].client_attributed, false);
+  }
+});

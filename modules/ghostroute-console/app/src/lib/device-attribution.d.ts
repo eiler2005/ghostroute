@@ -6,6 +6,7 @@ export function loadDeviceAttributions(dataDir?: string): {
   networkAliases: Record<string, string>;
   sourcePath: string;
 };
+export function lanReportAddress(value: Record<string, any>): string;
 export function resolveClient(value: string | Record<string, any>, registry?: Record<string, any>): Record<string, any>;
 export function deviceAttributionFor(value: string | Record<string, any>, registry?: Record<string, any>): Record<string, any> | null;
 export function displayDeviceLabel(value: string | Record<string, any>, registry?: Record<string, any>): string;

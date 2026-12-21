@@ -106,3 +106,36 @@ test('a filtered non-client class counts volume once even with matching detail',
   assert.equal(dashboard.totals.unknownBytes, 700);
   assert.equal(dashboard.dashboardAnalytics.trafficToday.totalBytes, 700);
 }));
+
+test('a changing LAN report position cannot attach counter or app bytes to a registered neighbour',()=>fixture(['lan-host-01','lan-host-02'],db=>{
+ const ip='10.1.0.42',channel='Home Wi-Fi/LAN';
+ db.prepare(`insert into device_inventory(device_key,label,ip,hostname,mac,aliases_json,profile,trust_state,device_type,
+   channel,route,confidence,last_seen,total_bytes,via_vps_bytes,direct_bytes,unknown_bytes,top_domains_json,
+   health_status,risk,evidence_json) values (?, 'lan-host-01', ?, '', '', '["lan-host-02"]', '', '', '',
+   ?, 'Direct', 'exact', ?, 0,0,0,0,'[]','OK','low','{}')`).run(ip,ip,channel,at);
+ for(const [id,ts,total] of [[1,'2026-11-20T08:00:00.000Z',100],[2,at,130]]){
+   normalizeSnapshot(db,id,'traffic_summary',ts,{devices:[{id:ip,ip,label:'lan-host-0'+id,channel,
+     total_bytes:total,via_vps_bytes:0,direct_bytes:total}]});
+ }
+ const detail={...volume(ip,channel,45,'sample'),client_ip:ip,destination:'media.example.invalid',
+   destination_kind:'domain',measurement_role:'detail',measurement_scope:'lan',evidence_level:'flow_sample'};
+ normalizeSnapshot(db,3,'traffic_facts',at,{traffic_facts:[detail]});
+ assert.equal(db.prepare('select client_key from traffic_facts').pluck().get(),ip);
+ db.prepare("update normalized_flows set client='lan-host-02' where snapshot_id=3").run();
+ for(let n=0;n<2;n++){
+   const result=prepared(db);
+   assert.equal(result.totals.observedBytes,130);
+   assert.equal(result.dashboardAnalytics.trafficToday.points.at(-1).totalBytes,130);
+   assert.deepEqual(result.devices.map(row=>[row.client_key,row.bytes]),[[ip,130]]);
+   assert.deepEqual(db.prepare("select client_key,bytes from client_destination_traffic_5min").all(),[{client_key:ip,bytes:45}]);
+ }
+}));
+
+test('a confirmed profile change does not replay the same source baseline',()=>fixture(['one','two'],(db,folder)=>{
+ for(const [id,ts,key,n] of [[1,'2026-11-20T08:00:00.000Z','one',100],[2,at,'two',130]]){
+   normalizeSnapshot(db,id,'traffic_summary',ts,{devices:[{id:'one-counter',label:key,profile:key,
+     channel:'Home Wi-Fi/LAN',total_bytes:n,direct_bytes:n,via_vps_bytes:0}]});
+ }
+ const rows=deviceCounterRowsForWindow(db,'today',now,loadDeviceAttributions(folder));
+ assert.deepEqual(rows.map(row=>[row.client_key,row.bytes]),[['one',100],['two',30]]);
+}));

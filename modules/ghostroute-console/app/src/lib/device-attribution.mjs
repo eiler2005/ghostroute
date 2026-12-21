@@ -303,7 +303,28 @@ function fallbackResolution(value) {
   };
 }
 
+// Redacted LAN names are positions in a sorted report, not device IDs.
+// Keep explicit profile imports without an address compatible.
+export function lanReportAddress(value) {
+  if (!value || typeof value !== "object") return "";
+  const raw = value.raw || {};
+  const ip = clean(raw.ip || raw.client_ip || value.ip || value.client_ip);
+  if (!IP_RE.test(ip)) return "";
+  // Legacy inventory profiles have their own key and can carry a verified
+  // address. A sorted LAN report uses the address itself as the source key.
+  const source = clean(raw.id || raw.device_id || value.device_id || value.device_key || value.id);
+  const lanCounter = Array.isArray(raw.evidence) && raw.evidence.includes("lan-device-counters.tsv");
+  if (source && source !== ip && !lanCounter) return "";
+  const names = [value.label, value.client, value.client_label, value.device_key, value.profile,
+    raw.label, raw.client, raw.client_label, raw.profile, ...(Array.isArray(value.aliases) ? value.aliases : [])];
+  return names.some(name => /^lan-host-\d+\b/i.test(clean(name))) ? ip : "";
+}
+
 export function resolveClient(value, registry = loadDeviceAttributions()) {
+  const address = lanReportAddress(value);
+  if (address) {
+    value = { ip: address, label: address, mac: value.mac || value.raw?.mac || value.raw?.mac_address };
+  }
   for (const candidate of candidateValues(value)) {
     const literal = literalKey(candidate);
     const canonical = canonicalDeviceKey(candidate);
@@ -343,7 +364,8 @@ export function resolveClient(value, registry = loadDeviceAttributions()) {
       observed_aliases: Array.from(new Set([candidate].filter(Boolean).map(String))).slice(0, 16),
     };
   }
-  return fallbackResolution(value);
+  const fallback = fallbackResolution(value);
+  return address ? { ...fallback, client_key: address, device_key: address } : fallback;
 }
 
 export function deviceAttributionFor(value, registry = loadDeviceAttributions()) {

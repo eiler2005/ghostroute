@@ -7,7 +7,7 @@ import { classifyDestination } from "../../../../traffic-intelligence/lib/classi
 import { hasConnectionHost } from "../../../../traffic-intelligence/lib/app-family.mjs";
 import { APP_EVIDENCE_TABLES, addAppEvidence, splitAppEvidence } from "../../src/lib/app-evidence.mjs";
 import { cumulativeClientTrafficToday, buildDashboardAnalyticsFromRows, preparedEvidenceRankings } from "../../src/lib/dashboard-analytics.mjs";
-import { loadDeviceAttributions, observedClientLabel, resolveClient } from "../../src/lib/device-attribution.mjs";
+import { lanReportAddress, loadDeviceAttributions, observedClientLabel, resolveClient } from "../../src/lib/device-attribution.mjs";
 import { trafficClassFor } from "../../src/lib/traffic-classification.mjs";
 import { bucketStartUtc, mskWindowBounds, mskWindowLabel, parseSourceTimestamp, toMskKey, toUtcIsoFromMskKey } from "../../src/lib/time/window.mjs";
 import { CLIENT_TRAFFIC_LANE_TABLES, rebuildClientTrafficLaneReadModels } from "./client-traffic-lanes.mjs";
@@ -586,6 +586,7 @@ function buildInventoryNetworkHints(db, registry = loadDeviceAttributions()) {
     const rows = db.prepare("select device_key, label, ip, hostname, mac, aliases_json, profile, channel from device_inventory").all();
     for (const row of rows) {
       const aliases = parseJson(row.aliases_json, []);
+      if (lanReportAddress({ ...row, aliases })) continue;
       const resolved = resolveClient({
         ...row,
         client: row.device_key || row.label || row.profile || "",
@@ -595,7 +596,9 @@ function buildInventoryNetworkHints(db, registry = loadDeviceAttributions()) {
       if (!registryHasClient(registry, resolved.client_key)) continue;
       for (const candidate of [row.ip, row.mac, row.hostname, row.device_key, row.label, row.profile, ...aliases]) {
         const key = normalizedHint(candidate);
-        if (key) hints.set(key, resolved.client_key);
+        if (!key) continue;
+        if (hints.has(key) && hints.get(key) !== resolved.client_key) hints.set(key, "");
+        else hints.set(key, resolved.client_key);
       }
     }
   } catch {
@@ -606,6 +609,10 @@ function buildInventoryNetworkHints(db, registry = loadDeviceAttributions()) {
 
 function resolveOperatorClient(row, registry = loadDeviceAttributions(), networkHints = new Map()) {
   const raw = row?.raw || {};
+  // Never reuse an earlier display identity when replaying an address-keyed fact.
+  if (raw.client_ip && raw.client_ip === raw.client_key && isPrivateNetworkAddress(raw.client_ip) && !raw.profile) {
+    row = { ...raw, raw };
+  }
   const sourceChannel = explicitAccessChannel(row);
   const resolved = resolveClient({
     ...row,
@@ -3027,9 +3034,17 @@ export function deviceCounterRowsForWindow(db, window, now, registry = loadDevic
   `).all(bounds.startUtc, bounds.endUtc);
   const networkHints = buildInventoryNetworkHints(db, registry);
   const grouped = new Map();
-  for (const row of rows) {
+  const previousBySource = new Map();
+  for (const row of rows.sort((a, b) => Date.parse(a.collected_at) - Date.parse(b.collected_at))) {
     const raw = parseJson(row.raw_json, {});
     if (!isTrustedDeviceCounterSource(row, raw)) continue;
+    // The ordered counter belongs to its source, independent of display ownership.
+    const address = lanReportAddress({ ...row, raw });
+    const source = address || text(row.device_id || row.ip || raw.device_key || raw.client_ip);
+    if (!source) continue;
+    const sourceKey = JSON.stringify([row.channel, source]);
+    const previous = previousBySource.get(sourceKey);
+    previousBySource.set(sourceKey, row);
     const resolved = resolveOperatorClient({
       ...row,
       raw,
@@ -3040,21 +3055,23 @@ export function deviceCounterRowsForWindow(db, window, now, registry = loadDevic
       ip: row.ip || raw.ip || "",
       mac: row.mac || raw.mac || raw.mac_address || "",
     }, registry, networkHints);
-    if (!resolved.registered) continue;
-    const sourceKey = text(row.device_id || row.ip || raw.device_key || raw.client_ip || resolved.client_key);
-    const key = [resolved.client_key, sourceKey].join("|");
+    if (!resolved.registered && !address) continue;
+    if (!resolved.registered) {
+      resolved.client_key = address;
+      resolved.client_label = "Unknown LAN device";
+    }
+    const key = JSON.stringify([resolved.client_key, sourceKey]);
     const list = grouped.get(key) || [];
-    list.push({ ...row, raw, resolved });
+    list.push({ ...row, previous, resolved });
     grouped.set(key, list);
   }
   const output = [];
   for (const list of grouped.values()) {
-    const ordered = list.sort((a, b) => Date.parse(a.collected_at || "") - Date.parse(b.collected_at || ""));
-    let previous = null;
-    let latest = ordered[ordered.length - 1];
+    const latest = list.at(-1);
     const intervals = [];
     const acc = { total_bytes: 0, via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: 0, flows: 0 };
-    for (const sample of ordered) {
+    for (const sample of list) {
+      const previous = sample.previous;
       const first = !previous;
       const deltaTotal = first ? number(sample.total_bytes) : Math.max(0, number(sample.total_bytes) - number(previous?.total_bytes));
       let deltaVps = first ? number(sample.via_vps_bytes) : Math.max(0, number(sample.via_vps_bytes) - number(previous?.via_vps_bytes));
@@ -3072,10 +3089,8 @@ export function deviceCounterRowsForWindow(db, window, now, registry = loadDevic
         acc.unknown_bytes += deltaUnknown;
         acc.flows += 1;
       }
-      previous = sample;
-      latest = sample;
     }
-    if (acc.total_bytes <= 0 || !latest?.resolved) continue;
+    if (acc.total_bytes <= 0) continue;
     output.push({
       id: `device-counter:${window}:${latest.resolved.client_key}:${latest.device_id || latest.ip || latest.rowid}`,
       client_key: latest.resolved.client_key,
