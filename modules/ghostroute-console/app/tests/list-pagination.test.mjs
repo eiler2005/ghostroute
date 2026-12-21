@@ -1,4 +1,5 @@
 import test from "node:test";
+import { toMskKey } from "../src/lib/time/window.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
@@ -194,15 +195,16 @@ test("Apps filter lane evidence before merging domains and keep the client total
   const now = new Date().toISOString();
   const write = db.prepare(`insert into client_destination_by_lane
     (bucket_granularity,bucket_key,bucket_start_utc,client_key,channel,route,confidence,traffic_class,destination_key,bytes)
-    values ('5min','test',?,?,?,?,?,?,?,?)`);
-  write.run(now, "secondary-device", "A", "VPS", "observed", "client", "www.youtube.com", 999);
-  write.run(now, client, "A", "VPS", "observed", "client", "www.youtube.com", 101);
-  write.run(now, client, "B", "VPS", "observed", "client", "www.youtube.com", 202);
-  write.run(now, client, "A", "Direct", "observed", "client", "www.youtube.com", 303);
-  write.run(now, client, "A", "VPS", "estimated", "client", "www.youtube.com", 404);
-  write.run(now, client, "A", "VPS", "observed", "personal_cloud", "www.youtube.com", 505);
-  write.run(now, client, "A", "VPS", "observed", "service_background", "service.example.invalid", 606);
-  write.run(now, client, "A", "VPS", "observed", "unclassified", "uncatalogued.example.invalid", 707);
+    values ('5min',?,?,?,?,?,?,?,?,?)`);
+  const key = toMskKey(now, "5min");
+  write.run(key, now, "secondary-device", "A", "VPS", "observed", "client", "www.youtube.com", 999);
+  write.run(key, now, client, "A", "VPS", "observed", "client", "www.youtube.com", 101);
+  write.run(key, now, client, "B", "VPS", "observed", "client", "www.youtube.com", 202);
+  write.run(key, now, client, "A", "Direct", "observed", "client", "www.youtube.com", 303);
+  write.run(key, now, client, "A", "VPS", "estimated", "client", "www.youtube.com", 404);
+  write.run(key, now, client, "A", "VPS", "observed", "personal_cloud", "www.youtube.com", 505);
+  write.run(key, now, client, "A", "VPS", "observed", "service_background", "service.example.invalid", 606);
+  write.run(key, now, client, "A", "VPS", "observed", "unclassified", "uncatalogued.example.invalid", 707);
   const read = (scope, clientTarget = target) =>
     selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client, ...scope }, pageSize: 1 });
   const strict = { channel: "A", route: "VPS", confidence: "observed", trafficClass: "client" };
@@ -226,13 +228,14 @@ test("Apps keep unassigned bytes outside named families even when a vendor or pr
   const client = "fixture-shared-delivery";
   const write = db.prepare(`insert into client_destination_by_lane
     (bucket_granularity,bucket_key,bucket_start_utc,client_key,confidence,traffic_class,destination_key,bytes)
-    values ('5min','test',?,?,'observed',?,?,?)`);
+    values ('5min',?,?,?,'observed',?,?,?)`);
   const now = new Date().toISOString();
-  write.run(now, client, "client", "my.konami.net.edgekey.net", 20);
-  write.run(now, client, "client", "child.my.konami.net.edgekey.net", 30);
-  write.run(now, client, "client", "other.cloudfront.net", 40);
-  write.run(now, client, "client", "ads.youtube.com", 10);
-  write.run(now, client, "service_background", "maps.googleapis.com", 15);
+  const key = toMskKey(now, "5min");
+  write.run(key, now, client, "client", "my.konami.net.edgekey.net", 20);
+  write.run(key, now, client, "client", "child.my.konami.net.edgekey.net", 30);
+  write.run(key, now, client, "client", "other.cloudfront.net", 40);
+  write.run(key, now, client, "client", "ads.youtube.com", 10);
+  write.run(key, now, client, "service_background", "maps.googleapis.com", 15);
   const clientTarget = { client_key: client, id: client };
   const apps = selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client, trafficClass: "client" } });
   assert.equal(apps.totalBytes, 100);
@@ -245,10 +248,11 @@ test("Apps keep unassigned bytes outside named families even when a vendor or pr
 
 test("Apps group every destination of the selected device before ranking and paging", () => {
   const client = "fixture-many-sites";
+  const now = new Date().toISOString();
   db.prepare(`with recursive seq(n) as (values(1) union all select n+1 from seq where n < 505)
     insert into client_destination_by_lane
     (bucket_granularity,bucket_key,bucket_start_utc,client_key,traffic_class,destination_key,bytes)
-    select '5min','test',?,?,'client',n || '.googlevideo.com',100 from seq`).run(new Date().toISOString(), client);
+    select '5min',?,?,?,'client',n || '.googlevideo.com',100 from seq`).run(toMskKey(now, "5min"), now, client);
   const clientTarget = { client_key: client, id: client, total_bytes: 50_500 };
   const result = selectors.listAppFamilyRows({ clientTarget, filters: { ...filters, client } });
   assert.equal(result.total, 1);

@@ -183,6 +183,11 @@ test("catalog and cold live use the seeded SQLite read models", async t => {
   assert.ok(model.alerts.some(row => row.status === "ack"));
   assert.ok(queries.some(sql => /from normalized_catalog .*limit \?/.test(sql)));
   assert.ok(plans.length && plans.every(plan => /bucket_granularity=\? AND bucket_key>\? AND bucket_key<\?/.test(plan)), JSON.stringify(plans));
+  const catalogQueries = plans.length;
+  selectors.measuredClientDestinations("fixture-client", filters);
+  const clientPlans = plans.slice(catalogQueries);
+  assert.ok(clientPlans.length && clientPlans.every(plan => /bucket_granularity=\? AND bucket_key>\? AND bucket_key<\?/.test(plan)),
+    JSON.stringify(clientPlans));
   assert.equal(model.catalog.length, 500);
   assert.deepEqual(model.catalog.map(row => row.domain), store.normalizedRows("normalized_catalog").slice(0, 500).map(row => row.domain));
   assert.equal(preview.length, 8);

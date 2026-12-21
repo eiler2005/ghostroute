@@ -5468,7 +5468,12 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
   const laneSql = conditions.map(([column]) => `and ${column} = ?`).join(" ");
   for (const segment of windowAggregateSegmentsForSelector(period)) {
     const granularity = laneGranularity(segment.layer);
-    const params = [granularity, segment.start, segment.end, ...clientMatch.params, ...conditions.map(([, value]) => value)];
+    // Seek by the indexed Moscow bucket. The UTC predicates trim the last partial bucket.
+    const params = [
+      granularity, toMskKey(segment.start, granularity), toMskKey(segment.end, granularity),
+      segment.start, segment.end,
+      ...clientMatch.params, ...conditions.map(([, value]) => value),
+    ];
     const rows = db.prepare(`
       select max(client_label) as client_label,
              max(channel) as channel,
@@ -5492,6 +5497,7 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
              max(last_seen_utc) as last_seen_utc
         from client_destination_by_lane
        where bucket_granularity = ?
+         and bucket_key between ? and ?
          and bucket_start_utc >= ?
          and bucket_start_utc < ?
          and ${clientMatch.sql}

@@ -68,7 +68,12 @@ a unique domain.
 
 `traffic-facts` v3 feeds Console ingestion and the SQLite pyramid. The client
 panel is read-only and uses the existing `client_destination_by_lane` table.
-The UI performs no additional network or router calls.
+The UI performs no additional network or router calls. The client and
+application views use the same time range on each level of the pyramid.
+The query first selects the indexed Moscow bucket keys, including the
+bucket containing the end time. The exact UTC bounds include the start
+and exclude the end. `tests/catalog-live-queries.test.mjs` checks the
+SQLite query plan against the existing primary key.
 
 On replay the importer replaces a flow sample’s previous DNS link using its
 fact ID, client, destination address and stored link ID. A refreshed answer

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { toMskKey } from "../src/lib/time/window.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -135,12 +136,13 @@ test("the selected client's key owns its bytes even if a different device shares
     assert.deepEqual(selectInventoryRowsForClient(rows, "all"), rows);
   });
   const now = new Date().toISOString();
+  const bucketKey = toMskKey(now, "5min");
   const write = db.prepare(`insert into client_destination_by_lane
     (bucket_granularity,bucket_key,bucket_start_utc,client_key,client_label,destination_key,bytes,route,last_seen_utc,confidence)
     values ('5min',?,?,?,'Tablet',?,?,?,?,'observed')`);
-  write.run(now, now, "first", "static.example.invalid", 90, "Direct", now);
-  write.run(now, now, "first", "media.example.invalid", 10, "VPS", now);
-  write.run(now, now, "second", "private.example.invalid", 800, "Direct", now);
+  write.run(bucketKey, now, "first", "static.example.invalid", 90, "Direct", now);
+  write.run(bucketKey, now, "first", "media.example.invalid", 10, "VPS", now);
+  write.run(bucketKey, now, "second", "private.example.invalid", 800, "Direct", now);
   const target = { client_key: "first", id: "local-alias", label: "Tablet", total_bytes: 100 };
   const usage = clientUsageForDevice(target, { period: "today" }, { view: "domains" });
   assert.equal(usage.sampledBytes, 100);
@@ -159,7 +161,7 @@ test("the selected client's key owns its bytes even if a different device shares
       confidence,traffic_class,channel,route,unknown_bytes,flows,app_evidence_json)
     values ('5min',?,?,?,'Tablet',?,?,?,?,'Home Wi-Fi/LAN','Unknown',?,2,?)`);
   function add(key, destination, bytes, confidence = "observed", kind = "client", parts = "") {
-    insert.run(now, now, key, destination, bytes, confidence, kind, bytes, parts);
+    insert.run(bucketKey, now, key, destination, bytes, confidence, kind, bytes, parts);
   }
   await t.test("IP-only traffic can exceed a device counter without creating a domain or app", () => {
     const mib = 1024 ** 2;
