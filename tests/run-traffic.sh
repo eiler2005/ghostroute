@@ -31,6 +31,7 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-lan-flow-hosts.py"
     python3 "$ROOT/tests/test-lan-quic-initial.py"
     python3 "$ROOT/tests/test-lan-dns-answers.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test-lan-dns-guard.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test-lan-name-trial.py"
     bash "$ROOT/tests/test-traffic-evidence-v3.sh"
     ;;

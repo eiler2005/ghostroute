@@ -7,17 +7,18 @@ if nice -n 10 true >/dev/null 2>&1; then set -- nice -n 10; fi
 state=/tmp/ghostroute-lan-flow
 # One absolute deadline for all observers, including a delayed sampler.
 slot="$(date +%s)"
-GHOSTROUTE_EVIDENCE_DEADLINE=$((slot - (slot - 60) % 300 + 295))
+epoch=$((slot - (slot - 60) % 300))
+GHOSTROUTE_EVIDENCE_DEADLINE=$((epoch + 295))
 export GHOSTROUTE_EVIDENCE_DEADLINE
-# Reserve 64 MiB above the snapshot minimum for the three optional readers.
+# Reserve 64 MiB above the snapshot minimum for the event reader.
 # Avoid a new burst of workers while the router recovers from sustained load.
 observer_capacity() {
-  LC_ALL=C awk '
+  LC_ALL=C awk -v minimum="${1:-131072}" '
     NR == FNR { if ($1 == "MemAvailable:" && $2 ~ /^[0-9]+$/) available = $2; next }
     NF >= 2 && $1 ~ /^[0-9]+[.][0-9]+$/ && $2 ~ /^[0-9]+[.][0-9]+$/ {
       ready = ($1 <= 6 && $2 <= 6)
     }
-    END { exit !(available >= 131072 && ready) }
+    END { exit !(available >= minimum && ready) }
   ' /proc/meminfo /proc/loadavg 2>/dev/null
 }
 
@@ -47,11 +48,19 @@ if [ "$sampled" = 1 ] && [ -x /opt/bin/python3 ] && [ -f "$SCRIPT_DIR/lan-flow-e
    [ ! -e "$state/events.disabled" ] && observer_capacity &&
    grep -Eq '\|reason=(sampled|baseline_initialized|no_new_deltas)\|' "$state/lan-flow-facts.status" 2>/dev/null; then
   /opt/bin/python3 -I -S -B "$SCRIPT_DIR/lan-flow-events.py" </dev/null >/dev/null 2>&1 &
-  for reader in lan-flow-hosts lan-dns-answers; do
-    if [ -f "$SCRIPT_DIR/$reader.py" ] && [ ! -e "$state/hosts.disabled" ]; then
-      /opt/bin/python3 -I -S -B "$SCRIPT_DIR/$reader.py" </dev/null >/dev/null 2>&1 &
-    fi
-  done
+  # Full deployments also ship the lab readers. Presence alone never opts in.
+  # Older versions accept unknown arguments, so require both guarded interfaces.
+  mode=/jffs/configs/traffic-name-observer
+  dns="$SCRIPT_DIR/lan-dns-answers.py"
+  if [ -f "$mode" ] && [ ! -L "$mode" ] && [ -f "$dns" ] && [ ! -L "$dns" ] &&
+     [ ! -e /tmp/ghostroute-name-trial ] && [ ! -e "$state/hosts.disabled" ] &&
+     [ ! -e "$state/dns.disabled" ] && [ "$(date +%s)" -lt "$((epoch + 25))" ] &&
+     observer_capacity 184320 && printf 'dns\n' | cmp -s - "$mode" &&
+     grep -qx '# guarded-dns-v1' "$dns" &&
+     grep -qx '# guarded-dns-consumer-v1' "$SCRIPT_DIR/lan-flow-events.py"; then
+    # The reader enforces its own 200 MiB admission check and per-second limits.
+    GHOSTROUTE_EVIDENCE_DEADLINE=$((epoch + 293)) /opt/bin/python3 -I -S -B "$dns" --guarded </dev/null >/dev/null 2>&1 &
+  fi
 fi
 if [ -x "$SCRIPT_DIR/sing-box-route-evidence-snapshot" ]; then
   "$@" "$SCRIPT_DIR/sing-box-route-evidence-snapshot" >/dev/null 2>&1

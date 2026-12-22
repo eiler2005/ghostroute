@@ -2,6 +2,9 @@
 
 [Русский](#проверка-источников-имён)
 
+For ongoing DNS-only collection, see [Guarded DNS observation](guarded-dns.md).
+Retire that mode and its installed optional readers before a new comparison.
+
 The router keeps its usual five-minute collector. The temporary supervisor
 starts only the two optional readers. The DNS reader checks replies for the
 same LAN client. The host reader can associate a visible TLS name or existing
@@ -97,6 +100,10 @@ the DNS share, host share, app share among named bytes, TCP and UDP
 separately. This diagnostic never replaces the [live quality check](../../../docs/traffic-quality.md).
 
 # Проверка источников имён
+
+Для постоянного наблюдения есть [отдельный режим DNS](guarded-dns.md#дополнительный-сбор-dns).
+Перед новым сравнением выключите его и уберите установленные дополнительные
+скрипты из каталога планировщика.
 
 Штатный сбор выполняется раз в пять минут. Временная программа запускает
 дополнительные источники по расписанию. Первый сверяет ответ DNS с клиентом,

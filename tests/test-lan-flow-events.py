@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise kernel-message parsing and the real one-shot BusyBox handoff."""
 import hashlib
+import fcntl
 import io
 import os
 from pathlib import Path
@@ -325,6 +326,175 @@ class Identities(unittest.TestCase):
             self.dump([packet(self.row), foreign, packet(self.done)], error=True)
         with patch.object(time, "monotonic", side_effect=[1.0, 1.1, 3.1]):
             self.dump([packet(self.row), packet(self.done)], error=True)
+
+
+class ProductionDns(unittest.TestCase):
+    def setUp(self):
+        state = self.enterContext(tempfile.TemporaryDirectory())
+        self.state = Path(state)
+        self.trial = self.state / "trial"
+        self.trial.mkdir(0o700)
+        self.marker = self.state / "opt-in"
+        self.reader = self.state / "lan-dns-answers.py"
+        self.leases = self.state / "leases"
+        self.batch = self.state / "events"
+        self.wire = self.state / "lan-dns-answers.tsv"
+        self.lock = self.state / "lan-dns-answers.tsv.lock"
+        self.hosts = self.state / "lan-flow-hosts.tsv"
+        self.journal = self.state / "dns-query-facts.tsv"
+        self.slot = 60 + (int(time.time()) - 60) // 300 * 300
+        self.born = self.slot - 25
+        self.mac = "02:00:00:00:00:01"
+        self.leases.write_text(f"0 {self.mac} {CLIENT}\n")
+        self.reader.touch()
+        self.marker.write_bytes(b"dns\n")
+        self.marker.chmod(0o600)
+        os.utime(self.marker, (self.slot - 290,) * 2)
+        self.batch.write_text(f"{CLIENT}|{PEER}|443|tcp|10002|open|000000aa|{self.born}\n")
+
+        # Exercise root ownership checks without requiring root locally.
+        class FixtureOS:
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def lstat(self, path):
+                return self.root_owned(os.lstat(path))
+
+            def fstat(self, fd):
+                return self.root_owned(os.fstat(fd))
+
+            @staticmethod
+            def root_owned(info):
+                values = {key: getattr(info, key) for key in dir(info) if key.startswith("st_")}
+                return SimpleNamespace(**(values | {"st_uid": 0}))
+
+        self.globals = events["bindings"].__globals__
+        self.enterContext(patch.dict(self.globals, {
+            "os": FixtureOS(), "PRODUCTION_EVIDENCE": state, "DNS_OPT_IN": str(self.marker),
+            "DHCP_LEASES": str(self.leases), "DNS_READER": str(self.reader),
+            "NAME_TRIAL": str(self.trial), "STATE": str(self.state / "flow-state"),
+        }))
+
+    def publish(self, mtime):
+        self.wire.write_text(f"{mtime-20}|{CLIENT}|{PEER}|wire.invalid|60\n")
+        self.wire.chmod(0o600)
+        os.utime(self.wire, (mtime,) * 2)
+        info = self.wire.stat()
+        payload = f"{info.st_ino}|{info.st_mtime_ns}|{info.st_size}|{CLIENT}|".encode()
+        self.lock.write_bytes(hashlib.sha256(payload + bytes.fromhex(self.mac.replace(":", ""))).digest())
+        self.lock.chmod(0o600)
+        os.utime(self.lock, (mtime,) * 2)
+
+    def names(self, delay=0):
+        return [row[8] for row in events["bindings"](
+            str(self.batch), str(self.journal), str(self.hosts), self.slot + delay)]
+
+    def log_answer(self, name, stamp):
+        timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
+        with self.journal.open("a") as out:
+            out.write(f"{timestamp}|{CLIENT}|{name}|A|{PEER}|answer|fixture|ok|source_seconds\n")
+
+    def test_only_recent_previous_handoff_and_no_hosts_in_dns_only_mode(self):
+        self.publish(self.slot - 7)
+        self.hosts.write_text(f"{self.born}|{CLIENT}|{PEER}|443|tcp|10002|host.invalid\n")
+        for delay in (0, 29, 30):
+            self.assertEqual(self.names(delay), ["wire.invalid"])
+        self.assertEqual(self.names(31), [""])
+        for stamp in (self.slot - 307, self.slot - 21, self.slot, self.slot + 1):
+            self.publish(stamp)
+            self.assertEqual(self.names(), [""])
+
+    def test_bad_marker_disabled_or_missing_reader_keeps_the_journal(self):
+        self.publish(self.slot - 7)
+        self.log_answer("log.invalid", self.born - 4)
+        for content, mode in ((b"dns", 0o600), (b"dns\n\n", 0o600), (b"dns\n", 0o644)):
+            self.marker.write_bytes(content)
+            self.marker.chmod(mode)
+            self.assertEqual(self.names(), ["log.invalid"])
+        self.marker.write_bytes(b"dns\n")
+        self.marker.chmod(0o600)
+        os.utime(self.marker, (self.slot - 290,) * 2)
+        for filename in ("dns.disabled", "hosts.disabled", "events.disabled"):
+            disabled = self.state / filename
+            disabled.touch()
+            self.assertEqual(self.names(), ["log.invalid"])
+            disabled.unlink()
+        self.reader.unlink()
+        self.assertEqual(self.names(), ["log.invalid"])
+        self.marker.unlink()
+        self.assertEqual(self.names(), ["log.invalid"])
+
+    def test_changed_lease_eliminates_only_the_journal_duplicate(self):
+        self.publish(self.slot - 7)
+        self.log_answer("wire.invalid", self.slot - 28)
+        for lease in (f"0 02:00:00:00:00:02 {CLIENT}\n",
+                      f"{self.slot} {self.mac} {CLIENT}\n",
+                      f"0 {self.mac} {CLIENT}\n" * 2):
+            self.leases.write_text(lease)
+            self.assertEqual(self.names(), [""])
+        self.log_answer("independent.invalid", self.born - 4)
+        self.assertEqual(self.names(), ["independent.invalid"])
+
+    def test_locked_or_replaced_generation_and_unsafe_files_are_ignored(self):
+        self.publish(self.slot - 7)
+        with self.lock.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.names(), [""])
+        self.log_answer("log.invalid", self.born - 4)
+        owners = self.globals["current_wire_owners"]
+
+        def replace(path, tokens, now, leases):
+            new = self.wire.with_suffix(".new")
+            new.write_bytes(self.wire.read_bytes())
+            new.chmod(0o600)
+            os.utime(new, (self.slot - 7,) * 2)
+            new.replace(self.wire)
+            return owners(path, tokens, now, leases)
+
+        with patch.dict(self.globals, {"current_wire_owners": replace}):
+            self.assertEqual(self.names(), ["log.invalid"])
+        self.publish(self.slot - 7)
+        self.wire.rename(self.wire.with_suffix(".old"))
+        self.wire.symlink_to(self.wire.with_suffix(".old"))
+        self.assertEqual(self.names(), ["log.invalid"])
+
+    def test_only_an_active_trial_with_its_own_reader_can_use_the_handoff(self):
+        self.publish(self.slot - 7)
+        self.marker.unlink()
+        self.reader.unlink()
+        (self.trial / "lan-dns-answers.py").touch()
+        self.assertEqual(self.names(), [""])
+        directory = os.open(self.trial, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.names(), ["wire.invalid"])
+            (self.trial / "lan-dns-answers.py").unlink()
+            self.assertEqual(self.names(), [""])
+        finally:
+            os.close(directory)
+
+    def test_production_hosts_require_an_active_trial_and_its_fresh_handoff(self):
+        self.marker.unlink()
+        self.hosts.write_text(f"{self.born}|{CLIENT}|{PEER}|443|tcp|10002|host.invalid\n")
+        self.hosts.chmod(0o600)
+        os.utime(self.hosts, (self.slot - 7,) * 2)
+        self.trial.rmdir()
+        self.assertEqual(self.names(), [""])
+        self.trial.mkdir(0o700)
+        reader = self.trial / "lan-flow-hosts.py"
+        reader.touch()
+        self.assertEqual(self.names(), [""])
+        directory = os.open(self.trial, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.names(), ["host.invalid"])
+            os.utime(self.hosts, (self.slot - 307,) * 2)
+            self.assertEqual(self.names(), [""])
+            os.utime(self.hosts, (self.slot - 7,) * 2)
+            reader.unlink()
+            self.assertEqual(self.names(), [""])
+        finally:
+            os.close(directory)
 
 
 class Handoff(unittest.TestCase):

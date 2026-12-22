@@ -1,0 +1,155 @@
+# Guarded DNS observation
+
+[Русский](#дополнительный-сбор-dns)
+
+Experimental, opt-in. The router still uses the configured resolvers. The
+additional reader passively pairs visible IPv4 DNS questions and answers
+on the LAN. It issues no lookups and changes no routing, firewall or proxy
+rules. Encrypted DNS, cached answers and shared destinations can leave a
+connection unnamed.
+
+## Data path
+
+1. The existing five-minute `TrafficEvidence` job reads the DNS log and
+   snapshots counters. A healthy poll can start the connection listener
+   and one low-priority `lan-dns-answers.py --guarded` process. The host
+   reader never starts from this scheduler.
+2. The reader matches the question, client, resolver and reply. It checks
+   the DHCP lease before and after capture and limits the TTL to ten minutes.
+   Only a finished batch can replace the RAM file. The lock carries lease
+   tokens tied to this exact generation. No packets or USB logs are saved.
+3. At the next poll, `lan-flow-events.py` accepts a pair written in the
+   previous slot's final 20 seconds, within 30 seconds of the new slot.
+   It verifies ownership again under a shared lock. An exact journal
+   duplicate cannot restore an answer rejected for a changed owner.
+   Only evidence preceding a witnessed connection start can name it.
+4. The regular sampler owns all bytes. Traffic Intelligence on the VPS
+   calculates coverage from the existing facts. Console displays the
+   result. A successful batch may be empty or contain carried answers.
+   Compare named bytes against all eligible bytes over the same period.
+   Report missed polls and guarded skips separately. Do not mix the
+   [comparison trial](name-trial.md) with ongoing observation.
+
+## Installation and rollback
+
+- Run `tests/run-traffic.sh --collection`, `--coverage` and the Linux
+  tests in `modules/traffic-observatory/tests/test-lan-dns-guard.py`.
+  Archive the previous trial, verify it stopped and retire its directory
+  and owned temporary files. Investigate unknown files or active locks.
+- Between polls, install `cron-traffic-evidence` **first**, followed by
+  `lan-flow-events.py` and `lan-dns-answers.py` from the same tested
+  revision. Verify checksums and permissions. Enable last, by atomically
+  installing a root-owned regular file `/jffs/configs/traffic-name-observer`
+  with mode `0600` and exactly `dns` followed by one LF. Without it
+  the default is ordinary collection. Neither full deployment creates it.
+- Boot recovery registers the existing job. It retries on the next eligible
+  poll after a reboot or resource skip. No laptop or additional cron is
+  required. Check `lan-flow-facts.status`, a complete batch, the following
+  poll and the next full VPS import. Check separately that counters are
+  consistent and no host reader is running.
+- Pause just the extra reader with `dns.disabled` in
+  `/tmp/ghostroute-lan-flow`. Remove that temporary flag to resume.
+  For a persistent stop remove the opt-in. The live reader checks it
+  about once a second. Confirm exit before removing its files. Keep
+  the guarded scheduler, or retire **both** optional readers before
+  restoring a legacy scheduler which starts them on file presence.
+  Preserve the ordinary log cursor, byte counters and history.
+
+## Resource limits and diagnostics
+
+The shell requires 180 MiB available before starting the process. By
+second 25 the reader requires at least 200 MiB available, no swap,
+one- and five-minute load averages at most six and I/O wait below 10%.
+It checks pressure during capture and before publication. RSS above
+32 MiB, available memory below 150 MiB or excess load stops capture.
+Below 180 MiB the grace period is ten seconds, five in the last 20
+seconds. Sustained I/O wait at 10%, 35% or 60% stops capture after
+20, 15 or 10 seconds respectively, reduced to 12, 8 or 7 near handoff.
+
+Private tmpfs holds `lan-dns-guard.status.json` and up to 288 records
+in `lan-dns-guard.history.jsonl` under `/tmp/ghostroute-traffic-evidence`.
+The journal lists timestamps, result, reason, row count and resource
+extremes. The `handoff` counts describe the **previous** interval. Compare
+its fact count with the VPS sample count and check for clipped input or
+dropped groups. A skipped shell launch has no reader record. A reboot clears
+RAM. Treat missing records as unknown. Keep all evidence private.
+
+# Дополнительный сбор DNS
+
+Экспериментальный режим включается явно. Роутер продолжает использовать
+настроенные DNS-серверы. Дополнительный процесс сопоставляет видимые в
+локальной сети запросы и ответы DNS по IPv4. Он не отправляет запросов
+и не меняет маршруты, сетевой экран или прокси. При шифровании DNS,
+ответе из кеша или общем адресе нескольких сайтов имя может остаться
+неизвестным.
+
+## Как проходит сбор
+
+1. Каждые пять минут штатное задание `TrafficEvidence` читает журнал
+   DNS и снимает счётчики. После успешного замера могут запуститься
+   обработчик событий соединений и один дополнительный процесс
+   `lan-dns-answers.py --guarded` с низким приоритетом. Планировщик
+   не запускает сбор имён из TLS и QUIC.
+2. Процесс сверяет запрос, клиента, сервер и ответ, проверяет аренду
+   DHCP в начале и конце наблюдения. Срок действия ответа ограничен
+   десятью минутами. В оперативной памяти публикуется только завершённая
+   выборка. Файл блокировки связывает аренды с конкретной версией данных.
+   Пакеты не сохраняются. Дополнительного журнала на USB нет.
+3. В первые 30 секунд следующего интервала `lan-flow-events.py` принимает
+   пару файлов за последние 20 секунд предыдущего интервала и под общей
+   блокировкой повторно сверяет владельца адреса. При смене устройства
+   точный повтор ответа в журнале не возвращает отвергнутое имя.
+   Для привязки нужен ответ, полученный к моменту начала соединения.
+4. Объём трафика по-прежнему измеряет штатный сборщик. На VPS модуль
+   Traffic Intelligence считает покрытие по существующим данным, Console
+   показывает результат. В успешной выборке могут быть только перенесённые
+   ответы или ни одной строки. Сравнивайте долю байтов с именем за
+   одинаковые периоды, отдельно указывайте пропуски и остановки защиты.
+   Данные [сравнительного пилота](name-trial.md) учитывайте отдельно.
+
+## Установка и откат
+
+- Запустите `tests/run-traffic.sh --collection`, `--coverage` и на Linux
+  `modules/traffic-observatory/tests/test-lan-dns-guard.py`. Сохраните
+  результаты предыдущего пилота, проверьте его остановку и уберите
+  его каталог и временные файлы. Сначала выясните происхождение
+  незнакомых файлов и активных блокировок.
+- Между замерами установите **сначала** `cron-traffic-evidence`, затем
+  `lan-flow-events.py` и `lan-dns-answers.py` той же проверенной версии.
+  Проверьте контрольные суммы и права. Последним атомарно установите
+  обычный файл `/jffs/configs/traffic-name-observer` владельца root
+  с правами `0600` и содержимым `dns` с одним переводом строки LF.
+  Без него работает штатный сбор. Полное обновление файл не создаёт.
+- При загрузке восстанавливается прежнее задание. После перезагрузки
+  или пропуска новая попытка произойдёт при следующем подходящем замере.
+  Ноутбук и дополнительное расписание не нужны. Проверьте
+  `lan-flow-facts.status`, завершённую выборку, следующий замер и полный
+  импорт на VPS. Сверьте счётчики и отсутствие процесса сбора имён TLS.
+- Для временной паузы создайте `dns.disabled` в
+  `/tmp/ghostroute-lan-flow`, для возобновления уберите этот флаг.
+  Чтобы отключить режим надолго, удалите файл включения из `/jffs/configs`.
+  Процесс проверяет его примерно раз в секунду. Дождитесь выхода.
+  Оставьте новый планировщик или уберите **оба** дополнительных скрипта
+  до возврата старого планировщика, который запускает их по наличию.
+  Сохраните курсор штатного журнала, счётчики байтов и историю.
+
+## Ограничения и диагностика
+
+Для запуска процесса требуется 180 МиБ доступной памяти. К 25-й секунде
+интервала для начала наблюдения нужно минимум 200 МиБ, отсутствие swap,
+средняя нагрузка за одну и пять минут до шести и ожидание ввода-вывода
+ниже 10%. Защита действует при сборе и перед публикацией. При RSS выше
+32 МиБ, доступной памяти ниже 150 МиБ или превышении лимита нагрузки
+наблюдение прекращается сразу. Ниже 180 МиБ допустимы десять секунд,
+в последние 20 секунд интервала — пять. При ожидании ввода-вывода
+от 10%, 35% или 60% остановка произойдёт через 20, 15 или 10 секунд
+соответственно, перед публикацией — через 12, 8 или 7 секунд.
+
+В закрытом каталоге tmpfs `/tmp/ghostroute-traffic-evidence` находятся
+статус `lan-dns-guard.status.json` и до 288 записей
+`lan-dns-guard.history.jsonl`. Журнал содержит время, результат, причину,
+число строк и показатели ресурсов. Счётчики `handoff` относятся к
+**предыдущему** интервалу. Сверьте число записей с выборкой на VPS,
+проверьте усечение входа и потерю групп. Если планировщик пропустил запуск,
+записи не будет. При перезагрузке история в памяти очищается.
+Отсутствие записи означает, что результат неизвестен. Данные приватны.

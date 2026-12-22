@@ -1,5 +1,6 @@
 #!/opt/bin/python3
 """Match IPv4 DNS exchanges on the LAN in RAM. Never export queries or packets."""
+# guarded-dns-v1
 import ctypes
 import fcntl
 import hashlib
@@ -10,6 +11,7 @@ import signal
 import socket
 import stat
 import struct
+import sys
 import time
 
 STATE = "/tmp/ghostroute-traffic-evidence"
@@ -189,7 +191,7 @@ def request_flush(*_):
     flush = True
 
 
-def observe(leases, deadline):
+def observe(leases, deadline, check=None):
     events, pending = set(), {}
     count = 0
     # Protocol 0 receives nothing before filter installation. ETH_P_ALL
@@ -198,8 +200,10 @@ def observe(leases, deadline):
         local = fcntl.ioctl(sock.fileno(), 0x8915, b"br0" + bytes(253))[20:24]  # SIOCGIFADDR
         dns_filter(sock)
         sock.bind(("br0", 3))
-        sock.settimeout(1)
+        sock.settimeout(0.25 if check is not None else 1)
         while not flush and time.monotonic() < deadline:
+            if check is not None:
+                check()
             try:
                 packet, addr = sock.recvfrom(MAX_PACKET)
             except socket.timeout:
@@ -229,7 +233,7 @@ def lease_tokens(batch, stable):
             for ip, mac in stable.items()}
 
 
-def publish(path, events, start, stable):
+def publish(path, events, start, stable, check=None, ready=None):
     # The existing private tmpfs lock stays held by main. A missing, old or
     # interrupted marker can lose history but cannot name a new lease.
     with open(path + ".lock", "a+b", opener=private_file) as marker:
@@ -241,30 +245,54 @@ def publish(path, events, start, stable):
             tokens = {marker.read(32) for _ in range(info.st_size // 32)}
             with open(path, opener=private_file) as previous:
                 owners = lease_tokens(previous, stable)
-                carry(previous, events, start, {ip for ip, token in owners.items() if token in tokens})
-        with open(path + ".tmp", "w", opener=private_file) as out:
-            if len(events) <= HISTORY:
-                previous = None
-                for row in sorted(events):
-                    # Sorting puts the shortest TTL first for identical evidence.
-                    if row[:-1] != previous:
-                        print(*row, sep="|", file=out)
-                        previous = row[:-1]
-            out.flush()
-            marker.truncate(0)
-            if events and len(events) <= HISTORY:
-                active = {row[1] for row in events}
-                marker.writelines(lease_tokens(out, {ip: stable[ip] for ip in active}).values())
-            marker.flush()
-        os.replace(path + ".tmp", path)
+                carry(previous, events, start, {ip for ip, token in owners.items() if token in tokens}, check)
+        if check is not None and len(events) > HISTORY:
+            raise GuardStopped("history_limit")
+        staged = path + (".guard.tmp" if check is not None else ".tmp")
+        count = 0
+        out = open(staged, "x" if check is not None else "w", opener=private_file)
+        try:
+            with out:
+                if len(events) <= HISTORY:
+                    previous = None
+                    for row in sorted(events):
+                        if check is not None:
+                            check()
+                        # Sorting puts the shortest TTL first for identical evidence.
+                        if row[:-1] != previous:
+                            print(*row, sep="|", file=out)
+                            count += 1
+                            previous = row[:-1]
+                out.flush()
+                tokens = ()
+                if events and len(events) <= HISTORY:
+                    active = {row[1] for row in events}
+                    tokens = lease_tokens(out, {ip: stable[ip] for ip in active}).values()
+                if check is not None:
+                    check(force=True)
+                    if ready is not None:
+                        ready(staged)
+                    check(force=True)
+                # The marker is bound to the staged inode. An interrupted
+                # commit invalidates carry-over from the old publication.
+                marker.truncate(0)
+                marker.writelines(tokens)
+                marker.flush()
+            os.replace(staged, path)
+        finally:
+            if check is not None and os.path.exists(staged):
+                os.unlink(staged)
+        return count
 
 
-def carry(previous, events, start, clients):
+def carry(previous, events, start, clients, check=None):
     # Keep expiry information for the full DNS log join window. Otherwise
     # its TTL-less duplicate could revive an already expired answer.
     if not clients:
         return
-    for index, line in enumerate(previous):
+    for index, line in enumerate(iter(lambda: previous.readline(321), "")):
+        if check is not None:
+            check()
         if index >= HISTORY or len(line) > 320 or not line.endswith("\n"):
             raise ValueError("invalid prior DNS batch")
         stamp, client, remote, name, ttl = line.rstrip("\n").split("|")
@@ -313,12 +341,14 @@ def publish_lifetimes(path, events, start, end, stable):
     os.replace(path + ".tmp", path)
 
 
-def publish_observations(path, events, start, end, leases, final):
+def publish_observations(path, events, start, end, leases, final, check=None, ready=None):
     stable = {ip: mac for ip, mac in leases.items() if final.get(ip) == mac}
-    publish(path, {(*row[:4], min(row[4], 600)) for row in events if row[1] in stable}, start, stable)
+    count = publish(path, {(*row[:4], min(row[4], 600)) for row in events if row[1] in stable},
+                    start, stable, check, ready)
     if LAB:
         lifetimes = os.path.join(os.path.dirname(path), "lan-dns-lifetimes.tsv")
         publish_lifetimes(lifetimes, events, start, end, stable)
+    return count
 
 
 def lease_map(lines, start, duration):
@@ -345,6 +375,352 @@ def lease_map(lines, start, duration):
 def read_leases(start, duration):
     with open("/var/lib/misc/dnsmasq.leases") as source:
         return lease_map(source, start, duration)
+
+
+
+FACTS = "/tmp/ghostroute-lan-flow"
+TRIAL = "/tmp/ghostroute-name-trial"
+MODE = "/jffs/configs/traffic-name-observer"
+PROC = "/proc"
+GUARD_STATUS = "lan-dns-guard.status.json"
+GUARD_HISTORY = "lan-dns-guard.history.jsonl"
+IOWAIT_LIMITS = ((10, 20, 12), (35, 15, 8), (60, 10, 7))
+MIB = 1024
+OWNER = 0
+
+
+class GuardStopped(Exception):
+    """Fixed reason codes for the aggregate journal."""
+
+
+def directory_fd(path):
+    if sys.platform != "linux":
+        raise GuardStopped("not_linux")
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != OWNER or info.st_mode != (stat.S_IFDIR | 0o700):
+            raise GuardStopped("unsafe_directory")
+        # Linux statfs starts with a native long f_type.
+        fs = (ctypes.c_long * 32)()
+        if ctypes.CDLL(None).fstatfs(fd, ctypes.byref(fs)) or fs[0] != 0x01021994:
+            raise GuardStopped("not_tmpfs")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def private_info(info):
+    return (info.st_uid == OWNER and info.st_mode == (stat.S_IFREG | 0o600)
+            and info.st_nlink == 1)
+
+
+def evidence_signature(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not private_info(info):
+        raise GuardStopped("output_conflict")
+    return [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
+
+
+def read_private(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not private_info(info):
+            raise GuardStopped("unsafe_private_file")
+        return source.read(limit), info
+
+
+def guard_resources():
+    def values(file, names):
+        result = {}
+        with open(PROC + "/" + file) as source:
+            for line in source:
+                key, _, tail = line.partition(":")
+                if key in names:
+                    value, unit = tail.split()
+                    if unit != "kB":
+                        raise ValueError
+                    result[key] = int(value)
+        return [result[name] for name in names]
+
+    ram, swap = values("meminfo", ("MemAvailable", "SwapTotal"))
+    rss, = values("self/status", ("VmRSS",))
+    with open(PROC + "/loadavg") as source:
+        one, five = map(float, source.readline(128).split()[:2])
+    with open(PROC + "/stat") as source:
+        fields = source.readline(256).split()
+    ticks = list(map(int, fields[1:9]))
+    if (fields[0] != "cpu" or len(ticks) < 5 or min(ram, swap, *ticks) < 0
+            or rss <= 0 or not (0 <= one < float("inf") and 0 <= five < float("inf"))):
+        raise ValueError
+    return ram, swap, rss, max(one, five), sum(ticks), ticks[4]
+
+
+class GuardedDNS:
+    def __init__(self, epoch, clock=time):
+        self.epoch, self.clock = epoch, clock
+        self.wall, self.mono = clock.time(), clock.monotonic()
+        self.sample_time = None
+        self.last_cpu = None
+        self.iowait = None
+        self.iowait_runs = dict.fromkeys((pct for pct, _, _ in IOWAIT_LIMITS), 0)
+        self.low_since = None
+        self.interrupted = False
+        self.batch = None
+        self.row = dict(epoch=epoch, outcome="skipped", reason="", rows=None, handoff=None, min_ram_kib=None,
+                        peak_rss_kib=0, max_iowait_pct=0, start_s=None, stop_s=None)
+
+    def stop(self, *_):
+        self.interrupted = True
+
+    def configuration(self):
+        try:
+            enabled, _ = read_private(MODE, 5)
+        except (OSError, GuardStopped):
+            raise GuardStopped("mode_disabled") from None
+        if enabled != b"dns\n":
+            raise GuardStopped("mode_disabled")
+        if os.path.lexists(TRIAL):
+            raise GuardStopped("trial_conflict")
+        for directory in (STATE, FACTS):
+            if any(os.path.lexists(directory + "/" + flag)
+                   for flag in ("dns.disabled", "hosts.disabled", "events.disabled")):
+                raise GuardStopped("disabled_flag")
+        if any(os.path.lexists(STATE + "/lan-flow-hosts.tsv" + suffix)
+               for suffix in ("", ".lock", ".tmp")):
+            raise GuardStopped("hosts_conflict")
+
+    def confirm_facts(self):
+        try:
+            line, info = read_private(FACTS + "/lan-flow-facts.status", 1024)
+        except (OSError, GuardStopped):
+            raise GuardStopped("facts_unavailable") from None
+        fields = line.split(b"|", 3)
+        if (not self.epoch <= info.st_mtime <= self.clock.time()
+                or len(fields) != 4 or fields[2] not in (
+                    b"reason=sampled", b"reason=baseline_initialized", b"reason=no_new_deltas")):
+            raise GuardStopped("facts_unavailable")
+        # This poll publishes the previous slot. Keep only the three counts
+        # needed to reconcile it with the VPS after the RAM status rotates.
+        metrics = {}
+        if len(line) < 1024:
+            for field in fields[3].rstrip(b"\n").split(b"|"):
+                key, _, value = field.partition(b"=")
+                if key in (b"facts", b"input_capped", b"dropped_groups"):
+                    if key in metrics or not 0 < len(value) <= 10 or not value.isdigit():
+                        return
+                    metrics[key] = int(value)
+        if len(metrics) == 3:
+            self.row["handoff"] = {key.decode("ascii"): value for key, value in metrics.items()}
+
+    def check(self, *, force=False, starting=False):
+        if self.interrupted:
+            raise GuardStopped("signal")
+        now = self.clock.monotonic()
+        if not force and self.sample_time is not None and now - self.sample_time < 1:
+            return ""
+        wall = self.clock.time()
+        if abs(wall - self.wall - (now - self.mono)) > 3:
+            raise GuardStopped("clock_changed")
+        if wall >= self.epoch + 298:
+            raise GuardStopped("publication_timeout")
+        self.configuration()
+        try:
+            ram, swap, rss, load, total, wait = guard_resources()
+        except (OSError, ValueError, KeyError, IndexError):
+            raise GuardStopped("resource_probe_failed") from None
+        if self.last_cpu is None:
+            self.last_cpu = now, total, wait
+        old_at, old_total, old_wait = self.last_cpu
+        if now - old_at >= 1:
+            elapsed = now - old_at
+            diff, held = total - old_total, wait - old_wait
+            self.iowait = 100 * held / diff if diff > 0 and 0 <= held <= diff else None
+            if self.iowait is None:
+                raise GuardStopped("iowait_unavailable")
+            for pct, seconds in self.iowait_runs.items():
+                self.iowait_runs[pct] = seconds + elapsed if self.iowait >= pct else 0
+            self.last_cpu = now, total, wait
+        self.sample_time = now
+        previous = self.row["min_ram_kib"]
+        self.row["min_ram_kib"] = ram if previous is None else min(previous, ram)
+        self.row["peak_rss_kib"] = max(self.row["peak_rss_kib"], rss)
+        if self.iowait is not None:
+            self.row["max_iowait_pct"] = max(self.row["max_iowait_pct"], round(self.iowait))
+        if swap:
+            raise GuardStopped("swap_enabled")
+        if rss > 32 * MIB:
+            raise GuardStopped("rss_limit")
+        if ram < 100 * MIB:
+            raise GuardStopped("memory_below_100_mib")
+        if starting:
+            if ram < 200 * MIB:
+                return "start_memory"
+            if load > 6:
+                return "load"
+            return "iowait" if self.iowait is None or self.iowait >= 10 else ""
+        # Below 128 MiB already crosses the immediate 150 MiB stop.
+        if ram < 150 * MIB:
+            raise GuardStopped("memory")
+        if ram >= 180 * MIB:
+            self.low_since = None
+        elif self.low_since is None:
+            self.low_since = now
+        handoff = wall >= self.epoch + 280
+        if self.low_since is not None and now - self.low_since >= (5 if handoff else 10):
+            raise GuardStopped("memory")
+        if load > 6:
+            raise GuardStopped("load")
+        if any(self.iowait_runs[pct] >= (late if handoff else normal)
+               for pct, normal, late in IOWAIT_LIMITS):
+            raise GuardStopped("iowait")
+        return ""
+
+    def capture(self, path):
+        launch_until = self.epoch + 25
+        reason = "start_window_elapsed"
+        while self.clock.time() <= launch_until:
+            reason = self.check(force=True, starting=True)
+            if not reason:
+                break
+            remaining = launch_until - self.clock.time()
+            if remaining <= 0:
+                break
+            self.clock.sleep(min(1, remaining))
+        if self.clock.time() > launch_until:
+            raise GuardStopped("start_window_elapsed")
+        if reason:
+            raise GuardStopped(reason)
+        started = self.clock.time()
+        self.row["start_s"] = int(started - self.epoch)
+        duration = self.epoch + 293 - started
+        deadline = self.clock.monotonic() + duration
+        leases = read_leases(int(started), duration)
+        if not leases:
+            raise GuardStopped("no_leases")
+        self.check(force=True)
+        events = observe(leases, deadline, self.check)
+        ended = self.clock.time()
+        if self.clock.monotonic() < deadline or flush:
+            raise GuardStopped("incomplete_observation")
+        final = read_leases(int(ended), 0)
+        self.check(force=True)
+        return publish_observations(path, events, int(started), int(ended), leases, final,
+                                    self.check, self.prepare_commit)
+
+    def artifact(self, name, data):
+        path = STATE + "/" + name
+        evidence_signature(path)
+        stage = path + ".tmp"
+        if evidence_signature(stage) is not None:
+            os.unlink(stage)
+        with open(stage, "xb", opener=private_file) as output:
+            output.write(data)
+        os.replace(stage, path)
+
+    def status(self, outcome, candidate=None):
+        import json
+
+        payload = dict(self.row, outcome=outcome, batch=self.batch, candidate=candidate)
+        self.artifact(GUARD_STATUS, json.dumps(payload, separators=(",", ":")).encode("ascii") + b"\n")
+
+    def prepare_commit(self, stage):
+        # A SIGKILL between TSV rename and final status must not make a
+        # correctly completed batch look foreign to the next cron slot.
+        self.status("committing", evidence_signature(stage))
+
+    def finish(self):
+        import json
+
+        self.row["stop_s"] = max(0, int(self.clock.time() - self.epoch))
+        line = json.dumps(self.row, separators=(",", ":")).encode("ascii") + b"\n"
+        self.status(self.row["outcome"])
+        try:
+            history, _ = read_private(STATE + "/" + GUARD_HISTORY, 128 * 1024 + 1)
+        except FileNotFoundError:
+            history = b""
+        if len(history) > 128 * 1024:
+            history = b""
+        lines = history.splitlines(keepends=True)
+        retained = b"".join(lines[-287:]) + line
+        self.artifact(GUARD_HISTORY, retained if len(retained) <= 128 * 1024 else line)
+
+    def run(self):
+        import json
+
+        path = STATE + "/lan-dns-answers.tsv"
+        prior = {}
+        try:
+            status, _ = read_private(STATE + "/" + GUARD_STATUS, 2048)
+            prior = json.loads(status)
+            if not isinstance(prior, dict):
+                raise ValueError
+        except FileNotFoundError:
+            pass
+        except (OSError, GuardStopped, ValueError, KeyError, TypeError):
+            raise GuardStopped("status_conflict") from None
+        try:
+            observed = evidence_signature(path)
+            if observed not in (None, prior.get("batch"), prior.get("candidate")):
+                raise GuardStopped("output_conflict")
+            self.batch = observed
+            self.confirm_facts()
+            self.configuration()
+            # The stock DNS lock doubles as the lease marker.
+            with open(path + ".lock", "a+b",
+                      opener=lambda p, flags: private_file(p, flags | os.O_NONBLOCK)) as lock:
+                if not private_info(os.fstat(lock.fileno())):
+                    raise GuardStopped("lock_conflict")
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise GuardStopped("lock_conflict") from None
+                try:
+                    if os.path.lexists(path + ".tmp") or evidence_signature(path) != observed:
+                        raise GuardStopped("output_conflict")
+                    if evidence_signature(path + ".guard.tmp") is not None:
+                        os.unlink(path + ".guard.tmp")
+                    self.status("running")
+                    self.row["rows"] = self.capture(path)
+                    self.batch = evidence_signature(path)
+                    self.row["outcome"] = "complete"
+                finally:
+                    if (self.row["outcome"] != "complete" and self.batch is not None
+                            and evidence_signature(path) == self.batch):
+                        os.unlink(path)
+                        self.batch = None
+        except GuardStopped as exc:
+            self.row["reason"] = str(exc)
+        except (OSError, ValueError, OverflowError, AttributeError, struct.error):
+            self.row["reason"] = "observer_error"
+        self.finish()
+        return 0 if self.row["outcome"] == "complete" else 1
+
+
+def guarded_main():
+    if LAB or os.geteuid() != OWNER:
+        return 1
+    started = time.time()
+    epoch = int(started) - (int(started) - 60) % 300
+    if (started > epoch + 25
+            or os.environ.get("GHOSTROUTE_EVIDENCE_DEADLINE") != str(epoch + 293)):
+        return 1
+    fd = directory_fd(STATE)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.close(directory_fd(FACTS))
+        guard = GuardedDNS(epoch)
+        signal.signal(signal.SIGTERM, guard.stop)
+        signal.signal(signal.SIGINT, guard.stop)
+        os.nice(10)
+        return guard.run()
+    finally:
+        os.close(fd)
 
 
 def main():
@@ -376,8 +752,14 @@ def main():
             publish_observations(path, events, start, int(end), leases, final)
 
 
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--guarded"]:
+            os.umask(0o077)
+            raise SystemExit(guarded_main())
+        if len(sys.argv) != 1:
+            raise SystemExit(2)
         main()
-    except (OSError, ValueError, OverflowError, AttributeError, struct.error):
+    except (OSError, ValueError, OverflowError, AttributeError, struct.error, GuardStopped):
         raise SystemExit(1)

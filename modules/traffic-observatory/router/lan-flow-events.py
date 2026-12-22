@@ -1,9 +1,11 @@
 #!/opt/bin/python3
 """Listen between LAN snapshots. Only the snapshot job publishes flow facts."""
+# guarded-dns-consumer-v1
 import fcntl
 import hashlib
 import ipaddress
 import os
+import re
 import signal
 import socket
 import stat
@@ -20,6 +22,12 @@ if "GHOSTROUTE_LAB_STATE" in os.environ:
 BASELINE = STATE + "/lan-flow-facts.prev"
 BATCH = STATE + "/lan-flow-facts.events"
 MAX_FLOWS = 6000
+PRODUCTION_EVIDENCE = "/tmp/ghostroute-traffic-evidence"
+DNS_OPT_IN = "/jffs/configs/traffic-name-observer"
+NAME_TRIAL = "/tmp/ghostroute-name-trial"
+DNS_READER = os.path.join(os.path.dirname(__file__), "lan-dns-answers.py")
+DHCP_LEASES = "/var/lib/misc/dnsmasq.leases"
+WIRE_LIMIT = 20000
 
 # linux/netfilter/nfnetlink_conntrack.h. Netlink headers are native endian,
 # addresses, ports and CTA_COUNTERS_BYTES are network endian.
@@ -170,7 +178,6 @@ def wire_revoked(previous, born, packets):
 
 def wire_owners(path, now, leases="/var/lib/misc/dnsmasq.leases"):
     """Recheck the pilot's last publication even when a reader was skipped."""
-    import re
     try:
         batch = os.lstat(path)
         marker = os.lstat(path + ".lock")
@@ -185,6 +192,10 @@ def wire_owners(path, now, leases="/var/lib/misc/dnsmasq.leases"):
     prefix = f"{batch.st_ino}|{batch.st_mtime_ns}|{batch.st_size}|".encode()
     with open(path + ".lock", "rb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW)) as source:
         tokens = {source.read(32) for _ in range(marker.st_size // 32)}
+    return current_wire_owners(prefix, tokens, now, leases)
+
+
+def current_wire_owners(prefix, tokens, now, leases):
     seen, verified = set(), set()
     with open(leases) as source:
         for row in map(str.split, source):
@@ -202,6 +213,184 @@ def wire_owners(path, now, leases="/var/lib/misc/dnsmasq.leases"):
             if digest.digest() in tokens:
                 verified.add(ip)
     return verified
+
+
+def nofollow(path, flags):
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
+def file_version(info):
+    return (info.st_dev, info.st_ino, info.st_uid, info.st_mode, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def private_file_version(info):
+    if info.st_uid or info.st_mode != (stat.S_IFREG | 0o600) or info.st_nlink != 1:
+        raise ValueError("unsafe DNS evidence file")
+    return file_version(info)
+
+
+def dns_opt_in():
+    try:
+        with open(DNS_OPT_IN, "rb", opener=nofollow) as marker:
+            version = private_file_version(os.fstat(marker.fileno()))
+            if marker.read(5) == b"dns\n" and file_version(os.lstat(DNS_OPT_IN)) == version:
+                return version
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def trusted_reader(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and not info.st_uid and not info.st_mode & 0o022
+
+
+def active_name_trial(reader):
+    try:
+        directory = os.open(NAME_TRIAL, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        info = os.fstat(directory)
+        if (info.st_uid or info.st_mode != (stat.S_IFDIR | 0o700) or
+                not trusted_reader(os.path.join(NAME_TRIAL, reader)) or
+                not os.path.samestat(info, os.lstat(NAME_TRIAL))):
+            return False
+        try:
+            fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+    finally:
+        os.close(directory)
+
+
+def path_present(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def observers_disabled(directory):
+    return any(path_present(os.path.join(state, flag))
+               for state in (directory, STATE)
+               for flag in ("events.disabled", "hosts.disabled", "dns.disabled"))
+
+
+def production_wire_allowed(directory, opt_in):
+    if observers_disabled(directory):
+        return False
+    if opt_in:
+        return opt_in == dns_opt_in() and trusted_reader(DNS_READER)
+    return (not path_present(DNS_OPT_IN) and not path_present(DNS_READER)
+            and active_name_trial("lan-dns-answers.py"))
+
+
+def recent_handoff(info, now):
+    # Cron launches at 01,06,...; the counter snapshot can begin later.
+    offset = (int(now) - 60) % 300
+    slot = int(now) - offset
+    return offset <= 30 and slot - 20 <= info.st_mtime < slot
+
+
+def production_wire(path, now, peers, opt_in):
+    directory = os.path.dirname(path)
+    lock_path = path + ".lock"
+    try:
+        info = os.lstat(directory)
+        if (info.st_uid or info.st_mode != (stat.S_IFDIR | 0o700)
+                or not production_wire_allowed(directory, opt_in)):
+            return {}, {}
+        with open(lock_path, "rb", opener=nofollow) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            with open(path, "rb", opener=nofollow) as batch:
+                marker, publication = os.fstat(lock.fileno()), os.fstat(batch.fileno())
+                lock_version = private_file_version(marker)
+                batch_version = private_file_version(publication)
+                if (not all(recent_handoff(row, now) for row in (marker, publication)) or
+                        not 0 < marker.st_size <= WIRE_LIMIT * 32 or marker.st_size % 32 or
+                        not 0 < publication.st_size <= WIRE_LIMIT * 320 or
+                        (opt_in and publication.st_mtime_ns < opt_in[-2])):
+                    return {}, {}
+                token_bytes = lock.read(marker.st_size + 1)
+                if len(token_bytes) != marker.st_size:
+                    return {}, {}
+                tokens = {token_bytes[i:i+32] for i in range(0, len(token_bytes), 32)}
+                prefix = f"{publication.st_ino}|{publication.st_mtime_ns}|{publication.st_size}|".encode()
+                owners = current_wire_owners(prefix, tokens, now, DHCP_LEASES)
+                wire, unowned = {}, {}
+                for index in range(WIRE_LIMIT + 1):
+                    line = batch.readline(321)
+                    if not line:
+                        break
+                    if index == WIRE_LIMIT or len(line) > 320 or not line.endswith(b"\n"):
+                        return {}, {}
+                    row = wire_row(line[:-1].decode("ascii").split("|"))
+                    if row is None:
+                        return {}, {}
+                    peer, packet = row
+                    if packet[0] > publication.st_mtime:
+                        return {}, {}
+                    if peer in peers:
+                        target = wire if peer[0] in owners else unowned
+                        target.setdefault(peer, []).append(packet)
+                if (file_version(os.fstat(lock.fileno())) != lock_version or
+                        file_version(os.fstat(batch.fileno())) != batch_version or
+                        file_version(os.lstat(lock_path)) != lock_version or
+                        file_version(os.lstat(path)) != batch_version or
+                        current_wire_owners(prefix, tokens, now, DHCP_LEASES) != owners or
+                        not production_wire_allowed(directory, opt_in)):
+                    return {}, {}
+                return wire, unowned
+    except (OSError, ValueError, OverflowError):
+        return {}, {}
+
+
+def trial_host_rows(now, starts):
+    path = os.path.join(PRODUCTION_EVIDENCE, "lan-flow-hosts.tsv")
+    reader = "lan-flow-hosts.py"
+    accepted = []
+    try:
+        directory = os.lstat(PRODUCTION_EVIDENCE)
+        if (directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700)
+                or observers_disabled(PRODUCTION_EVIDENCE) or not active_name_trial(reader)):
+            return []
+        with open(path, "rb", opener=nofollow) as batch:
+            info = os.fstat(batch.fileno())
+            version = private_file_version(info)
+            if not recent_handoff(info, now) or info.st_size > WIRE_LIMIT * 384:
+                return []
+            for index in range(WIRE_LIMIT + 1):
+                line = batch.readline(385)
+                if not line:
+                    break
+                if index == WIRE_LIMIT or len(line) > 384 or not line.endswith(b"\n"):
+                    return []
+                row = line[:-1].decode("ascii").split("|")
+                if len(row) == 7 and tuple(row[1:6]) in starts:
+                    accepted.append(row)
+            if (file_version(os.fstat(batch.fileno())) == version and
+                    file_version(os.lstat(path)) == version and
+                    not observers_disabled(PRODUCTION_EVIDENCE) and active_name_trial(reader)):
+                return accepted
+    except (OSError, ValueError, OverflowError):
+        pass
+    return []
+
+
+def wire_row(row):
+    if (len(row) != 5 or not row[0].isdigit() or len(row[0]) > 10 or
+            not row[4].isdigit() or len(row[4]) > 3 or not 0 <= int(row[4]) <= 600):
+        return None
+    name = hostname(row[3])
+    if name:
+        return (row[1], row[2]), (int(row[0]), name, int(row[4]))
 
 
 def bindings(events, dns_path, hosts_path, now, baseline=""):
@@ -258,22 +447,30 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             dns.setdefault((row[1], row[4]), []).append((stamp.timestamp(), name, 601))
     # Verified replies on the local LAN carry an explicit TTL. Do not let
     # a duplicate log line silently extend a known expiry.
+    directory = os.path.dirname(hosts_path)
+    production = not lab and PRODUCTION_EVIDENCE in (os.path.abspath(directory), os.path.realpath(directory))
+    opt_in = dns_opt_in() if production else None
     wire = {}
-    wire_path = os.path.join(os.path.dirname(hosts_path), "lan-dns-answers.tsv")
-    owners = wire_owners(wire_path, now) if lab else None
-    for row in rows(wire_path, 20000):
-        if (len(row) != 5 or not row[0].isdigit() or len(row[0]) > 10 or
-                not row[4].isdigit() or len(row[4]) > 3 or not 0 <= int(row[4]) <= 600):
-            continue
-        peer = (row[1], row[2])
-        if owners is not None and row[1] not in owners:
-            # A duplicate TTL-less journal entry has no independent owner
-            # evidence. Direct handshake names remain usable.
-            dns.pop(peer, None)
-            continue
-        name = hostname(row[3])
-        if peer in peers and name:
-            wire.setdefault(peer, []).append((int(row[0]), name, int(row[4])))
+    if production:
+        wire, unowned = production_wire(os.path.join(PRODUCTION_EVIDENCE, "lan-dns-answers.tsv"), now, peers, opt_in)
+        for peer, packets in unowned.items():
+            # A journal duplicate cannot supply independent lease ownership.
+            covered = {(ts, name) for ts, name, ttl in packets}
+            dns[peer] = [(ts, name, ttl) for ts, name, ttl in dns.get(peer, ()) if not any(
+                (second, name) in covered and abs(second - ts) <= 1
+                for second in range(int(ts) - 1, int(ts) + 2))]
+    else:
+        wire_path = os.path.join(directory, "lan-dns-answers.tsv")
+        owners = wire_owners(wire_path, now) if lab else None
+        for fields in rows(wire_path, WIRE_LIMIT):
+            row = wire_row(fields)
+            if row is None:
+                continue
+            peer, packet = row
+            if owners is not None and peer[0] not in owners:
+                dns.pop(peer, None)
+            elif peer in peers:
+                wire.setdefault(peer, []).append(packet)
     for peer, packets in wire.items():
         # Keep actual TTLs separate from the log-only veto below.
         answers = packets.copy()
@@ -287,7 +484,8 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                 ttl = 0
             answers.append((ts, name, ttl))
         dns[peer] = answers
-    for row in rows(hosts_path, 20000):
+    host_rows = ([] if opt_in else trial_host_rows(now, starts)) if production else rows(hosts_path, WIRE_LIMIT)
+    for row in host_rows:
         key = tuple(row[1:6])
         if len(row) != 7 or key not in starts or not row[0].isdigit():
             continue

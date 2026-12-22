@@ -1,5 +1,8 @@
 # Traffic Observatory Module Overview
 
+[Guarded DNS observation](docs/guarded-dns.md) ·
+[Дополнительный сбор DNS](docs/guarded-dns.md#дополнительный-сбор-dns)
+
 [Temporary DNS and connection name trial](docs/name-trial.md) ·
 [Проверка источников имён](docs/name-trial.md#проверка-источников-имён)
 
@@ -233,9 +236,10 @@ An optional connection start links the original DNS answer while the kernel
 confirms the same connection. A retained stream ID keeps its name until
 continuity breaks. A legacy start alone expires after one hour. A terminal
 event for an existing ID contributes only its last positive increment.
-Optional readers join verified resolver replies and visible TCP TLS, QUIC
-Initial and redirect metadata in bounded RAM. Unknown and conflicting
-names stay out of name coverage.
+The experimental [DNS observer](docs/guarded-dns.md) uses verified replies
+in bounded RAM. It requires explicit opt-in. The separate temporary trial
+can also inspect visible TLS, QUIC Initial and redirect metadata. Unknown
+and conflicting names stay out of name coverage.
 Existing history contains no missing events to replay.
 
 The DNS reader supports plain logs and numbered transactions, including

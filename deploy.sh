@@ -421,6 +421,11 @@ install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-device-counters-snapshot" \
   /jffs/scripts/lan-device-counters-snapshot
 
+# Older schedulers start any installed reader. Install the opt-in gate first.
+install_fully_managed_script \
+  "$REMOTE_STAGE/scripts/cron-traffic-evidence" \
+  /jffs/scripts/cron-traffic-evidence
+
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-flow-events.py" \
   /jffs/scripts/lan-flow-events.py
@@ -445,10 +450,6 @@ install_fully_managed_script \
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/sing-box-route-evidence-snapshot" \
   /jffs/scripts/sing-box-route-evidence-snapshot
-
-install_fully_managed_script \
-  "$REMOTE_STAGE/scripts/cron-traffic-evidence" \
-  /jffs/scripts/cron-traffic-evidence
 
 install_fully_managed_script \
   "$REMOTE_STAGE/scripts/lan-flow-facts-rollback" \

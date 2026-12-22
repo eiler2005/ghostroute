@@ -37,6 +37,19 @@ class CadenceTests(unittest.TestCase):
                 self.assertTrue(f'upload_file {source} "${{REMOTE_STAGE}}/scripts/{name}"' in deploy)
                 self.assertTrue(f'install_fully_managed_script "$REMOTE_STAGE/scripts/{name}" /jffs/scripts/{name}\n' in deploy)
 
+    def test_install_guarded_cron_before_optional_readers(self):
+        import yaml
+        role = yaml.safe_load((ROOT/'ansible/roles/stealth_routing/tasks/main.yml').read_text())
+        scripts = [item for task in role if task.get('ansible.builtin.copy', {}).get('src') ==
+                   '{{ playbook_dir }}/../../modules/traffic-observatory/router/{{ item }}'
+                   for item in task['loop']]
+        deploy = (ROOT/'deploy.sh').read_text().replace('\\\n  ', '')
+        def position(name):
+            return deploy.index(f'install_fully_managed_script "$REMOTE_STAGE/scripts/{name}" ')
+        for reader in ('lan-flow-hosts.py', 'lan-dns-answers.py'):
+            self.assertLess(scripts.index('cron-traffic-evidence'), scripts.index(reader))
+            self.assertLess(position('cron-traffic-evidence'), position(reader))
+
     def test_counter_readers_do_not_invoke_accounting_maintenance(self):
         for name in ['lan-device-counters-snapshot','mobile-reality-counters-snapshot']:
             with self.subTest(reader=name), tempfile.TemporaryDirectory() as d:
@@ -95,6 +108,63 @@ class CadenceTests(unittest.TestCase):
                 (folder / 'meminfo').write_text(f'MemAvailable: {memory} kB\n')
                 (folder / 'loadavg').write_text(load + '\n')
                 self.assertEqual(subprocess.run(['sh', '-c', guard]).returncode == 0, ok)
+
+    def test_persistent_dns_opt_in_survives_reboot_and_never_starts_hosts(self):
+        for case in ('enabled', 'absent', 'wrong', 'symlink', 'trial', 'dns.disabled',
+                     'hosts.disabled', 'events.disabled', 'low_ram', 'old_reader',
+                     'old_consumer', 'failed_poll', 'no_launch_after_window'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                folder = Path(d)
+                calls = folder / 'calls'
+                state = folder / 'state'
+                mode = folder / 'mode'
+                if case != 'absent':
+                    mode.write_text("dns\nextra\n" if case == 'wrong' else "dns\n")
+                    if case == 'symlink':
+                        mode.rename(folder / 'other')
+                        mode.symlink_to(folder / 'other')
+                if case == 'trial':
+                    (folder / 'trial').mkdir()
+                (folder / 'loadavg').write_text('0.50 0.40\n')
+                (folder / 'meminfo').write_text('MemAvailable: %s kB\n' %
+                                                 (170000 if case == 'low_ram' else 240000))
+                py = folder / 'python'
+                py.write_text('#!/bin/sh\nprintf "%s %s %s\\n" "${4##*/}" "$5" "$GHOSTROUTE_EVIDENCE_DEADLINE" >> "' + str(calls) + '"\n')
+                py.chmod(0o700)
+                for script, tag in [('lan-flow-events.py', 'guarded-dns-consumer-v1'),
+                                    ('lan-dns-answers.py', 'guarded-dns-v1'), ('lan-flow-hosts.py', '')]:
+                    if (case, script) in [('old_reader', 'lan-dns-answers.py'), ('old_consumer', 'lan-flow-events.py')]:
+                        tag = ''
+                    (folder / script).write_text('# ' + tag + '\n')
+                job = folder / 'cron-traffic-evidence'
+                source = (R / job.name).read_text().replace('/proc/', d + '/')
+                for path, target in [('/tmp/ghostroute-lan-flow', state), ('/opt/bin/python3', py),
+                                     ('/jffs/configs/traffic-name-observer', mode),
+                                     ('/tmp/ghostroute-name-trial', folder / 'trial')]:
+                    source = source.replace(path, str(target))
+                # Delayed polls may still start the ordinary event reader.
+                job.write_text(source.replace('date +%s', 'echo 1800000090' if case == 'no_launch_after_window'
+                                               else 'echo 1800000062'))
+                sampler = folder / 'lan-flow-facts-snapshot'
+                sampler.write_text('#!/bin/sh\necho "|reason=sampled|" > "' + str(state / 'lan-flow-facts.status')
+                                   + '"\nexit ' + ('1' if case == 'failed_poll' else '0') + '\n')
+                sampler.chmod(0o700)
+                for cycle in range(2 if case == 'enabled' else 1):
+                    if cycle:
+                        (state / 'lan-flow-facts.status').unlink()
+                        state.rmdir()
+                    state.mkdir()
+                    if case.endswith('.disabled'):
+                        (state / case).touch()
+                    calls.write_text('')
+                    subprocess.run(['sh', '-c', '. "$0"; wait', str(job)], check=True,
+                                   timeout=5, capture_output=True)
+                    expected = [] if case in ('events.disabled', 'failed_poll') else ['lan-flow-events.py  1800000355']
+                    if case == 'enabled':
+                        expected.append('lan-dns-answers.py --guarded 1800000353')
+                    self.assertCountEqual(calls.read_text().splitlines(), expected)
+        self.assertIn('# guarded-dns-v1\n', (R / 'lan-dns-answers.py').read_text())
+        self.assertIn('# guarded-dns-consumer-v1\n', (R / 'lan-flow-events.py').read_text())
 
     def test_dns_backlog_advances_only_under_budget_without_replay(self):
         for load, expected in [('0.50 0.40', 8), ('0.50 6.10', 2)]:

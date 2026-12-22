@@ -839,14 +839,16 @@ counters collected independently keep their own totals.
 
 #### Name evidence in private RAM
 
-After a successful poll, the scheduler starts the optional event and
-metadata readers only with at least 128 MiB available and one- and
+After a successful poll, the scheduler starts the optional connection
+event reader only with at least 128 MiB available and one- and
 five-minute load averages at most six. Missing resource readings skip
 the optional batch. The regular counter sampler retains its own limits
 and continues on schedule. A skip can leave subsequent flows without
 a witnessed start.
 
-The same job can start two low-priority metadata readers. Both install a
+The same job can start one [guarded DNS reader](guarded-dns.md) when
+explicitly enabled. The host reader is reserved for the separate
+[temporary trial](name-trial.md). Both readers install a
 kernel filter **before** binding to the LAN. They do not write packets,
 visit URLs, request bodies, TLS keys or persistent per-connection logs.
 There is no listener on a network port. No command changes forwarding,
@@ -911,19 +913,19 @@ limits and the time between listeners. Measure the effect using the
 #### Operating and reverting the observers
 
 Run the accounting, DNS and collection groups before installing the readers.
-Install the helper scripts before the sampler and cron entry. Check one
+Install the guarded scheduler before either optional reader. Enable only
+after verifying the new event helper and DNS reader together. Check one
 baseline and consecutive five-minute samples. Require healthy RAM and source
 status, no input or output clipping, consistent direction and route totals,
 then verify the Console full import. Its normal interval starts 15 minutes
 after the last completed run. The separate six-hour rollup is unchanged.
 
-Create `hosts.disabled` in the private LAN flow directory to prevent both
-metadata readers from starting next cycle. `events.disabled` stops new
-event and metadata jobs and suppresses event handoff. Both switches clear
-on reboot. For rollback restore the previous cron and sampler from Git,
-then retire the new readers after their bounded observation finishes.
-Keep counters and stored history intact. Follow the separate accounting
-owner rollback above if that owner also changed.
+Follow the [enable, pause and rollback procedure](guarded-dns.md).
+The temporary `dns.disabled` and legacy `hosts.disabled` switches block
+the additional DNS observer. The broader `events.disabled` switch also
+suppresses the connection listener and its handoff. Never restore an old
+scheduler while optional readers are installed. It can start both on
+file presence alone. Preserve counters, logs and stored history.
 
 ### Internet and local network counters
 

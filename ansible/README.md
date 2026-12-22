@@ -490,6 +490,11 @@ The `stealth_routing` role and `deploy.sh` both install `cron-traffic-evidence`,
 `/jffs/scripts`. They install `lan-flow-facts-snapshot` alongside
 `traffic-rollup-lib`, `traffic-rollup-snapshot` and `traffic-rollup-export`.
 
+Both deployment paths install the guarded scheduler before the optional
+readers. Neither creates nor replaces the operator's DNS opt-in. See
+[Guarded DNS observation](../modules/traffic-observatory/docs/guarded-dns.md)
+for activation, boot behavior and safe rollback.
+
 The full `20-stealth-router.yml` playbook also copies
 `lan-traffic-accounting-refresh` and `lan-device-counters-snapshot` after
 supervisor recovery. This copy step leaves execution to existing firewall
