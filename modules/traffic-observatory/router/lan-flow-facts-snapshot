@@ -49,6 +49,91 @@ done
 timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
 start_epoch="$(date '+%s')"
 
+private_status_dir() {
+  ls -ldn "$1" 2>/dev/null | awk 'NR==1 && $1=="drwx------" && $3==0 {ok=1} END{exit !ok}'
+}
+
+# Include only outcomes from completed reader slots in the already authorized
+# sampler status. Never include an address, query, packet or arbitrary log text.
+observer_summary() {
+  previous=$((start_epoch - (start_epoch - 60) % 300 - 300))
+  runtime=/tmp/ghostroute-name-v2
+  history=/tmp/ghostroute-traffic-evidence
+  set --
+  production=1
+  if [ "$STATE_DIR" != /tmp/ghostroute-lan-flow ]; then
+    production=0
+    runtime="$STATE_DIR/name-v2"
+    history="$STATE_DIR"
+  fi
+  if [ ! -L "$history" ] && [ -f "$history/lan-dns-guard.status.json" ] &&
+      [ ! -L "$history/lan-dns-guard.status.json" ]; then
+    if [ "$production" = 0 ] || private_status_dir "$history"; then
+      set -- "$@" "$history/lan-dns-guard.status.json"
+    fi
+  fi
+  skip="$STATE_DIR/guarded-dns-shell.$((previous / 300 % 9))"
+  if [ -f "$skip" ] && [ ! -L "$skip" ]; then set -- "$@" "$skip"; fi
+  if [ -d "$runtime/$previous" ] && [ ! -L "$runtime" ] && [ ! -L "$runtime/$previous" ] &&
+      { [ "$production" = 0 ] || { private_status_dir "$runtime" && private_status_dir "$runtime/$previous"; }; }; then
+    for part in shell reader.json; do
+      file="$runtime/$previous/$part"
+      if [ -f "$file" ] && [ ! -L "$file" ]; then set -- "$@" "$file"; fi
+    done
+  fi
+  if [ "$#" = 0 ] && ! grep -q '|observer=' "$STATUS_FILE" 2>/dev/null; then return; fi
+  if [ -f "$STATUS_FILE" ]; then set -- "$STATUS_FILE" "$@"; fi
+  ls -ldn "$@" 2>/dev/null | awk -v n="$#" -v prod="$production" '
+    $1 !~ /^-/ || $2 != 1 || (prod && ($3 != 0 || $1 != "-rw-------")) ||
+      $5 !~ /^[0-9]+$/ || $5 > 4096 {bad=1}
+    END {exit (bad || NR != n)}
+  ' || return
+  # Read at most one final status per source. Only locally produced private
+  # files have this format. A missing result must not turn into a success.
+  awk -F'|' -v last="$previous" '
+    function field(name,    pattern,value) {
+      pattern = "\"" name "\":\"[a-z0-9_]*\""
+      if (!match($0, pattern)) return ""
+      value = substr($0, RSTART, RLENGTH)
+      sub(/^[^:]*:"/, "", value)
+      sub(/"$/, "", value)
+      return value
+    }
+    function add(ts,reason) {
+      if (ts <= last && ts >= last-2400 && (last-ts)%300 == 0 &&
+          reason ~ /^(complete|start_memory|start_window_elapsed|load|memory|memory_below_100_mib|iowait|rss_limit|swap_enabled|reader_error|disabled|runtime_unavailable|late|facts_unavailable|resources_unavailable|legacy_conflict|incomplete_observation|output_conflict|reader_no_receipt|scheduler_missing|kernel_drops|packet_limit|event_limit|clock_changed|signal|publication_timeout|resource_probe_failed|history_limit|iowait_unavailable|busy|capture_limit|observer_error|no_leases|no_eligible_leases|lock_conflict|policy_unavailable|reader_conflict|mode_disabled|trial_conflict|disabled_flag|hosts_conflict|plan_inactive|status_conflict)$/) result[ts]=reason
+    }
+    FNR!=1 || length($0)>4096 {next}
+    FILENAME ~ /lan-flow-facts.status$/ {
+      for (i=1;i<=NF;i++) if ($i ~ /^observer=/) {
+        n=split(substr($i,10),history,",")
+        for (j=1;j<=n && j<=9;j++) {
+          split(history[j],v,":")
+          if (v[1] ~ /^[0-9]+$/) add(v[1],v[2])
+        }
+      }
+      next
+    }
+    FILENAME ~ /guarded-dns-shell[.]/ {split($0,v,":"); if (v[1]==last) add(last,v[2]);next}
+    FILENAME ~ /\/shell$/ {
+      if ($1!="launch" && $1!="disabled") add(last,$1)
+      next
+    }
+    index($0,"\"epoch\":" last ",") {
+      outcome=field("outcome")
+      if (outcome=="complete") add(last,"complete")
+      else if (outcome=="skipped") add(last,field("reason"))
+    }
+    END {
+      sep="|observer="
+      for (t=last-2400;t<=last;t+=300) if (t in result) {
+        printf "%s%.0f:%s",sep,t,result[t]
+        sep=","
+      }
+    }
+  ' "$@" 2>/dev/null || true
+}
+
 status() {
   state="$1"
   reason="$2"
@@ -60,9 +145,9 @@ status() {
   # The private directory is owned by root. Firmware may lack mktemp.
   status_tmp="$STATE_DIR/.status.$$"
   [ ! -e "$status_tmp" ] && [ ! -L "$status_tmp" ] || exit 1
-  printf '%s|%s|reason=%s|rows=%s|facts=%s|duration_ms=%s|acct=%s|input_capped=%s|dropped_groups=%s|dropped_bytes=%s|source=conntrack\n' \
+  printf '%s|%s|reason=%s|rows=%s|facts=%s|duration_ms=%s|acct=%s|input_capped=%s|dropped_groups=%s|dropped_bytes=%s|source=conntrack%s\n' \
     "$timestamp" "$state" "$reason" "$rows" "$facts" "$duration_ms" "$acct" \
-    "${input_capped:-0}" "${dropped_groups:-0}" "${dropped_bytes:-0}" > "$status_tmp" &&
+    "${input_capped:-0}" "${dropped_groups:-0}" "${dropped_bytes:-0}" "$(observer_summary)" > "$status_tmp" &&
     mv -f "$status_tmp" "$STATUS_FILE" || { rm -f "$status_tmp"; exit 1; }
 }
 

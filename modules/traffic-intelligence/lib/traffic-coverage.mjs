@@ -185,7 +185,7 @@ export function trafficCoverage(report, options = {}) {
   return analyzeTrafficCoverage(report, options);
 }
 
-function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactIds) {
+function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, p2pFactIds) {
   if (report.schema_version !== 3 || !Array.isArray(report.traffic_facts)) {
     throw new Error("Expected a traffic-facts v3 report");
   }
@@ -196,6 +196,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
   function countType(type, confidence, bytes) {
     byType[type] ??= confidenceBytes();
     byType[type][confidence] += bytes;
+    if (type !== "possible_p2p_video") details?.type(type, confidence, bytes);
   }
   const unnamed = { shared: 0, rejected: 0, noStart: 0, noNameAtStart: 0, unavailable: 0 };
   const transport = { tcp: 0, udp: 0, other: 0 };
@@ -305,6 +306,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
     } else if (policyMatches && !observedSourcePolicy) {
       observedSourcePolicy = SOURCE_POLICY.has(`${row.route_source}|${row.route_basis}|${row.matched_ipset ?? ""}`);
     }
+    const clientDetail = details?.observe(row, selected);
     const knownStart = sample?.connections === 1 && sample.connection_start_utc &&
       Date.parse(sample.connection_start_utc) <= Date.parse(row.event_ts_utc);
     if (knownStart) withStart += row.bytes;
@@ -320,6 +322,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
         if (knownStart) namedAtStart += row.bytes;
         const app = classifyAppFamily(row);
         const clientApp = isClientAppMatch(row.connection_host, app);
+        details?.identified(row, !service && clientApp);
         if (!service && clientApp) {
           hostApps += row.bytes;
           transportCoverage.identifiedCatalogBytes += row.bytes;
@@ -329,6 +332,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
           if (label && ["high", "medium"].includes(label.confidence)) countType(label.type, "medium", row.bytes);
         }
       } else {
+        details?.unnamed(row);
         const reason = row.dns_status === "shared" ? "shared" : !sample ? "unavailable"
           : sample.name_source === "invalid" ? "rejected" : !sample.connection_start_utc ? "noStart"
           : sample.name_source ? "rejected" : "noNameAtStart";
@@ -351,7 +355,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
                   !duplicateFacts.has(row.fact_id)) {
                 const ip = canonicalIp(row.destination_ip, family);
                 if (!p2pIpv6Answers.has(JSON.stringify([canonicalIp(row.client_ip), ip]))) {
-                  stunGroup.p2p ??= { bytes: 0, upBytes: 0, peers: new Set(), factIds: p2pFactIds && [] };
+                  stunGroup.p2p ??= { bytes: 0, upBytes: 0, peers: new Set(), factIds: p2pFactIds && [], clientDetail };
                   const p2p = stunGroup.p2p;
                   p2p.bytes += row.bytes;
                   p2p.upBytes += row.bytes_up;
@@ -375,6 +379,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
           const app = classifyAppFamily(row);
           if (app.app_source === "dns_consensus") {
             consensus += row.bytes;
+            details?.consensus(row.bytes);
             if (hasProvedTypeName(row, sample, "consensus") && row.dns_candidate_domains.every(domain =>
               !/^stun[0-9]*\./i.test(domain) && classifyAppFamily(domain).app_category === app.app_category)) {
               countType(app.app_category, "medium", row.bytes);
@@ -397,6 +402,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
     }
     const app = classifyAppFamily({dns_qname: row.dns_qname, sni: row.sni, connection_host: row.connection_host});
     const clientApp = !service && isClientAppMatch(row.dns_qname, app);
+    details?.identified(row, clientApp);
     const canonicalName = name => typeof name === "string" ? name.toLowerCase().replace(/\.$/, "") : "";
     if ([row.sni, row.connection_host].every(name => !name || canonicalName(name) === canonicalName(row.dns_qname)) &&
         hasProvedTypeName(row, sample, "dns")) {
@@ -447,6 +453,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges }, p2pFactId
   }
   let p2pBytes = 0, p2pUpBytes = 0;
   for (const p2p of stableP2pPolls) {
+    details?.p2p(p2p.clientDetail, p2p.bytes);
     p2pBytes += p2p.bytes;
     p2pUpBytes += p2p.upBytes;
     for (const factId of p2p.factIds ?? []) p2pFactIds.add(factId);

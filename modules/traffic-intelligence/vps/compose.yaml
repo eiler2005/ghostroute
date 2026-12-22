@@ -28,6 +28,7 @@ services:
     volumes:
       - ../bin:/analysis/bin:ro
       - ../lib:/analysis/lib:ro
+      - /var/lib/ghostroute-network-catalog:/catalog:ro
       - type: bind
         source: /opt/ghostroute-console/data/snapshots
         target: /snapshots

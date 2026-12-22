@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { mskWindowBounds } from "../src/lib/time/window.mjs";
@@ -1081,11 +1082,14 @@ const trafficTypesDir = path.join(dataDir, "traffic-types");
 fs.mkdirSync(trafficTypesDir, { mode: 0o700 });
 const observedAt = minutesAgo => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
 const confidence = (high = 0, medium = 0, low = 0, unknown = 0) => ({ high, medium, low, unknown });
+const windowStart = observedAt(45);
+const windowEnd = observedAt(5);
+const generatedAt = observedAt(3);
 fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
-  diagnosticOnly: true, generatedAt: observedAt(3), processedAt: observedAt(1),
+  diagnosticOnly: true, generatedAt, processedAt: observedAt(1),
   status: "below_minimum", polls: 9, reasons: [],
   coverage: {
-    firstSampleUtc: observedAt(45), lastSampleUtc: observedAt(5), flowBytes: 1000,
+    firstSampleUtc: windowStart, lastSampleUtc: windowEnd, flowBytes: 1000,
     destinations: { identifiedBytes: 600 }, applications: { identifiedCatalogBytes: 450 },
     trafficTypes: {
       typedBytes: 500, tentativeBytes: 120, unknownBytes: 380, byConfidence: confidence(300, 200, 120, 380),
@@ -1093,6 +1097,30 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
         video_streaming: confidence(300), messenger: confidence(0, 200),
         possible_p2p_video: confidence(0, 0, 120), unknown: confidence(0, 0, 0, 380),
       },
+    },
+  },
+  intelligence: {
+    windowStart, windowEnd, catalogAt: generatedAt, flowBytes: 1000, downloadBytes: 760, uploadBytes: 240,
+    namedBytes: 600, appBytes: 450, typedBytes: 500, udpHttpsBytes: 160,
+    networks: [
+      { key: "google", downloadBytes: 140, uploadBytes: 40 },
+      { key: "cloudflare", downloadBytes: 50, uploadBytes: 20 },
+    ],
+    fullVps: { flowBytes: 300, udpBytes: 180, identifiedBytes: 100, unidentifiedUdpBytes: 120 },
+    collector: { slots: 9, complete: 9, skipped: 0, missing: 0, reasons: {} },
+  },
+}), { mode: 0o600 });
+const fixtureClient = createHash("sha256").update("test-iphone-heavy").digest("hex");
+fs.writeFileSync(path.join(trafficTypesDir, "clients.json"), JSON.stringify({
+  generatedAt,
+  clients: {
+    [fixtureClient]: {
+      windowStart, windowEnd, catalogAt: generatedAt, flowBytes: 250, downloadBytes: 200, uploadBytes: 50,
+      namedBytes: 100, appBytes: 90, typedBytes: 100, udpHttpsBytes: 100,
+      networks: [{ key: "google", downloadBytes: 60, uploadBytes: 20 }],
+      types: [{ key: "video_streaming", bytes: 100, confidence: "high" }],
+      fullVps: { flowBytes: 180, udpBytes: 120, identifiedBytes: 65, unidentifiedUdpBytes: 100 },
+      collector: null,
     },
   },
 }), { mode: 0o600 });

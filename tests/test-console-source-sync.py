@@ -77,11 +77,11 @@ class ConsoleSourceSync(unittest.TestCase):
         app.mkdir()
         shared.mkdir(parents=True)
         (app / 'package.json').write_text('{}')
-        sync_task = PLAYBOOK.split('- name: Sync the four shared', 1)[1].split('    - name:', 1)[0]
+        sync_task = PLAYBOOK.split('- name: Sync the shared classification sources', 1)[1].split('    - name:', 1)[0]
         self.assertIn('tags: [never, console_ui]', sync_task)
         libraries = re.findall(r'^        - ([a-z-]+\.mjs)$', sync_task, re.M)
         self.assertCountEqual(libraries, ['app-family.mjs', 'classification.mjs', 'traffic-coverage.mjs',
-                                          'traffic-name-evidence.mjs'])
+                                          'traffic-name-evidence.mjs', 'network-catalog.mjs'])
         for name in libraries:
             (shared / name).write_text('export {}')
         accounting = shared / 'accounting'

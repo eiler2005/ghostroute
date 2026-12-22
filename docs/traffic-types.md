@@ -42,6 +42,13 @@
 
 ### Как обновляется сводка
 
+В [режиме v2](../modules/traffic-observatory/docs/traffic-intelligence-v2.md#русский)
+у общей карточки и клиента одно диагностическое окно. Входящие и исходящие
+байты уже включены в объём потоков. Подтверждённое имя, приложение, тип и
+сеть назначения отвечают на разные вопросы. Группа сети описывает часть
+трафика без имени и не прибавляется к общему объёму. Признак возможного
+QUIC не устанавливает приложение, сайт или вид контента.
+
 1. Раз в пять минут штатный сборщик роутера обновляет ограниченные окна
    LAN и DNS в RAM. После перезагрузки часть истории может исчезнуть.
    Дополнительных заданий cron, журналов на USB и изменений маршрутов нет.
@@ -200,6 +207,13 @@ WebRTC verification remains an optional manual check on the Mac.
 
 ### Collection and release
 
+The [v2 view](../modules/traffic-observatory/docs/traffic-intelligence-v2.md#english)
+uses a single diagnostic window for the LAN and client details. Download
+and upload already form the flow total. Name, application, traffic type and
+network ownership are distinct measures. Network groups cover a subset of
+unnamed bytes. Never add them to flow totals. A possible QUIC signal alone
+cannot identify an application, a site or the content.
+
 1. The regular router readers update bounded LAN and DNS windows in RAM
    every five minutes. Reboots can lose recent data. No additional router
    process, USB journal, schedule or routing change is required.
@@ -329,6 +343,7 @@ docker exec ghostroute-traffic-intelligence node bin/traffic-watch.mjs status /o
 ```
 
 Console data subdirectory `traffic-types` holds private `latest.json`,
+a single generation-matched `clients.json`,
 a failure marker `watch-state.json` when needed and up to 672 reports over
 seven days. Overlapping windows must never be added together. The aggregate
 is diagnostic only. The existing accounting database remains authoritative.

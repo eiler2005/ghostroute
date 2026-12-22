@@ -492,7 +492,7 @@ class TrialTest(unittest.TestCase):
 
     def test_unreaped_child_stops_trial_and_preserves_its_lock(self):
         class StuckChild:
-            pid = 12345
+            pid = 8734
 
             def poll(self):
                 return None

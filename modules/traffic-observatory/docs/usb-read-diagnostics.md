@@ -1,0 +1,104 @@
+# Mobile accounting and isolated sampler diagnostics
+
+## Mobile accounting
+
+On an approved pilot, create `/tmp/ghostroute-mobile-accounting` with owner
+root and mode `0700` and add an empty root-owned `enabled` file with mode
+`0600`. The marker expires one hour after its modification time. A future
+timestamp disables the pilot. The normal five-minute
+job uses the cursor when Entware Python is available, at least 128 MiB of
+RAM is available and swap is disabled. The Linux reader is limited to 48 MiB
+of virtual address space. The cursor and its temporary replacement are each
+limited to 64 KiB, with up to 4,096 cached addresses. Keep the directory
+private because the cursor includes observed client IPs.
+
+The cursor represents today's addresses in the current log. A warm refresh
+checks the file identity, metadata and bounded prefix and boundary hashes.
+Cold start, date change, rotation, truncation and detected rewriters trigger
+a scan of the current file. This assumes the service appends between rotations.
+An in-place rewrite with growth that also preserves both checked ranges can
+escape detection. The reader reevaluates any unterminated final record after
+the next append. Each refresh supplies the full address set to the existing
+accounting rules, including after a firewall rebuild. Concurrent cursor
+refreshes share a kernel lock. An interrupted write leaves the previous
+cursor usable. Missing, invalid or oversized state and files use the cold
+scan or the legacy streaming scan as applicable.
+
+The full scan resumes on the first poll after expiry. Remove `enabled` to
+resume it early. Stop or wait for
+an active refresh before removing its directory. The opt-in and cursor are
+lost on reboot. Run the synthetic replay with
+`python3 -B modules/traffic-observatory/tests/test_mobile_reality_accounting.py`.
+
+## Isolated sampler
+
+For an approved timing sample, create `/tmp/ghostroute-isolated-timing` with
+owner root and mode `0700`, then create an empty root-owned `enabled`
+file with mode `0600`. Timing runs only while the marker is less than one
+hour old at poll start. It rejects future timestamps. After a scheduled
+poll finishes, read the private
+`last-poll.json` there. It contains the UTC completion timestamp, fixed
+stage names, elapsed and process CPU time in microseconds, and an error flag.
+A poll that raises an exception reports a failure and includes the time
+since its last completed stage. The child process CPU is outside
+the process CPU clock. The elapsed time includes child waits and storage
+waits. Compare several successful polls before using a stage as evidence of
+an I/O bottleneck. A poll killed before publication may leave the preceding
+result. Each publication replaces the prior result. Remove `enabled` to stop
+collection and remove the result when done. The diagnostic uses no USB
+output. Keep durable SQLite, JSONL and checksum verification in service
+throughout the measurement.
+
+# Учёт мобильных клиентов и диагностика изолированного сборщика
+
+## Учёт мобильных клиентов
+
+Для согласованного пилота создайте каталог
+`/tmp/ghostroute-mobile-accounting` с владельцем root и правами `0700`
+и пустой файл `enabled` с владельцем root и правами `0600`. Файл действует
+один час с момента последнего изменения. Время изменения в будущем
+отключает пилот. Штатное
+задание запускает чтение с позиции курсора,
+если доступен Python из Entware, свободно не менее 128 МиБ ОЗУ по
+`MemAvailable` и выключен swap. В Linux виртуальная память процесса
+ограничена 48 МиБ. Курсор и временный файл замены занимают до 64 КиБ каждый.
+Курсор хранит до 4096 IP-адресов клиентов, поэтому доступ к каталогу закрыт.
+
+Курсор хранит адреса за текущий день из текущего журнала. При повторном запуске
+сверяются идентификатор файла, метаданные и хеши ограниченных участков
+в начале файла и у границы прочитанного. Первый запуск, смена суток,
+ротация, усечение и обнаруженная перезапись приводят к чтению текущего
+журнала целиком. Между ротациями сервис должен дописывать журнал в конец.
+Перезапись с увеличением размера может остаться незамеченной, если оба
+проверяемых участка сохранятся. Незавершённая последняя строка разбирается
+заново после дописывания. Штатные правила учёта получают полный список
+адресов при каждом запуске, в том числе после пересоздания межсетевого
+экрана. Параллельные обновления курсора блокируются ядром. Прерванная запись
+оставляет предыдущий курсор. При отсутствии данных, некорректном курсоре
+или превышении ограничений применяется полное либо исходное потоковое чтение.
+
+Полное чтение возобновится при первом запуске после истечения часа.
+Для досрочного возврата удалите `enabled`.
+Дождитесь окончания текущего обновления перед удалением каталога. При
+перезагрузке настройка и курсор теряются. Локальная проверка использует
+синтетический журнал в `tests/test_mobile_reality_accounting.py` этого модуля.
+
+## Изолированный сборщик
+
+Для согласованной диагностики создайте каталог
+`/tmp/ghostroute-isolated-timing` с владельцем root и правами `0700`
+и пустой файл `enabled` с владельцем root и правами `0600`. На момент
+начала опроса файлу должно быть меньше часа. Время изменения в будущем
+отключает диагностику. После завершения
+штатного опроса прочитайте закрытый файл `last-poll.json` в этом каталоге.
+В нём время завершения по UTC, фиксированные названия этапов,
+длительность и процессорное время процесса в микросекундах и признак ошибки.
+Если опрос прерывается из-за исключения, в результате отмечается ошибка и
+записывается время с последнего завершённого этапа. Процессорное
+время не учитывает дочерние процессы, а общая длительность включает
+ожидание дочерних процессов и I/O. Сравните несколько успешных опросов,
+прежде чем судить о задержках. Если процесс остановлен до публикации,
+файл может содержать результат предыдущего запуска. Каждый результат
+заменяет предыдущий. Для остановки удалите `enabled`. По окончании удалите
+результат. Диагностика не пишет на USB. На время замеров оставьте штатные
+SQLite, JSONL и контроль целостности в работе.

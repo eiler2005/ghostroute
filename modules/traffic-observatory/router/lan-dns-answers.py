@@ -1,6 +1,7 @@
 #!/opt/bin/python3
 """Match IPv4 DNS exchanges on the LAN in RAM. Never export queries or packets."""
 # guarded-dns-v1
+# guarded-name-v2
 import ctypes
 import fcntl
 import hashlib
@@ -191,7 +192,7 @@ def request_flush(*_):
     flush = True
 
 
-def observe(leases, deadline, check=None):
+def observe(leases, deadline, check=None, stats=None):
     events, pending = set(), {}
     count = 0
     # Protocol 0 receives nothing before filter installation. ETH_P_ALL
@@ -209,14 +210,22 @@ def observe(leases, deadline, check=None):
             except socket.timeout:
                 continue
             count += 1
+            if stats is not None:
+                stats["packets"] = count
             now = time.time()
             if count % 256 == 0:
                 pending = {key: pair for key, pair in pending.items() if 0 <= now - pair[0] <= 10}
             events.update(consume(packet, addr[2], addr[4], local, leases, pending, now))
             if len(events) > LIMIT or count > 40000:
+                if stats is not None:
+                    stats["loss_reason"] = "capture_limit"
                 raise OverflowError("DNS batch limit")
         _, drops = struct.unpack("=II", sock.getsockopt(263, 6, 8))  # SOL_PACKET, PACKET_STATISTICS
+        if stats is not None:
+            stats["kernel_drops"] = drops
         if drops:
+            if stats is not None:
+                stats["loss_reason"] = "kernel_drops"
             raise ValueError("incomplete DNS batch")
     return events
 
@@ -462,6 +471,8 @@ def guard_resources():
 
 
 class GuardedDNS:
+    start_minimum = 200 * MIB
+
     def __init__(self, epoch, clock=time):
         self.epoch, self.clock = epoch, clock
         self.wall, self.mono = clock.time(), clock.monotonic()
@@ -571,7 +582,7 @@ class GuardedDNS:
         if self.low_since is not None and now - self.low_since >= (5 if handoff else 10):
             raise GuardStopped("memory")
         if starting:
-            if ram < 200 * MIB:
+            if ram < self.start_minimum:
                 return "start_memory"
             if load > 6:
                 return "load"
@@ -583,7 +594,7 @@ class GuardedDNS:
             raise GuardStopped("iowait")
         return ""
 
-    def capture(self, path):
+    def admission(self):
         launch_until = self.epoch + 25
         reason = "start_window_elapsed"
         while self.clock.time() <= launch_until:
@@ -601,6 +612,10 @@ class GuardedDNS:
         started = self.clock.time()
         if started > launch_until:
             raise GuardStopped("start_window_elapsed")
+        return started
+
+    def capture(self, path):
+        started = self.admission()
         self.row["start_s"] = int(started - self.epoch)
         duration = self.epoch + 293 - started
         deadline = self.clock.monotonic() + duration
@@ -608,14 +623,21 @@ class GuardedDNS:
         if not leases:
             raise GuardStopped("no_leases")
         self.check(force=True)
-        events = observe(leases, deadline, self.check)
+        events = self.capture_dns(leases, deadline)
         ended = self.clock.time()
         if self.clock.monotonic() < deadline or flush:
             raise GuardStopped("incomplete_observation")
         final = read_leases(int(ended), 0)
         self.check(force=True)
+        self.dns_counts(events, leases, final)
         return publish_observations(path, events, int(started), int(ended), leases, final,
                                     self.check, self.prepare_commit)
+
+    def capture_dns(self, leases, deadline):
+        return observe(leases, deadline, self.check)
+
+    def dns_counts(self, events, leases, final):
+        pass
 
     def artifact(self, name, data):
         path = STATE + "/" + name
@@ -706,7 +728,136 @@ class GuardedDNS:
         return 0 if self.row["outcome"] == "complete" else 1
 
 
-def guarded_main():
+class GuardedV2(GuardedDNS):
+    def __init__(self, epoch, controller):
+        super().__init__(epoch)
+        self.controller = controller
+        self.root = controller["ROOT"]
+        self.plan = controller["plan"]()
+        kind, first, end = self.plan
+        self.slot = f"{self.root}/{epoch}"
+        if not first <= epoch < end or controller["shell_row"](epoch, None)["reason"] != "reader_no_receipt":
+            raise GuardStopped("plan_inactive")
+        self.mode = controller["planned"](kind, (epoch - first) // 300)
+        if kind == "admission":
+            self.start_minimum = 180 * MIB
+        self.row.update(planned_mode=self.mode, packets=0, kernel_drops=None, source_rows=None,
+                        loss_reason=None, eligible_clients=None, eligible_dns_rows=None,
+                        post_run_ram_kib=None)
+
+    def configuration(self):
+        super().configuration()
+        if (os.path.lexists(self.root + "/stop") or os.path.lexists(self.root + "/expired") or
+                self.controller["plan"]() != self.plan):
+            raise GuardStopped("plan_inactive")
+
+    def selected(self):
+        try:
+            return self.controller["selected_clients"]()
+        except (OSError, ValueError, TimeoutError):
+            raise GuardStopped("policy_unavailable") from None
+
+    def capture_dns(self, leases, deadline):
+        self.selected_at_start = self.selected()
+        self.row["eligible_clients"] = len(self.selected_at_start.intersection(leases))
+        return observe(leases, deadline, self.check, self.row)
+
+    def dns_counts(self, events, leases, final):
+        selected = self.selected()
+        stable = {ip for ip in leases if leases[ip] == final.get(ip)}
+        self.row["source_rows"] = sum(row[1] in stable for row in events)
+        self.row["eligible_dns_rows"] = sum(
+            row[1] in stable and row[1] in self.selected_at_start and row[1] in selected for row in events)
+
+    def capture_hosts(self):
+        import runpy
+
+        self.admission()
+        scripts = os.path.dirname(__file__)
+        for filename in ("lan-flow-hosts.py", "lan-quic-initial.py"):
+            info = os.lstat(os.path.join(scripts, filename))
+            if info.st_uid != OWNER or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+                raise GuardStopped("reader_conflict")
+        hosts = runpy.run_path(os.path.join(scripts, "lan-flow-hosts.py"))
+        initial = runpy.run_path(os.path.join(scripts, "lan-quic-initial.py"))["InitialReader"]()
+        selected = self.selected()
+        started = self.admission()
+        self.row["start_s"] = int(started - self.epoch)
+        duration = self.epoch + 293 - started
+        deadline = self.clock.monotonic() + duration
+        leases = {ip: mac for ip, mac in read_leases(int(started), duration).items() if ip in selected}
+        self.row["eligible_clients"] = len(leases)
+        if not leases:
+            raise GuardStopped("no_eligible_leases")
+        events = set()
+        stats = hosts["slot_stats"](int(started))
+        try:
+            hosts["observe"](leases, deadline, events, stats, check=self.check, initial=initial)
+        finally:
+            loss = stats["wire_reason"]
+            self.row.update(packets=stats["packets"], kernel_drops=stats["kernel_drops"],
+                            loss_reason=loss if loss in ("kernel_drops", "packet_limit", "event_limit") else None)
+        if self.clock.monotonic() < deadline:
+            raise GuardStopped("incomplete_observation")
+        final = read_leases(int(self.clock.time()), 0)
+        stable = {ip for ip in self.selected() if ip in leases and leases[ip] == final.get(ip)}
+        accepted = [row for row in events if row[1] in stable]
+        self.row["source_rows"] = len(accepted)
+        self.check(force=True)
+        stage = self.slot + "/hosts.tmp"
+        with open(stage, "x", opener=private_file) as output:
+            for row in sorted(accepted):
+                ip = row[1]
+                lease_digest = hashlib.sha256(f"{self.epoch}|{ip}|".encode() + leases[ip]).hexdigest()
+                print(*row, lease_digest, sep="|", file=output)
+        self.check(force=True)
+        os.replace(stage, self.slot + "/hosts.tsv")
+        self.row["rows"] = len(accepted)
+
+    def finish(self):
+        if self.row["reason"] == "observer_error" and self.row["loss_reason"]:
+            self.row["reason"] = self.row["loss_reason"]
+        try:
+            self.row["post_run_ram_kib"] = guard_resources()[0]
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+        self.row["stop_s"] = max(0, int(self.clock.time() - self.epoch))
+        self.controller["atomic"](self.slot + "/reader.json", self.controller["encode"](
+            dict(self.row, publication=self.batch if self.mode == "dns" else None)))
+        if self.mode == "dns":
+            super().finish()
+
+    def run(self):
+        if self.mode == "dns":
+            return super().run()
+        try:
+            self.confirm_facts()
+            self.configuration()
+            # Share the stock DNS lease lock as well as the scheduler lock.
+            # An independently started older DNS reader must not overlap.
+            path = STATE + "/lan-dns-answers.tsv.lock"
+            with open(path, "a+b",
+                      opener=lambda p, flags: private_file(p, flags | os.O_NONBLOCK)) as lock:
+                if not private_info(os.fstat(lock.fileno())):
+                    raise GuardStopped("lock_conflict")
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise GuardStopped("lock_conflict") from None
+                self.capture_hosts()
+            self.row["outcome"] = "complete"
+        except GuardStopped as exc:
+            self.row["reason"] = str(exc)
+        except (OSError, ValueError, OverflowError, AttributeError, ImportError, struct.error):
+            self.row["reason"] = self.row["loss_reason"] or "observer_error"
+        finally:
+            if os.path.lexists(self.slot + "/hosts.tmp"):
+                os.unlink(self.slot + "/hosts.tmp")
+        self.finish()
+        return 0 if self.row["outcome"] == "complete" else 1
+
+
+def guarded_main(v2=False):
     if LAB or os.geteuid() != OWNER:
         return 1
     started = time.time()
@@ -718,7 +869,18 @@ def guarded_main():
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.close(directory_fd(FACTS))
-        guard = GuardedDNS(epoch)
+        if v2:
+            import runpy
+
+            helper = os.path.join(os.path.dirname(__file__), "lan-name-v2.py")
+            info = os.lstat(helper)
+            if info.st_uid != OWNER or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+                return 1
+            controller = runpy.run_path(helper)
+            os.close(directory_fd(controller["ROOT"]))
+            guard = GuardedV2(epoch, controller)
+        else:
+            guard = GuardedDNS(epoch)
         signal.signal(signal.SIGTERM, guard.stop)
         signal.signal(signal.SIGINT, guard.stop)
         os.nice(10)
@@ -759,9 +921,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["--guarded"]:
+        if sys.argv[1:] in (["--guarded"], ["--guarded-v2"]):
             os.umask(0o077)
-            raise SystemExit(guarded_main())
+            raise SystemExit(guarded_main(sys.argv[1] == "--guarded-v2"))
         if len(sys.argv) != 1:
             raise SystemExit(2)
         main()

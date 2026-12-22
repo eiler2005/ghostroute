@@ -7,6 +7,13 @@ It does not prove that the sampler saw every byte on the network.
 [Traffic Intelligence](traffic-types.md) calculates name and type coverage
 from a common set of observations. Its Console card is diagnostic only.
 
+[Bounded v2 comparison](../modules/traffic-observatory/docs/traffic-intelligence-v2.md#english) ·
+[Сравнение источников имён и критерии приёмки](../modules/traffic-observatory/docs/traffic-intelligence-v2.md#русский).
+Keep missing flow polls, optional reader skips and unverified names separate.
+Network ownership contributes zero bytes to verified names or catalog apps.
+Пропуск опроса, остановка дополнительного сборщика и отсутствие имени
+учитываются отдельно. Владелец сети не добавляет байты в H или A.
+
 ![At least 45% of flow bytes need names and 80% of named bytes need an app](assets/diagrams/ghostroute-coverage-thresholds-45-en.png)
 
 [Критерии на русском](traffic-types.md#русский) · [Схема порогов](assets/diagrams/ghostroute-coverage-thresholds-45-ru.png)

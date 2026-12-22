@@ -18,7 +18,7 @@ function timestamp(value) {
 }
 
 // Share the evidence checks, never the release decision, with diagnostics.
-function checkedSamples(report, now, period) {
+function checkedSamples(report, now, period, details) {
   const invalid = { status: "invalid", dnsPass: false, appsPass: false };
   const raw = report?.traffic_evidence;
   if (report?.schema_version !== 3 || report.source?.source_report !== "traffic-evidence" ||
@@ -83,7 +83,7 @@ function checkedSamples(report, now, period) {
     });
   }
   if (samples.size || !Number.isSafeInteger(totals.reduce((a,b) => a+b, 0))) return invalid;
-  const coverage = trafficCoverage({ ...report, traffic_facts: selected });
+  const coverage = trafficCoverage({ ...report, traffic_facts: selected }, { details });
   return { coverage, totals, counts, times, selected };
 }
 
@@ -112,8 +112,8 @@ export function observedLabHour(report, edges) {
 
 // Fail closed on bad arithmetic or missing evidence. The offline unit tests
 // inject a clock. The release command always takes the current wall clock.
-export function checkTrafficQuality(report, now = Date.now()) {
-  const result = checkedSamples(report, now);
+export function checkTrafficQuality(report, now = Date.now(), details) {
+  const result = checkedSamples(report, now, undefined, details);
   if (!result.coverage) return result;
   const { coverage, totals, counts, times } = result;
   const blocks = [0,3,6].map(i => totals.slice(i,i+3).reduce((a,b) => a+b, 0));

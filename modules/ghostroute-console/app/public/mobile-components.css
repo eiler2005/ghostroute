@@ -335,3 +335,16 @@ body:has(.mobile-shell){background:#101214}
 }
 .mobile-shell [aria-labelledby="traffic-intelligence-title"] details ul {list-style:none;padding:0;margin:0}
 .mobile-shell [aria-labelledby="traffic-intelligence-title"] details li {padding:8px 0;border-top:1px solid var(--stroke);font-size:14px}
+.mobile-shell [aria-labelledby="client-intelligence-title"] {margin-top:16px}
+.mobile-shell [aria-labelledby="client-intelligence-title"] h3 {margin:0 0 5px;font-size:15px}
+.mobile-shell [aria-labelledby="client-intelligence-title"] time {display:inline}
+.mobile-shell [data-intelligence-breakdown] summary {min-height:44px;padding:11px 0;font-weight:600;box-sizing:border-box}
+.mobile-shell [data-intelligence-breakdown] li {display:block;padding:8px 0}
+.mobile-shell [data-intelligence-breakdown] li > div,
+.mobile-shell [data-intelligence-breakdown] dl > div {
+  display:flex;flex-direction:row;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px
+}
+.mobile-shell [data-intelligence-breakdown] dl {margin:8px 0;font-size:13px}
+.mobile-shell [data-intelligence-breakdown] dl > div {padding:5px 0;border:0;border-bottom:1px solid var(--stroke);border-radius:0}
+.mobile-shell [data-intelligence-breakdown] :is(dd,[data-intelligence-directions]) {margin:0;font-size:13px;font-variant-numeric:tabular-nums}
+.mobile-shell [data-intelligence-breakdown] :is(li > span,[data-intelligence-directions]) {display:block;color:var(--dim);font-size:13px}

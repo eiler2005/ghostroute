@@ -1,21 +1,12 @@
 import { bytes } from "@/components/Widgets";
 import type { TrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
+import { NameReaderStatus, share, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
 import styles from "./TrafficIntelligenceCard.module.css";
 
-const utc = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-  hourCycle: "h23", timeZone: "UTC",
-});
-const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-const share = (part: number, total: number) => total ? percent.format(part / total) : "—";
 const confidence = [["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unknown", "Unknown"]] as const;
 const statusLabels = {
   current: "Current", waiting: "Waiting for samples", stale: "Stale", "source-problem": "Source problem",
 };
-
-function UtcTime({ value }: { value: string }) {
-  return <time dateTime={value}>{utc.format(new Date(value))}</time>;
-}
 
 export function TrafficIntelligenceCard({ model }: { model: TrafficIntelligenceModel }) {
   const { status, problem, stale, observationDelayed, report } = model;
@@ -48,11 +39,11 @@ export function TrafficIntelligenceCard({ model }: { model: TrafficIntelligenceM
             </p>
           )}
           <dl className={styles.metrics}>
-            <div><dt>Verified names (H/F)</dt><dd>{share(report.namedBytes, report.flowBytes)}</dd></div>
-            <div><dt>Catalog apps among named (A/H)</dt><dd>{share(report.appBytes, report.namedBytes)}</dd></div>
-            <div><dt>Typed (high + medium)</dt><dd>{share(report.typedBytes, report.flowBytes)}</dd></div>
-            <div><dt>Possible P2P video (low)</dt><dd>{share(report.p2pBytes, report.flowBytes)}</dd></div>
-            <div><dt>Unknown type</dt><dd>{share(report.unknownBytes, report.flowBytes)}</dd></div>
+            <div><dt>Verified names (H/F)</dt><dd>{share(report.shares.named)}</dd></div>
+            <div><dt>Catalog apps among named (A/H)</dt><dd>{share(report.shares.app)}</dd></div>
+            <div><dt>Typed (high + medium)</dt><dd>{share(report.shares.typed)}</dd></div>
+            <div><dt>Possible P2P video (low)</dt><dd>{share(report.shares.p2p)}</dd></div>
+            <div><dt>Unknown type</dt><dd>{share(report.shares.unknown)}</dd></div>
           </dl>
           {report.rows.length > 0 && (
             <details className={styles.details}>
@@ -60,7 +51,7 @@ export function TrafficIntelligenceCard({ model }: { model: TrafficIntelligenceM
               <ul className={styles.rows}>
                 {report.rows.map(row => (
                   <li key={row.key}>
-                    <div className={styles.rowTitle}><strong>{row.label}</strong><span>{bytes(row.bytes)} · {share(row.bytes, report.flowBytes)}</span></div>
+                    <div className={styles.rowTitle}><strong>{row.label}</strong><span>{bytes(row.bytes)} · {share(row.share)}</span></div>
                     <span className={styles.breakdown}>
                       {confidence.filter(([level]) => row.counts[level] > 0)
                         .map(([level, label]) => `${label} ${bytes(row.counts[level])}`).join(" · ")}
@@ -70,6 +61,8 @@ export function TrafficIntelligenceCard({ model }: { model: TrafficIntelligenceM
               </ul>
             </details>
           )}
+          {report.intelligence && <TrafficIntelligenceEvidence intelligence={report.intelligence} />}
+          {report.collector && <NameReaderStatus collector={report.collector} />}
           <p className={styles.window}>Diagnostic estimate. Possible P2P video is a low-confidence signal.</p>
         </>
       )}

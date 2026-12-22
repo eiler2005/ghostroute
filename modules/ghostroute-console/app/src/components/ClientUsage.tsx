@@ -1,8 +1,11 @@
 import { ArrowUpRight, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { bytes, shortDateTime } from "./Widgets";
 import { clientUsageForDevice, selectedClientValue } from "@/lib/server/selectors/clients";
+import { getClientTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
 import type { ConsoleFilters } from "@/lib/server/types";
 import type { SearchParams } from "@/lib/server/page";
+import { TrafficIntelligenceBreakdown, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
+import intelligenceStyles from "./TrafficIntelligenceCard.module.css";
 
 type Props = {
   client: Record<string, any>;
@@ -23,6 +26,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
   const usage = clientUsageForDevice(client, filters, {
     family, query, recent, view, page: param("usagePage"), fallbackDomains: mobile,
   });
+  const intelligence = getClientTrafficIntelligenceModel(client);
   const path = mobile ? "/m/clients" : "/clients";
   const base = new URLSearchParams();
   for (const key of ["period", "search", "route", "channel", "trafficClass", "confidence",
@@ -122,6 +126,17 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
         </nav>
       )}
       <p className="usage-note">Connections can include background activity. DNS queries alone add no traffic.</p>
+      {intelligence && (
+        <section className={intelligenceStyles.client} aria-labelledby="client-intelligence-title">
+          <h3 id="client-intelligence-title">Latest sampled traffic</h3>
+          <p>
+            <UtcTime value={intelligence.windowStart} /> to <UtcTime value={intelligence.windowEnd} /> UTC
+            {" · "}{bytes(intelligence.flowBytes)} sampled. Independent of the selected period and filters.
+          </p>
+          <TrafficIntelligenceBreakdown title="Traffic types" rows={intelligence.types} />
+          <TrafficIntelligenceEvidence intelligence={intelligence} />
+        </section>
+      )}
     </section>
   );
 }

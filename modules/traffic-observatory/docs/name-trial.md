@@ -1,5 +1,9 @@
 # Controlled name observation
 
+For the newer single-reader experiment use the
+[bounded v2 procedure](traffic-intelligence-v2.md#english). The procedure
+below is the separate legacy comparison.
+
 [Русский](#проверка-источников-имён)
 
 For ongoing DNS-only collection, see [Guarded DNS observation](guarded-dns.md).
@@ -100,6 +104,9 @@ the DNS share, host share, app share among named bytes, TCP and UDP
 separately. This diagnostic never replaces the [live quality check](../../../docs/traffic-quality.md).
 
 # Проверка источников имён
+
+Для нового опыта с одним дополнительным сборщиком используйте
+[описание v2](traffic-intelligence-v2.md#русский). Ниже описан прежний режим.
 
 Для постоянного наблюдения есть [отдельный режим DNS](guarded-dns.md#дополнительный-сбор-dns).
 Перед новым сравнением выключите его и уберите установленные дополнительные

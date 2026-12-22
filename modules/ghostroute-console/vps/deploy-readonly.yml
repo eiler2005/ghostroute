@@ -596,7 +596,7 @@
       become: false
       changed_when: true
 
-    - name: Sync the four shared classification sources used by the Console image
+    - name: Sync the shared classification sources used by the Console image
       tags: [never, console_ui]
       ansible.builtin.copy:
         src: "{{ ghostroute_console_release_root }}/modules/traffic-intelligence/lib/{{ item }}"
@@ -607,6 +607,7 @@
         - classification.mjs
         - traffic-coverage.mjs
         - traffic-name-evidence.mjs
+        - network-catalog.mjs
 
     - name: Sync the verified Traffic Intelligence accounting library
       tags: [never, console_ui]

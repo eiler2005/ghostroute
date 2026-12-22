@@ -17,6 +17,78 @@ spec.loader.exec_module(module)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_timing_opt_in_is_private_and_replaces_last_poll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            enabled = state / 'enabled'
+            target = state / 'last-poll.json'
+            with patch.object(module, 'TIMING_STATE', state):
+                module.PollTiming().publish(False)
+                self.assertFalse(target.exists())
+                enabled.touch(mode=0o644)
+                enabled.chmod(0o644)  # Restrictive test process umasks mask the requested mode.
+                module.PollTiming().publish(False)
+                self.assertFalse(target.exists())
+                enabled.chmod(0o600)
+                with patch.object(module.time, 'monotonic_ns', side_effect=[1000, 9000]), \
+                        patch.object(module.time, 'process_time_ns', side_effect=[1000, 3000]):
+                    timing = module.PollTiming()
+                    timing.mark('export')
+                    old_umask = os.umask(0o077)
+                    try:
+                        timing.publish(False)
+                    finally:
+                        os.umask(old_umask)
+                sample = json.loads(target.read_text())
+                self.assertRegex(sample.pop('completed_at'), r'^\d{4}-\d{2}-\d{2}T.*Z$')
+                self.assertEqual(sample, {
+                    'schema_version': 1, 'failed': False, 'stages': {'export': {'wall_us': 8, 'cpu_us': 2}},
+                })
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+                self.assertLess(target.stat().st_size, 1024)
+                module.PollTiming().publish(True)
+                sample = json.loads(target.read_text())
+                self.assertRegex(sample.pop('completed_at'), r'^\d{4}-\d{2}-\d{2}T.*Z$')
+                self.assertEqual(sample, {
+                    'schema_version': 1, 'failed': True, 'stages': {},
+                })
+                self.assertEqual({path.name for path in state.iterdir()}, {'enabled', 'last-poll.json'})
+
+    def test_timing_marker_requires_empty_file_with_age_under_an_hour(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            marker = state / 'enabled'
+            marker.touch(mode=0o600)
+            modified = marker.stat().st_mtime_ns
+            with patch.object(module, 'TIMING_STATE', state):
+                for elapsed, expected in ((-1, False), (0, True), (3600 * 10**9 - 1, True), (3600 * 10**9, False)):
+                    with self.subTest(elapsed=elapsed), patch.object(module.time, 'time_ns', return_value=modified + elapsed):
+                        self.assertEqual(module.PollTiming().enabled, expected)
+                marker.write_text('nonempty')
+                self.assertFalse(module.PollTiming().enabled)
+
+    def test_failed_poll_replaces_success_without_swallowing_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            timing = root / 'timing'
+            timing.mkdir(mode=0o700)
+            (timing / 'enabled').touch(mode=0o600)
+            target = timing / 'last-poll.json'
+            with (patch.object(module, 'STATE', root / 'state'),
+                  patch.object(module, 'TIMING_STATE', timing),
+                  patch.object(module.os, 'umask')):
+                with patch.object(module, '_poll', return_value=0):
+                    self.assertEqual(module.main(), 0)
+                self.assertFalse(json.loads(target.read_text())['failed'])
+                with patch.object(module, 'open_store', side_effect=sqlite3.OperationalError('private')):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        module.main()
+                failure = json.loads(target.read_text())
+                self.assertTrue(failure['failed'])
+                self.assertRegex(failure['completed_at'], r'^\d{4}-\d{2}-\d{2}T.*Z$')
+                self.assertIn('interrupted', failure['stages'])
+                self.assertNotIn('private', target.read_text())
+
     def test_collect_requires_enabled_profiles_and_same_process(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'policy.json'

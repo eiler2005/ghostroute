@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-}" in
   --usb)
     echo '[traffic/usb] Local spool, counters and USB observer fixtures'
-    for fixture in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport; do
+    for fixture in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport mobile_reality_accounting; do
       python3 "$ROOT/modules/traffic-observatory/tests/test_$fixture.py"
     done
     bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
@@ -33,11 +33,14 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-lan-dns-answers.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test-lan-dns-guard.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test-lan-name-trial.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test-lan-name-v2.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test_observer_receipts.py"
     bash "$ROOT/tests/test-traffic-evidence-v3.sh"
     ;;
   --intelligence)
     echo '[traffic/intelligence] Traffic Intelligence data contracts, offline'
     cd "$ROOT"
+    python3 modules/traffic-intelligence/tests/test_network_catalog.py
     node --test modules/traffic-intelligence/tests/*.test.mjs
     ;;
   --coverage)
@@ -106,6 +109,7 @@ case "${1:-}" in
     ;;
   --all)
     "$0" --collection
+    "$0" --usb
     "$0" --coverage
     "$0" --data
     "$0" --gui

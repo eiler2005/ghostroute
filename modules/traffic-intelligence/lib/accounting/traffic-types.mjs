@@ -1,5 +1,9 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+import { NETWORKS } from "../network-catalog.mjs";
+import { canonicalDeviceKey } from "./device-attribution.mjs";
 
 const MAX_FILE_BYTES = 64 * 1024;
 const RECENT_MEASUREMENT_MS = 10 * 60_000;
@@ -44,7 +48,7 @@ function utc(value) {
   return normalized === (value.length === 20 ? value.slice(0, -1) + ".000Z" : value) ? normalized : null;
 }
 
-function readSmallJson(path) {
+function readSmallJson(path, limit = MAX_FILE_BYTES) {
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -54,7 +58,7 @@ function readSmallJson(path) {
   }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_FILE_BYTES) throw new Error();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw new Error();
     const buffer = Buffer.allocUnsafe(stat.size + 1);
     let length = 0;
     while (length < buffer.length) {
@@ -66,6 +70,192 @@ function readSmallJson(path) {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)));
   } finally {
     closeSync(fd);
+  }
+}
+
+const ratio = (bytes, total) => total ? bytes / total : null;
+const REASONS = new Map([
+  ["memory", "Memory pressure"], ["start_memory", "Low startup memory"],
+  ["memory_below_100_mib", "Critical memory pressure"], ["iowait", "I/O wait"],
+  ["start_window_elapsed", "Startup timeout"], ["load", "System load"],
+  ["rss_limit", "Reader memory limit"], ["swap_enabled", "Swap active"],
+  ["reader_error", "Reader error"], ["busy", "Reader busy"],
+  ["late", "Late start"], ["facts_unavailable", "Flow sample unavailable"],
+  ["observer_error", "Reader error"], ["lock_conflict", "Reader busy"],
+  ["kernel_drops", "Kernel packet loss"], ["packet_limit", "Packet limit"],
+  ["event_limit", "Event limit"], ["no_eligible_leases", "No eligible clients"],
+  ["sample_unavailable", "Sample unavailable"], ["disabled", "Disabled"],
+]);
+
+function collectorView(raw) {
+  if (raw == null) return null;
+  const { slots, complete, skipped, missing, reasons } = raw;
+  if (slots !== 9 || ![complete, skipped, missing].every(count) || complete + skipped + missing !== slots ||
+      !record(reasons) || Object.keys(reasons).length > slots) throw new Error();
+  let total = 0;
+  const groups = new Map();
+  for (const [reason, value] of Object.entries(reasons)) {
+    if (!count(value) || !value) throw new Error();
+    total += value;
+    const label = REASONS.get(reason) ?? "Other guard or reader failure";
+    groups.set(label, (groups.get(label) || 0) + value);
+  }
+  if (total !== skipped) throw new Error();
+  return { slots, complete, skipped, missing, reasons: [...groups].map(([label, count]) => ({label, count})) };
+}
+
+function checkedDetail(raw, report, client = false) {
+  if (!raw || !report.flowBytes) return null;
+  const { flowBytes, namedBytes, appBytes, typedBytes, uploadBytes, downloadBytes,
+    udpHttpsBytes, consensusBytes = 0 } = raw;
+  const windowStart = utc(raw.windowStart), windowEnd = utc(raw.windowEnd);
+  if (!windowStart || !windowEnd || windowStart !== report.windowStart || windowEnd !== report.windowEnd ||
+      ![flowBytes, namedBytes, appBytes, typedBytes, uploadBytes, downloadBytes, udpHttpsBytes, consensusBytes].every(count) ||
+      !flowBytes || uploadBytes + downloadBytes !== flowBytes || appBytes > namedBytes ||
+      namedBytes > flowBytes || typedBytes > flowBytes || udpHttpsBytes > flowBytes - namedBytes ||
+      consensusBytes > flowBytes - namedBytes || !Array.isArray(raw.networks) ||
+      raw.networks.length > NETWORKS.size) throw new Error();
+  for (const field of ["flowBytes", "namedBytes", "appBytes", "typedBytes"]) {
+    if (client ? raw[field] > report[field] : raw[field] !== report[field]) throw new Error();
+  }
+  const seen = new Set(), networks = [];
+  let networkBytes = 0, up = 0, down = 0;
+  for (const item of raw.networks) {
+    const { key, downloadBytes, uploadBytes } = item;
+    if (!NETWORKS.has(key) || seen.has(key) || !count(downloadBytes) || !count(uploadBytes)) throw new Error();
+    const bytes = downloadBytes + uploadBytes;
+    up += uploadBytes;
+    down += downloadBytes;
+    networkBytes += bytes;
+    seen.add(key);
+    networks.push({ key, label: NETWORKS.get(key), bytes, uploadBytes, downloadBytes,
+      confidence: key === "google" ? "high" : "medium", share: ratio(bytes, flowBytes) });
+  }
+  const unnamedBytes = flowBytes - namedBytes;
+  if (up > uploadBytes || down > downloadBytes || networkBytes > unnamedBytes) throw new Error();
+  const bySize = (a, b) => b.bytes - a.bytes || a.key.localeCompare(b.key);
+  let fullVps = null;
+  if (raw.fullVps) {
+    const { flowBytes: total, udpBytes, identifiedBytes, unidentifiedUdpBytes } = raw.fullVps;
+    if (![total, udpBytes, identifiedBytes, unidentifiedUdpBytes].every(count) ||
+        total > flowBytes || udpBytes > total || identifiedBytes > Math.min(total, namedBytes) ||
+        unidentifiedUdpBytes > Math.min(udpBytes, total - identifiedBytes) ||
+        udpBytes - unidentifiedUdpBytes > identifiedBytes || total - identifiedBytes > unnamedBytes) throw new Error();
+    fullVps = { flowBytes: total, udpBytes, identifiedBytes, unidentifiedUdpBytes };
+  }
+  const types = [];
+  if (client) {
+    if (!Array.isArray(raw.types) || raw.types.length > 128) throw new Error();
+    let confirmed = 0, possible = 0;
+    for (const row of raw.types) {
+      const { key, confidence, bytes } = row;
+      if (!count(bytes) || !["high","medium","low"].includes(confidence) || !LABELS.has(key) ||
+          key === "unknown" || (key === "possible_p2p_video") !== (confidence === "low") ||
+          seen.has(key + ":" + confidence)) throw new Error();
+      seen.add(key + ":" + confidence);
+      if (confidence === "low") possible += bytes;
+      else confirmed += bytes;
+      types.push({ key: key + ":" + confidence, label: LABELS.get(key), bytes, confidence, share: ratio(bytes, flowBytes) });
+    }
+    if (confirmed !== typedBytes || confirmed + possible > flowBytes || possible > unnamedBytes) throw new Error();
+  }
+  const catalogAt = utc(raw.catalogAt);
+  const catalogAge = Date.parse(report.processedAt) - Date.parse(catalogAt);
+  const catalogAvailable = Boolean(catalogAt && catalogAge >= -MAX_CLOCK_SKEW_MS && catalogAge <= 7 * 86400_000);
+  if (client) {
+    const all = report.intelligence;
+    if (catalogAt !== all.catalogAt || uploadBytes > all.uploadBytes || downloadBytes > all.downloadBytes ||
+        unnamedBytes > all.unnamedBytes || udpHttpsBytes > all.udpHttpsBytes ||
+        consensusBytes > all.consensusBytes || (fullVps && (!all.fullVps ||
+          Object.keys(fullVps).some(key => fullVps[key] > all.fullVps[key])))) throw new Error();
+    for (const net of networks) {
+      const peer = all.networks.find(item => item.key === net.key);
+      if (!peer || net.uploadBytes > peer.uploadBytes || net.downloadBytes > peer.downloadBytes) throw new Error();
+    }
+    for (const type of types) {
+      const peer = report.rows.find(item => item.key === type.key.split(":")[0]);
+      if (!peer || type.bytes > peer.counts[type.confidence]) throw new Error();
+    }
+  }
+  if (!catalogAvailable) {
+    networks.length = 0;
+    networkBytes = 0;
+  }
+  return { windowStart, windowEnd, flowBytes, namedBytes, appBytes, typedBytes, unnamedBytes, udpHttpsBytes, consensusBytes, catalogAt,
+    unknownAppBytes: flowBytes - appBytes - consensusBytes, downloadBytes, uploadBytes, catalogAvailable,
+    networkBytes, unresolvedBytes: unnamedBytes - networkBytes, networks: networks.sort(bySize), fullVps,
+    shares: { named: ratio(namedBytes, flowBytes), app: ratio(appBytes, namedBytes), typed: ratio(typedBytes, flowBytes),
+      network: catalogAvailable ? ratio(networkBytes, flowBytes) : null },
+    types: types.sort(bySize), collector: client ? null : collectorView(raw.collector) };
+}
+
+export function loadClientTrafficIntelligence(dataDir, { clientKey }, now = Date.now()) {
+  if (typeof clientKey !== "string" || !clientKey || clientKey.length > 256) return null;
+  const { report, status } = loadTrafficTypes(dataDir, now);
+  if (status !== "current" || !report?.intelligence) return null;
+  try {
+    const sidecar = readSmallJson(join(dataDir, "traffic-types", "clients.json"), 512 * 1024);
+    if (!record(sidecar?.clients) || utc(sidecar.generatedAt) !== report.generatedAt ||
+        Object.keys(sidecar.clients).length > 256) return null;
+    // The attribution index keeps only the last owner. Read bounded source records
+    // so competing claims can veto a digest, including an exact IP key.
+    const owners = new Map();
+    const aliases = new Set([clientKey]);
+    const address = value => {
+      const family = isIP(value);
+      if (family === 4) return value;
+      if (family === 6) return new URL(`http://[${value.split("%", 1)[0]}]/`).hostname;
+      return "";
+    };
+    const claim = (value, owner, candidate) => {
+      const pending = [value];
+      while (pending.length) {
+        const entry = pending.pop();
+        if (typeof entry !== "string") {
+          if (entry && typeof entry === "object") {
+            for (const item of Object.values(entry)) pending.push(item);
+          }
+          continue;
+        }
+        const rawIp = entry.trim();
+        const ip = address(rawIp);
+        if (!ip) continue;
+        if (!owners.has(ip)) owners.set(ip, owner);
+        else if (owners.get(ip) !== owner) owners.set(ip, null);
+        if (candidate && owner === clientKey) aliases.add(rawIp);
+      }
+    };
+    for (const name of ["device-attribution.json", "device-aliases.json", "device-attribution.local.json"]) {
+      const source = readSmallJson(join(dataDir, name), 512 * 1024);
+      if (source === undefined) continue;
+      if (!record(source)) return null;
+      const sections = [source.clients, source.devices ?? (source.clients ? undefined : source)];
+      for (const section of sections) {
+        if (section === undefined) continue;
+        if (!record(section)) return null;
+        for (const [rawKey, entry] of Object.entries(section)) {
+          if (["schema_version", "updated_at", "notes", "clients"].includes(rawKey)) continue;
+          if (!record(entry) && typeof entry !== "string") continue;
+          const owner = String(entry.client_key || canonicalDeviceKey(rawKey) || rawKey).trim().toLowerCase();
+          if (!owner) continue;
+          claim([rawKey, owner, entry.label, entry.display_name, entry.owner, entry.name], owner, false);
+          for (const field of ["aliases", "observed_ids", "observedIds", "ip_aliases", "ips", "ip", "client_ip"]) {
+            claim(entry[field], owner, true);
+          }
+          for (const field of ["mac_aliases", "macs", "mac", "mac_address"]) claim(entry[field], owner, false);
+        }
+      }
+    }
+    const matches = [];
+    for (const key of aliases) {
+      const ip = address(key.trim());
+      if (ip && owners.has(ip) && owners.get(ip) !== clientKey) continue;
+      const id = createHash("sha256").update(key).digest("hex");
+      if (Object.hasOwn(sidecar.clients, id)) matches.push(sidecar.clients[id]);
+    }
+    return matches.length === 1 ? checkedDetail(matches[0], report, true) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -109,8 +299,30 @@ function checkedReport(raw, now) {
   const notes = Array.isArray(raw.reasons) ? [...new Set(raw.reasons)]
     .map(reason => QUALITY.get(reason)).filter(Boolean) : [];
   if (polls !== null && polls < 9 && !notes.includes(QUALITY.get("poll_gap"))) notes.push("Observation window is incomplete.");
-  return { generatedAt, processedAt, windowStart, windowEnd, flowBytes, namedBytes, appBytes, typedBytes,
-    p2pBytes: p2p?.low ?? 0, unknownBytes: totals.unknown, polls, notes, rows };
+  const p2pBytes = p2p?.low ?? 0;
+  const summary = { generatedAt, processedAt, windowStart, windowEnd, flowBytes, namedBytes, appBytes, typedBytes };
+  let intelligence = null;
+  try {
+    const detail = checkedDetail(raw.intelligence, summary);
+    if (detail && coverage.applications.consensusBytes !== undefined &&
+        detail.consensusBytes !== coverage.applications.consensusBytes) throw new Error();
+    if (detail && Object.hasOwn(coverage, "selectedFullVps")) {
+      const source = coverage.selectedFullVps;
+      if (Boolean(detail.fullVps) !== Boolean(source) ||
+          (source && Object.keys(detail.fullVps).some(key => detail.fullVps[key] !== source[key]))) throw new Error();
+    }
+    intelligence = detail;
+  }
+  catch { notes.push("Network detail is inconsistent and was withheld."); }
+  let collector = intelligence?.collector ?? null;
+  if (!flowBytes) {
+    try { collector = collectorView(raw.intelligence?.collector); }
+    catch { notes.push("Reader diagnostics are inconsistent and were withheld."); }
+  }
+  return { ...summary, p2pBytes, unknownBytes: totals.unknown, polls, notes, intelligence, collector,
+    shares: { named: ratio(namedBytes, flowBytes), app: ratio(appBytes, namedBytes), typed: ratio(typedBytes, flowBytes),
+      p2p: ratio(p2pBytes, flowBytes), unknown: ratio(totals.unknown, flowBytes) },
+    rows: rows.map(row => ({ ...row, share: ratio(row.bytes, flowBytes) })) };
 }
 
 export function loadTrafficTypes(dataDir, now = Date.now()) {

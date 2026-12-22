@@ -21,6 +21,13 @@ observer_capacity() {
     END { exit !(available >= minimum && ready) }
   ' /proc/meminfo /proc/loadavg 2>/dev/null
 }
+private_directory() {
+  [ ! -L "$1" ] && [ -d "$1" ] && LC_ALL=C /bin/ls -ldn "$1" 2>/dev/null |
+    awk '$1 == "drwx------" && $3 == 0 { valid=1 } END { exit !valid }'
+}
+v2=/tmp/ghostroute-name-v2
+v2_private=0
+if private_directory "$v2"; then v2_private=1; fi
 
 if [ -x "$SCRIPT_DIR/dns-query-snapshot" ]; then
   # Catch up after a skip without delaying the LAN sample indefinitely.
@@ -33,6 +40,12 @@ if [ -x "$SCRIPT_DIR/dns-query-snapshot" ]; then
 fi
 sampled=0
 sampler="$SCRIPT_DIR/lan-flow-facts-snapshot"
+before_facts=
+if [ "$v2_private" = 1 ] && private_directory "$state" && [ ! -L "$state/lan-flow-facts.status" ] &&
+   [ -f "$state/lan-flow-facts.status" ] && LC_ALL=C /bin/ls -ldn "$state/lan-flow-facts.status" 2>/dev/null |
+     awk '$1 == "-rw-------" && $2 == 1 && $3 == 0 && $5 <= 4096 { valid=1 } END { exit !valid }'; then
+  IFS= read -r before_facts < "$state/lan-flow-facts.status"
+fi
 if [ -x "$sampler" ] && "$@" "$sampler" >/dev/null 2>&1; then
   sampled=1
   # Only load_high returns before reading counters or changing the baseline.
@@ -43,24 +56,159 @@ if [ -x "$sampler" ] && "$@" "$sampler" >/dev/null 2>&1; then
   fi
 fi
 
-# The listener owns no history. It hands one bounded batch to the next poll.
-if [ "$sampled" = 1 ] && [ -x /opt/bin/python3 ] && [ -f "$SCRIPT_DIR/lan-flow-events.py" ] &&
-   [ ! -e "$state/events.disabled" ] && observer_capacity &&
+facts_ready=0
+if [ "$sampled" = 1 ] &&
    grep -Eq '\|reason=(sampled|baseline_initialized|no_new_deltas)\|' "$state/lan-flow-facts.status" 2>/dev/null; then
+  facts_ready=1
+fi
+# The listener owns no history. It hands one bounded batch to the next poll.
+if [ -x /opt/bin/python3 ] && [ -f "$SCRIPT_DIR/lan-flow-events.py" ] &&
+   [ ! -e "$state/events.disabled" ] && observer_capacity &&
+   [ "$facts_ready" = 1 ]; then
   /opt/bin/python3 -I -S -B "$SCRIPT_DIR/lan-flow-events.py" </dev/null >/dev/null 2>&1 &
-  # Full deployments also ship the lab readers. Presence alone never opts in.
-  # Older versions accept unknown arguments, so require both guarded interfaces.
-  mode=/jffs/configs/traffic-name-observer
-  dns="$SCRIPT_DIR/lan-dns-answers.py"
-  if [ -f "$mode" ] && [ ! -L "$mode" ] && [ -f "$dns" ] && [ ! -L "$dns" ] &&
-     [ ! -e /tmp/ghostroute-name-trial ] && [ ! -e "$state/hosts.disabled" ] &&
-     [ ! -e "$state/dns.disabled" ] && [ "$(date +%s)" -lt "$((epoch + 25))" ] &&
-     observer_capacity 184320 && printf 'dns\n' | cmp -s - "$mode" &&
-     grep -qx '# guarded-dns-v1' "$dns" &&
-     grep -qx '# guarded-dns-consumer-v1' "$SCRIPT_DIR/lan-flow-events.py"; then
+fi
+
+# The RAM plan changes only the optional observer. The five-minute facts
+# poll and its event listener run regardless of the diagnostic outcome.
+v2_active=0
+v2_launch=0
+dns="$SCRIPT_DIR/lan-dns-answers.py"
+mode=/jffs/configs/traffic-name-observer
+if [ "$v2_private" = 1 ] &&
+   [ ! -L "$v2/plan" ] && [ -f "$v2/plan" ] &&
+   LC_ALL=C /bin/ls -ldn "$v2/plan" 2>/dev/null |
+     awk '$1 == "-rw-------" && $2 == 1 && $3 == 0 && $5 <= 64 { valid=1 } END { exit !valid }'; then
+  IFS=' ' read -r kind first end boot_first boot_end extra < "$v2/plan"
+  case "$kind" in
+    admission) count=12 ;;
+    abba) count=24 ;;
+    validate-dns|validate-hosts) count=9 ;;
+    *) count=0 ;;
+  esac
+  case "$first:$end:$boot_first:$boot_end" in
+    *[!0-9:]*|:*|*:|*::*|*:[0][0-9]*) count=0 ;;
+  esac
+  IFS=' .' read -r uptime remainder < /proc/uptime
+  case "$uptime" in ''|*[!0-9]*) count=0 ;; esac
+  if [ "$count" -gt 0 ] && [ "${#first}" = 10 ] && [ "${#end}" = 10 ] &&
+     [ "${#boot_first}" -le 10 ] && [ "${#boot_end}" -le 10 ] &&
+     [ "$first" -ge 1000000000 ] && [ "$(( (first - 60) % 300 ))" = 0 ] &&
+     [ "$end" = "$((first + count * 300))" ] && [ -z "$extra" ] &&
+     [ "$boot_end" = "$((boot_first + count * 300))" ]; then
+    # Uptime bounds the plan even if the wall clock jumps or cron misses
+    # the end boundary. Latch expiry so a later correction cannot rearm it.
+    # slot was captured before sampling. Compare against current wall time.
+    wall_elapsed=$(($(date +%s) - first))
+    boot_elapsed=$((uptime - boot_first))
+    drift=$((wall_elapsed - boot_elapsed))
+    if [ "$epoch" -ge "$end" ] || [ "$uptime" -ge "$boot_end" ] ||
+       [ "$drift" -gt 5 ] || [ "$drift" -lt -5 ]; then
+      (set -C; : > "$v2/expired") 2>/dev/null || :
+    fi
+    if [ "$epoch" -ge "$first" ] && [ "$epoch" -lt "$end" ] && [ ! -e "$v2/expired" ] &&
+       [ ! -L "$v2/expired" ] && [ ! -e "$v2/stop" ] && [ ! -L "$v2/stop" ]; then
+      v2_active=1
+    fi
+    # A directory claim is atomic and limits the experiment to one launch
+    # per slot, even if an operator invokes this scheduler twice.
+    if [ "$epoch" -ge "$first" ] && [ "$epoch" -le "$end" ] && mkdir "$v2/$epoch" 2>/dev/null; then
+      reason=launch
+      ram="$(awk '$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ {print $2}' /proc/meminfo)"
+      if [ "$facts_ready" != 1 ]; then
+        reason=facts_unavailable
+      elif [ "$v2_active" != 1 ] || [ ! -f "$mode" ] || [ -L "$mode" ] ||
+           ! printf 'dns\n' | cmp -s - "$mode" ||
+           [ -e "$state/events.disabled" ] || [ -e "$state/hosts.disabled" ] || [ -e "$state/dns.disabled" ]; then
+        reason=disabled
+      elif [ -e /tmp/ghostroute-name-trial ] || [ -L /tmp/ghostroute-name-trial ]; then
+        reason=legacy_conflict
+      elif [ ! -x /opt/bin/python3 ] || [ ! -f "$dns" ] || [ -L "$dns" ] ||
+           ! grep -qx '# guarded-name-v2' "$dns" ||
+           ! grep -qx '# guarded-name-consumer-v2' "$SCRIPT_DIR/lan-flow-events.py"; then
+        reason=runtime_unavailable
+      elif [ "$(date +%s)" -gt "$((epoch + 25))" ]; then
+        reason=late
+      elif [ -z "$ram" ]; then
+        reason=resources_unavailable
+      elif [ "$ram" -lt 204800 ]; then
+        reason=memory
+      elif ! observer_capacity 204800; then
+        reason=load
+      fi
+      receipt="||"
+      after_facts=
+      if [ "$facts_ready" = 1 ]; then
+        IFS= read -r after_facts < "$state/lan-flow-facts.status"
+      fi
+      if [ -n "$after_facts" ] && [ "$after_facts" != "$before_facts" ]; then
+        receipt="$(awk -F'|' '
+          NR == 1 && $3 ~ /^reason=(sampled|baseline_initialized|no_new_deltas)$/ {
+            for (i = 4; i <= NF; i++) {
+              count = split($i, pair, "=")
+              if (pair[1] ~ /^(facts|input_capped|dropped_groups)$/) {
+                if (seen[pair[1]]++ || count != 2 || pair[2] !~ /^[0-9]+$/ || length(pair[2]) > 10)
+                  invalid = 1
+                m[pair[1]] = pair[2]
+              }
+            }
+          }
+          END {
+            if (NR != 1 || invalid) printf "||"
+            else printf "%s|%s|%s", m["facts"], m["input_capped"], m["dropped_groups"]
+          }
+        ' "$state/lan-flow-facts.status" 2>/dev/null)"
+      fi
+      if printf '%s|%s|%s\n' "$reason" "$ram" "$receipt" > "$v2/$epoch/shell"; then
+        [ "$reason" != launch ] || v2_launch=1
+      fi
+    fi
+  fi
+fi
+
+# Full deployments also ship the lab readers. Presence alone never opts in.
+if [ "$v2_launch" = 1 ]; then
+  GHOSTROUTE_EVIDENCE_DEADLINE=$((epoch + 293)) /opt/bin/python3 -I -S -B "$dns" --guarded-v2 </dev/null >/dev/null 2>&1 &
+elif [ "$v2_active" = 0 ] && [ -f "$mode" ] && [ ! -L "$mode" ] &&
+     printf 'dns\n' | cmp -s - "$mode"; then
+  reason=
+  if [ -e "$state/events.disabled" ] || [ -e "$state/hosts.disabled" ] || [ -e "$state/dns.disabled" ]; then
+    reason=disabled
+  elif [ -e /tmp/ghostroute-name-trial ] || [ -L /tmp/ghostroute-name-trial ]; then
+    reason=legacy_conflict
+  elif [ "$facts_ready" != 1 ]; then
+    reason=facts_unavailable
+  elif [ ! -x /opt/bin/python3 ] || [ ! -f "$dns" ] || [ -L "$dns" ] ||
+       ! grep -qx '# guarded-dns-v1' "$dns" ||
+       ! grep -qx '# guarded-dns-consumer-v1' "$SCRIPT_DIR/lan-flow-events.py"; then
+    reason=runtime_unavailable
+  elif [ "$(date +%s)" -ge "$((epoch + 25))" ]; then
+    reason=late
+  elif ! observer_capacity 184320; then
+    reason=load
+    if ! awk '$1 == "MemAvailable:" && $2 >= 184320 {ready=1} END {exit !ready}' /proc/meminfo; then
+      reason=memory
+    fi
+  fi
+  if [ -z "$reason" ]; then
     # The reader enforces its own 200 MiB admission check and per-second limits.
     GHOSTROUTE_EVIDENCE_DEADLINE=$((epoch + 293)) /opt/bin/python3 -I -S -B "$dns" --guarded </dev/null >/dev/null 2>&1 &
+  elif private_directory "$state"; then
+    record="$state/guarded-dns-shell.$((epoch / 300 % 9))"
+    stage="$record.$$"
+    (set -C; printf '%s:%s\n' "$epoch" "$reason" > "$stage") &&
+      mv -f "$stage" "$record"
   fi
+fi
+# All old host batches were available to the poll above. Leave only numeric
+# receipts, including when a poll or the experiment's final slot was missed.
+if [ "$v2_private" = 1 ]; then
+  for batch in "$v2"/[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]/hosts.tsv \
+               "$v2"/[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]/hosts.tmp; do
+    directory="${batch%/*}"
+    if [ -f "$batch" ] && [ ! -L "$directory" ] && [ "${directory##*/}" -lt "$epoch" ]; then
+      rm -f "$batch"
+    fi
+  done
 fi
 if [ -x "$SCRIPT_DIR/sing-box-route-evidence-snapshot" ]; then
   "$@" "$SCRIPT_DIR/sing-box-route-evidence-snapshot" >/dev/null 2>&1

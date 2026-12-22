@@ -75,12 +75,23 @@ test("publishes the whole diagnostic check privately and skips a processed pair 
   const { facts, evidence } = putPair(time);
   assert.equal(run().status, 0);
   const json = readFileSync(latest, "utf8");
-  const { diagnosticOnly, generatedAt, processedAt, ...result } = JSON.parse(json);
+  const { diagnosticOnly, generatedAt, processedAt, intelligence, ...result } = JSON.parse(json);
   assert.equal(diagnosticOnly, true);
   assert.equal(generatedAt, facts.generated_at);
   assert.equal(iso(Date.parse(processedAt)), processedAt);
   assert.ok(Date.parse(processedAt) >= now);
   assert.deepEqual(result, checkTrafficQuality({ ...facts, traffic_evidence: evidence }));
+  assert.equal(intelligence.flowBytes, result.coverage.flowBytes);
+  assert.equal(intelligence.typedBytes, 0);
+  assert.equal(intelligence.uploadBytes, 90);
+  const privatePath = join(output, "clients.json");
+  assert.equal(statSync(privatePath).mode & 0o777, 0o600);
+  const privateJson = readFileSync(privatePath, "utf8");
+  assert.doesNotMatch(privateJson, /private-snapshot-marker|192\.0\.2\.77|203\.0\.113\.1/);
+  const sidecar = JSON.parse(privateJson);
+  assert.equal(sidecar.generatedAt, generatedAt);
+  assert.equal(Object.keys(sidecar.clients).length, 1);
+  assert.equal(Object.values(sidecar.clients)[0].flowBytes, result.coverage.flowBytes);
   assert.equal(statSync(latest).mode & 0o777, 0o600);
   assert.doesNotMatch(json, /private-snapshot-marker|192\.0\.2\.77|203\.0\.113\.1/);
   const original = statSync(latest, { bigint: true });
@@ -90,7 +101,7 @@ test("publishes the whole diagnostic check privately and skips a processed pair 
   assert.equal(readFileSync(latest, "utf8"), json);
   assert.equal(statSync(latest, { bigint: true }).ino, original.ino);
   assert.equal(statSync(latest, { bigint: true }).mtimeNs, original.mtimeNs);
-  assert.deepEqual(readdirSync(output), ["latest.json"]);
+  assert.deepEqual(readdirSync(output).sort(), ["clients.json", "latest.json"]);
 });
 
 test("waits for the newest complete pair, ignoring staging files and never moving backwards", t => {

@@ -15,6 +15,7 @@ import time
 
 STATE = "/tmp/ghostroute-traffic-evidence"
 LAB = "GHOSTROUTE_LAB_STATE" in os.environ
+flush = False
 if LAB:
     if os.environ["GHOSTROUTE_LAB_STATE"] != "/tmp/ghostroute-lab/state" or os.getcwd() != "/tmp/ghostroute-lab":
         raise SystemExit(1)
@@ -272,7 +273,7 @@ class Filter(ctypes.Structure):
     _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
 
 
-def hello_filter(sock, udp=False, pending=None):
+def hello_filter(sock, udp=False, pending=None, *, selected=None):
     # Never open a general TCP capture. For each partial hello admit only
     # its exact next sequence, ACK and endpoint tuple. Cap the copied bytes
     # at IP + variable TCP header + the remaining handshake length.
@@ -314,6 +315,17 @@ def hello_filter(sock, udp=False, pending=None):
         (0x15, 0, 3, 0x90), (0x20, 0, 0, 29), (0x15, 0, 1, 0x6b3343cf),
         (0x06, 0, 0, 4124), (0x06, 0, 0, 0),
     ]
+    if selected is not None:
+        # Replace the TCP true branch with the existing reject instruction.
+        program[5] = (0x15, 11, 12, 6)
+        sources = sorted(int(ipaddress.IPv4Address(ip)) for ip in selected)
+        if not 1 <= len(sources) <= 128:
+            raise ValueError("invalid selected source count")
+        # Reject unselected source addresses before copying packet bytes.
+        program = [(0x20, 0, 0, 12), *[
+            (0x15, len(sources) - index, 0, source)
+            for index, source in enumerate(sources)
+        ], (0x06, 0, 0, 0), *program]
     code = (Instruction * len(program))(*program)
     sock.setsockopt(socket.SOL_SOCKET, 26, bytes(Filter(len(code), code)))  # SO_ATTACH_FILTER
 
@@ -430,26 +442,38 @@ def receive_queue(sock):
         return None
 
 
-def observe(leases, deadline, events, stats=None):
+def observe(leases, deadline, events, stats=None, *, check=None, initial=None):
     # No protocol is bound before installing the filter. Failure disables
     # this source, never falls back to an unfiltered socket.
     import runpy
-    try:
-        module = runpy.run_path(os.path.join(os.path.dirname(__file__), "lan-quic-initial.py"))
-        quic = module["InitialReader"]()
-    except (OSError, AttributeError, ImportError):
-        quic = None
+    guarded = check is not None
+    quic = initial
+    if not guarded:
+        try:
+            module = runpy.run_path(os.path.join(os.path.dirname(__file__), "lan-quic-initial.py"))
+            quic = module["InitialReader"]()
+        except (OSError, AttributeError, ImportError):
+            quic = None
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
         if stats is not None:
             stats["receive_queue_bytes"] = receive_queue(sock)
-        tcp = TcpHellos(stats)
-        hello_filter(sock, quic is not None)
+        tcp = None if guarded else TcpHellos(stats)
+        if guarded:
+            hello_filter(sock, quic is not None, selected=leases)
+        else:
+            hello_filter(sock, quic is not None)
         sock.bind(("br0", 0x0800))
-        sock.settimeout(1)
+        sock.settimeout(0.25 if guarded else 1)
         packets = 0
-        while not flush and time.monotonic() < deadline and len(events) < LIMIT:
+        limit = 1024 if guarded else LIMIT
+        while not flush and time.monotonic() < deadline and len(events) < limit:
+            if guarded:
+                check()
             try:
-                packet = sock.recv(80 + MAX_HELLO + 5 * MAX_PARTS)
+                if guarded:
+                    packet, source = sock.recvfrom(4124)
+                else:
+                    packet = sock.recv(80 + MAX_HELLO + 5 * MAX_PARTS)
                 packets += 1
                 if stats is not None:
                     stats["packets"] = packets
@@ -457,14 +481,17 @@ def observe(leases, deadline, events, stats=None):
                     if stats is not None:
                         stats["wire_reason"] = "packet_limit"
                     raise OSError("handshake batch limit")
+                if guarded and (len(packet) < 20 or source[2] == 4 or
+                                leases.get(socket.inet_ntoa(packet[12:16])) != source[4]):
+                    continue
                 event = host_event(packet, leases, int(time.time()), quic, tcp)
             except socket.timeout:
                 if quic:
                     quic.expire()
                 event = None
-            if tcp.pending:
+            if tcp and tcp.pending:
                 tcp.expire()
-            if tcp.changed:
+            if tcp and tcp.changed:
                 # Replace atomically. An early continuation can be missed,
                 # but it must never be guessed or requested without a filter.
                 hello_filter(sock, quic is not None, tcp.pending)
@@ -477,6 +504,9 @@ def observe(leases, deadline, events, stats=None):
             stats["wire_reason"] = "kernel_drops" if drops else "pressure" if flush else "ok"
         if drops:
             raise OSError("incomplete handshakes")
+        if guarded and len(events) >= limit:
+            stats["wire_reason"] = "event_limit"
+            raise OSError("host batch limit")
 
 
 def slot_stats(start):

@@ -64,11 +64,36 @@ to a single domain and 25 MB linked only to the family. The app row shows
 100 MB, the domain row shows 75 MB, and the detail identifies 25 MB without
 a unique domain.
 
+## Latest sampled traffic
+
+When Traffic Intelligence has a recent observation for the selected client,
+**Latest sampled traffic** appears below Apps and Domains. Use its UTC
+timestamps for this observation window. The Apps and Domains tabs keep the
+selected period and filters.
+
+- **Traffic types** shows the inferred purpose of flows and the confidence
+  for each type. A tentative video signal alone gives no app identity.
+- **Unnamed destinations by network** groups unnamed samples where the
+  network or infrastructure can be identified. The reported network share
+  is relative to all sampled flows in the same window. Download and upload
+  are shown where the source measured each direction.
+- **Unknown app** counts sampled bytes where app evidence was insufficient.
+  **Without a domain** and **Unresolved network** track separate evidence
+  gaps. The same bytes can appear in more than one of these figures.
+- **Selected full VPS traffic** describes observed full-VPS flows, including
+  UDP and its unnamed portion. The all-LAN **Traffic Intelligence** card on
+  **Traffic** shows this breakdown in aggregate and includes collector
+  diagnostics when available. It keeps client identities out of the card.
+
+An older report or a client without a recent matching observation still has
+the usual Apps and Domains tabs.
+
 ## Data path and isolation
 
 `traffic-facts` v3 feeds Console ingestion and the SQLite pyramid. The client
-panel is read-only and uses the existing `client_destination_by_lane` table.
-The UI performs no additional network or router calls. The client and
+Apps and Domains tabs read the existing `client_destination_by_lane` table.
+The latest observation comes from Traffic Intelligence's bounded report for the
+selected client. The UI performs no additional network or router calls. The client and
 application views use the same time range on each level of the pyramid.
 The query first selects the indexed Moscow bucket keys, including the
 bucket containing the end time. The exact UTC bounds include the start

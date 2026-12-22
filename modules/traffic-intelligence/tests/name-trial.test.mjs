@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { snapshot, compare } from "../bin/name-trial.mjs";
+import { fileURLToPath } from "node:url";
+import { snapshot, compare, snapshotV2, compareV2 } from "../bin/name-trial.mjs";
 
 const start = 1_800_000_060;
 const iso = sec => new Date(sec * 1000).toISOString();
@@ -9,7 +14,8 @@ function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec("create table traffic_facts(fact_id primary key,event_ts_utc,bytes,evidence_json,collected_at,evidence_level)");
-  const insert = db.prepare("insert into traffic_facts values(?,?,?,?,?,?)");
+  const insert = db.prepare(`insert into traffic_facts(fact_id,event_ts_utc,bytes,evidence_json,collected_at,evidence_level)
+    values(?,?,?,?,?,?)`);
   function put(n, id, type, bytes, changes = {}) {
     const ts = iso(start + (n + 1) * 300);
     const dns = type === "dns", host = type === "host";
@@ -17,7 +23,7 @@ function fixture(t) {
     const s = { sample_id: id, ts, total_bytes: bytes, out_bytes: 0, in_bytes: bytes,
       status: "ok", source: "conntrack_event_delta", allocation_basis: "observed_delta",
       client_ip: client, remote_ip: ip, proto: "tcp", remote_port: 443, connections: 1,
-      connection_start_utc: iso(start + n * 300 + 9), stream_key: "abcde01234567890",
+      connection_start_utc: iso(start + n * 300 + 9), stream_key: "cafe7a66eafb093d",
       ...(host ? { name_source: "flow_host", connection_name: name, name_observed_utc: iso(start+n*300+10) } : {}),
       ...changes };
     const f = { fact_id: id, sample_id: id, traffic_class: "client", event_ts_utc: ts,
@@ -109,4 +115,203 @@ test("lost, misaligned, conflicting and unsupported observations cannot score", 
   assert.throws(()=>snapshot(db,start+60,1));
   assert.throws(()=>snapshot(db,start,241));
   assert.throws(()=>compare([{...log[0],planned_mode:"other"}],[part]));
+});
+
+function v2Fixture(t) {
+  const { db, put } = fixture(t);
+  db.exec(`alter table traffic_facts add column snapshot_id integer default 3;
+    create table traffic_dns_links(id,client_ip,client_key,destination_ip,snapshot_id,collected_at,evidence_json)`);
+  // The SQL key is the resolved device alias and the full source link
+  // carries the original client key plus the nested raw answer.
+  function dnsProof(id, snapshotId = 3, mutate = _ => {}) {
+    const row = db.prepare("select * from traffic_facts where fact_id=?").get(id);
+    const fact = JSON.parse(row.evidence_json);
+    const sample = JSON.parse(fact.evidence_json).sample;
+    fact.dns_link_id = "link-" + id;
+    const answer = { id: "answer", ts: iso(Date.parse(sample.connection_start_utc) / 1000 - 1),
+      qtype: "A", status: "ok", event_type: "answer", ts_source: "source_seconds",
+      domain: fact.destination, client_ip: fact.client_ip, answer_ip: fact.destination_ip };
+    mutate(answer);
+    const link = { id: fact.dns_link_id, client_ip: fact.client_ip, client_key: fact.client_key,
+      domain: fact.destination, destination_ip: fact.destination_ip, destination_port: 443,
+      protocol: fact.protocol, link_type: "exact_client_ip", confidence: "high", dns_answer_ip: fact.destination_ip,
+      dns_event_ts_utc: answer.ts, flow_event_ts_utc: fact.event_ts_utc,
+      evidence_json: JSON.stringify({ sample_id: fact.sample_id, dns_query: answer }) };
+    db.prepare("update traffic_facts set evidence_json=? where fact_id=?").run(JSON.stringify(fact), id);
+    db.prepare("insert into traffic_dns_links values(?,?,?,?,?,?,?)")
+      .run(link.id, fact.client_ip, "device-alias", fact.destination_ip, snapshotId, fact.event_ts_utc, JSON.stringify(link));
+  }
+  function udpPolicy(id, conflict = false) {
+    const fact = JSON.parse(db.prepare("select evidence_json from traffic_facts where fact_id=?").get(id).evidence_json);
+    const evidence = JSON.parse(fact.evidence_json);
+    const source = { route_source: "ipset", route_basis: "selected_full_vps", matched_ipset: "GR_A_FULL_VPS" };
+    Object.assign(evidence.sample, source, { proto: "udp" });
+    Object.assign(fact, source, { protocol: "udp", route: "VPS", via_vps_bytes: fact.bytes, direct_bytes: 0 });
+    if (conflict) evidence.sample.route_basis = "default_direct";
+    fact.evidence_json = JSON.stringify(evidence);
+    db.prepare("update traffic_facts set evidence_json=? where fact_id=?").run(JSON.stringify(fact), id);
+  }
+  return { db, put, dnsProof, udpPolicy };
+}
+
+test("v2 snapshot joins nested DNS proof despite the ledger alias and replay snapshot", t => {
+  const { db, put, dnsProof, udpPolicy } = v2Fixture(t);
+  put(0, "a", "dns", 40);
+  dnsProof("a", 1);
+  put(0, "b", "dns", 30);
+  dnsProof("b", 3, answer => { answer.client_ip = "192.0.2.99"; });
+  put(0, "c", "host", 20);
+  udpPolicy("c");
+  put(0, "next-window", "unknown", 10, { connection_start_utc: iso(start + 300) });
+  put(1, "conflict", "host", 10);
+  udpPolicy("conflict", true);
+  db.exec("pragma query_only=ON");
+  const part = snapshotV2(db, start, 2, start + 630);
+  assert.doesNotMatch(JSON.stringify(part), /example|198\.51|192\.0|sample_id|fact_id|device-alias/);
+  const [first, second] = part.polls;
+  assert.equal(first.unverifiedDnsRows, 1);
+  assert.equal(first.all.bytes, 100);
+  assert.equal(first.all.dns, 40);
+  assert.equal(first.opened.bytes, 90);
+  assert.equal(first.opened.host, 20);
+  assert.equal(first.selectedUdpOpened.bytes, 20);
+  assert.equal(first.selectedUdpOpened.host, 20);
+  assert.equal(second.selectedUdpAll, null);
+  assert.equal(second.ineligibleOpenedHostRows, 1);
+  assert.throws(() => snapshotV2(db, start, 2, start + 600));
+});
+
+const v2Counts = (bytes, dns, host, apps) => ({ bytes, dns, host, named: dns + host, apps,
+  tcp: 0, tcpNamed: 0, udp: bytes, udpNamed: dns + host });
+
+function duration(kind, offset = 0) {
+  const first = start + offset;
+  const plan = kind === "abba" ? [...Array(6).fill("dns"), ...Array(12).fill("hosts"), ...Array(6).fill("dns")] :
+    Array(kind === "admission" ? 12 : 9).fill(kind === "validate-hosts" ? "hosts" : "dns");
+  const log = journal(plan).map((row, i) => ({
+    ...row, epoch: first + i * 300, pre_python_ram_kib: 205000, admission: { ram_kib: 206000, load: 1, iowait_pct: 1 },
+    post_run_ram_kib: 249000, start_s: 9, stop_s: 293, packets: 15, source_rows: 5, kernel_drops: 0,
+    loss_reason: null, eligible_dns_rows: row.planned_mode === "dns" ? 3 : null,
+  }));
+  const end = first + plan.length * 300;
+  const status = { ...done(plan.length), kind, first_epoch: first, end_epoch: end };
+  const polls = log.map(row => {
+    const bytes = 5 * 1024 * 1024, hosts = row.planned_mode === "hosts";
+    const all = v2Counts(bytes, hosts ? 0 : bytes / 2, hosts ? bytes : 0, bytes / 2);
+    return { epoch: row.epoch, observedAt: row.epoch + 300, samples: 1, excluded: 0,
+      all, opened: all, selectedUdpAll: all, selectedUdpOpened: all,
+      up: 1, down: bytes - 1, unverifiedDnsRows: 0, ineligibleOpenedHostRows: 0 };
+  });
+  return { log, status, part: { diagnosticOnly: true, version: 2, start: first, slots: plan.length,
+    capturedAt: end + 60, polls } };
+}
+
+test("v2 uses fixed washouts and the full timeline, never chooses a remainder after a skip", () => {
+  const { log, status, part } = duration("abba");
+  const result = () => compareV2(log, [part], status);
+  const complete = result();
+  assert.equal(complete.comparisonReady, true);
+  assert.deepEqual(complete.slots.flatMap((slot, i) => slot.transition ? [i] : []), [0, 1, 6, 7, 18, 19]);
+  assert.equal(complete.modes.dns.scored, 8);
+  assert.equal(complete.modes.hosts.scored, 10);
+  assert.deepEqual(complete.blocks.map(block => [block.mode, block.score.slots]),
+    [["dns", 4], ["hosts", 4], ["hosts", 6], ["dns", 4]]);
+  assert.equal(complete.modes.dns.score.opened.namedPct, 50);
+  assert.equal(complete.modes.hosts.score.selectedUdpOpened.hostSharePct, 100);
+  assert.equal(complete.diagnostics.eligibleDnsRows, 36);
+  assert.equal(complete.slots[0].resources.admissionKiB, 206000);
+  assert.equal(complete.slots[6].capture.eligibleDnsRows, null);
+  log[6].outcome = "skipped";
+  log[6].reason = "memory_below_100_mib";
+  log[6].kernel_drops = null;
+  assert.equal(result().skipReasons.memory_below_100_mib, 1);
+  assert.equal(result().diagnostics.unknownDropSlots, 1);
+  assert.equal(result().comparisonReady, false);
+  assert.equal(result().modes.hosts.score, null);
+  assert.equal(result().modes.dns.score, null);
+  assert.throws(() => compareV2(log, [part, part], status));
+});
+
+test("v2 requires a following handoff, unclipped counts, fresh poll times and no host contamination", () => {
+  const { log, status, part } = duration("abba");
+  delete log[1].handoff;
+  part.polls[1].samples = 1200;
+  part.polls[2].observedAt -= 31;
+  part.polls[3].ineligibleOpenedHostRows++;
+  log[4].peak_rss_kib = 32769;
+  status.final_handoff.input_capped = 1;
+  const result = compareV2(log.slice(0, -2).concat(log.at(-1)), [part], status);
+  assert.equal(result.complete, false);
+  assert.equal(result.pollIssues.handoff_mismatch, 3);
+  assert.equal(result.pollIssues.poll_clipped_or_invalid, 1);
+  assert.equal(result.pollIssues.poll_stale, 1);
+  assert.equal(result.pollIssues.host_contamination, 1);
+  assert.equal(result.skipReasons.router_receipt_missing, 1);
+  assert.equal(result.skipReasons.reader_receipt_invalid, 1);
+});
+
+test("v2 rejects irregular adjacent observations even inside their individual 30-second windows", () => {
+  const { log, status, part } = duration("abba");
+  part.polls[0].observedAt += 30;
+  part.polls[1].observedAt -= 30;
+  const result = compareV2(log, [part], status);
+  assert.equal(result.pollIssues.poll_spacing, 1);
+  assert.equal(result.comparisonReady, false);
+});
+
+test("v2 keeps lower post-import admission guarded and validates exactly nine fresh, uninterrupted slots", () => {
+  const admission = duration("admission");
+  admission.log[0].admission.ram_kib = 184320;
+  assert.equal(compareV2(admission.log, [admission.part], admission.status).complete, true);
+  admission.log[0].pre_python_ram_kib = 204799;
+  assert.equal(compareV2(admission.log, [admission.part], admission.status).complete, false);
+  const abba = duration("abba");
+  const prior = compareV2(abba.log, [abba.part], abba.status);
+  const { log, status, part } = duration("validate-dns", 25 * 300);
+  const run = reference => compareV2(log, [part], status, reference);
+  assert.equal(run().validation.status, "insufficient");
+  assert.equal(run({ ...prior, latestCaptureEpoch: status.first_epoch + 1 }).validation.status, "insufficient");
+  assert.equal(run(prior).validation.status, "pass");
+  assert.equal(run(prior).modes.dns.scored, 9);
+  assert.equal(run(prior).validation.destinationsTargetMet, false);
+  assert.equal(run(prior).validation.dnsTargetMet, false);
+  part.polls[0].all.apps = part.polls[0].opened.apps = part.polls[0].selectedUdpAll.apps = part.polls[0].selectedUdpOpened.apps = 0;
+  for (const poll of part.polls.slice(1, 3)) poll.all.apps = 0;
+  assert.equal(run(prior).validation.status, "below_minimum");
+  log[2].outcome = "skipped";
+  log[2].reason = "iowait";
+  assert.equal(run(prior).validation.status, "insufficient");
+});
+
+test("VPS capture wrapper validates and publishes both stdin snapshot formats", t => {
+  const dir = mkdtempSync(join(tmpdir(), "name-trial-capture-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, "fixture.db"), db = new DatabaseSync(dbPath);
+  db.exec(`create table traffic_facts(fact_id,event_ts_utc,bytes,evidence_json,collected_at,evidence_level,snapshot_id);
+    create table traffic_dns_links(id,client_ip,destination_ip,snapshot_id,collected_at,evidence_json)`);
+  db.close();
+  for (const [source, name] of [
+    ["../vps/name-trial-capture.sh", "name-trial-capture.sh"], ["../bin/name-trial.mjs", "name-trial.mjs"],
+  ]) copyFileSync(new URL(source, import.meta.url), join(dir, name));
+  writeFileSync(join(dir, "docker"), `#!/bin/sh
+set -eu
+[ "$1 $2 $3 $4 $5 $6" = 'exec -i -w /traffic-intelligence/lib ghostroute-console node' ]
+shift 6
+[ "$5" = /data/ghostroute.db ]
+cd "$TRIAL_TEST_LIB"
+exec "$TRIAL_TEST_NODE" "$1" "$2" "$3" "$4" "$TRIAL_TEST_DB" "$6" "$7"
+`, { mode: 0o700 });
+  const epoch = Math.floor((Date.now() / 1000 - 60) / 300) * 300 + 60 - 600;
+  const run = (options, prefix) => {
+    execFileSync("sh", [join(dir, "name-trial-capture.sh"), ...options, String(epoch), "1"], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRIAL_TEST_DB: dbPath,
+        TRIAL_TEST_NODE: process.execPath, TRIAL_TEST_LIB: fileURLToPath(new URL("../lib/", import.meta.url)) },
+      timeout: 5000,
+    });
+    return JSON.parse(readFileSync(join(dir, `${prefix}-${epoch}.json`), "utf8"));
+  };
+  assert.equal(run([], "polls").polls[0].epoch, epoch);
+  const v2 = run(["--v2"], "polls-v2");
+  assert.equal(v2.version, 2);
+  assert.equal(v2.polls[0].epoch, epoch);
 });

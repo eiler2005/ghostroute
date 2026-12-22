@@ -34,7 +34,7 @@ function fixture({ named = 4_500_000, firstSlot = 0 } = {}) {
         byte_confidence: "observed" };
       if (peer === 0) {
         const host = `${marker}.googlevideo.com`;
-        Object.assign(sample, { name_source: "flow_host", connection_name: host, stream_key: "0123456789abcdef",
+        Object.assign(sample, { name_source: "flow_host", connection_name: host, stream_key: "cafe7a66eafb093d",
           connection_start_utc: ts, name_observed_utc: ts });
         Object.assign(fact, { connection_host: host, destination: host, destination_kind: "domain",
           destination_confidence: "connection_host" });

@@ -7,7 +7,9 @@ The isolated worker in `vps/` reads the existing paired Console snapshots.
 It publishes diagnostic aggregates for the desktop and mobile traffic views.
 The same calculations are available from the offline CLI.
 
-The [name observation trial](../traffic-observatory/docs/name-trial.md#measurement)
+The [bounded v2 trial](../traffic-observatory/docs/traffic-intelligence-v2.md)
+compares one optional reader at a time. The earlier
+[name observation trial](../traffic-observatory/docs/name-trial.md#measurement)
 compares the usual collector, additional DNS replies, connection names
 and both readers together. [Сравнение источников имён](../traffic-observatory/docs/name-trial.md#проверка-источников-имён).
 
@@ -65,6 +67,10 @@ installation, running web server, router or VPS.
 
 ## Ответственность за данные
 
+В [ограниченном пилоте v2](../traffic-observatory/docs/traffic-intelligence-v2.md#русский)
+источники имён работают по очереди. Сетевой каталог помогает описать
+назначения без имени. Он не меняет значения H/F и A/H.
+
 Библиотека [учёта трафика](lib/accounting/) работает на VPS внутри штатного
 сборщика. Сборщик отвечает за доставку и единственное подключение для записи.
 Библиотека обрабатывает факты v3, устраняет повторы, сверяет интервалы,
@@ -114,6 +120,21 @@ Console получает готовые показатели. [Описание 
 версии Node из `.nvmrc`.
 
 ### Regression tests / Регрессионные проверки
+
+Run `./tests/run-traffic.sh --all` for the offline reader, USB, analyzer,
+SQLite and browser suites. Use the pinned Console Node release and Python 3.
+The [catalog](tests/test_network_catalog.py), [aggregation](tests/network-catalog.test.mjs),
+[private view](tests/traffic-detail-view.test.mjs) and [trial](tests/name-trial.test.mjs)
+fixtures cover source failure, byte conservation, ambiguous aliases, admission
+gaps, handoff order and validation on a separate window. Linux additionally
+exercises the tmpfs and child lifetime checks.
+
+Команда `./tests/run-traffic.sh --all` запускает локальные проверки сбора,
+USB, аналитики, SQLite и интерфейса. Нужны версия Node из Console и Python 3.
+Отдельные тесты проверяют отказ сетевого каталога, сохранение сумм,
+конфликты адресов, пропуски запуска, передачу на следующем опросе и
+приёмку на независимом окне. Проверки tmpfs и завершения дочернего
+процесса требуют Linux.
 
 The [replay tests](tests/incremental-windows.test.mjs) check which changes
 invalidate a bucket. The [SQLite writer tests](../ghostroute-console/app/tests/traffic-writer.test.mjs)

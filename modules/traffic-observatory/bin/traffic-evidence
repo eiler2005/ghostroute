@@ -59,6 +59,7 @@ if [ -z "$STATE_DIR" ] && [ "${GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE:-1}" =
     if ! router_ssh "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/lan-flow-facts.tsv"; then
       rm -f "${TMP_STATE_DIR}/lan-flow-facts.tsv"
     fi
+    router_ssh "$LAN_FLOW_STATUS_READ" > "${TMP_STATE_DIR}/lan-flow-facts.status" || rm -f "${TMP_STATE_DIR}/lan-flow-facts.status"
     if ! router_ssh "$DNS_QUERY_READ" > "${TMP_STATE_DIR}/dns-query-facts.tsv"; then
       rm -f "${TMP_STATE_DIR}/dns-query-facts.tsv"
     fi
@@ -81,10 +82,11 @@ prepare_current_state() {
   local state_file
   if [ -z "$TMP_STATE_DIR" ]; then
     TMP_STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ghostroute-traffic-evidence.XXXXXX")"
-    for state_file in lan-flow-facts.tsv dns-query-facts.tsv lan-device-counters.tsv mobile-reality-counters.tsv sing-box-route-evidence.tsv isolated-channel-deltas.jsonl; do
+    for state_file in lan-flow-facts.tsv lan-flow-facts.status dns-query-facts.tsv lan-device-counters.tsv mobile-reality-counters.tsv sing-box-route-evidence.tsv isolated-channel-deltas.jsonl; do
       if [ "$LOCAL_ROUTER" = 1 ]; then
         case "$state_file" in
           lan-flow-facts.tsv) sh -c "$LAN_FLOW_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
+          lan-flow-facts.status) sh -c "$LAN_FLOW_STATUS_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
           dns-query-facts.tsv) sh -c "$DNS_QUERY_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
           sing-box-route-evidence.tsv) sh -c "$ROUTE_EVIDENCE_READ" > "${TMP_STATE_DIR}/${state_file}"; continue ;;
         esac
@@ -788,12 +790,32 @@ else
   end
 end
 
+# Fixed, bounded status command already shared with the operator report.
+# Do not use a diagnostic receipt as evidence of a zero-volume interval.
+observer_intervals = []
+if state_dir && !state_dir.empty?
+  path = File.join(state_dir, 'lan-flow-facts.status')
+  if File.file?(path) && !File.symlink?(path)
+    line = File.binread(path, 4097).to_s
+    if line.bytesize <= 4096
+      encoded = line.chomp.split('|').find { |v| v.start_with?('observer=') }
+      if encoded && encoded.match?(/\Aobserver=\d{10}:[a-z0-9_]{1,40}(?:,\d{10}:[a-z0-9_]{1,40}){0,8}\z/)
+        observer_intervals = encoded.sub(/\Aobserver=/, '').split(',').map do |value|
+          stamp, reason = value.split(':')
+          { 'epoch' => stamp.to_i, 'reason' => reason }
+        end
+      end
+    end
+  end
+end
+
 output = {
   'schema_version' => 1,
   'generated_at' => generated_at,
   'window' => window,
   'source' => { 'command' => 'traffic-evidence', 'schema' => 'traffic-evidence-v1', 'state_dir' => state_dir },
   'flow_samples' => flow_samples,
+  'observer_intervals' => observer_intervals,
   'lan_device_route_deltas' => lan_device_route_deltas,
   'sing_box_route_evidence' => sing_box_route_evidence,
   'home_reality_samples' => home_reality_samples,

@@ -15,6 +15,7 @@ const mobileRedirects: Record<string, string> = {
 
 test.describe("Traffic Intelligence", () => {
   test("shows the all-LAN diagnosis and native details without client bundles", async ({ page, isMobile }) => {
+    if (isMobile) await page.setViewportSize({ width: 320, height: 700 });
     let blockedScripts = 0;
     await page.route("**/*", route => {
       if (route.request().resourceType() !== "script") return route.continue();
@@ -34,13 +35,48 @@ test.describe("Traffic Intelligence", () => {
       ["Possible P2P video (low)", "12%"]]) {
       await expect(card.locator("dl > div").filter({ hasText: label }).getByText(value, { exact: true })).toBeVisible();
     }
-    const breakdown = card.locator("details");
+    const breakdown = card.locator("details").filter({ hasText: "Type breakdown" });
     await expect(breakdown).not.toHaveAttribute("open");
     await breakdown.getByText("Type breakdown").click();
     await expect(breakdown).toHaveAttribute("open", "");
     await expect(breakdown.getByText("Low 120 B", { exact: true })).toBeVisible();
     await expect(breakdown.getByText("High 300 B", { exact: true })).toBeVisible();
+    await expect(card).toContainText("Unknown app");
+    await expect(card).toContainText("Download 760 B · Upload 240 B");
+    await card.getByText("Unnamed destinations by network", { exact: true }).click();
+    const networks = card.getByRole("list", { name: "Unnamed destinations by network" });
+    await expect(networks).toContainText("Download 140 B · Upload 40 B");
+    await expect(networks).not.toContainText(/YouTube|test-iphone-heavy/i);
+    await card.getByText("Selected full VPS traffic", { exact: true }).click();
+    await expect(card.getByText("Unnamed UDP", { exact: true })).toBeVisible();
+    await card.getByText("Collector diagnostics", { exact: true }).click();
+    await expect(card.getByText("9 of 9 name-reader slots completed · 0 skipped · 0 missing")).toBeVisible();
+    expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await expect(card).not.toContainText(/release requirements|release approval/i);
+  });
+
+  test("opens the latest type and network evidence only for the selected client", async ({ page, isMobile }) => {
+    if (isMobile) await page.setViewportSize({ width: 320, height: 700 });
+    const path = isMobile ? "/m/clients" : "/clients";
+    await page.goto(path + "?client=test-iphone-heavy&period=week&usageView=domains");
+    const usage = page.getByRole("region", { name: "Client usage" });
+    await expect(usage.getByRole("link", { name: /^Domains/ })).toHaveAttribute("aria-current", "page");
+    const latest = usage.getByRole("region", { name: "Latest sampled traffic" });
+    await expect(latest).toContainText("250 B sampled. Independent of the selected period and filters.");
+    await expect(latest.locator("dl > div").filter({ hasText: "Unknown app" }).locator("dd")).toHaveText("160 B");
+    await latest.getByText("Traffic types", { exact: true }).click();
+    const types = latest.getByRole("list", { name: "Traffic types" });
+    await expect(types).toContainText("Video streaming");
+    await expect(types).toContainText(/high confidence/i);
+    await latest.getByText("Unnamed destinations by network", { exact: true }).click();
+    const networks = latest.getByRole("list", { name: "Unnamed destinations by network" });
+    await expect(networks).toContainText("Download 60 B · Upload 20 B");
+    await expect(networks).not.toContainText(/YouTube|Cloudflare/);
+    expect(await usage.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+    await page.goto(path + "?client=test-home-reality-estimated&period=week");
+    await expect(usage.getByRole("heading", { name: /Home Reality Estimated/ })).toBeVisible();
+    await expect(latest).toHaveCount(0);
   });
 });
 
@@ -247,7 +283,7 @@ test("client sites do not manufacture byte-attributed domains from DNS interest"
   await page.goto((isMobile ? "/m/clients" : "/clients") + "?client=test-iphone-heavy&usageView=domains");
   const popular = page.getByRole("region", { name: "Client usage" });
   await expect(popular).toBeVisible();
-  await expect(popular.getByRole("heading")).toContainText("Test/iPhone Heavy");
+  await expect(popular.getByRole("heading", { level: 2 })).toContainText("Test/iPhone Heavy");
   const rows = popular.getByRole("listitem");
   await expect(rows.first()).toBeVisible();
   await expect(popular).not.toContainText("ip-only-dns.example.invalid");
@@ -276,7 +312,7 @@ test("client usage follows the selected device and drills into the same app byte
   if (isMobile) await expect(clientLink).toContainText("Apps & domains");
   await clientLink.click();
   const usage = page.getByRole("region", { name: "Client usage" });
-  await expect(usage.getByRole("heading")).toContainText("Test/iPhone Heavy");
+  await expect(usage.getByRole("heading", { level: 2 })).toContainText("Test/iPhone Heavy");
   await expect(usage).toContainText("Week");
   const summary = usage.getByRole("group", { name: "Traffic measurements" });
   await expect(summary).toContainText("Device counter");
@@ -307,7 +343,7 @@ test("client usage follows the selected device and drills into the same app byte
   expect(url.searchParams.get("client")).toBe("test-iphone-heavy");
   if (isMobile) {
     await page.goto("/m/clients?period=week&client=test-iphone-heavy&search=unmatched&route=Direct");
-    await expect(usage.getByRole("heading")).toContainText("Test/iPhone Heavy");
+    await expect(usage.getByRole("heading", { level: 2 })).toContainText("Test/iPhone Heavy");
     await expect(usage).toContainText("Samples filtered by Direct");
     await expect(page.locator("#inventory .mobile-row")).toHaveCount(0);
   }
@@ -976,8 +1012,12 @@ test("mobile navigation works with native links and a single search field", asyn
   const dock = page.getByRole("navigation", { name: "Mobile Console navigation" });
   await expect(dock.getByRole("link")).toHaveText(["Home", "Flows", "Clients", "Channels", "Health"]);
   await dock.getByRole("link", { name: "Flows" }).click();
+  await expect(page).toHaveURL(/\/m\/traffic(?:[?#]|$)/);
   await expect(page.locator("input[name=search]")).toHaveCount(1);
-  expect(await page.locator("select[name=route]").evaluate(field => field.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  // The streamed document can already contain the form in a hidden segment.
+  const route = page.locator("select[name=route]");
+  await expect(route).toBeVisible();
+  expect(await route.evaluate(field => field.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
   await page.locator(".mobile-more summary").click();
   await page.locator(".mobile-more").getByText("Live", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Client activity summary" })).toBeVisible();

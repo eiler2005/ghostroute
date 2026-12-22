@@ -386,6 +386,16 @@ class HostTests(unittest.TestCase):
         hosts.hello_filter(filt, True, tcp.pending)
         self.assertEqual(filt.run(tail), 0)
 
+    def test_guarded_filter_copies_only_selected_udp_initials(self):
+        filt = Filter()
+        tcp = packet()
+        udp = tcp[:9] + b"\x11" + tcp[10:24] + struct.pack("!HHBI", 1208, 0, 0xc3, 1)
+        hosts.hello_filter(filt, True, selected={client, "192.0.2.200"})
+        self.assertEqual(filt.run(tcp), 0)
+        self.assertEqual(filt.run(udp), 4124)
+        self.assertEqual(filt.run(udp[:12] + socket.inet_aton("192.0.2.200") + udp[16:]), 4124)
+        self.assertEqual(filt.run(udp[:12] + socket.inet_aton("192.0.2.201") + udp[16:]), 0)
+
     def test_filter_clipped_tail_can_complete_only_its_exact_pending_hello(self):
         data = packet()[40:]
         first = segment(data[:40], 500)

@@ -7,6 +7,8 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkTrafficQuality } from "../lib/traffic-quality.mjs";
+import { trafficDetails } from "../lib/traffic-details.mjs";
+import { readNetworkCatalog } from "../lib/network-catalog.mjs";
 
 const PAIR_LIMIT = 384 * 1024 * 1024;
 const OUTPUT_LIMIT = 1024 * 1024;
@@ -134,7 +136,7 @@ function publish(output, result) {
   try {
     try {
       fchmodSync(fd, 0o600);
-      writeFileSync(fd, JSON.stringify(result, null, 2) + "\n");
+      writeFileSync(fd, JSON.stringify(result) + "\n");
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -156,7 +158,8 @@ function snapshot() {
   const loaded = readPair(pair, generatedAt, previous);
   if (!loaded) return 0;
   const { facts, factsStat, evidenceStat } = loaded;
-  const result = checkTrafficQuality(facts);
+  const details = trafficDetails(readNetworkCatalog("/catalog/networks.json"));
+  const result = checkTrafficQuality(facts, Date.now(), details);
   if (!RESULT_STATUSES.has(result.status)) throw new Error();
   for (const key of ["firstSampleUtc", "lastSampleUtc"]) {
     const value = result.coverage[key];
@@ -171,7 +174,12 @@ function snapshot() {
   const latest = readLatest(output);
   if (latest === generatedAt) return 0;
   if (latest && latest > generatedAt) return 2;
-  publish(output, { diagnosticOnly: true, generatedAt, processedAt: new Date().toISOString(), ...result });
+  const { intelligence, clients } = details.finish(result.coverage, facts.traffic_evidence.observer_intervals, generatedAt);
+  // Reader checks the stamp against latest.json. A partial pair cannot identify a client.
+  const detail = { generatedAt, clients };
+  if (Buffer.byteLength(JSON.stringify(detail)) > 512 * 1024) detail.clients = {};
+  publish(join(directory(process.argv[3]), "clients.json"), detail);
+  publish(output, { diagnosticOnly: true, generatedAt, processedAt: new Date().toISOString(), ...result, intelligence });
   return 0;
 }
 

@@ -10,7 +10,8 @@ REALITY_PORT="${HOME_REALITY_PORT:-${GHOSTROUTE_HOME_REALITY_PORT:-}}"
   exit 0
 }
 SINGBOX_LOG="${SINGBOX_LOG:-/opt/var/log/sing-box.log}"
-TMP_IPS="/tmp/mobile-reality-ips.$$"
+CURSOR_DIR="${MOBILE_REALITY_CURSOR_DIR:-/tmp/ghostroute-mobile-accounting}"
+CURSOR_PYTHON="${MOBILE_REALITY_CURSOR_PYTHON:-/opt/bin/python3}"
 
 ensure_chain() {
   iptables -t mangle -N "$1" 2>/dev/null || true
@@ -69,19 +70,219 @@ extract_mobile_ips() {
     }'
 }
 
-ensure_chain "$MOBILE_IN_CHAIN"
-ensure_chain "$MOBILE_OUT_CHAIN"
-ensure_hook "$MOBILE_IN_CHAIN" INPUT --dport
-ensure_hook "$MOBILE_OUT_CHAIN" OUTPUT --sport
+apply_mobile_ips() {
+  ensure_chain "$MOBILE_IN_CHAIN"
+  ensure_chain "$MOBILE_OUT_CHAIN"
+  ensure_hook "$MOBILE_IN_CHAIN" INPUT --dport
+  ensure_hook "$MOBILE_OUT_CHAIN" OUTPUT --sport
+  while IFS= read -r remote_ip; do
+    [ -n "$remote_ip" ] || continue
+    valid_ipv4 "$remote_ip" || continue
+    ensure_rule "$MOBILE_IN_CHAIN" -s "${remote_ip}/32" -j RETURN
+    ensure_rule "$MOBILE_OUT_CHAIN" -d "${remote_ip}/32" -j RETURN
+  done
+  return 0
+}
 
-extract_mobile_ips | sort -u > "$TMP_IPS"
+cached_mobile_ips() {
+  "$CURSOR_PYTHON" -I -S -B - "$CURSOR_DIR" "$SINGBOX_LOG" "$(date +%Y-%m-%d)" <<'PY'
+import fcntl
+import hashlib
+import json
+import os
+import re
+import resource
+import stat
+import sys
+import time
 
-while IFS= read -r remote_ip; do
-  [ -n "$remote_ip" ] || continue
-  valid_ipv4 "$remote_ip" || continue
+MAX_STATE = 65536
+MAX_IPS = 4096
+MAX_LINE = 65536
+ANCHOR = 4096
+IP = re.compile(rb"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")
+CONNECTION = re.compile(rb"\[[0-9]+ [^\]]+\]")
+TAG = b"inbound/vless[reality-in]: inbound connection from "
 
-  ensure_rule "$MOBILE_IN_CHAIN" -s "${remote_ip}/32" -j RETURN
-  ensure_rule "$MOBILE_OUT_CHAIN" -d "${remote_ip}/32" -j RETURN
-done < "$TMP_IPS"
 
-rm -f "$TMP_IPS"
+def valid_ip(value):
+    return (len(value) <= 15 and IP.fullmatch(value)
+            and all(int(part) <= 255 for part in value.split(b".")))
+
+
+def identity(info):
+    return [info.st_dev, info.st_ino]
+
+
+def version(info):
+    return [info.st_mtime_ns, info.st_ctime_ns]
+
+
+def anchors(log, end):
+    tail = max(0, end - ANCHOR)
+    ranges = ((0, min(ANCHOR, end)), (tail, end - tail))
+    digest = hashlib.sha256()
+    for start, length in ranges:
+        block = os.pread(log.fileno(), length, start)
+        if len(block) != length:
+            raise OSError("log shortened while reading")
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def load_cursor(directory):
+    try:
+        fd = os.open("cursor", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+                    and 0 < info.st_size <= MAX_STATE):
+                return {}
+            checksum, data = stream.read(MAX_STATE + 1).split(b"\n", 1)
+            if len(data) + len(checksum) + 1 > MAX_STATE or checksum != hashlib.sha256(data).hexdigest().encode():
+                return {}
+        cursor = json.loads(data)
+        if not (type(cursor["offset"]) is int and type(cursor["size"]) is int
+                and 0 <= cursor["offset"] <= cursor["size"]
+                and isinstance(cursor["ips"], list) and len(cursor["ips"]) <= MAX_IPS
+                and all(valid_ip(ip.encode("ascii")) for ip in cursor["ips"])):
+            return {}
+        return cursor
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return {}
+
+
+def scan(log, date, offset, end, ips):
+    log.seek(offset)
+    provisional = None
+    while offset < end:
+        line = log.readline(min(MAX_LINE + 1, end - offset))
+        if not line or len(line) > MAX_LINE:
+            raise OSError("log shortened or record exceeds scan limit")
+        complete = line.endswith(b"\n")
+        if TAG in line and date in line and CONNECTION.search(line):
+            ip = re.sub(rb":[0-9]+.*$", b"", line.rstrip(b"\n").rsplit(b" inbound connection from ", 1)[-1])
+            if len(ip) > 15 and IP.fullmatch(ip):
+                raise OSError("address spelling exceeds cache limit")
+            if valid_ip(ip):
+                if complete:
+                    ips.add(ip.decode("ascii"))
+                    if len(ips) > MAX_IPS:
+                        raise OSError("client set exceeds cache limit")
+                else:
+                    # Preserve the legacy result, but parse EOF again after an append.
+                    provisional = ip.decode("ascii")
+        if not complete:
+            if offset + len(line) != end:
+                raise OSError("log shortened while reading")
+            break
+        offset += len(line)
+    return offset, provisional
+
+
+def refresh(directory, path, day):
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        try:
+            os.unlink("cursor", dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        return set()
+    with os.fdopen(source, "rb") as log:
+        before = os.fstat(log.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise OSError("not a regular log")
+        size = before.st_size
+        anchor = anchors(log, size)
+        cursor = load_cursor(directory)
+        if (cursor.get("day") == day and cursor.get("file") == identity(before)
+                and 0 < cursor["size"] <= size
+                and (cursor["size"] < size or cursor.get("version") == version(before))
+                and cursor.get("anchors") == (anchor if size == cursor["size"] else anchors(log, cursor["size"]))):
+            offset, ips = cursor["offset"], set(cursor["ips"])
+        else:
+            offset, ips = 0, set()
+        offset, provisional = scan(log, b" " + day.encode("ascii") + b" ", offset, size, ips)
+        after = os.stat(path)
+        if (identity(after) != identity(before) or after.st_size < size
+                or (after.st_size == size and version(after) != version(before))
+                or (after.st_size > size and anchors(log, size) != anchor)):
+            raise OSError("log replaced or rewritten while reading")
+
+    updated = {"day": day, "file": identity(before), "version": version(before),
+               "size": size, "offset": offset, "anchors": anchor, "ips": sorted(ips)}
+    if updated != cursor:
+        data = json.dumps(updated, separators=(",", ":")).encode("ascii")
+        record = hashlib.sha256(data).hexdigest().encode("ascii") + b"\n" + data
+        if len(record) > MAX_STATE:
+            raise OSError("client set exceeds cache limit")
+        try:
+            os.unlink(".cursor", dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        fd = os.open(".cursor", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(record)
+        os.replace(".cursor", "cursor", src_dir_fd=directory, dst_dir_fd=directory)
+    if provisional:
+        ips.add(provisional)
+    return ips
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        directory = 8  # The shell holds this descriptor through rule reconciliation.
+        info = os.fstat(directory)
+        path_info = os.lstat(sys.argv[1])
+        if (not stat.S_ISDIR(path_info.st_mode) or identity(info) != identity(path_info)
+                or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid()):
+            sys.exit(1)
+        enabled = os.stat("enabled", dir_fd=directory, follow_symlinks=False)
+        age_ns = time.time_ns() - enabled.st_mtime_ns
+        if (not stat.S_ISREG(enabled.st_mode) or stat.S_IMODE(enabled.st_mode) != 0o600
+                or enabled.st_uid != os.getuid() or enabled.st_nlink != 1
+                or enabled.st_size != 0 or not 0 <= age_ns < 3600 * 10**9):
+            sys.exit(1)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(75)
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (48 * 1024**2, 48 * 1024**2))
+        ips = refresh(directory, sys.argv[2], sys.argv[3])
+        for ip in sorted(ips):
+            print(ip)
+    except (OSError, ValueError, MemoryError):
+        sys.exit(1)
+PY
+}
+
+refresh_mobile_ips() {
+  if ips="$(cached_mobile_ips)"; then
+    printf '%s\n' "$ips" | apply_mobile_ips
+  else
+    status=$?
+    [ "$status" -eq 75 ] && return 0
+    # Keep the legacy scan under the same lock when decoding or publication fails.
+    extract_mobile_ips | sort -u | apply_mobile_ips
+  fi
+}
+
+# Skip old markers without starting Python when the local find supports -mmin.
+# The reader checks exact age and rejects future timestamps on all builds.
+if [ -f "$CURSOR_DIR/enabled" ] && [ ! -s "$CURSOR_DIR/enabled" ] &&
+   [ -x "$CURSOR_PYTHON" ] &&
+   [ -z "$(find "$CURSOR_DIR/enabled" -mmin +60 -print 2>/dev/null)" ] &&
+   awk '/^MemAvailable:/ { enough=$2>=131072 }
+        /^SwapTotal:/ { no_swap=$2==0 }
+        END { exit !(enough && no_swap) }' "${MOBILE_REALITY_MEMINFO:-/proc/meminfo}"; then
+  if refresh_mobile_ips 8< "$CURSOR_DIR"; then
+    exit 0
+  fi
+fi
+
+extract_mobile_ips | sort -u | apply_mobile_ips

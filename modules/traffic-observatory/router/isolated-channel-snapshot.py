@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
@@ -22,6 +23,7 @@ from amn_counters import extract as extract_amn, profile_keys as amn_profile_key
 from channel_d_spool import collect as collect_d
 
 STATE = Path('/opt/var/log/router_configuration')
+TIMING_STATE = Path('/tmp/ghostroute-isolated-timing')
 RETENTION = timedelta(days=8)
 CLIENT = '/opt/libexec/ghostroute-channel-stats'
 CHANNELS = {
@@ -30,6 +32,51 @@ CHANNELS = {
     'Snell': ('/opt/etc/ghostroute-snell/sing-box-snell', '/opt/etc/ghostroute-snell/policy.json',
               ['snell-lab-%d' % n for n in range(1, 4)]),
 }
+
+
+class PollTiming:
+    """Keep one private, opt-in sample of stage wall time and process CPU time."""
+
+    def __init__(self):
+        self.enabled = False
+        self.stages = {}
+        try:
+            directory = TIMING_STATE.lstat()
+            marker = (TIMING_STATE / 'enabled').lstat()
+            age_ns = time.time_ns() - marker.st_mtime_ns
+            self.enabled = (stat.S_ISDIR(directory.st_mode)
+                            and directory.st_uid == os.getuid()
+                            and stat.S_IMODE(directory.st_mode) == 0o700
+                            and _private_regular(marker) and marker.st_size == 0
+                            and 0 <= age_ns < 3600 * 10**9)
+        except OSError:
+            pass
+        if self.enabled:
+            self.wall = time.monotonic_ns()
+            self.cpu = time.process_time_ns()
+
+    def mark(self, stage):
+        if self.enabled:
+            wall, cpu = time.monotonic_ns(), time.process_time_ns()
+            self.stages[stage] = {'wall_us': (wall - self.wall) // 1000,
+                                  'cpu_us': (cpu - self.cpu) // 1000}
+            self.wall, self.cpu = wall, cpu
+
+    def publish(self, failed):
+        if not self.enabled:
+            return
+        temporary = TIMING_STATE / '.last-poll.json'
+        try:
+            temporary.unlink(missing_ok=True)
+            with temporary.open('x', encoding='ascii') as stream:
+                completed_at = datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+                json.dump({'schema_version': 1, 'completed_at': completed_at,
+                           'failed': failed, 'stages': self.stages},
+                          stream, separators=(',', ':'))
+                stream.write('\n')
+            os.replace(temporary, TIMING_STATE / 'last-poll.json')
+        except OSError:
+            pass
 
 
 @lru_cache(maxsize=2)
@@ -229,78 +276,102 @@ def main(recover=False):
             print('Recovered isolated-channel SQLite store' if backup else
                   'No corrupt isolated-channel SQLite store found')
             return 0
+        timing = PollTiming()
+        result = None
         try:
-            db = open_store(path)
-        except sqlite3.DatabaseError as error:
-            if not corruption_error(error):
-                raise
-            print('Corrupt isolated-channel SQLite store; use --recover-store', file=sys.stderr)
-            return 1
-        prior_tail = export_tail(db)
-        errors = []
-        samples = []
-        for channel, args in CHANNELS.items():
-            try:
-                if (channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file()
-                        and not process_instance(*args[:2], optional=True)):
-                    now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-                    record_gap(db, channel, now, 'inactive')
-                    continue
-                samples.append(collect(channel, *args))
-            except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
-                errors.append(channel)
+            result = _poll(path, timing)
+            return result
+        finally:
+            if result is None:
+                timing.mark('interrupted')
+            timing.publish(result != 0)
+
+
+def _poll(path, timing):
+    try:
+        db = open_store(path)
+    except sqlite3.DatabaseError as error:
+        if not corruption_error(error):
+            raise
+        timing.mark('store_open')
+        print('Corrupt isolated-channel SQLite store; use --recover-store', file=sys.stderr)
+        return 1
+    timing.mark('store_open')
+    prior_tail = export_tail(db)
+    timing.mark('export_bookmark')
+    errors = []
+    samples = []
+    for channel, args in CHANNELS.items():
+        try:
+            if (channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file()
+                    and not process_instance(*args[:2], optional=True)):
                 now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-                record_gap(db, channel, now, 'sampling_failed')
-        now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-        if not Path('/var/run/amneziawg/gr-amn.sock').exists():
-            record_gap(db, 'Amn', now, 'inactive')
-        else:
-            try:
-                samples.append(collect_amn())
-            except (OSError, ValueError, KeyError, IndexError, RuntimeError):
-                errors.append('Amn')
-                record_gap(db, 'Amn', now, 'sampling_failed')
-        for channel in ingest_poll(db, samples):
+                record_gap(db, channel, now, 'inactive')
+                continue
+            samples.append(collect(channel, *args))
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             errors.append(channel)
+            now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
             record_gap(db, channel, now, 'sampling_failed')
-        d_profiles = Path('/opt/etc/ghostroute-observability/channel-d-profiles.json')
-        if not d_profiles.exists() or not channel_d_logging_enabled():
-            record_gap(db, 'D', now, 'inactive')
-        else:
-            try:
-                if collect_d(db, STATE, d_profiles, now):
-                    with db:
-                        mark_available(db, 'D')
-                else:
-                    record_gap(db, 'D', now, 'sampling_failed')
-                    errors.append('D')
-            except (OSError, ValueError, KeyError, RuntimeError):
-                errors.append('D')
-                record_gap(db, 'D', now, 'sampling_failed')
-        cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
-        with db:
-            expired = db.execute('delete from intervals where ts < ?', (cutoff,)).rowcount
-            expired += db.execute('delete from gaps where ts < ?', (cutoff,)).rowcount
-            db.execute('delete from log_cursors where updated_ts < ?', (cutoff,))
-        history = ()
-        # A failed optional observer must not block profile counter publication.
+        finally:
+            timing.mark(channel)
+    now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    if not Path('/var/run/amneziawg/gr-amn.sock').exists():
+        record_gap(db, 'Amn', now, 'inactive')
+    else:
         try:
-            from channel_transport import poll
-            statuses = {lane: ('available' if ok else 'unavailable' if lane in errors else 'inactive')
-                        for lane, ok in db.execute('select channel, available from status')
-                        if lane in ('anyT', 'Snell', 'Amn', 'D')}
-            batches = poll(now, statuses)
-            # Older v3 readers reject new record types. Keep the shadow series
-            # in tmpfs until the consuming release explicitly opts in.
-            if Path(__file__).with_name('publish-channel-observations').is_file():
-                history = batches[-12:]  # One hour of overlap for periodic imports.
-        except (ImportError, OSError, ValueError, IndexError, KeyError, TypeError):
-            errors.append('observations')
-        export(db, STATE, history, changed=bool(expired) or export_tail(db) != prior_tail)
-        db.close()
-        if errors:
-            print('Counter sample unavailable: ' + ', '.join(errors), file=sys.stderr)
-            return 1
+            samples.append(collect_amn())
+        except (OSError, ValueError, KeyError, IndexError, RuntimeError):
+            errors.append('Amn')
+            record_gap(db, 'Amn', now, 'sampling_failed')
+    timing.mark('Amn')
+    for channel in ingest_poll(db, samples):
+        errors.append(channel)
+        record_gap(db, channel, now, 'sampling_failed')
+    timing.mark('ingest')
+    d_profiles = Path('/opt/etc/ghostroute-observability/channel-d-profiles.json')
+    if not d_profiles.exists() or not channel_d_logging_enabled():
+        record_gap(db, 'D', now, 'inactive')
+    else:
+        try:
+            if collect_d(db, STATE, d_profiles, now):
+                with db:
+                    mark_available(db, 'D')
+            else:
+                record_gap(db, 'D', now, 'sampling_failed')
+                errors.append('D')
+        except (OSError, ValueError, KeyError, RuntimeError):
+            errors.append('D')
+            record_gap(db, 'D', now, 'sampling_failed')
+    timing.mark('D')
+    cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    with db:
+        expired = db.execute('delete from intervals where ts < ?', (cutoff,)).rowcount
+        expired += db.execute('delete from gaps where ts < ?', (cutoff,)).rowcount
+        db.execute('delete from log_cursors where updated_ts < ?', (cutoff,))
+    timing.mark('retention')
+    history = ()
+    # A failed optional observer must not block profile counter publication.
+    try:
+        from channel_transport import poll
+        statuses = {lane: ('available' if ok else 'unavailable' if lane in errors else 'inactive')
+                    for lane, ok in db.execute('select channel, available from status')
+                    if lane in ('anyT', 'Snell', 'Amn', 'D')}
+        batches = poll(now, statuses)
+        # Older v3 readers reject new record types. Keep the shadow series
+        # in tmpfs until the consuming release explicitly opts in.
+        if Path(__file__).with_name('publish-channel-observations').is_file():
+            history = batches[-12:]  # One hour of overlap for periodic imports.
+    except (ImportError, OSError, ValueError, IndexError, KeyError, TypeError):
+        errors.append('observations')
+    timing.mark('observations')
+    export(db, STATE, history, changed=bool(expired) or export_tail(db) != prior_tail)
+    timing.mark('export')
+    db.close()
+    timing.mark('store_close')
+    if errors:
+        print('Counter sample unavailable: ' + ', '.join(errors), file=sys.stderr)
+        return 1
     return 0
 
 

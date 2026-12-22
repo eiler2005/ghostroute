@@ -12,11 +12,14 @@
       - lib/app-family.mjs
       - lib/classification.mjs
       - lib/traffic-coverage.mjs
+      - lib/network-catalog.mjs
+      - lib/traffic-details.mjs
       - lib/traffic-name-evidence.mjs
       - lib/traffic-quality.mjs
       - lib/traffic-type-summary.mjs
       - vps/compose.yaml
       - vps/activate.sh
+      - vps/update-network-catalog.py
   tasks:
     - name: Identify the tested revision and reject uncommitted runtime files
       delegate_to: localhost
@@ -73,8 +76,58 @@
         group: "10000"
         mode: "0700"
 
+    - name: Install public network updater outside the isolated analyzer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ghostroute-network-catalog.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Refresh public traffic infrastructure ranges
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          DynamicUser=yes
+          StateDirectory=ghostroute-network-catalog
+          StateDirectoryMode=0755
+          ExecStart=/usr/bin/python3 -I -S -B {{ base }}/releases/{{ revision.stdout }}/vps/update-network-catalog.py
+          ProtectHome=yes
+          ProtectSystem=strict
+          InaccessiblePaths=-/opt/ghostroute-console
+          NoNewPrivileges=yes
+          PrivateTmp=yes
+          MemoryMax=256M
+          MemorySwapMax=0
+          Nice=15
+          TimeoutStartSec=180
+
+    - name: Refresh the catalog daily without router or client data
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ghostroute-network-catalog.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Schedule public traffic infrastructure refresh
+          [Timer]
+          OnCalendar=*-*-* 04:17:00 UTC
+          RandomizedDelaySec=15min
+          [Install]
+          WantedBy=timers.target
+
+    - name: Require an initial catalog before activating network diagnostics
+      ansible.builtin.systemd_service:
+        name: ghostroute-network-catalog.service
+        daemon_reload: true
+        state: restarted
+
     - name: Check an isolated sample and start only the analyzer
       ansible.builtin.command:
         argv: [/bin/sh, vps/activate.sh]
         chdir: "{{ base }}/releases/{{ revision.stdout }}"
       changed_when: true
+
+    - name: Enable the daily catalog refresh after successful activation
+      ansible.builtin.systemd_service:
+        name: ghostroute-network-catalog.timer
+        state: started
+        enabled: true

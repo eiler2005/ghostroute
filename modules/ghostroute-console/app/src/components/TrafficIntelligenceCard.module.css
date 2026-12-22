@@ -41,4 +41,21 @@
 .details summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .rows { margin: 0; padding: 0; list-style: none; }
 .rows li { padding: 8px 0; border-top: 1px solid var(--line, #3a444f); }
-.rowTitle { font-size: 13px; }
+.rowTitle { font-size: 13px; overflow-wrap: anywhere; }
+.rowTitle > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.breakdown { display: block; margin-top: 3px; }
+.client { margin-top: 16px; }
+.client h3 { margin: 0 0 5px; font-size: 15px; }
+.client time { display: inline; }
+.client .rows li { display: block; padding: 8px 0; }
+.evidence { margin: 8px 0; font-size: 13px; }
+.evidence dl { margin: 0; }
+.evidence dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line, #3a444f);
+}
+.evidence dd { margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

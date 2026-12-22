@@ -1,6 +1,7 @@
 #!/opt/bin/python3
 """Listen between LAN snapshots. Only the snapshot job publishes flow facts."""
 # guarded-dns-consumer-v1
+# guarded-name-consumer-v2
 import fcntl
 import hashlib
 import ipaddress
@@ -25,6 +26,7 @@ MAX_FLOWS = 6000
 PRODUCTION_EVIDENCE = "/tmp/ghostroute-traffic-evidence"
 DNS_OPT_IN = "/jffs/configs/traffic-name-observer"
 NAME_TRIAL = "/tmp/ghostroute-name-trial"
+NAME_V2 = "/tmp/ghostroute-name-v2"
 DNS_READER = os.path.join(os.path.dirname(__file__), "lan-dns-answers.py")
 DHCP_LEASES = "/var/lib/misc/dnsmasq.leases"
 WIRE_LIMIT = 20000
@@ -195,7 +197,7 @@ def wire_owners(path, now, leases="/var/lib/misc/dnsmasq.leases"):
     return current_wire_owners(prefix, tokens, now, leases)
 
 
-def current_wire_owners(prefix, tokens, now, leases):
+def current_wire_owners(prefix, tokens, now, leases, *, per_ip=False):
     seen, verified = set(), set()
     with open(leases) as source:
         for row in map(str.split, source):
@@ -210,7 +212,8 @@ def current_wire_owners(prefix, tokens, now, leases):
                     or not re.fullmatch(r"(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}", mac)):
                 continue
             digest = hashlib.sha256(prefix + ip.encode("ascii") + b"|" + bytes.fromhex(mac.replace(":", "")))
-            if digest.digest() in tokens:
+            matches = tokens.get(ip, ()) if per_ip else tokens
+            if digest.digest() in matches:
                 verified.add(ip)
     return verified
 
@@ -299,9 +302,43 @@ def recent_handoff(info, now):
     return offset <= 30 and slot - 20 <= info.st_mtime < slot
 
 
-def production_wire(path, now, peers, opt_in):
+def v2_dns_handoff(now, publication):
+    offset = (int(now) - 60) % 300
+    epoch = int(now) - offset - 300
+    directory = f"{NAME_V2}/{epoch}"
+    try:
+        root = os.lstat(NAME_V2)
+        if root.st_uid or root.st_mode != (stat.S_IFDIR | 0o700):
+            return True
+        slot = os.lstat(directory)
+        if slot.st_uid or slot.st_mode != (stat.S_IFDIR | 0o700):
+            return True
+        with open(directory + "/shell", "rb", opener=nofollow) as shell:
+            private_file_version(os.fstat(shell.fileno()))
+            if not shell.read(128).startswith(b"launch|"):
+                return True
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    if path_present(NAME_V2 + "/stop") or path_present(NAME_TRIAL):
+        return False
+    import json
+
+    try:
+        with open(directory + "/reader.json", "rb", opener=nofollow) as source:
+            private_file_version(os.fstat(source.fileno()))
+            receipt = json.loads(source.read(4096))
+        return (receipt["epoch"] == epoch and receipt["planned_mode"] == "dns" and
+                receipt["outcome"] == "complete" and receipt["kernel_drops"] == 0 and
+                receipt["publication"] == [publication.st_dev, publication.st_ino,
+                                            publication.st_mtime_ns, publication.st_size])
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return False
+
+
+def production_wire(path, now, peers, opt_in, *, handoff_at=None):
     directory = os.path.dirname(path)
     lock_path = path + ".lock"
+    handoff_at = now if handoff_at is None else handoff_at
     try:
         info = os.lstat(directory)
         if (info.st_uid or info.st_mode != (stat.S_IFDIR | 0o700)
@@ -313,10 +350,12 @@ def production_wire(path, now, peers, opt_in):
                 marker, publication = os.fstat(lock.fileno()), os.fstat(batch.fileno())
                 lock_version = private_file_version(marker)
                 batch_version = private_file_version(publication)
-                if (not all(recent_handoff(row, now) for row in (marker, publication)) or
+                if (not all(recent_handoff(row, handoff_at) for row in (marker, publication)) or
                         not 0 < marker.st_size <= WIRE_LIMIT * 32 or marker.st_size % 32 or
                         not 0 < publication.st_size <= WIRE_LIMIT * 320 or
                         (opt_in and publication.st_mtime_ns < opt_in[-2])):
+                    return {}, {}
+                if opt_in and not v2_dns_handoff(handoff_at, publication):
                     return {}, {}
                 token_bytes = lock.read(marker.st_size + 1)
                 if len(token_bytes) != marker.st_size:
@@ -345,6 +384,7 @@ def production_wire(path, now, peers, opt_in):
                         file_version(os.lstat(lock_path)) != lock_version or
                         file_version(os.lstat(path)) != batch_version or
                         current_wire_owners(prefix, tokens, now, DHCP_LEASES) != owners or
+                        (opt_in and not v2_dns_handoff(handoff_at, publication)) or
                         not production_wire_allowed(directory, opt_in)):
                     return {}, {}
                 return wire, unowned
@@ -384,6 +424,116 @@ def trial_host_rows(now, starts):
     return []
 
 
+def v2_host_rows(now, witnessed, opt_in, events, baseline):
+    offset = (int(now) - 60) % 300
+    epoch = int(now) - offset - 300
+    slot = f"{NAME_V2}/{epoch}"
+    path = slot + "/hosts.tsv"
+    if not opt_in or offset > 30 or not witnessed:
+        return []
+    try:
+        if not path_present(path) or not complete_batch(events, baseline, now):
+            return []
+        import json
+        import runpy
+
+        helper = os.path.join(os.path.dirname(__file__), "lan-name-v2.py")
+        if not trusted_reader(helper) or not trusted_reader(DNS_READER):
+            return []
+        controller = runpy.run_path(helper)
+
+        def enabled():
+            return (dns_opt_in() == opt_in and not observers_disabled(PRODUCTION_EVIDENCE)
+                    and not path_present(NAME_TRIAL) and not path_present(NAME_V2 + "/stop"))
+
+        if not enabled():
+            return []
+        kind, first, end = controller["plan"]()
+        if not first <= epoch < end or controller["planned"](kind, (epoch - first) // 300) != "hosts":
+            return []
+        receipt = json.loads(controller["private"](slot + "/reader.json", 4096))
+        if (receipt["epoch"] != epoch or receipt["planned_mode"] != "hosts" or
+                receipt["outcome"] != "complete" or receipt["kernel_drops"] != 0 or receipt["loss_reason"]):
+            return []
+        directory = os.lstat(slot)
+        if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+            return []
+        accepted = []
+        with open(path, "rb", opener=nofollow) as batch:
+            info = os.fstat(batch.fileno())
+            version = private_file_version(info)
+            if (not recent_handoff(info, now) or info.st_size > 1024 * 385 or
+                    info.st_mtime_ns < opt_in[-2]):
+                return []
+            candidates = {}
+            for index in range(1025):
+                line = batch.readline(386)
+                if not line:
+                    if index != receipt["rows"]:
+                        return []
+                    break
+                if index == 1024 or len(line) > 385 or not line.endswith(b"\n"):
+                    return []
+                row = line[:-1].decode("ascii").split("|")
+                if len(row) != 8 or row[4] != "udp" or not row[0].isdigit():
+                    return []
+                key = tuple(row[1:6])
+                if (key in witnessed and epoch <= witnessed[key] < epoch + 300
+                        and epoch <= int(row[0]) <= info.st_mtime):
+                    candidates.setdefault(row[1], []).append(row)
+            tokens = {ip: {bytes.fromhex(row[7]) for row in group} for ip, group in candidates.items()}
+            owners = current_wire_owners(f"{epoch}|".encode(), tokens, now, DHCP_LEASES, per_ip=True)
+            owners.intersection_update(controller["selected_clients"]())
+            owners.intersection_update(current_wire_owners(f"{epoch}|".encode(), tokens, now,
+                                                           DHCP_LEASES, per_ip=True))
+            for ip in owners.intersection(candidates):
+                # Check the token on each row, not merely one row for that IP.
+                group = candidates[ip]
+                matching = {row[7] for row in group}
+                if len(matching) == 1:
+                    accepted.extend(row[:7] for row in group)
+            if (file_version(os.fstat(batch.fileno())) == version and
+                    file_version(os.lstat(path)) == version and enabled()):
+                return accepted
+    except (OSError, ValueError, OverflowError, KeyError, TypeError):
+        pass
+    return []
+
+
+def v2_transition_veto(now, peers, opt_in):
+    """Keep only vetoes from the last DNS batch during host washout."""
+    if not opt_in:
+        return {}, {}
+    offset = (int(now) - 60) % 300
+    boundary = int(now) - offset
+    try:
+        if offset > 30 or not path_present(NAME_V2 + "/plan") or path_present(NAME_V2 + "/stop"):
+            return {}, {}
+        helper = os.path.join(os.path.dirname(__file__), "lan-name-v2.py")
+        if not trusted_reader(helper):
+            return {}, {}
+        import runpy
+
+        kind, first, _ = runpy.run_path(helper)["plan"]()
+        switch = first + 6 * 300 if kind == "abba" else first
+        if kind not in ("abba", "validate-hosts") or boundary not in (switch + 300, switch + 600):
+            return {}, {}
+        return production_wire(os.path.join(PRODUCTION_EVIDENCE, "lan-dns-answers.tsv"),
+                               now, peers, opt_in, handoff_at=switch)
+    except (OSError, ValueError, KeyError):
+        return {}, {}
+
+
+def transition_veto(answers, expired, unowned, born):
+    blocked = {(int(ts), name) for ts, name, ttl in expired if ttl <= born - ts <= 600}
+    blocked.update((int(ts), name) for ts, name, _ in unowned)
+    if not blocked:
+        return answers
+    return [(ts, name, 0 if ttl == 601 and any((second, name) in blocked and abs(second - ts) <= 1
+                                              for second in range(int(ts) - 1, int(ts) + 2)) else ttl)
+            for ts, name, ttl in answers]
+
+
 def wire_row(row):
     if (len(row) != 5 or not row[0].isdigit() or len(row[0]) > 10 or
             not row[4].isdigit() or len(row[4]) > 3 or not 0 <= int(row[4]) <= 600):
@@ -398,7 +548,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
     lab = "GHOSTROUTE_LAB_STATE" in os.environ and baseline == BASELINE
     promote = lab and complete_batch(events, baseline, now)
     starts, pinned, shared, expired_starts = {}, {}, {}, {}
-    blank = set()
+    blank, witnessed = set(), {}
     # Late evidence can name a blank stream or veto an existing attribution.
     # Never substitute a different name or rewrite earlier deltas.
     for row in rows(baseline, MAX_FLOWS):
@@ -424,6 +574,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             expired_starts.pop(key, None)
             blank.discard(key)
             starts[key] = row[6], int(row[7])
+            witnessed[key] = int(row[7])
     if not starts:
         return
     peers = {key[:2] for key in starts}
@@ -450,9 +601,11 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
     directory = os.path.dirname(hosts_path)
     production = not lab and PRODUCTION_EVIDENCE in (os.path.abspath(directory), os.path.realpath(directory))
     opt_in = dns_opt_in() if production else None
-    wire = {}
+    wire, old_wire, old_unowned = {}, {}, {}
     if production:
         wire, unowned = production_wire(os.path.join(PRODUCTION_EVIDENCE, "lan-dns-answers.tsv"), now, peers, opt_in)
+        if not wire and not unowned:
+            old_wire, old_unowned = v2_transition_veto(now, peers, opt_in)
         for peer, packets in unowned.items():
             # A journal duplicate cannot supply independent lease ownership.
             covered = {(ts, name) for ts, name, ttl in packets}
@@ -485,6 +638,8 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             answers.append((ts, name, ttl))
         dns[peer] = answers
     host_rows = ([] if opt_in else trial_host_rows(now, starts)) if production else rows(hosts_path, WIRE_LIMIT)
+    if production and opt_in:
+        host_rows = v2_host_rows(now, witnessed, opt_in, events, baseline)
     for row in host_rows:
         key = tuple(row[1:6])
         if len(row) != 7 or key not in starts or not row[0].isdigit():
@@ -505,7 +660,9 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                     confirmed.add(name)
                 if ttl <= born - ts <= 600:
                     revoked[name] = max(revoked.get(name, 0), ts)
-            for ts, name, ttl in dns.get(key[:2], ()):
+            answers = transition_veto(dns.get(key[:2], ()), old_wire.get(key[:2], ()),
+                                      old_unowned.get(key[:2], ()), born)
+            for ts, name, ttl in answers:
                 age = born - ts
                 if not 0 <= age <= 600:
                     continue

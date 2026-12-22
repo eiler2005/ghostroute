@@ -1,5 +1,8 @@
 # Guarded DNS observation
 
+The [time-limited v2 comparison](traffic-intelligence-v2.md#english) overrides
+only the extra reader during an armed RAM plan. The limits below apply outside it.
+
 [Русский](#дополнительный-сбор-dns)
 
 Experimental, opt-in. The router still uses the configured resolvers. The
@@ -77,6 +80,9 @@ dropped groups. A skipped shell launch has no reader record. A reboot clears
 RAM. Treat missing records as unknown. Keep all evidence private.
 
 # Дополнительный сбор DNS
+
+[Пилот v2](traffic-intelligence-v2.md#русский) на время меняет запуск
+дополнительного сборщика. Вне окна действуют описанные ниже пороги.
 
 Экспериментальный режим включается явно. Роутер продолжает использовать
 настроенные DNS-серверы. Дополнительный процесс сопоставляет видимые в
