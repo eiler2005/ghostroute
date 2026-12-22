@@ -231,6 +231,31 @@ class GuardedDNSTest(unittest.TestCase):
         self.assertEqual(self.status()["stop_s"], 25)
         self.assertFalse(self.output.exists())
 
+    def test_late_wakeup_preserves_the_last_admission_failure(self):
+        for reason, sample in (("start_memory", (199, 0, 12, 1, 0)),
+                               ("iowait", (220, 0, 12, 1, 12)),
+                               ("load", (220, 0, 12, 7, 0))):
+            with self.subTest(reason=reason):
+                self.reset_slot(EPOCH)
+                self.clock.health = lambda _: sample
+                self.clock.tick = lambda at: setattr(self.clock, "elapsed", at + 0.001)
+                self.assertEqual(self.run_reader(), (1, 0))
+                self.assertEqual(self.status()["reason"], reason)
+                self.assertIsNone(self.status()["start_s"])
+                admission = self.status()["admission"]
+                self.assertEqual(admission["ram_kib"], sample[0] * 1024)
+                self.assertEqual(admission["load"], sample[3])
+                self.assertAlmostEqual(admission["iowait_pct"], sample[4], delta=0.2)
+
+    def test_memory_limits_also_apply_while_waiting_for_admission(self):
+        for ram, stop in ((149, 4), (179, 14)):
+            with self.subTest(ram=ram):
+                self.reset_slot(EPOCH)
+                self.clock.health = lambda _: (ram, 0, 12, 1, 0)
+                self.assertEqual(self.run_reader(), (1, 0))
+                self.assertEqual(self.status()["reason"], "memory")
+                self.assertEqual(self.status()["stop_s"], stop)
+
     def test_memory_caps_and_handoff_window(self):
         for start, stop, ram, reason in ((20, 20, 149, "memory"), (20, 20, 99, "memory_below_100_mib"),
                                           (20, 30, 179, "memory"), (282, 287, 179, "memory")):

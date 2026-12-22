@@ -69,7 +69,9 @@ seconds. Sustained I/O wait at 10%, 35% or 60% stops capture after
 Private tmpfs holds `lan-dns-guard.status.json` and up to 288 records
 in `lan-dns-guard.history.jsonl` under `/tmp/ghostroute-traffic-evidence`.
 The journal lists timestamps, result, reason, row count and resource
-extremes. The `handoff` counts describe the **previous** interval. Compare
+extremes. Memory stops apply even during admission. The last admission
+sample and its blocking reason survive a late timer wakeup.
+The `handoff` counts describe the **previous** interval. Compare
 its fact count with the VPS sample count and check for clipped input or
 dropped groups. A skipped shell launch has no reader record. A reboot clears
 RAM. Treat missing records as unknown. Keep all evidence private.
@@ -148,7 +150,9 @@ RAM. Treat missing records as unknown. Keep all evidence private.
 В закрытом каталоге tmpfs `/tmp/ghostroute-traffic-evidence` находятся
 статус `lan-dns-guard.status.json` и до 288 записей
 `lan-dns-guard.history.jsonl`. Журнал содержит время, результат, причину,
-число строк и показатели ресурсов. Счётчики `handoff` относятся к
+число строк и показатели ресурсов. Защита памяти действует и во время
+ожидания допуска. Последний замер при допуске и причина пропуска
+сохраняются даже при задержке таймера. Счётчики `handoff` относятся к
 **предыдущему** интервалу. Сверьте число записей с выборкой на VPS,
 проверьте усечение входа и потерю групп. Если планировщик пропустил запуск,
 записи не будет. При перезагрузке история в памяти очищается.

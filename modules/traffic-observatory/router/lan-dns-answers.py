@@ -552,19 +552,15 @@ class GuardedDNS:
         self.row["peak_rss_kib"] = max(self.row["peak_rss_kib"], rss)
         if self.iowait is not None:
             self.row["max_iowait_pct"] = max(self.row["max_iowait_pct"], round(self.iowait))
+        if starting:
+            self.row["admission"] = dict(ram_kib=ram, load=load, iowait_pct=self.iowait)
         if swap:
             raise GuardStopped("swap_enabled")
         if rss > 32 * MIB:
             raise GuardStopped("rss_limit")
         if ram < 100 * MIB:
             raise GuardStopped("memory_below_100_mib")
-        if starting:
-            if ram < 200 * MIB:
-                return "start_memory"
-            if load > 6:
-                return "load"
-            return "iowait" if self.iowait is None or self.iowait >= 10 else ""
-        # Below 128 MiB already crosses the immediate 150 MiB stop.
+        # Waiting for the first safe sample also consumes memory.
         if ram < 150 * MIB:
             raise GuardStopped("memory")
         if ram >= 180 * MIB:
@@ -574,6 +570,12 @@ class GuardedDNS:
         handoff = wall >= self.epoch + 280
         if self.low_since is not None and now - self.low_since >= (5 if handoff else 10):
             raise GuardStopped("memory")
+        if starting:
+            if ram < 200 * MIB:
+                return "start_memory"
+            if load > 6:
+                return "load"
+            return "iowait" if self.iowait is None or self.iowait >= 10 else ""
         if load > 6:
             raise GuardStopped("load")
         if any(self.iowait_runs[pct] >= (late if handoff else normal)
@@ -592,11 +594,13 @@ class GuardedDNS:
             if remaining <= 0:
                 break
             self.clock.sleep(min(1, remaining))
-        if self.clock.time() > launch_until:
-            raise GuardStopped("start_window_elapsed")
+        # A normal wakeup just past the deadline must not mask the guard
+        # that kept the observer idle. Never start a late capture.
         if reason:
             raise GuardStopped(reason)
         started = self.clock.time()
+        if started > launch_until:
+            raise GuardStopped("start_window_elapsed")
         self.row["start_s"] = int(started - self.epoch)
         duration = self.epoch + 293 - started
         deadline = self.clock.monotonic() + duration
