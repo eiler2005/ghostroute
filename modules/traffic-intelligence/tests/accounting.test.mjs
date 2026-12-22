@@ -1,15 +1,40 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deviceCounterRowsForWindow } from "../lib/accounting/ledger.mjs";
+import { buildInventoryNetworkHints, deviceCounterRowsForWindow, resolveOperatorClient } from "../lib/accounting/ledger.mjs";
 import { loadDeviceAttributions } from "../lib/accounting/device-attribution.mjs";
 import { DatabaseSync } from "node:sqlite";
 import { NETWORK_BOUNDARY_TABLE, recordNetworkBoundary, networkBoundary, networkOverview } from "../lib/accounting/network-boundary.mjs";
 import { preparedEvidenceRankings, destinationAttributionCoverage, readDashboardSnapshot } from "../lib/accounting/dashboard-analytics.mjs";
 
 const GiB = 2 ** 30;
+
+test("an ingress profile proves only its own traffic on a shared or reassigned address", t => {
+  const dir = mkdtempSync(join(tmpdir(), "client-scope-"));
+  const db = new DatabaseSync(":memory:");
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const ip = "192.0.2.17", fixed = "192.0.2.18", mac = "02:00:00:00:00:19";
+  writeFileSync(join(dir, "device-attribution.json"), JSON.stringify({ clients: {
+    remote: { label: "Remote" }, local: { label: "Local", ip_aliases: [fixed], mac_aliases: [mac] },
+  } }));
+  const registry = loadDeviceAttributions(dir);
+  db.exec("create table device_inventory(device_key, label, ip, hostname, mac, aliases_json, profile, channel, evidence_json)");
+  const insert = db.prepare("insert into device_inventory values ('remote','Remote',?,'','','[]','remote',?,?)");
+  const profile = { client_key: "remote", client_ip: ip, channel: "A/Home Reality", identity_confidence: "profile" };
+  insert.run(ip, profile.channel, JSON.stringify(profile));
+  insert.run(fixed, profile.channel, JSON.stringify({ ...profile, client_ip: fixed }));
+  const hints = buildInventoryNetworkHints(db, registry);
+  const resolve = raw => resolveOperatorClient({ ...raw, raw }, registry, hints);
+  const lan = { client_key: ip, client_ip: ip, channel: "Home Wi-Fi/LAN" };
+  assert.equal(resolve(lan).client_key, ip);
+  assert.equal(resolve(lan).registered, false);
+  assert.equal(resolve(profile).client_key, "remote");
+  assert.equal(resolve({ ...lan, client_ip: fixed, client_key: fixed }).client_key, "local");
+  assert.equal(resolve({ ...lan, mac }).client_key, "local");
+  assert.equal(hints.has(ip), false);
+});
 const now = new Date("2026-12-20T15:00:00+03:00");
 const wan = (to, total, rx, tx) => ({
   source: { command: "traffic-summary", period: "today" },

@@ -9,7 +9,7 @@ import { classifyDestination } from "../classification.mjs";
 import { hasConnectionHost } from "../app-family.mjs";
 import { addAppEvidence, splitAppEvidence } from "./app-evidence.mjs";
 import { cumulativeClientTrafficToday, buildDashboardAnalyticsFromRows, destinationAttributionCoverage, preparedEvidenceRankings } from "./dashboard-analytics.mjs";
-import { addressKeyedClient, lanReportAddress, loadDeviceAttributions, observedClientLabel, resolveClient } from "./device-attribution.mjs";
+import { addressKeyedClient, ingressObservation, lanReportAddress, loadDeviceAttributions, observedClientLabel, resolveClient } from "./device-attribution.mjs";
 import { trafficClassFor } from "./traffic-classification.mjs";
 import { bucketStartUtc, mskWindowBounds, mskWindowLabel, parseSourceTimestamp, toMskKey, toUtcIsoFromMskKey } from "./time/window.mjs";
 import { CLIENT_TRAFFIC_LANE_TABLES, rebuildClientTrafficLaneReadModels } from "./client-traffic-lanes.mjs";
@@ -571,7 +571,8 @@ function buildInventoryNetworkHints(db, registry = loadDeviceAttributions()) {
       // Only an independently registered address or MAC can resolve a
       // previous address-only observation, never its projected owner.
       const raw = parseJson(device.evidence_json, {});
-      const row = addressKeyedClient(raw) ? { ip: raw.client_ip, mac: raw.mac || raw.mac_address || device.mac } : device;
+      if (ingressObservation(device, raw)) continue;
+      const row = addressKeyedClient(raw) ? { ip: raw.client_ip, mac: raw.mac || raw.mac_address } : device;
       const aliases = parseJson(row.aliases_json, []);
       if (lanReportAddress({ ...row, aliases })) continue;
       const resolved = resolveClient({

@@ -24,16 +24,20 @@ export function liveClassificationFields(row) {
   };
 }
 
+function liveDestinationSql(table) {
+  const summary = table === "events" ? "nullif(summary, '')," : "";
+  return `coalesce(nullif(destination, ''), nullif(dns_qname, ''), ${summary} destination_ip)`;
+}
+
 // whereSql is the caller's compiled predicate. All filter values are bound.
 // Group each source separately to keep the ordered page projection out of
 // the count. SQL still works while upgrading an older database without indexes.
 export function liveClassCount(db, whereSql, params, trafficClass) {
   let total = 0;
   for (const [table, kind] of [["events", "event"], ["route_decisions", "route_decision"]]) {
-    const summary = table === "events" ? "nullif(summary, '')," : "";
     const groups = db.prepare(`
       select client, client_ip, channel,
-        coalesce(nullif(destination, ''), nullif(dns_qname, ''), ${summary} destination_ip) as resolved_destination,
+        ${liveDestinationSql(table)} as resolved_destination,
         source_log, count(*) as n
       from ${table} ${whereSql}
       group by client, client_ip, channel, resolved_destination, source_log`);
@@ -43,4 +47,38 @@ export function liveClassCount(db, whereSql, params, trafficClass) {
     }
   }
   return total;
+}
+
+export function liveClassPageIds(db, whereSql, params, trafficClass, offset, pageSize) {
+  // A sparse class can skip many candidates. Repeated classification inputs
+  // share a bounded memo, and consumers fetch display columns by ID afterward.
+  const candidates = db.prepare(`
+    select kind, page_id, client, client_ip, channel, destination, source_log
+      from (
+        select 'event' as kind, id, occurred_at, cast(id as text) as page_id,
+               client, client_ip, channel, ${liveDestinationSql("events")} as destination, source_log
+          from events ${whereSql}
+        union all
+        select 'route_decision' as kind, id, occurred_at, cast(id as text) as page_id,
+               client, client_ip, channel, ${liveDestinationSql("route_decisions")} as destination, source_log
+          from route_decisions ${whereSql}
+        order by occurred_at desc, id desc, kind asc
+      )`);
+  const eventIds = [];
+  const decisionIds = [];
+  const classified = new Map();
+  let seen = 0;
+  for (const raw of candidates.iterate(...params, ...params)) {
+    const fields = liveClassificationFields(raw);
+    const key = JSON.stringify(fields);
+    let hit = classified.get(key);
+    if (hit === undefined) {
+      hit = trafficClassFor(fields) === trafficClass;
+      if (classified.size < 4096 && key.length <= 1024) classified.set(key, hit);
+    }
+    if (!hit || seen++ < offset) continue;
+    (raw.kind === "event" ? eventIds : decisionIds).push(raw.page_id);
+    if (eventIds.length + decisionIds.length === pageSize) break;
+  }
+  return { eventIds, decisionIds };
 }

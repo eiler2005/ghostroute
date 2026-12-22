@@ -76,8 +76,10 @@ test("old address projections cannot give a new LAN flow an owner on replay", ()
       .run(timestamp, ip, JSON.stringify(source));
     rebuildObservabilityReadModels(db);
     // Simulate the first collection after upgrading an already polluted inventory.
+    // A previous address lease can also leave a coalesced MAC in the
+    // inventory. Only a MAC attached to this observation can corroborate it.
     db.prepare(`update device_inventory set profile='former', label='Former owner',
-      aliases_json='["former"]' where device_key=?`).run(ip);
+      mac='02:00:00:00:00:45', aliases_json='["former"]' where device_key=?`).run(ip);
     const flow = (address, id) => ({ ...source, client_key: address, client_ip: address,
       client_label: address, fact_id: id, evidence_level: "flow_sample", event_ts_utc: timestamp,
       bytes: 42, bytes_up: 7, bytes_down: 35, direct_bytes: 42, route: "Direct" });

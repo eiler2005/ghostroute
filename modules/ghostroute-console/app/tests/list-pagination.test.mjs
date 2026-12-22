@@ -160,6 +160,27 @@ test("Live count and final page stay scoped across the retained streams", t => {
   assert.equal(selectors.listLiveEvents({ filters: { period: "today" } }).total, 0);
 });
 
+test("Live classified pages keep mixed-stream ordering and destination fallbacks", () => {
+  db.exec("delete from events; delete from route_decisions");
+  const now = new Date().toISOString();
+  db.prepare(`insert into events(id,event_type,occurred_at,destination,dns_qname,summary,destination_ip)
+    values (1,'fixture',?,'','','ocsp.apple.com','198.51.100.10'),
+           (2,'fixture',?,'','ocsp.apple.com','sample summary','198.51.100.11'),
+           (3,'fixture',?,'sample.invalid','ocsp.apple.com','','198.51.100.12')`).run(now, now, now);
+  db.prepare(`insert into route_decisions(id,occurred_at,destination,dns_qname,destination_ip)
+    values (2,?,'','ocsp.apple.com','198.51.100.13'), (3,?,'','','198.51.100.14')`).run(now, now);
+
+  const all = selectors.listLiveEvents({ filters });
+  const background = all.rows.filter(row => row.trafficClass === "service_background");
+  assert.deepEqual(background.map(row => row.id), ["event:2", "route_decision:2", "event:1"]);
+  const serviceFilters = { ...filters, trafficClass: "service_background" };
+  const first = selectors.listLiveEvents({ filters: serviceFilters, pageSize: 2 });
+  const second = selectors.listLiveEvents({ filters: serviceFilters, pageSize: 2, page: 2 });
+  assert.equal(first.total, 3);
+  assert.equal(second.total, 3);
+  assert.deepEqual([...first.rows, ...second.rows], background);
+});
+
 test("Live today keeps only the current Moscow day across both streams", t => {
   db.exec("delete from events; delete from route_decisions");
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-11T20:59:59.999Z") });
@@ -353,4 +374,22 @@ test("server fallback reads the original address instead of a previous owner", (
   assert.equal(row.label, ip);
   assert.equal(row.mac, raw.mac_address);
   assert.deepEqual(row.raw, raw);
+});
+
+test("flow details do not borrow the name of a profile using the same address", () => {
+  const ip = "192.0.2.37", now = new Date().toISOString();
+  const profile = { client_key: "inactive", client_ip: ip, channel: "A/Home Reality", identity_confidence: "profile" };
+  db.prepare(`insert into device_inventory(device_key,label,ip,profile,channel,last_seen,evidence_json)
+    values ('inactive','Test/Inactive',?,'inactive',?,?,?)`).run(ip, profile.channel, now, JSON.stringify(profile));
+  db.prepare(`insert into normalized_devices(snapshot_id,snapshot_type,collected_at,device_id,label,ip,channel,raw_json)
+    values (1,'traffic_facts',?,'inactive','Test/Inactive',?,?,?)`).run(now, ip, profile.channel, JSON.stringify(profile));
+  const add = db.prepare(`insert into flow_sessions(id,snapshot_id,collected_at,last_seen,client,client_ip,channel,destination,bytes)
+    values (?,1,?,?,?,?,?,'media.example.invalid',120)`);
+  add.run("local-source", now, now, ip, ip, "Home Wi-Fi/LAN");
+  add.run("profile-source", now, now, "inactive", ip, profile.channel);
+  const local = selectors.getTrafficRowById("local-source");
+  assert.equal(local.bytes, 120);
+  assert.notEqual(local.client_key, "inactive");
+  assert.notEqual(local.client_label, "Test/Inactive");
+  assert.equal(selectors.getTrafficRowById("profile-source").client_key, "inactive");
 });

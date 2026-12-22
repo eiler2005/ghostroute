@@ -43,11 +43,13 @@ import {
   flowTimeSql, FLOW_SEEN_JD, isUsefulClientSql, notSystemDestinationSql,
   notSyntheticAccountingBucketSql, VISIBLE_FLOW_FILTERS,
 } from "../flow-session-sql.mjs";
-import { liveClassificationFields, liveClassCount } from "../live-events.mjs";
+import { liveClassificationFields, liveClassCount, liveClassPageIds } from "../live-events.mjs";
 import {
+  addressKeyedClient,
   applyDeviceAttribution,
   canonicalDeviceKey,
   displayDeviceLabel,
+  ingressObservation,
   lanReportAddress,
   loadDeviceAttributions,
   observedClientLabel,
@@ -527,14 +529,17 @@ function inventoryIdentityForTrafficRow(row: Record<string, any>) {
   if (!candidate) return null;
   return cacheGet(`traffic-inventory-identity:${latestSnapshotVersion()}:${candidate}`, () => {
     try {
-      const inventory = getDb().prepare(`
-        select device_key, label, ip, hostname, profile, device_type, channel, confidence
+      const observation = getDb().prepare(`
+        select device_key, label, ip, hostname, profile, device_type, channel, confidence, evidence_json
           from device_inventory
          where ip = ?
          order by last_seen desc
          limit 1
       `).get(candidate) as Record<string, any> | undefined;
-      if (!inventory) return null;
+      if (!observation) return null;
+      const { evidence_json, ...inventory } = observation;
+      const evidence = safeJson(evidence_json, {});
+      if (ingressObservation(inventory, evidence) || addressKeyedClient(evidence)) return null;
       const resolved = resolveClient({
         client: inventory.label,
         label: inventory.label,
@@ -683,7 +688,7 @@ function inventoryNetworkHints(registry = loadDeviceAttributions()) {
   const clients = registry.clients as Record<string, Record<string, any>>;
   try {
     for (const row of knownDeviceRows(2000) as Array<Record<string, any>>) {
-      if (lanReportAddress(row)) continue;
+      if (ingressObservation(row) || lanReportAddress(row)) continue;
       const resolved = resolveClient({ ...row, raw: { profile: row.profile, ip: row.ip, mac: row.mac } }, registry);
       if (!clients[String(resolved.client_key || "")]) continue;
       const aliases = Array.isArray(row.aliases) ? row.aliases : [];
@@ -5204,7 +5209,7 @@ function inventoryAliasCandidates(target: Record<string, any>) {
   const db = getDb();
   const rows: Array<Record<string, any>> = [];
   const exact = db.prepare(`
-    select device_key, label, ip, hostname, profile, aliases_json, evidence_json
+    select device_key, label, ip, hostname, profile, channel, aliases_json, evidence_json
       from device_inventory
      where lower(device_key) = lower(?)
         or lower(label) = lower(?)
@@ -5213,7 +5218,7 @@ function inventoryAliasCandidates(target: Record<string, any>) {
      limit 5
   `);
   const aliasLike = db.prepare(`
-    select device_key, label, ip, hostname, profile, aliases_json, evidence_json
+    select device_key, label, ip, hostname, profile, channel, aliases_json, evidence_json
       from device_inventory
      where aliases_json like ?
      limit 5
@@ -5224,6 +5229,7 @@ function inventoryAliasCandidates(target: Record<string, any>) {
   }
   return uniqueNonEmpty(rows.flatMap((row) => {
     const evidence = safeJson(row.evidence_json, {});
+    if (ingressObservation(row, evidence) || addressKeyedClient(evidence)) return [];
     return [
       row.device_key,
       row.label,
@@ -6048,30 +6054,29 @@ function listLiveEventsUncached(args: PageArgs, start: string, version: string) 
   addCommonFilters(where, params, filter);
   const whereSql = where.length ? `where ${where.map((item) => `(${item})`).join(" and ")}` : "";
   const db = getDb();
-  const source = `
+  const stream = (predicate: string) => `
     select 'event' as kind, id, event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, summary, source_log
-      from events ${whereSql}
+      from events ${predicate}
     union all
     select 'route_decision' as kind, id, 'route.decision' as event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, '' as summary, source_log
-      from route_decisions ${whereSql}`;
-  const stream = source + " order by occurred_at desc, id desc, kind asc";
+      from route_decisions ${predicate}
+    order by occurred_at desc, id desc, kind asc`;
   let total = 0;
   const rows: Array<Record<string, any>> = [];
   if (!hasPostFilter) {
     total = Number(db.prepare(`select (select count(*) from events ${whereSql}) +
       (select count(*) from route_decisions ${whereSql})`).pluck().get(...params, ...params));
-    rows.push(...db.prepare(stream + " limit ? offset ?").all(...params, ...params, pageSize, offset).map(mapLiveRow));
+    rows.push(...db.prepare(stream(whereSql) + " limit ? offset ?").all(...params, ...params, pageSize, offset).map(mapLiveRow));
   } else if ((!filter.client || filter.client === "all") && ["service_background", "unclassified"].includes(filter.trafficClass)) {
     const key = `live-count:${version}:${filtersKey(filter)}`;
     total = cacheGet(key, () => liveClassCount(db, whereSql, params, filter.trafficClass));
     if (total > offset) {
-      let seen = 0;
-      for (const raw of db.prepare(stream).iterate(...params, ...params)) {
-        if (trafficClassFor(liveClassificationFields(raw)) !== filter.trafficClass) continue;
-        if (seen++ < offset) continue;
-        rows.push(mapLiveRow(raw));
-        if (rows.length === pageSize) break;
-      }
+      const pageRows = db.transaction(() => {
+        const { eventIds, decisionIds } = liveClassPageIds(db, whereSql, params, filter.trafficClass, offset, pageSize);
+        return db.prepare(stream("where id in (select value from json_each(?))"))
+          .all(JSON.stringify(eventIds), JSON.stringify(decisionIds));
+      })();
+      rows.push(...pageRows.map(mapLiveRow));
     }
   } else {
     // Repeated destinations share classification within this read. Avoid resolving
@@ -6080,7 +6085,7 @@ function listLiveEventsUncached(args: PageArgs, start: string, version: string) 
     const clients = new Map<string, boolean>();
     const operator = ["client", "personal_cloud"].includes(filter.trafficClass);
     const needsIdentity = operator || (filter.client && filter.client !== "all");
-    for (const raw of db.prepare(stream).iterate(...params, ...params)) {
+    for (const raw of db.prepare(stream(whereSql)).iterate(...params, ...params)) {
       const fields = liveClassificationFields(raw);
       if (filter.trafficClass !== "all") {
         const key = JSON.stringify(fields);

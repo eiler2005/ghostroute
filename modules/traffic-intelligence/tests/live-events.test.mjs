@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { LIVE_CLASS_INDEXES, liveClassCount, liveClassificationFields } from "../lib/accounting/live-events.mjs";
+import { LIVE_CLASS_INDEXES, liveClassCount, liveClassificationFields, liveClassPageIds } from "../lib/accounting/live-events.mjs";
 import { trafficClassFor, trafficClasses } from "../lib/accounting/traffic-classification.mjs";
 
 const from = "2026-01-10T21:00:00.000Z";
@@ -56,6 +56,20 @@ test("Live destination priority is shared with the event page", () => {
     assert.equal(fields.source_kind, "event");
     assert.equal(fields.source_log, "");
     row[field] = "";
+  }
+});
+
+test("Live classified page IDs retain mixed-stream order and SQLite integer precision", t => {
+  const db = fixture(t);
+  const insert = db.prepare("insert into events (id, occurred_at, destination) values (9223372036854775807, ?, ?)");
+  insert.setReadBigInts(true);
+  insert.run(from, background);
+  const page = (offset, pageSize) => liveClassPageIds(db, today, [from, to], "service_background", offset, pageSize);
+  for (const ddl of ["", LIVE_CLASS_INDEXES]) {
+    db.exec(ddl);
+    assert.deepEqual(page(0, 3), { eventIds: ["9223372036854775807", "5", "4"], decisionIds: [] });
+    assert.deepEqual(page(3, 3), { eventIds: ["3"], decisionIds: ["4", "3"] });
+    assert.deepEqual(page(8, 3), { eventIds: [], decisionIds: [] });
   }
 });
 

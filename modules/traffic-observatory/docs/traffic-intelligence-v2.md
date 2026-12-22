@@ -21,6 +21,14 @@ Traffic Intelligence. Он один раз проверяет факты и ра
 выходом через VPS нужны согласованные признаки политики в исходной выборке
 и факте. Общий объём WAN и счётчики клиентов измеряют другое.
 
+Профиль подтверждает клиента в конкретном входящем соединении. Его адрес
+источника может быть общим или перейти к другому устройству. Поэтому этот
+адрес сам по себе не связывает профиль с локальным трафиком. При отсутствии
+независимой привязки клиент LAN остаётся отдельной записью. Сохранённый MAC
+от прошлой аренды адреса не подтверждает текущего владельца. Для персональной
+сводки нужен тот же ключ или однозначный адрес из реестра. Повторный импорт
+обновляет сохранённые факты в пределах доступной истории без сброса базы.
+
 * H/F — байты с проверенным именем среди измеренных байтов потоков.
   A/H — байты распознанных по имени приложений среди байтов с именем.
   Совпадение приложения у нескольких кандидатов учитывается отдельно.
@@ -92,6 +100,13 @@ The VPS collector passes the paired raw evidence and v3 facts to Traffic
 Intelligence. One validation pass produces both the LAN and per-client views.
 Console renders the result. Full-VPS attribution requires matching source
 policy proof on both sample and fact. WAN counters are a separate measurement.
+
+An authenticated profile identifies the client on that inbound connection.
+Its source address may be shared or reassigned. The LAN client stays separate
+unless independent evidence links the two. A cached MAC from a previous lease
+does not identify the current owner. A private summary needs an exact
+key or one unambiguous registered address. Replay updates retained facts
+within the available history without resetting the database.
 
 * H/F counts verified name bytes among eligible flow bytes. A/H counts catalog
   applications among named bytes. Shared-address application consensus stays

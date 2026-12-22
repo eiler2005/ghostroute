@@ -314,6 +314,14 @@ export function addressKeyedClient(raw) {
     && (!raw.id || raw.id === ip);
 }
 
+// An authenticated session identifies the profile on that connection. Its
+// source address may be shared or reassigned. It cannot identify LAN flows.
+export function ingressObservation(row, raw = row?.raw) {
+  return raw?.identity_confidence === "profile" || raw?.identity_confidence === "source_ip"
+    || [raw?.channel, row?.channel].some(channel =>
+      channel === "A/Home Reality" || /^Channel (?:B|C|D|anyT|Amn|Snell)$/.test(channel));
+}
+
 export function observedDeviceRow(row, raw) {
   if (!addressKeyedClient(raw)) return row;
   return { ...row, device_id: raw.client_ip, label: raw.client_ip, mac: raw.mac || raw.mac_address || row.mac };

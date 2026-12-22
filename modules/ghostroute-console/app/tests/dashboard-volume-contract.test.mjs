@@ -131,6 +131,24 @@ test('a changing LAN report position cannot attach counter or app bytes to a reg
  }
 }));
 
+test('profile and LAN volumes sharing an address keep separate clients after replay',()=>fixture(['remote'],db=>{
+ const ip='192.0.2.37', channel='A/Home Reality', lan='Home Wi-Fi/LAN';
+ const profile={client_key:'remote',client_ip:ip,channel,identity_confidence:'profile'};
+ db.prepare(`insert into device_inventory(device_key,label,ip,profile,channel,last_seen,evidence_json)
+   values ('remote','remote',?,'remote',?,?,?)`).run(ip,channel,at,JSON.stringify(profile));
+ const ingress={...volume('remote',channel,60,'ingress'),...profile,measurement_scope:'home_profile_counter'};
+ const local={...volume(ip,lan,90,'local'),client_ip:ip,measurement_scope:'lan_route_counter',identity_confidence:'client_ip'};
+ const flow={...volume(ip,lan,20,'detail'),client_ip:ip,destination:'media.example.invalid',
+   destination_kind:'domain',measurement_role:'detail',measurement_scope:'lan',evidence_level:'flow_sample'};
+ for(const id of [1,2]){
+   normalizeSnapshot(db,id,'traffic_facts',at,{clients:[profile],traffic_facts:[ingress,local,flow]});
+   const page=prepared(db);
+   assert.equal(page.totals.observedBytes,150);
+   assert.deepEqual(Object.fromEntries(page.devices.map(r=>[r.client_key,r.bytes])),{remote:60,[ip]:90});
+   assert.deepEqual(db.prepare("select client_key,bytes from client_destination_traffic_5min where destination_key='media.example.invalid'").all(),[{client_key:ip,bytes:20}]);
+ }
+}));
+
 test('a confirmed profile change does not replay the same source baseline',()=>fixture(['one','two'],(db,folder)=>{
  for(const [id,ts,key,n] of [[1,'2026-11-20T08:00:00.000Z','one',100],[2,at,'two',130]]){
    normalizeSnapshot(db,id,'traffic_summary',ts,{devices:[{id:'one-counter',label:key,profile:key,

@@ -793,6 +793,9 @@ The VPS schema writer adds `idx_events_live_class` and
 `idx_route_decisions_live_class` on its first run after upgrade. Allow for
 a one-time index build. In the seeded list test, `EXPLAIN QUERY PLAN` must
 show covering range searches for today's background count on both streams.
+For background and unclassified pages without a client filter, the ordered scan
+reads classification fields and row IDs first, then fetches the display rows
+for that page in the same read transaction. The count keeps its exact filtering.
 An empty page keeps the event total from Traffic Intelligence. DNS interest
 has a separate display. The indexes need no router changes or history reset.
 
@@ -807,7 +810,11 @@ and the Traffic Intelligence flow session tests.
 Первое построение может занять время. Тест списка проверяет, что SQLite
 считает фоновые события за день по индексам обоих потоков. Пустая страница
 сохраняет итог Traffic Intelligence. DNS-запросы отображаются отдельно.
-Изменять роутер и сбрасывать историю не требуется.
+Для фоновых и неклассифицированных событий без фильтра по клиенту модуль
+сначала выбирает идентификаторы подходящих строк в порядке показа. Полные
+записи он читает только для текущей страницы в той же транзакции. Общее
+количество событий учитывает фильтры. Изменять роутер и сбрасывать историю
+не требуется.
 
 При обновлении схемы создаётся и индекс `idx_flow_sessions_visible_day`
 для Flow Explorer и краткого списка Live. Он хранит ключи отбора и сортировки
