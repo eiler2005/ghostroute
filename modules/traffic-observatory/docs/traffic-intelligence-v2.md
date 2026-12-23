@@ -62,6 +62,11 @@ Traffic Intelligence. Он один раз проверяет факты и ра
 каналы. [Час USB](usb-read-diagnostics.md) заканчивается до изменения сбора
 имён. Затем используйте [команды](#commands) по одной, в отдельном каталоге
 для каждого опыта. На роутере уже должен работать [режим DNS](guarded-dns.md).
+Если из-за ошибки ext4 опыт USB отложен, отметьте его как отложенный.
+Допускается отдельная проверка трафика с файлами только на внутренней
+памяти JFFS и результатами в RAM. Сначала подтвердите разделение томов,
+стабильность счётчика ошибок, доступность программ и работоспособность
+каналов. При новых ошибках или деградации служб остановите опыт.
 Устанавливайте проверенные файлы между опросами. Включение, замена DNS,
 постоянная отладка, блокировка UDP и перезапуск служб для опыта не требуются.
 
@@ -168,6 +173,13 @@ reviewed scheduler, facts sampler, event and DNS readers, `lan-name-v2.py`,
 between polls. Verify ownership and checksums, preserve the DNS opt-in and
 retain the previous versions. The extra helpers alone cannot arm a run.
 Keep normal routing, resolver policy, logging level and channel recovery.
+
+If ext4 errors put USB testing on hold, keep that stage marked as deferred.
+For an independent traffic trial, first verify separate JFFS and RAM mounts,
+a stable error count, readable executables and healthy channels. Install only
+the traffic files on internal JFFS and keep trial results in RAM. Stop the
+trial if errors recur or service health degrades. Leave both USB helpers and
+their opt-in markers untouched.
 
 | Stage | Slots | Available MiB before / after Python | Decision |
 | --- | ---: | --- | --- |

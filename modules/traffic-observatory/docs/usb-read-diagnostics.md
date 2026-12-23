@@ -1,5 +1,16 @@
 # Mobile accounting and isolated sampler diagnostics
 
+## Before starting
+
+Check the ext4 error count and the last error time on the volume behind
+`/opt` before and after the control hour. With any recorded filesystem error,
+hold **both** USB trials and any installation on that volume. Keep the
+scheduled services running. Read device counters from sysfs without creating
+a checkpoint. A stable error count and a writable mount do not prove integrity.
+Follow the [offline recovery procedure](../../recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
+in a separately approved maintenance window. Resume trials only after
+checking the repaired or replacement volume and channel health.
+
 ## Mobile accounting
 
 On an approved pilot, create `/tmp/ghostroute-mobile-accounting` with owner
@@ -50,6 +61,16 @@ output. Keep durable SQLite, JSONL and checksum verification in service
 throughout the measurement.
 
 # Учёт мобильных клиентов и диагностика изолированного сборщика
+
+## Перед запуском
+
+До и после контрольного часа проверьте число ошибок ext4 и время последней
+ошибки на томе с `/opt`. При ненулевом счётчике отложите оба опыта и установку
+файлов на этот том. Сохраните работу штатных служб. Счётчики устройства
+можно прочитать через sysfs без записи контрольной точки. Доступность записи
+и неизменный счётчик ошибок не подтверждают целостность тома. Согласуйте
+отдельное время обслуживания и выполните [проверку отключённого тома](../../recovery-verification/docs/usb-replacement.md#active-filesystem-errors).
+Перед возобновлением опытов проверьте восстановленный или новый том и каналы.
 
 ## Учёт мобильных клиентов
 
