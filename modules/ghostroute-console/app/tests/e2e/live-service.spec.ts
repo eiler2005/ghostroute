@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { ServiceEventsPayload } from "../../src/app/live/service-display";
 
 const serviceRequest = (url: URL) => url.pathname === "/api/live" && url.searchParams.get("view") === "service";
 
@@ -51,85 +52,96 @@ test("service view projects the exact filtered Live events and pagination", asyn
   });
 });
 
-test("desktop Live renders client activity while service rows load and can retry a failure", async ({ page, isMobile }) => {
+test("hydrating desktop Live does not issue a background service request", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop service section");
-  let releaseFirstRequest!: () => void;
-  const pending = new Promise<void>(resolve => { releaseFirstRequest = resolve; });
-  let intercepted = 0;
-  await page.route(serviceRequest, async route => {
-    if (++intercepted === 1) {
-      await pending;
-      await route.fulfill({ status: 503, body: "Synthetic service error" });
-    } else {
-      await route.fulfill({
-        json: { flows: [], events: [], pagination: { total: 0, page: 1, pageSize: 10, totalPages: 1 } },
-      });
-    }
-  }, { times: 2 });
-
-  const card = page.locator(".service-events-card");
-  try {
-    const firstRequest = page.waitForRequest(request => serviceRequest(new URL(request.url())));
-    await page.goto("/live?search=ocsp.apple.com&servicePageSize=10");
-    const query = new URL((await firstRequest).url()).searchParams;
-    expect(query.get("search")).toBe("ocsp.apple.com");
-    expect(query.get("page")).toBe("1");
-    expect(query.get("pageSize")).toBe("10");
-    await expect(page.getByRole("heading", { name: "Client activity summary" })).toBeVisible();
-    await expect(card.getByRole("status")).toHaveText("Loading service/background events…");
-    await expect(card.locator(".pagination")).toHaveCount(0);
-  } finally {
-    releaseFirstRequest();
-  }
-  await expect(card.getByRole("alert")).toHaveText("Could not load service/background events.");
-  await expect(card.locator(".pagination")).toHaveCount(0);
-  await card.getByRole("button", { name: "Retry" }).click();
-  await expect(card.getByRole("alert")).toHaveText("Could not load service/background events.");
-  await expect(card.locator(".pagination")).toHaveCount(0);
-  const retryResponse = page.waitForResponse(response => serviceRequest(new URL(response.url())), { timeout: 15_000 });
-  await card.getByRole("button", { name: "Retry" }).click();
-  expect((await retryResponse).ok()).toBeTruthy();
-  const row = card.locator("tbody tr").first();
-  await expect(row.locator(".live-col-destination")).toContainText("ocsp.apple.com");
-  await expect(row.locator(".live-col-time")).toHaveText(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
-  await expect(card.locator(".pagination")).toBeVisible();
-});
-
-test("a stalled service request times out with a retry action", async ({ page, isMobile }) => {
-  test.skip(isMobile, "desktop service section");
-  await page.clock.install();
-  let releaseRequest!: () => void;
-  const pending = new Promise<void>(resolve => { releaseRequest = resolve; });
-  await page.route(serviceRequest, async route => {
-    await pending;
-    await route.abort();
-  });
-  const firstRequest = page.waitForRequest(request => serviceRequest(new URL(request.url())));
-  const card = page.locator(".service-events-card");
-  try {
-    await page.goto("/live");
-    await firstRequest;
-    await expect(card.getByRole("status")).toBeVisible();
-    await page.clock.fastForward(15_100);
-    await expect(card.getByRole("alert")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
-  } finally {
-    releaseRequest();
-  }
-});
-
-test("mobile Live omits the desktop service request", async ({ page, isMobile }) => {
-  test.skip(!isMobile, "mobile shell");
   const serviceRequests: string[] = [];
   page.on("request", request => {
     if (serviceRequest(new URL(request.url()))) serviceRequests.push(request.url());
   });
-  await page.goto("/live");
-  await expect(page).toHaveURL(/\/m\/live$/);
-  await expect(page.getByRole("heading", { name: "Client activity summary" })).toBeVisible();
   const streamRequest = page.waitForRequest(request => new URL(request.url()).pathname === "/api/live/stream");
-  await page.goto("/live?desktop=1");
+  await page.goto("/live");
   await streamRequest;
-  await expect(page.locator(".service-events-card")).toHaveCount(0);
+  await expect(page.locator("#service-events tbody tr").first()).toBeVisible();
   expect(serviceRequests).toHaveLength(0);
+});
+
+test.describe("Live without JavaScript", () => {
+  test.use({ javaScriptEnabled: false, baseURL: "http://127.0.0.1:3218" });
+
+  test("desktop renders service rows and exposes exact pagination in HTML", async ({ page, request, isMobile }) => {
+    test.skip(isMobile, "desktop service section");
+    const response = await request.get("/api/live?view=service&pageSize=50");
+    expect(response.ok()).toBeTruthy();
+    const service: ServiceEventsPayload = await response.json();
+    expect(service.events.length).toBeGreaterThan(0);
+    await page.goto("/live?eventsPage=2&eventsPageSize=20&activityPage=2&activityPageSize=25");
+    await expect(page.getByRole("heading", { name: "Client activity summary" })).toBeVisible();
+
+    const card = page.locator("#service-events");
+    await expect(card.getByRole("heading", { name: "Service/background live events" })).toBeVisible();
+    await expect(card.locator("tbody tr")).toHaveCount(service.events.length);
+    await expect(card.locator(".live-col-destination strong")).toHaveText(service.events.map(row => row.destination));
+    await expect(card.locator(".live-col-time").first()).toHaveText(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
+
+    expect(service.pagination.total).toBeGreaterThan(50);
+    await expect(card.getByText("showing latest 50 matches")).toBeVisible();
+    const exact = card.getByRole("link", { name: "Show exact total" });
+    const next = card.getByRole("link", { name: "Next" });
+    for (const [link, number] of [[exact, "1"], [next, "2"]] as const) {
+      const href = new URL((await link.getAttribute("href"))!, page.url());
+      expect(href.hash).toBe("#service-events");
+      expect(href.searchParams.get("servicePage")).toBe(number);
+      expect(href.searchParams.get("servicePageSize")).toBe("50");
+      expect(href.searchParams.get("eventsPage")).toBe("2");
+      expect(href.searchParams.get("eventsPageSize")).toBe("20");
+      expect(href.searchParams.get("activityPage")).toBe("2");
+      expect(href.searchParams.get("activityPageSize")).toBe("25");
+    }
+    await next.click();
+    await expect(card.getByText(`showing ${Math.min(50, service.pagination.total - 50)} of ${service.pagination.total}`)).toBeVisible();
+    await page.goto("/live?search=no-such-event.invalid");
+    await expect(card.getByText("showing 0 of 0")).toBeVisible();
+    await expect(card.getByRole("link", { name: "Show exact total" })).toHaveCount(0);
+  });
+
+  test("desktop SSR keeps exact filters and an empty out-of-range page", async ({ page, request, isMobile }) => {
+    test.skip(isMobile, "desktop service section");
+    const search = "ocsp.apple.com";
+    const sampleResponse = await request.get("/api/live", { params: { view: "service", search } });
+    expect(sampleResponse.ok()).toBeTruthy();
+    const sample: ServiceEventsPayload = await sampleResponse.json();
+    expect(sample.events.length).toBeGreaterThan(0);
+    const filters = { search, route: sample.events[0].route, client: sample.events[0].client };
+    const response = await request.get("/api/live", { params: { ...filters, view: "service", pageSize: 10 } });
+    expect(response.ok()).toBeTruthy();
+    const service: ServiceEventsPayload = await response.json();
+    expect(service.events.length).toBeGreaterThan(0);
+    const query = new URLSearchParams({ ...filters, servicePageSize: "10" });
+    const card = page.locator("#service-events");
+
+    await page.goto(`/live?${query}`);
+    await expect(card.getByText(`showing ${service.events.length} of ${service.pagination.total}`)).toBeVisible();
+    await expect(card.locator(".live-col-destination strong")).toHaveText(service.events.map(row => row.destination));
+
+    query.set("servicePage", "9999");
+    await page.goto(`/live?${query}#service-events`);
+    await expect(card.getByText(`showing 0 of ${service.pagination.total}`)).toBeVisible();
+    await expect(card.locator("tbody tr")).toHaveCount(0);
+    const prev = new URL((await card.getByRole("link", { name: "Prev" }).getAttribute("href"))!, page.url());
+    expect(prev.searchParams.get("servicePage")).toBe("9998");
+    expect(prev.searchParams.get("search")).toBe(search);
+    expect(prev.searchParams.get("route")).toBe(filters.route);
+    expect(prev.searchParams.get("client")).toBe(filters.client);
+  });
+
+  test("mobile Live omits the desktop service section", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "mobile shell");
+    await page.goto("/live");
+    await expect(page).toHaveURL(/\/m\/live$/);
+    await expect(page.getByRole("heading", { name: "Client activity summary" })).toBeVisible();
+    await expect(page.locator("#service-events")).toHaveCount(0);
+    await page.goto("/live?desktop=1&servicePage=2");
+    await expect(page.getByRole("heading", { name: "Live event stream" })).toBeVisible();
+    await expect(page.locator("#service-events")).toHaveCount(0);
+  });
 });

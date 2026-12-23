@@ -43,7 +43,7 @@ import {
   flowTimeSql, FLOW_SEEN_JD, isUsefulClientSql, notSystemDestinationSql,
   notSyntheticAccountingBucketSql, VISIBLE_FLOW_FILTERS,
 } from "../flow-session-sql.mjs";
-import { liveClassificationFields, liveClassCount, liveClassPageIds } from "../live-events.mjs";
+import { liveClassificationFields, liveClassCount, liveClassPageIds, liveServicePreviewIds } from "../live-events.mjs";
 import {
   addressKeyedClient,
   applyDeviceAttribution,
@@ -6038,12 +6038,7 @@ export function listLiveEvents(args: PageArgs = {}) {
     withSnapshotVersion(() => listLiveEventsUncached(args, start, version)));
 }
 
-function listLiveEventsUncached(args: PageArgs, start: string, version: string) {
-  const page = clampPage(args.page);
-  const pageSize = clampPageSize(args.pageSize, 150, 1000);
-  const offset = (page - 1) * pageSize;
-  const filter = { ...(args.filters || {}), trafficClass: args.filters?.trafficClass || "client" };
-  const hasPostFilter = Boolean(filter.client && filter.client !== "all") || Boolean(filter.trafficClass && filter.trafficClass !== "all");
+function liveEventQuery(filter: ConsoleFilters, start: string) {
   const where: string[] = [];
   const params: any[] = [];
   if (start) {
@@ -6061,6 +6056,37 @@ function listLiveEventsUncached(args: PageArgs, start: string, version: string) 
     select 'route_decision' as kind, id, 'route.decision' as event_type, occurred_at, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, channel, destination, dns_qname, destination_ip, route, confidence, '' as summary, source_log
       from route_decisions ${predicate}
     order by occurred_at desc, id desc, kind asc`;
+  const rowsByIds = ({ eventIds, decisionIds }: { eventIds: string[]; decisionIds: string[] }) =>
+    db.prepare(stream("where id in (select value from json_each(?))"))
+      .all(JSON.stringify(eventIds), JSON.stringify(decisionIds));
+  return { db, stream, whereSql, params, rowsByIds };
+}
+
+export function listLiveServicePreview({ filters, pageSize }: Pick<PageArgs, "filters" | "pageSize">) {
+  const filter = { ...filters, period: "today", trafficClass: "service_background" };
+  const limit = clampPageSize(pageSize, 50, 500);
+  if (filter.client && filter.client !== "all") {
+    // Client labels require the full identity filter in the exact reader.
+    const { rows, total } = listLiveEvents({ filters: filter, page: 1, pageSize: limit });
+    return { rows, total, hasMore: total > rows.length };
+  }
+  return withSnapshotVersion(() => {
+    const { db, whereSql, params, rowsByIds } = liveEventQuery(filter, mskWindowBounds("today").startUtc);
+    const result = db.transaction(() => {
+      const ids = liveServicePreviewIds(db, whereSql, params, limit);
+      return { rows: rowsByIds(ids), total: ids.total, hasMore: ids.hasMore };
+    })();
+    return { ...result, rows: result.rows.map(mapLiveRow) };
+  });
+}
+
+function listLiveEventsUncached(args: PageArgs, start: string, version: string) {
+  const page = clampPage(args.page);
+  const pageSize = clampPageSize(args.pageSize, 150, 1000);
+  const offset = (page - 1) * pageSize;
+  const filter = { ...(args.filters || {}), trafficClass: args.filters?.trafficClass || "client" };
+  const hasPostFilter = Boolean(filter.client && filter.client !== "all") || Boolean(filter.trafficClass && filter.trafficClass !== "all");
+  const { db, whereSql, params, stream, rowsByIds } = liveEventQuery(filter, start);
   let total = 0;
   const rows: Array<Record<string, any>> = [];
   if (!hasPostFilter) {
@@ -6071,11 +6097,8 @@ function listLiveEventsUncached(args: PageArgs, start: string, version: string) 
     const key = `live-count:${version}:${filtersKey(filter)}`;
     total = cacheGet(key, () => liveClassCount(db, whereSql, params, filter.trafficClass));
     if (total > offset) {
-      const pageRows = db.transaction(() => {
-        const { eventIds, decisionIds } = liveClassPageIds(db, whereSql, params, filter.trafficClass, offset, pageSize);
-        return db.prepare(stream("where id in (select value from json_each(?))"))
-          .all(JSON.stringify(eventIds), JSON.stringify(decisionIds));
-      })();
+      const pageRows = db.transaction(() =>
+        rowsByIds(liveClassPageIds(db, whereSql, params, filter.trafficClass, offset, pageSize)))();
       rows.push(...pageRows.map(mapLiveRow));
     }
   } else {

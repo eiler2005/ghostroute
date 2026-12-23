@@ -74,12 +74,18 @@ The authenticated `GET /api/live?view=service` request fixes the class to
 desktop table. It returns only display fields and exact pagination data.
 It skips the flow preview and model. Its timing header covers `events` only.
 The response is private and must not be stored.
+The default desktop preview renders on the server without an API round trip.
+Its row order matches this endpoint. A bounded preview may omit the total.
+Both the endpoint and the explicit full list always return the exact total.
 
 Запрос `GET /api/live?view=service` требует обычной авторизации Console.
 Он возвращает текущую страницу фоновых событий за сегодня и точные итоги
 с учётом фильтров. Класс фиксирован. Запрос не загружает модель Live,
 предпросмотр потоков или исходные свидетельства. Время подготовки указано
 в поле `events` заголовка `Server-Timing`. Сохранять ответ в кеше нельзя.
+По умолчанию сервер сразу отдаёт краткий список в HTML. Порядок строк
+совпадает с ответом API. В кратком списке итог может быть неизвестен.
+По запросу полного списка и через API всегда передаётся точный итог.
 
 ## Action endpoints (POST)
 

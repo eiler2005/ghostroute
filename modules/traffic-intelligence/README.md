@@ -49,6 +49,11 @@ Traffic Intelligence card. Neither path changes routing.
 inputs as the event list. The VPS writer adds a covering index per stream.
 The reader counts repeated events in each group and keeps the original
 order for the visible page. Raw evidence stays outside the indexes.
+For the default service preview the reader classifies up to 4,096 candidates
+in page order. A match beyond the page proves that another page exists.
+Only exhausting the input proves an exact total. Hitting the limit leaves
+the total unknown, even when the preview found no matches. The full view
+uses the original exact query.
 
 [Flow sessions](lib/accounting/flow-session-sql.mjs) share the same eligibility
 rules for the daily list and its SQLite index. The index selects visible
@@ -108,6 +113,11 @@ installation, running web server, router or VPS.
 индекс для каждого потока. Подсчёт учитывает каждое событие в группе.
 Порядок строк на странице сохраняется. Исходные данные диагностики
 в индексы не попадают.
+Для краткого списка фоновых событий модуль проверяет до 4 096 кандидатов
+в порядке вывода. Дополнительное совпадение подтверждает наличие следующей
+страницы. Точный итог известен только после проверки всей выборки. Если
+достигнут лимит, итог остаётся неизвестным даже при пустом списке.
+Полный список по-прежнему использует точный запрос.
 
 Дневной список [сеансов](lib/accounting/flow-session-sql.mjs) и его индекс
 используют одни правила отбора. Индекс помогает выбрать видимые сеансы
@@ -164,7 +174,7 @@ rollover after raw expiry, partial history and repeated publication.
 
 | Check / Проверка | What the tests protect / Что проверяют тесты |
 |---|---|
-| [Live](tests/live-events.test.mjs) | Counts match event rows before and after the index upgrade. Проверяются одинаковые метки времени, фильтры, границы суток и планы запросов SQLite. |
+| [Live](tests/live-events.test.mjs) | Counts and preview order match the full stream. Sparse previews keep totals unknown. Проверяются лимит просмотра, одинаковые метки времени, фильтры, границы суток и планы запросов SQLite. |
 | [Flow Explorer](tests/flow-session-sql.test.mjs) | The same rows remain in the same order during an index upgrade or rollback. Проверяются часовые пояса, повторы, повреждённые данные и исключение служебных счётчиков. |
 | [Writer integration / Запись сводок](../ghostroute-console/app/tests/traffic-writer.test.mjs) | The real SQLite writer streams destination rows. Повторный запуск сохраняет суммы по каналам, счётчик фактов и содержимое сводок. |
 | [Client counters / Счётчики](tests/accounting.test.mjs) | Replays cannot restart a daily baseline. Повтор старой сводки не увеличивает объём. Сутки определяются по времени Москвы. |

@@ -3,11 +3,12 @@ import { ConsoleShell } from "@/components/ConsoleShell";
 import { LiveStreamPanel } from "@/components/LiveStreamPanel";
 import { bytes, ChannelBadge, EmptyState, Pagination, RouteBadge, timeWithMillis } from "@/components/Widgets";
 import { listFlowSessions } from "@/lib/server/selectors/traffic";
-import { buildLiveModel, listLiveEvents } from "@/lib/server/selectors/live";
+import { buildLiveModel, listLiveEvents, listLiveServicePreview } from "@/lib/server/selectors/live";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { boundedPageSize, isMobileRequest } from "@/lib/server/mobile";
 import { aggregateDnsInterest, trafficDisplayDestination } from "@/lib/traffic-window.mjs";
 import { ServiceEvents } from "./ServiceEvents";
+import { serviceEventDisplay } from "./service-display";
 
 function scalar(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
@@ -33,6 +34,12 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
   const activityPage = Math.max(1, Number.parseInt(scalar(params.activityPage) || "1", 10) || 1);
   const activityPageSize = boundedPageSize(scalar(params.activityPageSize), { desktop: 50, mobile: 10, min: 10, desktopMax: 150, mobileMax: 10 }, mobile);
   const liveEvents = listLiveEvents({ page: eventsPage, pageSize: eventsPageSize, filters });
+  const serviceFilters = { ...filters, trafficClass: "service_background" };
+  const previewService = params.servicePage === undefined && params.servicePageSize === undefined
+    && (!filters.client || filters.client === "all");
+  const serviceEvents = mobile ? null : previewService
+    ? listLiveServicePreview({ pageSize: servicePageSize, filters: serviceFilters })
+    : listLiveEvents({ page: servicePage, pageSize: servicePageSize, filters: serviceFilters });
   const trafficPage = listFlowSessions({ page: activityPage, pageSize: activityPageSize, maxPageSize: 150, maxRows: 4500, filters, fastList: true });
   const model = buildLiveModel(filters, trafficPage.rows);
   const activeFlows = trafficPage.rows;
@@ -50,7 +57,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
     ...eventFilterParams,
     trafficClass: filters.trafficClass !== "all" ? filters.trafficClass : undefined,
     eventsPageSize,
-    servicePageSize,
+    servicePageSize: params.servicePageSize === undefined ? undefined : servicePageSize,
     activityPageSize,
   };
   const liveStreamHref = hrefWithParams("/api/live/stream", {
@@ -59,12 +66,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
     page: liveEvents.page,
     pageSize: liveEvents.pageSize,
   });
-  const serviceHref = hrefWithParams("/api/live", {
-    view: "service",
-    ...eventFilterParams,
-    page: servicePage,
-    pageSize: servicePageSize,
-  });
+  const explicitServicePage = params.servicePage === undefined ? undefined : servicePage;
   const liveEventsPagination = (
     <Pagination
       basePath="/live"
@@ -74,7 +76,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
       pageSize={liveEvents.pageSize}
       total={liveEvents.total}
       totalPages={liveEvents.totalPages}
-      extraParams={{ ...filterParams, activityPage: trafficPage.page, servicePage }}
+      extraParams={{ ...filterParams, activityPage: trafficPage.page, servicePage: explicitServicePage }}
     />
   );
 
@@ -162,7 +164,7 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
               pageSize={trafficPage.pageSize}
               total={trafficPage.total}
               totalPages={trafficPage.totalPages}
-              extraParams={{ ...filterParams, eventsPage: liveEvents.page, servicePage }}
+              extraParams={{ ...filterParams, eventsPage: liveEvents.page, servicePage: explicitServicePage }}
             />
           </div>
         </section>
@@ -184,10 +186,13 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
         </aside>
       </div>}
 
-      {mobile ? null : (
+      {serviceEvents && (
         <ServiceEvents
-          key={serviceHref}
-          href={serviceHref}
+          events={serviceEvents.rows.map(serviceEventDisplay)}
+          total={serviceEvents.total}
+          page={servicePage}
+          pageSize={servicePageSize}
+          hasMore={"hasMore" in serviceEvents && serviceEvents.hasMore}
           extraParams={{ ...filterParams, eventsPage: liveEvents.page, activityPage: trafficPage.page }}
         />
       )}

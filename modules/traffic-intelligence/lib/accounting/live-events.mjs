@@ -50,6 +50,17 @@ export function liveClassCount(db, whereSql, params, trafficClass) {
 }
 
 export function liveClassPageIds(db, whereSql, params, trafficClass, offset, pageSize) {
+  const { eventIds, decisionIds } = selectPage(db, whereSql, params, trafficClass, offset, pageSize, false);
+  return { eventIds, decisionIds };
+}
+
+// The first paint needs a page and a link to the exact list. Only advertise
+// a next page after seeing its first match. A sparse prefix proves no total.
+export function liveServicePreviewIds(db, whereSql, params, pageSize) {
+  return selectPage(db, whereSql, params, "service_background", 0, pageSize, true);
+}
+
+function selectPage(db, whereSql, params, trafficClass, offset, pageSize, preview) {
   // A sparse class can skip many candidates. Repeated classification inputs
   // share a bounded memo, and consumers fetch display columns by ID afterward.
   const candidates = db.prepare(`
@@ -67,8 +78,9 @@ export function liveClassPageIds(db, whereSql, params, trafficClass, offset, pag
   const eventIds = [];
   const decisionIds = [];
   const classified = new Map();
-  let seen = 0;
+  let seen = 0, scanned = 0;
   for (const raw of candidates.iterate(...params, ...params)) {
+    if (preview && scanned++ === 4096) return { eventIds, decisionIds, hasMore: false, total: null };
     const fields = liveClassificationFields(raw);
     const key = JSON.stringify(fields);
     let hit = classified.get(key);
@@ -77,8 +89,9 @@ export function liveClassPageIds(db, whereSql, params, trafficClass, offset, pag
       if (classified.size < 4096 && key.length <= 1024) classified.set(key, hit);
     }
     if (!hit || seen++ < offset) continue;
+    if (preview && seen > pageSize) return { eventIds, decisionIds, hasMore: true, total: null };
     (raw.kind === "event" ? eventIds : decisionIds).push(raw.page_id);
-    if (eventIds.length + decisionIds.length === pageSize) break;
+    if (!preview && seen === offset + pageSize) break;
   }
-  return { eventIds, decisionIds };
+  return { eventIds, decisionIds, hasMore: false, total: preview ? seen : null };
 }

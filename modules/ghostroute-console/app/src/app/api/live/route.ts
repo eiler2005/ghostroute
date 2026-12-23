@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildLiveModel, listLiveEvents, listLiveFlowPreview } from "@/lib/server/selectors/live";
 import { clearDerivedCache } from "@/lib/server/selectors/shell";
-import { trafficDisplayDestination } from "@/lib/traffic-window.mjs";
-import type { ServiceEventsPayload } from "../../live/ServiceEvents";
+import { serviceEventDisplay, type ServiceEventsPayload } from "../../live/service-display";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 60;
@@ -38,16 +37,7 @@ export async function GET(request: NextRequest) {
     }));
     return NextResponse.json({
       view: "service",
-      events: events.rows.map(row => ({
-        id: row.id,
-        timestamp: row.display_ts_utc || row.event_ts_utc || row.occurred_at || "",
-        eventType: row.event_type || "event",
-        origin: row.origin || row.client || "System",
-        destination: trafficDisplayDestination(row),
-        client: row.client || row.client_ip || "service/background",
-        channel: row.channel || "Unknown",
-        route: row.route || "Unknown",
-      })),
+      events: events.rows.map(serviceEventDisplay),
       pagination: { total: events.total, page: events.page, pageSize: events.pageSize, totalPages: events.totalPages },
     } satisfies ServiceEventsPayload, {
       headers: { "Cache-Control": "no-store", "Server-Timing": timings.join(", ") },

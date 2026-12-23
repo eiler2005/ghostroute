@@ -16,12 +16,28 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:3217",
     trace: "retain-on-failure",
   },
-  webServer: {
-    command: serverCommand,
-    url: "http://127.0.0.1:3217/api/health",
-    reuseExistingServer: false,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      command: serverCommand,
+      url: "http://127.0.0.1:3217/api/health",
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+    {
+      // Exercise the same streamed HTML promotion as the public read-only path.
+      command: "python3 -B ../vps/buffer-proxy.py",
+      env: {
+        GHOSTROUTE_BUFFER_LISTEN_HOST: "127.0.0.1",
+        GHOSTROUTE_BUFFER_LISTEN_PORT: "3218",
+        GHOSTROUTE_BUFFER_UPSTREAM_HOST: "127.0.0.1",
+        GHOSTROUTE_BUFFER_UPSTREAM_PORT: "3217",
+        GHOSTROUTE_BUFFER_DISABLE_NEXT_JS: "1",
+      },
+      url: "http://127.0.0.1:3218/api/health",
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+  ],
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "mobile", use: { ...devices["Pixel 7"] } },

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { LIVE_CLASS_INDEXES, liveClassCount, liveClassificationFields, liveClassPageIds } from "../lib/accounting/live-events.mjs";
+import { LIVE_CLASS_INDEXES, liveClassCount, liveClassificationFields, liveClassPageIds, liveServicePreviewIds } from "../lib/accounting/live-events.mjs";
 import { trafficClassFor, trafficClasses } from "../lib/accounting/traffic-classification.mjs";
 
 const from = "2026-01-10T21:00:00.000Z";
@@ -71,6 +71,45 @@ test("Live classified page IDs retain mixed-stream order and SQLite integer prec
     assert.deepEqual(page(3, 3), { eventIds: ["3"], decisionIds: ["4", "3"] });
     assert.deepEqual(page(8, 3), { eventIds: [], decisionIds: [] });
   }
+});
+
+test("Live preview keeps page order, detects a next row and never counts the whole day", t => {
+  const db = fixture(t);
+  const reader = { prepare(sql) {
+    assert.doesNotMatch(sql, /count\s*\(|group by|evidence_json/i);
+    return db.prepare(sql);
+  } };
+  for (const ddl of ["", LIVE_CLASS_INDEXES]) {
+    db.exec(ddl);
+    for (const size of [1, 3, 6, 7, 8]) {
+      const { total, hasMore, ...ids } = liveServicePreviewIds(reader, today, [from, to], size);
+      assert.deepEqual(ids, liveClassPageIds(db, today, [from, to], "service_background", 0, size));
+      assert.equal(hasMore, size < 7);
+      assert.equal(total, size < 7 ? null : 7);
+    }
+    for (const route of ["Direct", "VPS", "absent"]) {
+      const sql = today + " and route = ?";
+      const args = [from, to, route];
+      const result = liveServicePreviewIds(reader, sql, args, 10);
+      assert.equal(result.total, liveClassCount(db, sql, args, "service_background"));
+      assert.equal(result.hasMore, false);
+    }
+  }
+});
+
+test("A sparse Live preview reports an unknown total without skipping older matches", t => {
+  const db = fixture(t);
+  db.exec(LIVE_CLASS_INDEXES);
+  db.prepare(`with recursive seq(n) as (values(1) union all select n+1 from seq where n < 4096)
+    insert into events(occurred_at, destination) select ?, 'icloud.com' from seq`).run("2026-01-11T00:01:00.000Z");
+  const read = () => liveServicePreviewIds(db, today, [from, to], 2);
+  assert.deepEqual(read(), { eventIds: [], decisionIds: [], total: null, hasMore: false });
+  db.prepare("insert into events(occurred_at, destination) values(?, ?)").run("2026-01-11T02:00:00.000Z", background);
+  const partial = read();
+  assert.equal(partial.eventIds.length, 1);
+  assert.equal(partial.total, null);
+  assert.equal(partial.hasMore, false);
+  assert.equal(liveClassCount(db, today, [from, to], "service_background"), 8);
 });
 
 test("Live index-only counts agree with row classification for bound filters and literal search", t => {

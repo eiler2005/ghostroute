@@ -799,12 +799,15 @@ for that page in the same read transaction. The count keeps its exact filtering.
 An empty page keeps the event total from Traffic Intelligence. DNS interest
 has a separate display. The indexes need no router changes or history reset.
 
-Desktop Live loads its service table independently after the activity view
-renders. Mobile skips the extra request. Check the first render and the
-authenticated [service page](api-contracts.md#traffic-catalog-and-live-query-boundaries)
-separately. A slow or failed request must leave client activity usable.
-Confirm the table shows loading, then actual rows and totals, or a retry
-after an error. Verify that changing a filter discards any earlier response.
+Desktop Live includes recent service events in the initial HTML. Keep
+JavaScript disabled when checking the public page. Compare the rows with
+the authenticated [service API](api-contracts.md#traffic-catalog-and-live-query-boundaries).
+For a long list follow **Show exact total**. Check filters, the next page
+and an empty page beyond the end. Client filters, explicit service page
+numbers and explicit service page sizes request exact totals. Mobile
+skips the separate table. A permanent loading message is a release failure.
+The seeded browser suite starts a second loopback server with the real
+buffer proxy so these checks include the public HTML transformation.
 
 The same schema check builds `idx_flow_sessions_visible_day` for Flow Explorer
 and the Live preview. It records the snapshot, time, ordering and display keys
@@ -823,12 +826,16 @@ and the Traffic Intelligence flow session tests.
 количество событий учитывает фильтры. Изменять роутер и сбрасывать историю
 не требуется.
 
-На компьютере Live загружает таблицу фоновых событий отдельно после
-появления сводки клиентов. На телефоне этот запрос не нужен. Проверяйте
-первое отображение и [запрос таблицы](api-contracts.md#traffic-catalog-and-live-query-boundaries)
-отдельно. Пока таблица загружается, сводка клиентов должна оставаться
-доступной. При ошибке должна быть возможность повторить запрос. После
-смены фильтра прежний ответ не должен заменять новую выборку.
+На компьютере последние фоновые события входят в HTML страницы Live.
+Проверяйте публичную страницу с отключённым JavaScript. Сверяйте строки
+с [ответом API](api-contracts.md#traffic-catalog-and-live-query-boundaries).
+Для длинного списка откройте **Show exact total**. Проверьте фильтры,
+следующую страницу и пустую страницу за пределами списка. Фильтр клиента,
+явный номер или размер страницы фоновых событий включают точный подсчёт.
+На телефоне отдельной таблицы нет. Если видна только надпись о загрузке,
+проверка выпуска не пройдена.
+Браузерные тесты на локальной базе запускают второй локальный сервер
+с рабочим кодом прокси и проверяют преобразование HTML для публикации.
 
 При обновлении схемы создаётся и индекс `idx_flow_sessions_visible_day`
 для Flow Explorer и краткого списка Live. Он хранит ключи отбора и сортировки

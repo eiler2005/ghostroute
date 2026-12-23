@@ -47,9 +47,12 @@ async function fixture(t, endpoint = "live", { cacheTtl } = {}) {
   const db = store.getDb();
   t.after(() => db.close());
   const selectors = await import(pathToFileURL(path.join(tmp, "selectors.mjs")));
+  const display = stripTypeScriptTypes(fs.readFileSync(path.join(app, "src/app/live/service-display.ts"), "utf8"))
+    .replace('"@/lib/traffic-window.mjs"', JSON.stringify(import.meta.resolve("../src/lib/traffic-window.mjs")));
+  fs.writeFileSync(path.join(tmp, "service-display.mjs"), display);
   const handler = stripTypeScriptTypes(fs.readFileSync(path.join(app, "src/app/api", endpoint, "route.ts"), "utf8"))
     .replaceAll(/"@\/lib\/server\/selectors\/\w+"/g, '"./selectors.mjs"')
-    .replace('"@/lib/traffic-window.mjs"', JSON.stringify(import.meta.resolve("../src/lib/traffic-window.mjs")))
+    .replace('"../../live/service-display"', '"./service-display.mjs"')
     .replace('"next/server"', JSON.stringify(import.meta.resolve("next/server.js")));
   fs.writeFileSync(path.join(tmp, endpoint + ".mjs"), handler);
   const { GET } = await import(pathToFileURL(path.join(tmp, endpoint + ".mjs")));
@@ -332,4 +335,14 @@ test("catalog and cold live use the seeded SQLite read models", async t => {
   assert.deepEqual(body.events.map(row => row.id), expected.rows.map(row => row.id));
   assert.equal(body.pagination.total, expected.total);
   assert.deepEqual(Object.keys(body).sort(), ["events", "pagination", "view"]);
+  for (const extra of [{}, { route: "Direct" }, { search: "no-such-event.invalid" }, { client: "absent" }]) {
+    const filter = { ...filters, ...extra, trafficClass: "service_background" };
+    queries.length = 0;
+    const preview = selectors.listLiveServicePreview({ filters: { ...filter, trafficClass: "client" }, pageSize: 1 });
+    assert.ok(!queries.some(sql => /group by client, client_ip, channel, resolved_destination/i.test(sql)));
+    const exact = selectors.listLiveEvents({ page: 1, pageSize: 1, filters: filter });
+    assert.deepEqual(preview.rows, exact.rows);
+    assert.equal(preview.hasMore, exact.total > 1);
+    assert.equal(preview.total, exact.total > 1 ? null : exact.total);
+  }
 });
