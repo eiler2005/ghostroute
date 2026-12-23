@@ -1,0 +1,156 @@
+# TCP name trial
+
+[Русский](#русский) · [English](#english) · [Commands](#commands)
+
+## Русский
+
+Цель опыта — выяснить, сколько байтов без домена можно связать с именем
+из начала TCP-соединения. Для каждой пары измерений Traffic Intelligence
+берёт одни и те же дельты `traffic-facts` v3. В первом расчёте используются
+штатные имена, во втором к ним добавляются проверенные имена TLS. Результат
+остаётся диагностическим. Счётчики, DNS, правила маршрутизации, работающие
+процессы и данные Console сохраняются.
+
+### Сбор на роутере
+
+* При наличии плана в оперативной памяти штатный обработчик conntrack
+  подключает дополнительный фильтр начала TLS для прямых и управляемых
+  соединений. События ядра обрабатываются первыми. Второй постоянный процесс
+  не запускается. Обычная сводка публикуется до результата опыта.
+* Нужны начало соединения в conntrack, совпадение обоих адресов и портов,
+  транспорт, идентификатор поколения и неизменная аренда клиента. Допуск
+  времени составляет три секунды. Повторное использование соединения,
+  конфликт имён, ECH и неполное наблюдение исключают подтверждение.
+  В журнале остаются имя, время, источник и контрольные значения для связи
+  со строкой v3. Пакеты, URL, MAC и порт клиента туда не записываются.
+* Начало наблюдения требует 180 МиБ доступной памяти после загрузки
+  обработчика, нагрузки до 6 и измеренного iowait ниже 10%. Защита
+  прекращает дополнительный сбор при давлении на память или ввод-вывод,
+  превышении 32 МиБ RSS процесса, потере пакетов и смене состояния
+  накопителя. Остановка касается одного интервала. Следующий интервал
+  проходит собственную проверку. Пороги основного сборщика сохраняются.
+* Максимум 24 пятиминутных интервала, 4096 пакетов, 512 событий и 256 КиБ
+  журнала за интервал. Данные в tmpfs переживут отключение управляющего
+  компьютера. Перезагрузка роутера их удалит. Досрочная остановка через
+  файл `stop` описана ниже.
+
+### Метаданные прокси
+
+Проверяйте сборку, которой принадлежит работающий входящий маршрут.
+Установленная рядом версия может иметь другой набор возможностей.
+Адаптер читает один снимок уже разрешённого локального Clash API после
+штатной публикации. Сам опыт этот API не включает. Короткие соединения
+могут исчезнуть до запроса. Имя из API без независимого подтверждения
+остаётся подсказкой. Сравнение с TLS доступно только при наличии
+источника. Ноль запросов означает, что сравнения с API нет.
+
+### Сравнение на VPS
+
+Передайте приватный журнал по защищённому операторскому каналу после
+завершения опроса. Для вычислений нужен VPS с базой Traffic Intelligence.
+Анализатор читает её без записи, выдаёт агрегаты и отдельно показывает
+пропуски. Сравните число строк исходного опроса из следующей квитанции
+с количеством фактов в базе. До публикации очередной сводки возможна
+задержка. Отсутствие квитанции оставляет интервал диагностическим.
+Для оценки обычной нагрузки выделяйте активные периоды отдельно от ночи.
+
+## English
+
+The trial compares the same observed v3 byte deltas with and without
+additional TCP name evidence. There is one accounting writer. The optional
+reader runs inside the existing conntrack process and gives the kernel
+event socket priority. Its private journal is published after the ordinary
+handoff. DNS, routing, logs, Console and the production database are unchanged.
+
+The TCP filter accepts TLS openings and narrowly scoped continuations.
+A match needs a kernel start, the complete original tuple, a stable lease,
+the same connection generation and a name within three seconds of birth.
+The private journal carries the name, timing and derived stream identifiers.
+Frames, URLs, MAC addresses and client ports are excluded. Reject incomplete
+batches, tuple reuse, conflicting names and ECH. Stop following a stream
+across a gap. Policy intent and measured egress remain separate.
+
+Starting requires 180 MiB available after the existing reader loads, load
+at most 6 and measured I/O wait below 10%. Admission and pressure checks
+apply to each slot. RSS above 32 MiB, sustained pressure, kernel loss,
+storage errors or disabled observers prevent a successful sample. The job
+is bounded to 24 five-minute slots with at most 4096 packets, 512 events
+and 256 KiB of private output per slot. The plan expires independently
+of the control computer. A reboot clears the plan and all RAM evidence.
+
+### Optional connection snapshot
+
+Check the build tags of the actual serving executable. A separately
+installed binary can have different features. No API is enabled by the
+trial. An approved, existing authenticated loopback API can supply a
+single bounded snapshot after the normal handoff when memory and time
+allow. The optional private `clash.json` in the plan directory contains
+a numeric loopback `host`, integer `port` and absolute `token_file` path.
+Both files must be owner-only. Keep them out of source control. The API
+is a management surface. Never expose it to LAN or WAN for this trial.
+A snapshot misses short flows and its creation time may lag the SYN.
+API-only names stay diagnostic because origin and ECH are ambiguous.
+
+### Reading the report
+
+* `all.baselineNamedPct` and `all.candidateNamedPct` have identical
+  denominators across paired slots. `addedNamedBytes` counts newly
+  attributed bytes once. No API byte counter is used.
+* `sharedDnsConfirmedBytes` requires a validated birth-time DNS candidate
+  and independent TLS on the exact stream. It remains separate from the
+  coverage gain. `dnsConflictBytes` and missing starts are reported.
+* Verify `slots`, `completeSlots`, `pairedSlots` and `verifiedHandoffSlots`
+  against the plan. A receipt belongs to the following poll. A missing
+  receipt leaves only diagnostic evidence. Missing samples and rejected
+  handoffs have separate reasons. Wait for normal VPS publication before
+  interpreting a gap. Keep comparison windows within one local calendar
+  day when the production importer uses the current day.
+* Compare [quiet and active use separately](traffic-intelligence-v2.md#observation-context).
+  No automatic promotion or change to the domain coverage target occurs.
+
+## Commands
+
+Run the offline checks first. Set `SING_BOX_TEST_BINARY` to a verified
+compatible binary to include the authenticated loopback fixture.
+
+```sh
+./tests/run-traffic.sh --tcp-shadow
+./tests/run-traffic.sh --accounting
+./tests/run-traffic.sh --dns
+./tests/run-traffic.sh --intelligence
+```
+
+With a reviewed deployment, install the two optional helpers
+`lan-clash-names.py`, `lan-tcp-shadow.py` next to `lan-flow-events.py`
+on internal flash, then the event reader last. Keep the existing guarded
+DNS reader and `lan-flow-hosts.py`. Check the hashes, channel health,
+independent storage and stable filesystem error count. Use an operator
+session. Leave the restricted Console key and allowlist intact.
+
+```sh
+# Router. Supply the previously verified error count, never a fresh unchecked value.
+/opt/bin/python3 -I -S -B /jffs/scripts/lan-tcp-shadow.py arm 24 "$verified_errors"
+# Early stop only, in the existing private trial directory.
+# touch /tmp/ghostroute-tcp-shadow/stop
+```
+
+Capture the following router command over the trusted operator transport
+with stdout redirected to a private file, never to the terminal. Use a
+fresh directory, mode 0600 for the file and a non-interactive session.
+Export after the next receipt and retain a copy until verification.
+
+```sh
+/opt/bin/python3 -I -S -B /jffs/scripts/lan-tcp-shadow.py export
+```
+
+Run on the VPS after the corresponding v3 polls have arrived.
+
+```sh
+node modules/traffic-intelligence/bin/tcp-shadow.mjs "$database" "$private_journal"
+```
+
+Keep only the aggregate comparison after review. Remove the trial journal
+and any trial-only configuration from private storage. For rollback stop
+the trial, verify the installed hashes, restore the previous event reader
+first, then remove only the two matching optional helpers. The ordinary
+sampler, cron, proxy configuration and counters need no reset.

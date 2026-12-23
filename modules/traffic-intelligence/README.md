@@ -13,6 +13,11 @@ compares one optional reader at a time. The earlier
 compares the usual collector, additional DNS replies, connection names
 and both readers together. [Сравнение источников имён](../traffic-observatory/docs/name-trial.md#проверка-источников-имён).
 
+The [paired TCP trial](../traffic-observatory/docs/tcp-shadow.md#english)
+measures additional TLS names on identical v3 flow samples.
+[Парное сравнение TCP](../traffic-observatory/docs/tcp-shadow.md#русский)
+отделяет прирост распознавания от изменений объёма трафика.
+
 ## Data ownership
 
 [Accounting](lib/accounting/) runs on the VPS inside the scheduled collector.

@@ -1,0 +1,367 @@
+#!/opt/bin/python3
+"""One-shot diagnostic attached to the existing conntrack reader. No byte writer."""
+import hashlib
+import json
+import os
+import runpy
+import select
+import socket
+import stat
+import struct
+import sys
+import time
+
+ROOT = "/tmp/ghostroute-tcp-shadow"
+HERE = os.path.dirname(__file__)
+PLAN = ROOT + "/plan"
+MAX_RECORDS = 512
+SLOT = 300
+
+
+def module(name):
+    path = os.path.join(HERE, name)
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+        raise ValueError("untrusted helper")
+    return runpy.run_path(path)
+
+
+def storage_errors():
+    dev = os.stat("/opt").st_dev
+    path = os.path.realpath("/sys/dev/block/%d:%d" % (os.major(dev), os.minor(dev)))
+    with open("/sys/fs/ext4/" + os.path.basename(path) + "/errors_count") as f:
+        return int(f.read(32))
+
+
+def parse_plan(data):
+    start, count, errors = map(int, data.split())
+    if not (start > 0 and start % SLOT == 60 and 1 <= count <= 24 and errors >= 0):
+        raise ValueError("bad plan")
+    return start, start + count * SLOT, errors
+
+
+def unchanged(plan):
+    info = os.lstat(PLAN)
+    return (os.path.samestat(plan, info) and info.st_ctime_ns == plan.st_ctime_ns and
+            info.st_mtime_ns == plan.st_mtime_ns and info.st_size == plan.st_size)
+
+
+def matched(flows, observations, leases, final, epoch, end):
+    # The key includes the client port, kernel ID and witnessed birth.
+    # Neither the local port nor a kernel ID leaves the router.
+    matches = {}
+    conflicts = set()
+    for at, client, remote, port, proto, sport, name, source in observations:
+        key = (client, remote, port, proto, sport)
+        flow = flows.get(key)
+        if (proto != "tcp" or not flow or flow[0] not in ("open", "close")
+                or client not in leases or final.get(client) != leases[client]):
+            continue
+        ident, born = flow[1:3]
+        if not (epoch <= born <= end and epoch <= at <= end and abs(at - born) <= 3):
+            continue
+        if source == "clash" and at < born:
+            continue
+        stream = hashlib.sha256("|".join(map(str, (*key, ident, born))).encode("ascii")).hexdigest()[:16]
+        proof = hashlib.sha256("|".join(map(str, (*key[:4], stream, born))).encode("ascii")).hexdigest()
+        old = matches.get(stream)
+        if old:
+            if old["host"] != name or old["proof"] != proof:
+                conflicts.add(stream)
+            elif old["source"] != source:
+                old["source"] = "both"
+                if source == "tls":
+                    old["at"] = at
+        else:
+            matches[stream] = dict(key=stream, born=born, at=at, host=name, source=source, proof=proof)
+    return [r for k, r in matches.items() if k not in conflicts], len(conflicts)
+
+
+class Trial:
+    def __init__(self, epoch, finish, errors, dns, plan):
+        self.epoch, self.finish_at, self.errors, self.dns, self.plan = epoch, finish, errors, dns, plan
+        self.sock = None
+        self.records = set()
+        self.status = dict(version=1, epoch=epoch, starts=0, records=[], status="skipped", reason="unavailable",
+                           packets=0, min_ram_kib=0, peak_rss_kib=0, max_iowait_pct=0, api_reads=0)
+        self.active = False
+        self.clock = time.monotonic()
+        self.wall = time.time()
+        self.previous = None
+        self.waits = [0] * len(dns["IOWAIT_LIMITS"])
+        self.admitted = False
+        self.low_since = None
+        self.allowed = None
+
+    def stop(self, reason):
+        self.status.update(status="stopped" if self.admitted else "skipped", reason=reason)
+        self.active = False
+        if self.sock is not None:
+            self.sock.close()
+            self.sock = None
+        self.records.clear()
+
+    def guard(self, force=False):
+        now = time.monotonic()
+        if self.previous and not force and now - self.previous[0] < 1:
+            return True
+        ram, swap, rss, load, total, wait = self.dns["guard_resources"]()
+        row = self.status
+        row["min_ram_kib"] = min(row["min_ram_kib"] or ram, ram)
+        row["peak_rss_kib"] = max(row["peak_rss_kib"], rss)
+        reason = None
+        if abs(time.time() - self.wall - (now - self.clock)) > 3:
+            reason = "clock"
+        elif (not os.path.exists(PLAN) or os.path.lexists(ROOT + "/stop") or not unchanged(self.plan)
+              or os.path.lexists("/tmp/ghostroute-name-v2") or (self.allowed and not self.allowed())):
+            reason = "disabled"
+        elif swap or load > 6:
+            reason = "load"
+        elif rss > 32 * 1024:
+            reason = "rss_limit"
+        elif not self.previous and ram < 180 * 1024:
+            reason = "start_memory"
+        elif ram < 150 * 1024:
+            reason = "memory"
+        elif ram < 180 * 1024:
+            if self.low_since is None:
+                self.low_since = now
+            elif now - self.low_since >= (5 if time.time() >= self.epoch + 280 else 10):
+                reason = "memory"
+        else:
+            self.low_since = None
+        if self.previous and not reason:
+            before, ticks, waiting = self.previous
+            elapsed = now - before
+            if elapsed >= 1:
+                if not 0 <= wait - waiting <= total - ticks or total == ticks:
+                    reason = "pressure"
+                else:
+                    rate = 100 * (wait - waiting) / (total - ticks)
+                    row["max_iowait_pct"] = max(row["max_iowait_pct"], round(rate))
+                    if not self.admitted and rate < 10 and ram >= 180 * 1024:
+                        self.capture()
+                    for i, (pct, seconds, late) in enumerate(self.dns["IOWAIT_LIMITS"]):
+                        self.waits[i] = self.waits[i] + elapsed if rate >= pct else 0
+                        if self.waits[i] >= (late if time.time() >= self.epoch + 280 else seconds):
+                            reason = "iowait"
+        if reason:
+            self.stop(reason)
+            return False
+        self.previous = now, total, wait
+        return True
+
+    def begin(self):
+        if not self.guard():
+            return
+        if storage_errors() != self.errors:
+            return self.stop("storage")
+        # Wait for a measured interval without sleeping in the event listener.
+        self.active = True
+
+    def capture(self):
+        self.leases = self.dns["read_leases"](int(self.wall), SLOT)
+        if not self.leases:
+            self.stop("no_leases")
+            return
+        self.hosts = module("lan-flow-hosts.py")
+        self.tcp = self.hosts["TcpHellos"]()
+        self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
+        self.hosts["hello_filter"](self.sock)
+        self.sock.bind(("br0", 0x0800))
+        self.sock.setblocking(False)
+        self.admitted = True
+
+    def ready(self, netlink, timeout):
+        try:
+            if not self.guard():
+                return False
+            if not self.active:
+                return False
+            if not self.admitted:
+                if time.monotonic() - self.clock > 10:
+                    self.stop("iowait" if self.status["max_iowait_pct"] >= 10 else "start_memory")
+                    return False
+                return bool(select.select([netlink], [], [], timeout)[0])
+            readable, _, _ = select.select([netlink, self.sock], [], [], timeout)
+            if netlink in readable:
+                return True
+            if self.sock in readable:
+                packet, addr = self.sock.recvfrom(80 + self.hosts["MAX_HELLO"] + 5 * self.hosts["MAX_PARTS"])
+                self.status["packets"] += 1
+                if self.status["packets"] > 4096:
+                    self.stop("packet_limit")
+                    return False
+                if (len(packet) >= 20 and addr[2] != 4
+                        and self.leases.get(socket.inet_ntoa(packet[12:16])) == addr[4]):
+                    event = self.hosts["host_event"](packet, self.leases, int(time.time()), tcp=self.tcp)
+                    if event:
+                        self.records.add((*event, "tls"))
+            if len(self.records) > MAX_RECORDS:
+                self.stop("event_limit")
+                return False
+            if self.tcp.pending:
+                self.tcp.expire()
+            if self.tcp.changed:
+                self.hosts["hello_filter"](self.sock, pending=self.tcp.pending)
+                self.tcp.changed = False
+        except Exception:
+            self.stop("unavailable")
+        return False
+
+    def finish(self, flows, end):
+        # Runs only after the parent has atomically published its normal batch.
+        try:
+            if self.active and not self.admitted:
+                self.stop("timeout")
+            if self.active and self.guard(force=True):
+                _, drops = struct.unpack("=II", self.sock.getsockopt(263, 6, 8))
+                self.sock.close()
+                self.sock = None
+                if drops:
+                    self.stop("kernel_drops")
+                elif not self.epoch + 290 <= end < self.epoch + SLOT:
+                    self.stop("timeout")
+                elif storage_errors() != self.errors:
+                    self.stop("storage")
+                else:
+                    # The optional read must never stall netlink accounting.
+                    # A final snapshot misses short flows, so report its hits separately.
+                    config = ROOT + "/clash.json"
+                    if (os.path.exists(config) and self.status["min_ram_kib"] >= 200 * 1024
+                            and time.time() < self.epoch + 297):
+                        fetch = module("lan-clash-names.py")["fetch"]
+                        self.status["api_reads"] = 1
+                        for event in fetch(config, self.leases, time.time()):
+                            self.records.add((*event, "clash"))
+                            if len(self.records) > MAX_RECORDS:
+                                self.stop("event_limit")
+                                break
+                    final = self.dns["read_leases"](int(end), 0)
+                    if self.active and self.guard(force=True):
+                        records, conflicts = matched(flows, self.records, self.leases, final, self.epoch, int(end))
+                        self.status.update(status="complete", reason="ok", records=records, conflicts=conflicts)
+            self.status["starts"] = sum(1 for k, f in flows.items() if k[3] == "tcp" and f and f[0] in ("open", "close"))
+            body = json.dumps(self.status, separators=(",", ":")).encode("ascii") + b"\n"
+            if len(body) > 256 * 1024 or time.time() >= self.epoch + SLOT:
+                return
+            path = ROOT + "/" + str(self.epoch) + ".json"
+            with open(path + ".tmp", "xb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as f:
+                f.write(body)
+            os.replace(path + ".tmp", path)
+            if self.epoch + SLOT >= self.finish_at and unchanged(self.plan):
+                os.replace(PLAN, ROOT + "/expired")
+        except Exception:
+            # Missing is a separate outcome. Never emit a partial record.
+            return
+
+
+def start_trial(start):
+    dns = module("lan-dns-answers.py")
+    os.close(dns["directory_fd"](ROOT))
+    data, info = dns["read_private"](PLAN, 96)
+    if len(data) != info.st_size:
+        return
+    first, end, errors = parse_plan(data)
+    epoch = int(start) - (int(start) - 60) % SLOT
+    if epoch >= end:
+        os.replace(PLAN, ROOT + "/expired")
+        return
+    if epoch < first or start > epoch + 30 or os.path.lexists(ROOT + "/stop"):
+        return
+    if any(os.path.lexists(p) for p in ("/tmp/ghostroute-name-v2", "/tmp/ghostroute-name-trial")):
+        return
+    if os.path.lexists(ROOT + "/" + str(epoch) + ".json"):
+        return
+    trial = Trial(epoch, end, errors, dns, info)
+    policy = dns["GuardedDNS"](epoch)
+
+    def enabled():
+        try:
+            policy.configuration()
+            return True
+        except dns["GuardStopped"]:
+            return False
+
+    trial.allowed = enabled
+    try:
+        trial.begin()
+    except Exception:
+        trial.stop("unsupported")
+    return trial
+
+
+def arm(dns, now, slots, expected_errors):
+    # Keep one full poll for setup if the operator arrives near the boundary.
+    first = now + 30
+    first += (60 - first) % SLOT
+    payload = ("%d %d %d\n" % (first, slots, expected_errors)).encode("ascii")
+    first, end, errors = parse_plan(payload)
+    if os.path.lexists(ROOT) or os.path.lexists("/tmp/ghostroute-name-v2"):
+        raise ValueError("observer conflict")
+    dns["GuardedDNS"](first).configuration()
+    ram, swap, _, load, _, _ = dns["guard_resources"]()
+    if swap or ram < 180 * 1024 or load > 6 or storage_errors() != errors:
+        raise ValueError("admission")
+    os.mkdir(ROOT, 0o700)
+    os.close(dns["directory_fd"](ROOT))
+    with open(PLAN, "xb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as f:
+        f.write(payload)
+    return dict(first=first, end=end, slots=slots)
+
+
+def journal(dns, now):
+    """Include skipped edges, and keep the next poll's receipt separate."""
+    os.close(dns["directory_fd"](ROOT))
+    plan = PLAN if os.path.lexists(PLAN) else ROOT + "/expired"
+    payload, info = dns["read_private"](plan, 96)
+    if len(payload) != info.st_size:
+        raise ValueError("oversized plan")
+    first, end, _ = parse_plan(payload)
+    history, info = dns["read_private"](dns["STATE"] + "/" + dns["GUARD_HISTORY"], 131072)
+    if len(history) != info.st_size:
+        raise ValueError("oversized history")
+    receipts = {}
+    for line in history.splitlines():
+        item = json.loads(line)
+        epoch = item["epoch"]
+        if first < epoch <= end:
+            if epoch in receipts:
+                raise ValueError("duplicate receipt")
+            receipts[epoch] = item.get("handoff")
+    for epoch in range(first, min(end, now - SLOT - 29), SLOT):
+        try:
+            raw, info = dns["read_private"](ROOT + "/" + str(epoch) + ".json", 256 * 1024)
+            row = json.loads(raw)
+            if len(raw) != info.st_size or row["epoch"] != epoch:
+                raise ValueError("wrong receipt")
+        except FileNotFoundError:
+            row = dict(version=1, epoch=epoch, starts=0, status="skipped", reason="missed", records=[])
+        receipt = receipts.get(epoch + SLOT)
+        if receipt is not None:
+            row.update(handoff_facts=receipt["facts"], input_capped=receipt["input_capped"],
+                       dropped_groups=receipt["dropped_groups"])
+        yield row
+
+
+def main(args):
+    os.umask(0o077)
+    if os.geteuid() or sys.platform != "linux" or "GHOSTROUTE_LAB_STATE" in os.environ:
+        return 1
+    dns = module("lan-dns-answers.py")
+    now = int(time.time())
+    if len(args) == 3 and args[0] == "arm":
+        print(json.dumps(arm(dns, now, int(args[1]), int(args[2]))))
+    elif args == ["export"] and not sys.stdout.isatty():
+        for row in journal(dns, now):
+            print(json.dumps(row, separators=(",", ":")))
+    else:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except Exception:
+        raise SystemExit("TCP trial unavailable") from None

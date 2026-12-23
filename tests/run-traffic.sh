@@ -24,6 +24,12 @@ case "${1:-}" in
     python3 "$ROOT/tests/test-traffic-measurement-core.py"
     ruby "$ROOT/tests/test-traffic-counter-intervals.rb"
     ;;
+  --tcp-shadow)
+    echo '[traffic/tcp] Guarded TCP metadata and paired VPS coverage'
+    python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test-lan-clash-names.py"
+    python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test-lan-tcp-shadow.py"
+    node --test "$ROOT/modules/traffic-intelligence/tests/tcp-shadow.test.mjs"
+    ;;
   --dns)
     echo '[traffic/dns] DNS logs, correlation and raw report compatibility'
     python3 "$ROOT/tests/test-traffic-evidence-ram.py"
@@ -85,6 +91,7 @@ case "${1:-}" in
   --collection)
     echo '[traffic/collection] Router readers, cadence, DNS cursor and source contracts'
     "$0" --accounting
+    "$0" --tcp-shadow
     "$0" --dns
     "$0" --lab
     python3 "$ROOT/tests/test-traffic-evidence-cadence.py"
@@ -114,5 +121,5 @@ case "${1:-}" in
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--dns|--collection|--intelligence|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--tcp-shadow|--dns|--collection|--intelligence|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
 esac

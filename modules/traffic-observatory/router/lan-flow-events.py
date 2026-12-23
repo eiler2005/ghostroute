@@ -844,6 +844,21 @@ def request_flush(*_):
     flush = True
 
 
+def tcp_trial(start):
+    """Only the fixed, trusted helper may join this existing event loop."""
+    plan = "/tmp/ghostroute-tcp-shadow/plan"
+    if "GHOSTROUTE_LAB_STATE" in os.environ or not os.path.isfile(plan):
+        return None
+    try:
+        import runpy
+        path = os.path.join(os.path.dirname(__file__), "lan-tcp-shadow.py")
+        if trusted_reader(path):
+            return runpy.run_path(path)["start_trial"](start)
+    except Exception:
+        # Optional diagnostics cannot own the accounting handoff.
+        return None
+
+
 def listen(lan, baseline_time, known):
     flows = {}
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER) as sock:
@@ -856,11 +871,19 @@ def listen(lan, baseline_time, known):
         if not seconds or not 0 <= start - baseline_time <= 30:
             return None
         deadline = began + seconds
+        trial = tcp_trial(start)
         sock.settimeout(1)
         while not flush:
             left = deadline - time.monotonic()
             if left <= 0:
                 break
+            if trial is not None and trial.active:
+                # The kernel event socket always has priority over TLS.
+                if not trial.ready(sock, min(left, 1)):
+                    continue
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
             if left < 1:
                 sock.settimeout(left)
             try:
@@ -874,7 +897,7 @@ def listen(lan, baseline_time, known):
         duration = time.monotonic() - began if flush else seconds
         if not 0 < duration <= seconds + 3 or abs(end - start - duration) > 3:
             return None
-    return start, end, flows
+    return start, end, flows, trial
 
 
 def write_batch(out, inode, start, end, flows, partial=False):
@@ -916,7 +939,7 @@ def main():
         batch = listen(lan, prev.st_mtime, baseline_ids(baseline))
         if not batch:
             return
-        start, end, flows = batch
+        start, end, flows, trial = batch
         if (not os.path.samestat(prev, os.lstat(BASELINE))
                 or os.path.exists(STATE + "/events.disabled")):
             return
@@ -924,6 +947,8 @@ def main():
         with open(stage, "w", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600)) as out:
             write_batch(out, prev.st_ino, start, end, flows, partial=flush)
         os.replace(stage, BATCH)
+        if trial is not None and not flush:
+            trial.finish(flows, end)
 
 
 if __name__ == "__main__":
