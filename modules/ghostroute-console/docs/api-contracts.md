@@ -36,7 +36,7 @@ shapes live next to each `route.ts`.
 | `/api/filters/rules` | `limit`, `offset` | Paginated filter-rule definitions. |
 | `/api/filters/decisions` | `limit`, `offset` | Paginated filter decision records. |
 | `/api/settings` | — | Console settings. |
-| `/api/live` | `page`, `pageSize`, `channel`, `client`, `route`, `trafficClass`, `confidence`, `search`, `fresh` | Paged live events, flow and DNS previews, clients, alerts and freshness. Set `fresh=1` to clear the derived cache. |
+| `/api/live` | `page`, `pageSize`, `channel`, `client`, `route`, `trafficClass`, `confidence`, `search`, `fresh`, `view` | Paged live events, flow and DNS previews, clients, alerts and freshness. Set `fresh=1` to clear the derived cache. Use `view=service` for the separate background event page. |
 | `/api/live/stream` | — | Streaming live updates (server-sent stream). |
 | `/api/reports/llm-safe` | `format` | Sanitized, LLM-safe report export. |
 | `/api/routes/[id]/export` | `format` | Export a single route's evidence. |
@@ -68,6 +68,18 @@ rows, while the DNS log still computes full pagination totals. The
 `Server-Timing` header reports `flows`, `model` and `events` independently.
 Run `node --test tests/catalog-live-queries.test.mjs` from the app directory
 to check the query plans and cold response against the seeded SQLite fixture.
+
+The authenticated `GET /api/live?view=service` request fixes the class to
+`service_background` and uses the same day, filters and pagination as the
+desktop table. It returns only display fields and exact pagination data.
+It skips the flow preview and model. Its timing header covers `events` only.
+The response is private and must not be stored.
+
+Запрос `GET /api/live?view=service` требует обычной авторизации Console.
+Он возвращает текущую страницу фоновых событий за сегодня и точные итоги
+с учётом фильтров. Класс фиксирован. Запрос не загружает модель Live,
+предпросмотр потоков или исходные свидетельства. Время подготовки указано
+в поле `events` заголовка `Server-Timing`. Сохранять ответ в кеше нельзя.
 
 ## Action endpoints (POST)
 

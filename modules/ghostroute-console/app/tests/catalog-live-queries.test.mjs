@@ -49,6 +49,7 @@ async function fixture(t, endpoint = "live", { cacheTtl } = {}) {
   const selectors = await import(pathToFileURL(path.join(tmp, "selectors.mjs")));
   const handler = stripTypeScriptTypes(fs.readFileSync(path.join(app, "src/app/api", endpoint, "route.ts"), "utf8"))
     .replaceAll(/"@\/lib\/server\/selectors\/\w+"/g, '"./selectors.mjs"')
+    .replace('"@/lib/traffic-window.mjs"', JSON.stringify(import.meta.resolve("../src/lib/traffic-window.mjs")))
     .replace('"next/server"', JSON.stringify(import.meta.resolve("next/server.js")));
   fs.writeFileSync(path.join(tmp, endpoint + ".mjs"), handler);
   const { GET } = await import(pathToFileURL(path.join(tmp, endpoint + ".mjs")));
@@ -319,4 +320,16 @@ test("catalog and cold live use the seeded SQLite read models", async t => {
     assert.deepEqual(body.events, compact(events.rows));
     assert.deepEqual(body.pagination, {total: events.total, page: 2, pageSize: 5, totalPages: events.totalPages});
   }
+  queries.length = 0;
+  const service = await GET({ nextUrl: new URL("https://example.invalid/api/live?view=service&fresh=1&trafficClass=client&pageSize=5") });
+  assert.equal(service.headers.get("cache-control"), "no-store");
+  assert.match(service.headers.get("server-timing"), /^events;dur=[\d.]+$/);
+  assert.ok(queries.some(sql => /\bfrom\s+events\b/i.test(sql)));
+  assert.ok(!queries.some(sql => /\b(flow_sessions|traffic_window_snapshots)\b/i.test(sql)));
+  const body = await service.json();
+  const expected = selectors.listLiveEvents({ page: 1, pageSize: 5, filters: { ...filters, trafficClass: "service_background" } });
+  assert.ok(expected.total > 0);
+  assert.deepEqual(body.events.map(row => row.id), expected.rows.map(row => row.id));
+  assert.equal(body.pagination.total, expected.total);
+  assert.deepEqual(Object.keys(body).sort(), ["events", "pagination", "view"]);
 });

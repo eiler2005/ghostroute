@@ -7,6 +7,7 @@ import { buildLiveModel, listLiveEvents } from "@/lib/server/selectors/live";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { boundedPageSize, isMobileRequest } from "@/lib/server/mobile";
 import { aggregateDnsInterest, trafficDisplayDestination } from "@/lib/traffic-window.mjs";
+import { ServiceEvents } from "./ServiceEvents";
 
 function scalar(value: string | string[] | undefined) {
   return Array.isArray(value) ? value[0] : value;
@@ -32,34 +33,37 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
   const activityPage = Math.max(1, Number.parseInt(scalar(params.activityPage) || "1", 10) || 1);
   const activityPageSize = boundedPageSize(scalar(params.activityPageSize), { desktop: 50, mobile: 10, min: 10, desktopMax: 150, mobileMax: 10 }, mobile);
   const liveEvents = listLiveEvents({ page: eventsPage, pageSize: eventsPageSize, filters });
-  const serviceEvents = listLiveEvents({ page: servicePage, pageSize: servicePageSize, filters: { ...filters, trafficClass: "service_background" } });
   const trafficPage = listFlowSessions({ page: activityPage, pageSize: activityPageSize, maxPageSize: 150, maxRows: 4500, filters, fastList: true });
   const model = buildLiveModel(filters, trafficPage.rows);
   const activeFlows = trafficPage.rows;
   const activeClients = model.devices;
   const dnsRows = aggregateDnsInterest(model.dnsQueries, 8);
-  const { rows: serviceRows, total: serviceTotal } = serviceEvents;
-  const filterParams = {
-    desktop: mobile ? "1" : undefined,
+  const eventFilterParams = {
     route: filters.route !== "all" ? filters.route : undefined,
     channel: filters.channel !== "all" ? filters.channel : undefined,
     confidence: filters.confidence !== "all" ? filters.confidence : undefined,
-    trafficClass: filters.trafficClass !== "all" ? filters.trafficClass : undefined,
     client: filters.client !== "all" ? filters.client : undefined,
     search: filters.search,
+  };
+  const filterParams = {
+    desktop: mobile ? "1" : undefined,
+    ...eventFilterParams,
+    trafficClass: filters.trafficClass !== "all" ? filters.trafficClass : undefined,
     eventsPageSize,
     servicePageSize,
     activityPageSize,
   };
   const liveStreamHref = hrefWithParams("/api/live/stream", {
-    route: filters.route !== "all" ? filters.route : undefined,
-    channel: filters.channel !== "all" ? filters.channel : undefined,
-    confidence: filters.confidence !== "all" ? filters.confidence : undefined,
+    ...eventFilterParams,
     trafficClass: filters.trafficClass || "all",
-    client: filters.client !== "all" ? filters.client : undefined,
-    search: filters.search,
     page: liveEvents.page,
     pageSize: liveEvents.pageSize,
+  });
+  const serviceHref = hrefWithParams("/api/live", {
+    view: "service",
+    ...eventFilterParams,
+    page: servicePage,
+    pageSize: servicePageSize,
   });
   const liveEventsPagination = (
     <Pagination
@@ -180,74 +184,13 @@ export default async function LivePage({ searchParams }: { searchParams?: Search
         </aside>
       </div>}
 
-      {mobile ? null : <section className="card live-stream-card service-events-card">
-        <div className="live-stream-toolbar">
-          <div className="live-stream-title">
-            <h2>Service/background live events</h2>
-            <span>showing {serviceRows.length} of {serviceTotal}</span>
-          </div>
-        </div>
-        <div className="live-stream-meta">System and background activity is separated from client events.</div>
-        {serviceRows.length === 0 ? (
-          <EmptyState title="No service/background events" />
-        ) : (
-          <div className="live-table-wrap service-table-wrap">
-            <table className="live-events-table service-events-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Event</th>
-                  <th>Route / Destination</th>
-                  <th>Client</th>
-                  <th>Channel / Route</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {serviceRows.map((row, idx) => {
-                  const rowAny = row as Record<string, any>;
-                  const eventType = row.event_type || "event";
-                  const origin = row.origin || row.client || "System";
-                  const destination = trafficDisplayDestination(row);
-                  const clientIp = rowAny.client_ip;
-                  return (
-                    <tr key={`${eventType}-${row.id || idx}`}>
-                      <td className="live-col-time">{timeWithMillis(rowAny.display_ts_utc || rowAny.event_ts_utc || row.occurred_at, true)}</td>
-                      <td className="live-col-event">
-                        <span className={`event-dot event-${String(eventType).split(".")[0]}`} />
-                        <strong>{eventType}</strong>
-                      </td>
-                      <td className="live-col-destination">
-                        <span>{origin}</span>
-                        <i>→</i>
-                        <strong>{destination}</strong>
-                      </td>
-                      <td className="live-col-client">{row.client || clientIp || "service/background"}</td>
-                      <td className="live-col-route route-stack">
-                        <ChannelBadge value={row.channel} />
-                        <RouteBadge value={row.route || "Unknown"} />
-                      </td>
-                      <td className="live-col-status status-text-ok">OK</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <div className="live-card-footer">
-          <Pagination
-            basePath="/live"
-            page={servicePage}
-            pageParam="servicePage"
-            pageSizeParam="servicePageSize"
-            pageSize={servicePageSize}
-            total={serviceTotal}
-            totalPages={serviceEvents.totalPages}
-            extraParams={{ ...filterParams, eventsPage: liveEvents.page, activityPage: trafficPage.page }}
-          />
-        </div>
-      </section>}
+      {mobile ? null : (
+        <ServiceEvents
+          key={serviceHref}
+          href={serviceHref}
+          extraParams={{ ...filterParams, eventsPage: liveEvents.page, activityPage: trafficPage.page }}
+        />
+      )}
 
       {mobile ? null : <div className="grid three" style={{ marginTop: 14 }}>
         <section className="card">
