@@ -41,6 +41,21 @@ Traffic Intelligence. Он один раз проверяет факты и ра
   Сводка показывает последние девять завершённых интервалов на момент
   формирования снимка. Остановка, отсутствие отчёта и пустой ответ различны.
 
+### Ночные и пользовательские интервалы
+
+До сравнения отметьте периоды, когда сетью почти не пользовались (`quiet`),
+и периоды подтверждённого использования (`in-use`). Остальные оставьте
+в группе `unconfirmed`. Ночной час, большой файл или метка приложения
+сами по себе не доказывают присутствие человека.
+
+Сформируйте [отдельный отчёт](#observation-context) для каждого непрерывного
+периода. В тихие часы проверяйте стабильность, пропуски и фоновый обмен.
+Для оценки обычного использования сопоставляйте подтверждённые периоды
+с близкими объёмами и долями TCP, UDP и UDP через Full-VPS. Сравнивайте общий объём
+и новые соединения отдельно. Доли вычисляются из сумм байтов. В суточном
+итоге сохраняются все байты, включая ночные. Условия допуска остаются
+одинаковыми для всех периодов.
+
 ### Работа пилота
 
 Сохраните контрольное окно и проверьте свободную память, нагрузку и рабочие
@@ -119,6 +134,29 @@ within the available history without resetting the database.
   Its skipped, missing and completed slots are independent of regular flow
   polls. A complete observation can be empty. The RAM sampler sends at most
   nine timestamp and outcome pairs through the existing fixed status read.
+
+### Observation context
+
+Label a contiguous period before comparing results. Use `quiet` for known
+low usage, `in-use` for confirmed activity and `unconfirmed` otherwise.
+Time of day, transfer size and an application label alone cannot establish
+human activity. Use quiet hours to check continuity and background volume.
+Compare confirmed periods with similar volume, transport mix and share of
+UDP through Full-VPS. Inspect new connections separately from all flows.
+
+Run the offline command once per period with consecutive anonymous
+`snapshot-v2` files in chronological order. Each file covers up to 24
+five-minute slots. A period can cover up to 288 slots.
+
+```sh
+node modules/traffic-intelligence/bin/name-trial.mjs context-v2 quiet first.json next.json
+node modules/traffic-intelligence/bin/name-trial.mjs context-v2 in-use session.json
+```
+
+The report sums bytes before computing ratios. Missing or clipped polls
+prevent a score for that period. These descriptive results do not authorize
+promotion or replace the router receipts. All bytes remain in the daily
+totals and the release thresholds still apply.
 
 ### Procedure
 

@@ -298,13 +298,15 @@ function completeV2Reader(slot, kind) {
     !slot.reason && slot.loss_reason === null && slot.kernel_drops === 0;
 }
 
-function completeV2Poll(poll, slot, handoff) {
+function observedV2PollIssue(poll, epoch) {
   if (!poll || !poll.samples && !poll.excluded) return "poll_missing";
-  if (!within(poll.observedAt, slot.epoch + SLOT - 30, slot.epoch + SLOT + 30)) return "poll_stale";
+  if (!within(poll.observedAt, epoch + SLOT - 30, epoch + SLOT + 30)) return "poll_stale";
   if (!Number.isSafeInteger(poll.samples) || poll.samples < 1 || poll.samples === 1200 || poll.samples >= 2400 ||
       poll.excluded !== 0) return "poll_clipped_or_invalid";
-  if (handoff?.facts !== poll.samples || handoff.input_capped !== 0 || handoff.dropped_groups !== 0) return "handoff_mismatch";
-  if (poll.ineligibleOpenedHostRows !== 0 || (slot.planned_mode === "dns" && poll.opened?.host !== 0)) return "host_contamination";
+  return null;
+}
+
+function checkV2PollCounts(poll) {
   const all = counts(), opened = counts();
   add(all, poll.all);
   add(opened, poll.opened);
@@ -319,7 +321,19 @@ function completeV2Poll(poll, slot, handoff) {
   if (poll.selectedUdpAll && poll.selectedUdpOpened) {
     check(Object.keys(all).every(key => poll.selectedUdpOpened[key] <= poll.selectedUdpAll[key]));
   }
+}
+
+function completeV2Poll(poll, slot, handoff) {
+  const issue = observedV2PollIssue(poll, slot.epoch);
+  if (issue) return issue;
+  if (handoff?.facts !== poll.samples || handoff.input_capped !== 0 || handoff.dropped_groups !== 0) return "handoff_mismatch";
+  if (poll.ineligibleOpenedHostRows !== 0 || (slot.planned_mode === "dns" && poll.opened?.host !== 0)) return "host_contamination";
+  checkV2PollCounts(poll);
   return null;
+}
+
+function irregularPollSpacing(poll, preceding) {
+  return Number.isFinite(preceding?.observedAt) && Math.abs(poll.observedAt - preceding.observedAt - SLOT) > 30;
 }
 
 function scoreV2(polls) {
@@ -339,6 +353,36 @@ function scoreV2(polls) {
   return { slots: polls.length, all: result(all), opened: result(opened), up, down, unverifiedDnsRows,
     selectedUdpAll: allPolicy ? result(selectedUdpAll) : null,
     selectedUdpOpened: openedPolicy ? result(selectedUdpOpened) : null };
+}
+
+const CONTEXTS = ["quiet", "in-use", "unconfirmed"];
+
+export function contextV2(context, parts) {
+  const maxSlots = 288, maxAge = maxSlots * SLOT;
+  check(CONTEXTS.includes(context) && parts.length > 0 && parts.length <= maxSlots);
+  const startEpoch = parts[0]?.start, polls = [], pollIssues = {};
+  let endEpoch = startEpoch;
+  for (const part of parts) {
+    check(part?.diagnosticOnly === true && part.version === 2 && isEpoch(part.start) &&
+      part.start === endEpoch && Array.isArray(part.polls) && part.slots === part.polls.length &&
+      part.slots >= 1 && part.slots <= 24 && polls.length + part.slots <= maxSlots);
+    endEpoch = part.start + part.slots * SLOT;
+    check(Number.isSafeInteger(endEpoch) && Number.isSafeInteger(part.capturedAt) &&
+      part.capturedAt >= endEpoch + 30 && part.capturedAt - part.start <= maxAge);
+    for (const [i, poll] of part.polls.entries()) {
+      check(poll?.epoch === part.start + i * SLOT && nonnegative(poll.samples) && nonnegative(poll.excluded) &&
+        (poll.observedAt === null || within(poll.observedAt, 1, Number.MAX_SAFE_INTEGER)) &&
+        nonnegative(poll.ineligibleOpenedHostRows) && poll.ineligibleOpenedHostRows <= poll.samples);
+      checkV2PollCounts(poll);
+      check(poll.samples ? poll.all.bytes >= poll.samples : poll.all.bytes === 0);
+      let issue = poll.excluded ? "poll_clipped_or_invalid" : observedV2PollIssue(poll, poll.epoch);
+      if (!issue && irregularPollSpacing(poll, polls.at(-1))) issue = "poll_spacing";
+      if (issue) countReason(pollIssues, issue);
+      polls.push(poll);
+    }
+  }
+  return { diagnosticOnly: true, version: 2, context, startEpoch, endEpoch, slots: polls.length,
+    pollIssues, score: Object.keys(pollIssues).length ? null : scoreV2(polls) };
 }
 
 function validationV2(ready, kind, start, previous, polls) {
@@ -408,8 +452,7 @@ export function compareV2(log, parts, status, previous) {
       completeV2Reader(row, status.kind) ? null : "reader_receipt_invalid";
     let issue = completeV2Poll(poll, { epoch, planned_mode: mode }, handoff);
     const preceding = polls.get(epoch - SLOT);
-    if (!issue && Number.isFinite(preceding?.observedAt) &&
-        Math.abs(poll.observedAt - preceding.observedAt - SLOT) > 30) issue = "poll_spacing";
+    if (!issue && irregularPollSpacing(poll, preceding)) issue = "poll_spacing";
     if (reason) countReason(skipReasons, reason);
     if (issue) countReason(pollIssues, issue);
     if (row?.loss_reason) countReason(lossReasons, SOFT_REASONS.has(row.loss_reason) ? row.loss_reason : "unknown");
@@ -466,6 +509,10 @@ if (process.argv[1] === "-" || resolve(process.argv[1] || "") === fileURLToPath(
         const takeSnapshot = cmd === "snapshot-v2" ? snapshotV2 : snapshot;
         output = takeSnapshot(db, Number(args[1]), Number(args[2]));
       } finally { db.close(); }
+    } else if (cmd === "context-v2" && args.length >= 2 && args.length <= 289) {
+      const [context, ...files] = args;
+      check(CONTEXTS.includes(context));
+      output = contextV2(context, files.map(file => JSON.parse(readFileSync(file, "utf8"))));
     } else if (["compare", "compare-v2"].includes(cmd) && args.length >= 3) {
       const read = f => readFileSync(f, "utf8").trim();
       const log = read(args.shift()).split("\n").filter(Boolean).map(s => JSON.parse(s));

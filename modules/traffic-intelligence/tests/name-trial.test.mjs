@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { snapshot, compare, snapshotV2, compareV2 } from "../bin/name-trial.mjs";
+import { snapshot, compare, snapshotV2, compareV2, contextV2 } from "../bin/name-trial.mjs";
 
 const start = 1_800_000_060;
 const iso = sec => new Date(sec * 1000).toISOString();
@@ -178,6 +178,7 @@ test("v2 snapshot joins nested DNS proof despite the ledger alias and replay sna
   assert.equal(first.selectedUdpOpened.host, 20);
   assert.equal(second.selectedUdpAll, null);
   assert.equal(second.ineligibleOpenedHostRows, 1);
+  assert.equal(contextV2("unconfirmed", [part]).score.all.bytes, 110);
   assert.throws(() => snapshotV2(db, start, 2, start + 600));
 });
 
@@ -281,6 +282,97 @@ test("v2 keeps lower post-import admission guarded and validates exactly nine fr
   log[2].outcome = "skipped";
   log[2].reason = "iowait";
   assert.equal(run(prior).validation.status, "insufficient");
+});
+
+function contextPart(first = start, slots = 1) {
+  const polls = Array.from({ length: slots }, (_, i) => {
+    const epoch = first + i * 300, all = v2Counts(100, 100, 0, 100);
+    return { epoch, observedAt: epoch + 300, samples: 1, excluded: 0,
+      all, opened: all, selectedUdpAll: all, selectedUdpOpened: all,
+      up: 20, down: 80, unverifiedDnsRows: 0, ineligibleOpenedHostRows: 0 };
+  });
+  return { diagnosticOnly: true, version: 2, start: first, slots, capturedAt: first + slots * 300 + 30, polls };
+}
+
+test("context-v2 CLI preserves the operator label and weights the whole period by bytes", t => {
+  const dir = mkdtempSync(join(tmpdir(), "name-trial-context-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const first = contextPart(), second = contextPart(start + 300);
+  const light = v2Counts(1_000_000, 1_000_000, 0, 1_000_000);
+  Object.assign(first.polls[0], { all: light, selectedUdpAll: light, down: 999_980 });
+  const heavy = v2Counts(9_000_000, 0, 0, 0);
+  Object.assign(second.polls[0], { all: heavy, opened: v2Counts(10, 0, 0, 0),
+    selectedUdpAll: heavy, selectedUdpOpened: null, up: 3_000_000, down: 6_000_000 });
+  first.polls[0].privateEvidence = "example.invalid";
+  const files = [first, second].map((part, i) => {
+    const file = join(dir, `part-${i}.json`);
+    writeFileSync(file, JSON.stringify(part));
+    return file;
+  });
+  const cli = fileURLToPath(new URL("../bin/name-trial.mjs", import.meta.url));
+  const output = execFileSync(process.execPath, [cli, "context-v2", "quiet", ...files], { encoding: "utf8" });
+  const { score, ...metadata } = JSON.parse(output);
+  assert.deepEqual(metadata, { diagnosticOnly: true, version: 2, context: "quiet", startEpoch: start,
+    endEpoch: start + 600, slots: 2, pollIssues: {} });
+  assert.doesNotMatch(output, /example\.invalid|privateEvidence|validation|winner|handoff/);
+  assert.equal(score.all.bytes, 10_000_000);
+  assert.equal(score.all.namedPct, 10);
+  assert.equal(score.opened.namedPct, 90.91);
+  assert.equal(score.selectedUdpAll.namedPct, 10);
+  assert.equal(score.selectedUdpOpened, null);
+  assert.equal(score.up + score.down, score.all.bytes);
+  assert.equal(contextV2("in-use", [first, second]).context, "in-use");
+  assert.equal(contextV2("unconfirmed", [first, second]).context, "unconfirmed");
+
+  for (const args of [["auto", ...files], ["quiet"], ["quiet", ...files.toReversed()]]) {
+    const invalid = spawnSync(process.execPath, [cli, "context-v2", ...args], { encoding: "utf8" });
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, "");
+  }
+});
+
+test("context-v2 suppresses the entire score for incomplete observations", () => {
+  const first = contextPart(), second = contextPart(start + 300, 6);
+  first.polls[0].observedAt += 30;
+  second.polls[0].observedAt -= 30;
+  second.polls[1].observedAt -= 31;
+  second.polls[2].samples = 1200;
+  second.polls[2].all = v2Counts(1500, 100, 0, 100);
+  second.polls[2].down = 1480;
+  second.polls[3].excluded = 1;
+  const empty = { observedAt: null, samples: 0, all: v2Counts(0, 0, 0, 0), opened: v2Counts(0, 0, 0, 0),
+    selectedUdpAll: null, selectedUdpOpened: null, up: 0, down: 0 };
+  Object.assign(second.polls[4], empty);
+  Object.assign(second.polls[5], empty, { excluded: 1 });
+  const result = contextV2("quiet", [first, second]);
+  assert.equal(result.score, null);
+  assert.deepEqual(result.pollIssues, { poll_spacing: 1, poll_stale: 1, poll_clipped_or_invalid: 3, poll_missing: 1 });
+});
+
+test("context-v2 rejects noncontiguous, malformed and oversized snapshot windows", () => {
+  const valid = contextPart();
+  for (const parts of [[], [valid, valid], [valid, contextPart(start + 600)],
+    [contextPart(start + 1)], [contextPart(start, 0)], [contextPart(start, 25)]]) {
+    assert.throws(() => contextV2("quiet", parts), /Invalid trial input/);
+  }
+  for (const change of [
+    part => { part.version = 1; },
+    part => { part.polls.pop(); },
+    part => { part.polls.reverse(); },
+    part => { part.capturedAt = start + 600; },
+    part => { part.capturedAt = start + 86401; },
+    part => { part.polls[0].observedAt = "1800000360"; },
+    part => { part.polls[0].down++; },
+    part => { part.polls[0].selectedUdpAll = v2Counts(200, 0, 0, 0); },
+    part => { part.polls[0].opened = v2Counts(101, 100, 0, 100); },
+  ]) {
+    const part = contextPart(start, 2);
+    change(part);
+    assert.throws(() => contextV2("quiet", [part]), /Invalid trial input/);
+  }
+  const day = Array.from({ length: 12 }, (_, i) => contextPart(start + i * 24 * 300, 24));
+  assert.equal(contextV2("unconfirmed", day).slots, 288);
+  assert.throws(() => contextV2("quiet", [...day, contextPart(start + 86400)]), /Invalid trial input/);
 });
 
 test("VPS capture wrapper validates and publishes both stdin snapshot formats", t => {
