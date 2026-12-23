@@ -169,7 +169,7 @@ function totals() {
   return { samples: 0, bytes: 0, upBytes: 0, downBytes: 0, baselineNamedBytes: 0, baselineDnsBytes: 0,
     baselineHostBytes: 0, addedNamedBytes: 0, newTcpBytes: 0, newTcpSamples: 0, newTcpNamedBytes: 0,
     tcpWithoutStartBytes: 0, tcpUnlinkedStartBytes: 0, dnsAgreementBytes: 0, dnsConflictBytes: 0,
-    clashOnlyBytes: 0, blockedBytes: 0, sharedDnsConfirmedBytes: 0 };
+    clashOnlyBytes: 0, blockedBytes: 0, sharedDnsConfirmedBytes: 0, conflictingNamedBytes: 0 };
 }
 
 function measure(total, sample, record, state) {
@@ -191,6 +191,9 @@ function measure(total, sample, record, state) {
   if (!sample.hasStart) total.tcpWithoutStartBytes += sample.bytes;
   if (!record) return;
   if (record.source === "clash") total.clashOnlyBytes += sample.bytes;
+  const baselineName = sample.dns || sample.host;
+  if (baselineName && !sample.blocked && record.source !== "clash" && !record.ech && !record.conflict &&
+      record.host !== baselineName) total.conflictingNamedBytes += sample.bytes;
   if (sample.dns && record.source !== "clash" && !record.ech && !record.conflict) {
     total[record.host === sample.dns ? "dnsAgreementBytes" : "dnsConflictBytes"] += sample.bytes;
   }
@@ -203,9 +206,11 @@ function result(total) {
   const pct = (bytes, denominator = total.bytes) =>
     denominator ? Math.round(bytes / denominator * 10000) / 100 : null;
   const candidateNamedBytes = total.baselineNamedBytes + total.addedNamedBytes;
+  const conservativeNamedBytes = candidateNamedBytes - total.conflictingNamedBytes;
   const dnsComparedBytes = total.dnsAgreementBytes + total.dnsConflictBytes;
   return { ...total, candidateNamedBytes, baselineNamedPct: pct(total.baselineNamedBytes),
     candidateNamedPct: pct(candidateNamedBytes), addedNamedPct: pct(total.addedNamedBytes),
+    conservativeNamedBytes, conservativeNamedPct: pct(conservativeNamedBytes),
     dnsComparedBytes, dnsAgreementPct: pct(total.dnsAgreementBytes, dnsComparedBytes) };
 }
 

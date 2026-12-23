@@ -54,6 +54,14 @@
 задержка. Отсутствие квитанции оставляет интервал диагностическим.
 Для оценки обычной нагрузки выделяйте активные периоды отдельно от ночи.
 
+Смотрите на три значения с общим знаменателем. `baselineNamedPct`
+воспроизводит штатный расчёт. `candidateNamedPct` показывает результат
+добавления новых имён при сохранении прежних. `conservativeNamedPct`
+дополнительно исключает из распознанных байты, для которых проверенное имя
+TLS противоречит исходной привязке. Все байты остаются в общем объёме.
+Если консервативная доля ниже исходной, исследуйте причины расхождения
+перед расширением опыта. Разные имена могут относиться к одному сервису.
+
 ## English
 
 The trial compares the same observed v3 byte deltas with and without
@@ -96,6 +104,11 @@ API-only names stay diagnostic because origin and ECH are ambiguous.
 * `all.baselineNamedPct` and `all.candidateNamedPct` have identical
   denominators across paired slots. `addedNamedBytes` counts newly
   attributed bytes once. No API byte counter is used.
+* `all.conservativeNamedPct` removes `conflictingNamedBytes` from the
+  additive numerator while retaining those bytes in the denominator.
+  Only independently witnessed TLS evidence on the same connection can
+  contradict a baseline name. Disagreement alone does not establish
+  which service the client used.
 * `sharedDnsConfirmedBytes` requires a validated birth-time DNS candidate
   and independent TLS on the exact stream. It remains separate from the
   coverage gain. `dnsConflictBytes` and missing starts are reported.

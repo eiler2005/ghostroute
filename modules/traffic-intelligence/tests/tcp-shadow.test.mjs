@@ -148,6 +148,46 @@ test("conflicts, shared DNS, ECH, API-only and unverified DNS cannot add shadow 
   assert.equal(x.diagnostics.excludedConflicts, 1);
 });
 
+test("exact TLS contradictions remove each proven DNS or host byte from conservative coverage once", t => {
+  const { put, compare } = fixture(t);
+  const dns = put(0, 40, { dns: "different.invalid" });
+  const host = put(0, 60, { host: "different.invalid",
+    sample: { name_source: "flow_host", connection_name: "different.invalid", name_observed_utc: iso(start + 10) } });
+  const x = compare(slot(0, [dns, host]));
+  assert.equal(x.all.baselineNamedBytes, 100);
+  assert.equal(x.all.candidateNamedBytes, 100);
+  assert.equal(x.all.dnsConflictBytes, 40);
+  assert.equal(x.all.conflictingNamedBytes, 100);
+  assert.equal(x.all.conservativeNamedBytes, 0);
+  assert.equal(x.all.conservativeNamedPct, 0);
+  assert.equal(x.slotCounts[0].conflictingNamedBytes, 100);
+  assert.equal(x.byTransport.tcp.conflictingNamedBytes, 100);
+  assert.equal(x.byTrafficRoute.direct.conservativeNamedBytes, 0);
+  assert.equal(x.byVerifiedRoute.unverified.conflictingNamedBytes, 100);
+});
+
+test("conservative coverage keeps uncontested proof and accepts only clean shadow additions", t => {
+  const { put, compare } = fixture(t);
+  const agreement = put(0, 20, { dns: name });
+  const contradiction = { ...put(0, 30, { dns: "different.invalid" }), source: "both" };
+  const ech = { ...put(0, 40, { dns: "different.invalid" }), ech: true };
+  const clash = { ...put(0, 50, { dns: "different.invalid" }), source: "clash" };
+  const conflict = { ...put(0, 60, { dns: "different.invalid" }), conflict: true };
+  const added = put(0, 80);
+  const ambiguous = put(0, 10, { shared: ["alternate.invalid", name] });
+  const badProof = { ...put(0, 10, { dns: "different.invalid" }), proof: "a".repeat(64) };
+  const badDns = put(0, 100, { dns: "different.invalid", missingLink: true });
+  const x = compare(slot(0, [agreement, contradiction, ech, clash, conflict, added, ambiguous, badProof, badDns]));
+  assert.equal(x.all.bytes, 400);
+  assert.equal(x.all.baselineNamedBytes, 210);
+  assert.equal(x.all.candidateNamedBytes, 290);
+  assert.equal(x.all.conflictingNamedBytes, 30);
+  assert.equal(x.all.sharedDnsConfirmedBytes, 10);
+  assert.equal(x.all.conservativeNamedBytes, 260);
+  assert.equal(x.all.conservativeNamedPct, 65);
+  assert.equal(x.byTransport.udp.conservativeNamedPct, null);
+});
+
 test("duplicate records, stream key reuse and tuple mismatches never borrow names", t => {
   const { put, compare } = fixture(t);
   const duplicated = put(0, 40);
