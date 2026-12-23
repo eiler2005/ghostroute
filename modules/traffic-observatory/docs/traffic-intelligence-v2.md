@@ -72,7 +72,10 @@ Traffic Intelligence. Он один раз проверяет факты и ра
 
 1. В `admission` действуют 12 интервалов DNS. Требуются 200 МиБ до запуска
    Python и 180 МиБ после. Защитная остановка при снижении ниже 150 МиБ,
-   лимит RSS 32 МиБ и ограничения нагрузки и I/O сохраняются.
+   лимит RSS 32 МиБ и ограничения нагрузки и I/O сохраняются. Для создания
+   плана [команда запуска](#commands) передаёт свежий замер памяти из оболочки.
+   Без замера контроллер требует 200 МиБ после загрузки. Устанавливать
+   значение вручную или повторно использовать прежний замер нельзя.
 2. В `abba` идут 6 интервалов DNS, 12 интервалов наблюдения за началом
    соединений выбранных клиентов и ещё 6 DNS. Требуется 200 МиБ до и после
    запуска. В каждый момент допускается только один дополнительный источник.
@@ -201,10 +204,27 @@ Use one stage per invocation. Run the controller on the router as the
 operator. Replace the stage argument only after reviewing the preceding run.
 `stop` ends an active run early. No other router service is stopped.
 
+For `admission` the trusted shell measures memory immediately before launching
+the controller. Never substitute a constant or reuse a previous reading. If
+the measurement is omitted the controller requires 200 MiB after Python
+starts. The scheduled reader independently checks its own resources each
+time. Other stages use plain `arm` with the stage name and no extra argument.
+
 ```sh
-cd /jffs/scripts
-/opt/bin/python3 -I -S -B lan-name-v2.py arm admission
-/opt/bin/python3 -I -S -B lan-name-v2.py report
+(
+  set -eu
+  cd /jffs/scripts
+  awk 'NF < 2 || $1 > 6 || $2 > 6 { exit 1 }' /proc/loadavg
+  ram=$(awk '/^MemAvailable:/ { m=$2 } /^SwapTotal:/ { s=$2; seen=1 }
+    END { if (!seen || s != 0 || m < 204800) exit 1; print m }' /proc/meminfo)
+  exec /opt/bin/python3 -I -S -B lan-name-v2.py arm admission --prelaunch-ram-kib "$ram"
+)
+```
+
+Read the status separately.
+
+```sh
+/opt/bin/python3 -I -S -B /jffs/scripts/lan-name-v2.py report
 ```
 
 Wait for the final following poll, then regenerate the report. Keep only

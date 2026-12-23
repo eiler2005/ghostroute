@@ -142,7 +142,16 @@ def main():
     if os.geteuid() or sys.platform != "linux" or "GHOSTROUTE_LAB_STATE" in os.environ:
         return 1
     args = sys.argv[1:]
-    if len(args) == 2 and args[0] == "arm" and args[1] in KINDS:
+    if len(args) >= 2 and args[0] == "arm" and args[1] in KINDS:
+        minimum_ram = 200 * 1024
+        if len(args) != 2:
+            if len(args) != 4 or args[1:3] != ["admission", "--prelaunch-ram-kib"]:
+                return 2
+            # The root launcher passes its measurement only after checking memory, swap and load.
+            prelaunch_ram = args[3]
+            if not prelaunch_ram.isascii() or not prelaunch_ram.isdigit() or int(prelaunch_ram) < minimum_ram:
+                raise ValueError("invalid prelaunch memory")
+            minimum_ram = 180 * 1024
         import runpy
         dns = runpy.run_path(os.path.join(HERE, "lan-dns-answers.py"))
         try:
@@ -152,7 +161,7 @@ def main():
         for path in (dns["STATE"], dns["FACTS"]):
             os.close(dns["directory_fd"](path))
         ram, swap, _, load, _, _ = dns["guard_resources"]()
-        if ram < 204800 or swap or load > 6:
+        if ram < minimum_ram or swap or load > 6:
             raise ValueError("insufficient initial resources")
         os.mkdir(ROOT, 0o700)
         try:

@@ -8,13 +8,61 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 ROUTER = Path(__file__).resolve().parents[1] / "router"
 CONTROL = runpy.run_path(str(ROUTER / "lan-name-v2.py"))
 DNS = runpy.run_path(str(ROUTER / "lan-dns-answers.py"))
 EVENTS = runpy.run_path(str(ROUTER / "lan-flow-events.py"))
 FIRST = 1_800_000_060
+
+
+class ArmTest(unittest.TestCase):
+    def arm(self, kind, ram, *options, swap=0, load=6):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "pilot"
+            dns = dict(GuardedDNS=lambda _: SimpleNamespace(configuration=lambda: None),
+                       STATE=directory, FACTS=directory, directory_fd=lambda path: os.open(path, os.O_RDONLY),
+                       guard_resources=lambda: (ram, swap, 0, load, 0, 0))
+            main = CONTROL["main"]
+            with patch.dict(main.__globals__, ROOT=str(root), OWNER=os.getuid(),
+                            open=mock_open(read_data="300.0 0.0\n"),
+                            sys=SimpleNamespace(argv=["lan-name-v2.py", "arm", kind, *options], platform="linux")), \
+                    patch.object(os, "geteuid", return_value=0), patch.object(os, "umask"), \
+                    patch.object(runpy, "run_path", return_value=dns), \
+                    patch.object(CONTROL["time"], "time", return_value=FIRST):
+                try:
+                    result = main()
+                except ValueError:
+                    self.assertFalse(root.exists())
+                    raise
+            if result == 0:
+                self.assertEqual((root / "plan").read_text().split()[0], kind)
+            else:
+                self.assertFalse(root.exists())
+            return result
+
+    def test_admission_arm_accepts_exact_prelaunch_and_python_minima(self):
+        options = ("--prelaunch-ram-kib", "204800")
+        self.assertEqual(self.arm("admission", 184320, *options), 0)
+        with self.assertRaisesRegex(ValueError, "insufficient initial resources"):
+            self.arm("admission", 184319, *options)
+        for resources in (dict(swap=1), dict(load=6.01)):
+            with self.subTest(resources=resources), self.assertRaisesRegex(ValueError, "insufficient initial resources"):
+                self.arm("admission", 204800, *options, **resources)
+
+    def test_arm_requires_valid_prelaunch_to_use_lower_floor(self):
+        for value in ("204799", "-1", "unknown", "204800.0", "２０４８００"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid prelaunch memory"):
+                self.arm("admission", 204800, "--prelaunch-ram-kib", value)
+        self.assertEqual(self.arm("admission", 204800, "--prelaunch-ram-kib"), 2)
+        for kind in CONTROL["KINDS"]:
+            with self.subTest(kind=kind):
+                self.assertEqual(self.arm(kind, 204800), 0)
+                with self.assertRaisesRegex(ValueError, "insufficient initial resources"):
+                    self.arm(kind, 204799)
+                if kind != "admission":
+                    self.assertEqual(self.arm(kind, 204800, "--prelaunch-ram-kib", "204800"), 2)
 
 
 class PlanTest(unittest.TestCase):
