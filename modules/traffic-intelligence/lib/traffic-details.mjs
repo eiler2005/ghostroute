@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { unmatchedCatalogBucket } from "./app-family.mjs";
 
 // The caller has already checked each fact against its original sample.
 // Count only those facts, without a second classification or a second window.
@@ -55,6 +56,7 @@ function collectorStatus(events, end) {
 
 export function trafficDetails(catalog) {
   const overall = group(), groups = new Map(), conflicts = new Set();
+  const catalogGaps = { backgroundBytes: 0, providerBytes: 0, gapBytes: 0 };
   let current, selected;
   return {
     observe(row, isSelected) {
@@ -79,7 +81,11 @@ export function trafficDetails(catalog) {
       }
       return current;
     },
-    identified(row, clientApp) {
+    identified(row, clientApp, app) {
+      if (!clientApp) {
+        const host = (row.dns_qname || row.connection_host).toLowerCase();
+        catalogGaps[unmatchedCatalogBucket(host, app, row.traffic_class)] += row.bytes;
+      }
       for (const cell of [overall, current]) {
         if (!cell) continue;
         cell.namedBytes += row.bytes;
@@ -118,7 +124,8 @@ export function trafficDetails(catalog) {
       if (client) addType(client, "possible_p2p_video", "low", bytes);
     },
     finish(coverage, observations, generatedAt = coverage.lastSampleUtc) {
-      if (overall.flowBytes !== coverage.flowBytes || overall.namedBytes !== coverage.destinations.identifiedBytes ||
+      if (overall.appBytes + catalogGaps.backgroundBytes + catalogGaps.providerBytes + catalogGaps.gapBytes !== overall.namedBytes ||
+          overall.flowBytes !== coverage.flowBytes || overall.namedBytes !== coverage.destinations.identifiedBytes ||
           overall.appBytes !== coverage.applications.identifiedCatalogBytes ||
           overall.typedBytes !== coverage.trafficTypes.typedBytes ||
           overall.consensusBytes !== coverage.applications.consensusBytes) throw new Error("Inconsistent detail totals");
@@ -131,7 +138,7 @@ export function trafficDetails(catalog) {
         const id = createHash("sha256").update(key).digest("hex");
         clients[id] = { ...window, ...client };
       }
-      const intelligence = { ...window, ...overall, fullVps: coverage.selectedFullVps,
+      const intelligence = { ...window, ...overall, fullVps: coverage.selectedFullVps, catalogGaps,
         collector: collectorStatus(observations, generatedAt) };
       return { intelligence, clients };
     },

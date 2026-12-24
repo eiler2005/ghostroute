@@ -104,6 +104,27 @@ function collectorView(raw) {
   return { slots, complete, skipped, missing, reasons: [...groups].map(([label, count]) => ({label, count})) };
 }
 
+// A malformed optional estimate must not suppress the verified base report.
+function mediaView(raw, unnamedBytes, uploadBytes, downloadBytes) {
+  if (!record(raw) || raw.diagnosticOnly !== true || raw.available !== true ||
+      raw.status !== "ok" || raw.confidence !== "medium" || !record(raw.byService)) return null;
+  const { all, unknown, ambiguous } = raw;
+  const { zoom, teams } = raw.byService;
+  const fields = ["bytes", "samples", "upBytes", "downBytes"];
+  for (const cell of [all, zoom, teams, unknown, ambiguous]) {
+    if (!record(cell) || !fields.every(key => count(cell[key])) ||
+        cell.upBytes + cell.downBytes !== cell.bytes || cell.samples > cell.bytes ||
+        (cell.samples === 0) !== (cell.bytes === 0)) return null;
+  }
+  if (fields.some(key => zoom[key] + teams[key] !== all[key] || ambiguous[key] > unknown[key]) ||
+      [zoom, teams].some(cell => Math.min(cell.upBytes, cell.downBytes) < cell.samples) ||
+      all.bytes + unknown.bytes > unnamedBytes || all.upBytes + unknown.upBytes > uploadBytes ||
+      all.downBytes + unknown.downBytes > downloadBytes) return null;
+  // Only allowlisted aggregates leave the data layer.
+  return { confidence: "medium", all: { bytes: all.bytes }, unknown: { bytes: unknown.bytes },
+    ambiguous: { bytes: ambiguous.bytes }, byService: { zoom: { bytes: zoom.bytes }, teams: { bytes: teams.bytes } } };
+}
+
 function checkedDetail(raw, report, client = false) {
   if (!raw || !report.flowBytes) return null;
   const { flowBytes, namedBytes, appBytes, typedBytes, uploadBytes, downloadBytes,
@@ -186,6 +207,7 @@ function checkedDetail(raw, report, client = false) {
     networkBytes, unresolvedBytes: unnamedBytes - networkBytes, networks: networks.sort(bySize), fullVps,
     shares: { named: ratio(namedBytes, flowBytes), app: ratio(appBytes, namedBytes), typed: ratio(typedBytes, flowBytes),
       network: catalogAvailable ? ratio(networkBytes, flowBytes) : null },
+    udpServices: client ? null : mediaView(raw.udpServices, unnamedBytes, uploadBytes, downloadBytes),
     types: types.sort(bySize), collector: client ? null : collectorView(raw.collector) };
 }
 

@@ -289,6 +289,47 @@ aggregate residual remains `Other / uncategorized`. DNS query frequency
 never allocates the remaining bytes. Historical estimates cannot raise the
 named or catalog coverage shown on the Dashboard.
 
+### Private catalog review
+
+The worker publishes [aggregate reasons for missing app labels](../../docs/traffic-types.md#why-a-verified-domain-can-lack-an-application)
+without names. For a manual review of retained evidence, run with the
+Console Node runtime from this module on a trusted host. Use a private
+directory and a new filename. The command accepts an optional exclusive
+end in epoch seconds and otherwise ends at the current second.
+
+```sh
+umask 077
+node bin/catalog-gaps.mjs /private/snapshot.db --private > /private/catalog-review.json
+```
+
+The read-only query checks sample identity, byte conservation and retained
+name evidence over 72 hours. It excludes duplicate sample IDs and invalid
+rows, reports their count and stops on capacity overflow. It reads short
+five-minute batches. Use a consistent snapshot for reproducible comparisons
+because retention can change between batches. The top 100 ranks individual
+hostnames by volume, with shares of H and F. Never publish this output in
+Console, version control or external lookups. The report never edits rules.
+
+Review editorial and community names against public product pages such as
+[Sports](https://www.sports.ru/), [Habr](https://habr.com/ru/about/) and
+[Smart-Lab](https://mediakit.smart-lab.ru/). A dedicated asset name can
+support a family label at medium confidence. For Dzen, only two reviewed
+asset hosts qualify outside the main domain. Other tenants, including
+subdomains of those names, receive no application credit. Exclude common
+telemetry labels and [shared delivery endpoints](https://learn.microsoft.com/en-us/azure/frontdoor/endpoint).
+
+Для [анализа пропусков каталога](../../docs/traffic-types.md#почему-у-известного-домена-может-не-быть-приложения)
+запустите команду выше на доверенном узле. Нужны закрытая папка и новое
+имя файла. Можно указать последним аргументом время конца периода в секундах
+Unix. За 72 часа проверяются исходные измерения, суммы байтов и подтверждение
+имени. Исключённые и повторяющиеся строки считаются отдельно. Превышение
+лимита завершает проверку без частичного результата. Для повторяемости
+используйте согласованный снимок базы. Выборка читается по пять минут,
+состав активной базы может меняться. Сто крупнейших имён с долями от H и F
+предназначены только для оператора. Команда не добавляет правила. Не передавайте
+результат в GUI, Git или внешние службы. Отдельно проверяйте владельца,
+поддомены, телеметрию и общие сети доставки.
+
 ## Traffic coverage
 
 For release acceptance run `./tests/run-traffic.sh --quality`. This

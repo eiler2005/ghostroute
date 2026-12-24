@@ -1,0 +1,149 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { catalogGaps } from "../bin/catalog-gaps.mjs";
+import { classifyAppFamily, isClientAppMatch } from "../lib/app-family.mjs";
+import { trafficDetails } from "../lib/traffic-details.mjs";
+import { formatTrafficTypeSummary } from "../lib/traffic-type-summary.mjs";
+
+const end = 1800000000;
+const iso = sec => new Date(sec * 1000).toISOString();
+
+function fixture(t) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`create table traffic_facts(fact_id primary key,event_ts_utc,bytes,evidence_json,collected_at,evidence_level);
+    create table traffic_dns_links(id,client_ip,destination_ip,evidence_json)`);
+  const insert = db.prepare("insert into traffic_facts values(?,?,?,?,?,?)");
+  function put(id, name, bytes, changes = {}, time = end - 30) {
+    const ts = iso(time);
+    const client = "192.0.2.10", ip = "198.51.100.10";
+    const sample = { sample_id: id, ts, total_bytes: bytes, out_bytes: 0, in_bytes: bytes,
+      status: "ok", source: "conntrack_event_delta", allocation_basis: "observed_delta",
+      client_ip: client, remote_ip: ip, proto: "tcp", remote_port: 443, connections: 1,
+      connection_start_utc: iso(time - 10), stream_key: "cafe7a66eafb093d",
+      name_source: "flow_host", connection_name: name, name_observed_utc: iso(time - 9) };
+    const fact = { fact_id: id, sample_id: id, traffic_class: "client", event_ts_utc: ts,
+      evidence_level: "flow_sample", accounting_status: "ok", sources: ["traffic-evidence", sample.source],
+      allocation_basis: sample.allocation_basis, byte_confidence: "observed", client_key: client, client_ip: client,
+      destination_ip: ip, destination_port: 443, protocol: "tcp", connections: 1,
+      bytes, bytes_up: 0, bytes_down: bytes, via_vps_bytes: 0, direct_bytes: bytes, unknown_bytes: 0,
+      route: "Direct", evidence_json: JSON.stringify({ sample }), dns_status: "no_match",
+      destination_kind: "domain", destination: name, connection_host: name,
+      destination_confidence: "connection_host", ...changes };
+    insert.run(id, ts, bytes, JSON.stringify(fact), ts, fact.evidence_level);
+  }
+  return { db, put };
+}
+
+test("only verified single names qualify and duplicate samples contribute zero", t => {
+  const { db, put } = fixture(t);
+  put("a", "example.invalid", 10, {}, end - 259200);
+  put("b", "example.invalid", 20);
+  put("c", "example.invalid", 100, {}, end);
+  put("d", "example.invalid", 100, {}, end - 259201);
+  put("e", "youtube.com", 30);
+  put("f", "example.invalid", 10, { traffic_class: "service_system" });
+  put("g", "cdn.cloudfront.net", 10);
+  put("h", "fake.invalid", 20, { dns_status: "shared" });
+  put("i", "fake.invalid", 100, { bytes_up: 1 });
+  put("j", "fake.invalid", 100);
+  put("k", "fake.invalid", 100);
+  const duplicate = db.prepare("select evidence_json from traffic_facts where fact_id='j'").get();
+  const fact = JSON.parse(duplicate.evidence_json);
+  fact.fact_id = "k";
+  db.prepare("update traffic_facts set evidence_json=? where fact_id='k'").run(JSON.stringify(fact));
+  const result = catalogGaps(db, end);
+  assert.equal(result.excludedRows, 3);
+  assert.equal(result.allBytes, 100);
+  assert.equal(result.identifiedBytes, 80);
+  assert.equal(result.matchedBytes, 30);
+  assert.equal(result.backgroundBytes, 10);
+  assert.equal(result.providerBytes, 10);
+  assert.equal(result.ambiguousBytes, 20);
+  assert.deepEqual(result.top, [{ name: "example.invalid", bytes: 30, identifiedPct: 37.5, allPct: 30 }]);
+});
+
+test("the private review and public numeric breakdown agree without publishing names", t => {
+  const { db, put } = fixture(t);
+  const details = trafficDetails(null);
+  for (const [name, bytes, traffic_class] of [
+    ["static.dzeninfra.ru", 50, "client"], ["stats.dzen.ru", 10, "client"],
+    ["test.azurefd.net", 20, "client"], ["private.example.invalid", 30, "client"],
+    ["services.example.invalid", 40, "service_system"], ["radar.imgsmail.ru", 10, "client"],
+  ]) {
+    put(name, name, bytes, { traffic_class });
+    const row = { bytes, bytes_up: 0, bytes_down: bytes, connection_host: name, traffic_class,
+      client_key: "anonymous", client_ip: "192.0.2.10" };
+    const app = classifyAppFamily(name);
+    details.observe(row, false);
+    details.identified(row, traffic_class === "client" && isClientAppMatch(name, app), app);
+  }
+  const result = catalogGaps(db, end);
+  assert.equal(result.allBytes, 160);
+  assert.equal(result.matchedBytes, 50);
+  assert.deepEqual(result.top.map(row => row.name), ["private.example.invalid"]);
+  const report = details.finish({ flowBytes: 160, destinations: { identifiedBytes: 160 },
+    applications: { identifiedCatalogBytes: 50, consensusBytes: 0 }, trafficTypes: { typedBytes: 0 } });
+  assert.equal(Object.values(report.clients)[0].catalogGaps, undefined);
+  assert.doesNotMatch(JSON.stringify(report), /example\.invalid|dzeninfra|azurefd|imgsmail/);
+  const { backgroundBytes, providerBytes, gapBytes } = result;
+  assert.deepEqual(report.intelligence.catalogGaps, { backgroundBytes: 60, providerBytes: 20, gapBytes: 30 });
+  assert.deepEqual(report.intelligence.catalogGaps, { backgroundBytes, providerBytes, gapBytes });
+});
+
+test("the summary explains only balanced aggregates and keeps the release check unchanged", () => {
+  const catalogGaps = { backgroundBytes: 12, providerBytes: 14, gapBytes: 9, name: "private.example.invalid" };
+  const summary = { coverage: { flowBytes: 250, destinations: { identifiedBytes: 100 },
+    applications: { identifiedCatalogBytes: 65 } }, intelligence: { catalogGaps } };
+  const text = formatTrafficTypeSummary(summary, "en");
+  assert.match(text, /Catalog review candidates — 9 bytes \(9%\)/);
+  assert.doesNotMatch(text, /example\.invalid/);
+  assert.match(formatTrafficTypeSummary(summary, "ru"), /Общая инфраструктура — 14 байт/);
+  assert.doesNotMatch(formatTrafficTypeSummary(summary, "en", { check: true }), /review candidates/);
+  for (const n of [10, 0, "9", -1, null]) {
+    catalogGaps.gapBytes = n;
+    assert.doesNotMatch(formatTrafficTypeSummary(summary, "en"), /review candidates/);
+  }
+});
+
+test("ranking is bounded and retains the full gap denominator", t => {
+  const { db, put } = fixture(t);
+  for (let i = 1; i <= 101; i++) put(String(i), "test" + i + ".invalid", i);
+  const result = catalogGaps(db, end);
+  assert.equal(result.gapBytes, 5151);
+  assert.equal(result.top.length, 100);
+  assert.equal(result.top[0].bytes, 101);
+  assert.equal(result.top[99].bytes, 2);
+});
+
+test("DNS needs a matching retained answer and rejects conflicting links", t => {
+  const { db, put } = fixture(t);
+  const name = "example.invalid";
+  put("a", name, 12, { connection_host: null, dns_status: "exact", dns_qname: name,
+    dns_link_id: "link", dns_link_confidence: "high" });
+  const fact = JSON.parse(db.prepare("select evidence_json from traffic_facts").get().evidence_json);
+  const answer = { id: "answer", ts: iso(end - 41), qtype: "A", status: "ok", event_type: "answer",
+    ts_source: "source_seconds", domain: name, client_ip: fact.client_ip, answer_ip: fact.destination_ip };
+  const link = { id: "link", client_ip: fact.client_ip, client_key: fact.client_key,
+    domain: name, destination_ip: fact.destination_ip, destination_port: 443,
+    protocol: "tcp", link_type: "exact_client_ip", confidence: "high", dns_answer_ip: fact.destination_ip,
+    dns_event_ts_utc: answer.ts, flow_event_ts_utc: fact.event_ts_utc,
+    evidence_json: JSON.stringify({ sample_id: "a", dns_query: answer }) };
+  const insert = db.prepare("insert into traffic_dns_links values(?,?,?,?)");
+  assert.equal(catalogGaps(db, end).gapBytes, 0);
+  insert.run(link.id, fact.client_ip, fact.destination_ip, JSON.stringify(link));
+  assert.equal(catalogGaps(db, end).gapBytes, 12);
+  insert.run(link.id, fact.client_ip, fact.destination_ip, "{}");
+  assert.equal(catalogGaps(db, end).gapBytes, 0);
+});
+
+test("oversized evidence is excluded and clipped windows fail closed", t => {
+  const { db, put } = fixture(t);
+  put("a", "example.invalid", 12, { extra: "x".repeat(65536) });
+  assert.equal(catalogGaps(db, end).excludedRows, 1);
+  db.exec(`with recursive seq(n) as (select 1 union all select n+1 from seq where n < 2400)
+    insert into traffic_facts select n, event_ts_utc, bytes, '{}', collected_at, evidence_level
+    from seq, traffic_facts where fact_id='a'`);
+  assert.throws(() => catalogGaps(db, end));
+});

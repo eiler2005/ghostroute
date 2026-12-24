@@ -14,6 +14,15 @@ const mobileRedirects: Record<string, string> = {
 };
 
 test.describe("Traffic Intelligence", () => {
+  test("shows network UDP estimates in Russian", async ({ page, isMobile }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "language", { value: "ru-RU" }));
+    await page.goto(isMobile ? "/m/traffic" : "/traffic");
+    const udp = page.getByTestId("udp-service-estimate");
+    await expect(udp).toHaveAttribute("lang", "ru");
+    await expect(udp).toContainText("Вероятные UDP-сервисы · средняя уверенность");
+    await expect(udp).toContainText("по всей сети");
+  });
+
   test("shows the all-LAN diagnosis and native details without client bundles", async ({ page, isMobile }) => {
     if (isMobile) await page.setViewportSize({ width: 320, height: 700 });
     let blockedScripts = 0;
@@ -29,6 +38,11 @@ test.describe("Traffic Intelligence", () => {
     const card = page.getByRole("region", { name: "Traffic Intelligence" });
     await expect(card).toBeVisible();
     await expect(card).toContainText("All LAN observations");
+    const udp = card.getByTestId("udp-service-estimate");
+    await expect(udp).toContainText("Possible UDP services · medium confidence");
+    await expect(udp).toContainText("Network-wide estimate");
+    await expect(udp.locator("dl > div")).toHaveText(["Zoom80 B", "Teams40 B"]);
+    await expect(card.locator("time").first()).toBeVisible();
     await expect(card.getByText("Current", { exact: true })).toBeVisible();
     await expect(card).toContainText("9 of 9 polls");
     for (const [label, value] of [["Verified names (H/F)", "60%"], ["Catalog apps among named (A/H)", "75%"],
@@ -62,6 +76,7 @@ test.describe("Traffic Intelligence", () => {
     const usage = page.getByRole("region", { name: "Client usage" });
     await expect(usage.getByRole("link", { name: /^Domains/ })).toHaveAttribute("aria-current", "page");
     const latest = usage.getByRole("region", { name: "Latest sampled traffic" });
+    await expect(page.getByTestId("udp-service-estimate")).toHaveCount(0);
     await expect(latest).toContainText("250 B sampled. Independent of the selected period and filters.");
     await expect(latest.locator("dl > div").filter({ hasText: "Unknown app" }).locator("dd")).toHaveText("160 B");
     await latest.getByText("Traffic types", { exact: true }).click();

@@ -886,6 +886,22 @@ total, and do not add synthetic `all` lanes to class-specific rows.
 
 ## Traffic Intelligence card
 
+The Traffic Intelligence card on `/traffic` and `/m/traffic` displays Zoom and
+Teams bytes from `latest.json` → `intelligence.udpServices.byService` for the
+network-wide observation window shown in the card. These medium-confidence UDP
+estimates are independent of page filters and excluded from domain and app
+coverage. Client pages omit them. Missing, invalid or unavailable estimates
+hide the section. A measured zero appears as 0 B. The section uses Russian
+for Russian browser locales after hydration and English by default.
+
+На страницах `/traffic` и `/m/traffic` карточка Traffic Intelligence показывает
+объёмы Zoom и Teams из `latest.json` → `intelligence.udpServices.byService`
+по всей сети за указанный в карточке период. Оценки UDP со средней уверенностью
+не зависят от фильтров страницы и не входят в покрытие доменов и приложений.
+На страницах клиентов и при отсутствии достоверных данных раздел скрыт.
+Измеренный нулевой объём отображается как 0 B. По умолчанию раздел на английском,
+при русской локали браузера после загрузки страницы он переключается на русский.
+
 [Stability checks](../../../docs/traffic-types.md#stability-checks) ·
 [Проверка стабильности](../../../docs/traffic-types.md#проверка-стабильности)
 

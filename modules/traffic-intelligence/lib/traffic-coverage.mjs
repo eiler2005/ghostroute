@@ -322,7 +322,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
         if (knownStart) namedAtStart += row.bytes;
         const app = classifyAppFamily(row);
         const clientApp = isClientAppMatch(row.connection_host, app);
-        details?.identified(row, !service && clientApp);
+        details?.identified(row, !service && clientApp, app);
         if (!service && clientApp) {
           hostApps += row.bytes;
           transportCoverage.identifiedCatalogBytes += row.bytes;
@@ -402,7 +402,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
     }
     const app = classifyAppFamily({dns_qname: row.dns_qname, sni: row.sni, connection_host: row.connection_host});
     const clientApp = !service && isClientAppMatch(row.dns_qname, app);
-    details?.identified(row, clientApp);
+    details?.identified(row, clientApp, app);
     const canonicalName = name => typeof name === "string" ? name.toLowerCase().replace(/\.$/, "") : "";
     if ([row.sni, row.connection_host].every(name => !name || canonicalName(name) === canonicalName(row.dns_qname)) &&
         hasProvedTypeName(row, sample, "dns")) {

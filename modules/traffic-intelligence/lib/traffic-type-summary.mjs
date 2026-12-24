@@ -96,6 +96,14 @@ export function formatTrafficTypeSummary(result, language, { check = false } = {
     `${label(["Verified destination names (H/F)", "Подтверждённые имена (H/F)"])} — ${fraction(named, total)}${criterion(result.minimumPct, result.destinationsPass)}`,
     `${label(["Catalog applications among verified names (A/H)", "Приложения из каталога среди подтверждённых имён (A/H)"])} — ${fraction(catalog, named)}${criterion(result.appsMinimumPct, result.appsPass)}`,
   );
+  const gaps = result.intelligence?.catalogGaps;
+  if (!check && gaps && [named, catalog, gaps.backgroundBytes, gaps.providerBytes, gaps.gapBytes].every(bytes) &&
+      catalog + gaps.backgroundBytes + gaps.providerBytes + gaps.gapBytes === named) {
+    lines.push(label(["Named bytes without an application (share of H)", "Имена без приложения (доля от H)"]),
+      `  ${label(["Background and system", "Фоновые и системные"])} — ${amount(gaps.backgroundBytes, named)}`,
+      `  ${label(["Shared infrastructure", "Общая инфраструктура"])} — ${amount(gaps.providerBytes, named)}`,
+      `  ${label(["Catalog review candidates", "Кандидаты на проверку каталога"])} — ${amount(gaps.gapBytes, named)}`);
+  }
   const types = coverage.trafficTypes;
   if (!types) return [...lines, label(["Traffic types unavailable", "Типы трафика недоступны"])].join("\n");
 

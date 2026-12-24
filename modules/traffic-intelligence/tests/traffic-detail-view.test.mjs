@@ -104,6 +104,35 @@ test("v1 keeps its coverage denominators and v2 uses the same flow basis", t => 
   assert.equal(JSON.stringify(report).includes(digest(clientKey)), false);
 });
 
+test("UDP services are a network-only estimate with safe totals and no effect on verified coverage", t => {
+  const { put, putClients, client, latest } = workspace(t);
+  const base = fixture(), data = base.intelligence;
+  put("latest", base);
+  const before = latest().report;
+  assert.equal(before.intelligence.udpServices, null);
+  const cell = (samples, upBytes, downBytes) => ({ samples, bytes: upBytes + downBytes, upBytes, downBytes });
+  const valid = { diagnosticOnly: true, available: true, status: "ok", confidence: "medium",
+    all: cell(2, 25, 55), unknown: cell(1, 0, 60), ambiguous: cell(0, 0, 0),
+    byService: { zoom: { ...cell(1, 15, 25), label: privateMarker }, teams: cell(1, 10, 30) } };
+  data.udpServices = valid;
+  put("latest", base);
+  const after = latest().report;
+  assert.deepEqual(after.intelligence.udpServices, { confidence: "medium", all: { bytes: 80 },
+    byService: { zoom: { bytes: 40 }, teams: { bytes: 40 } }, unknown: { bytes: 60 }, ambiguous: { bytes: 0 } });
+  assert.deepEqual(after.shares, before.shares);
+  assert.deepEqual(after.rows, before.rows);
+  putClients(base.generatedAt, [[clientKey, { ...clientFixture(base), udpServices: valid }]]);
+  assert.equal(client().udpServices, null);
+  for (const delta of [{ confidence: "high" }, { available: false }, { diagnosticOnly: false }, { status: "catalog_stale" },
+    { all: cell(1, 25, 55) }, { all: cell(2, 26, 54) }, { unknown: cell(1, 0, 321) },
+    { unknown: cell(1, 216, 0) }, { ambiguous: cell(1, 10, 0) }, { unknown: cell(-1, 0, 0) },
+    { unknown: cell(0, 0, 1) }, { unknown: { ...cell(1, 0, 10), bytes: 9 } }, { byService: {} }]) {
+    data.udpServices = { ...valid, ...delta };
+    put("latest", base);
+    assert.deepEqual(latest().report, before);
+  }
+});
+
 test("the app ratio stays unavailable until there are named bytes", t => {
   const { put, latest } = workspace(t);
   const legacy = fixture();

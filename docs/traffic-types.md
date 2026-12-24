@@ -64,6 +64,27 @@ A/H, типы трафика, критерии допуска, маршрути�
 Через семь суток без обновления оценка недоступна. Настоящий ноль возможен
 только при успешной проверке. Суммы соседних окон могут пересекаться.
 
+На компьютере и телефоне Console показывает объёмы Zoom и Teams для всей
+сети в карточке Traffic Intelligence. При недоступной оценке блок скрыт.
+В карточках клиентов этих оценок нет.
+
+### Почему у известного домена может не быть приложения
+
+При каждой публикации Traffic Intelligence разбирает разницу H − A в
+`intelligence.catalogGaps`. В `backgroundBytes` входят системные, фоновые
+и исключённые обращения, в `providerBytes` общая инфраструктура, а в
+`gapBytes` остальные кандидаты для проверки каталога. Сумма трёх групп и A
+равна H. Неоднозначные и неподтверждённые имена остаются за пределами H.
+В статусе видны только объёмы и доли. Сводка создаётся за один проход без
+повторного чтения базы. Перекрывающиеся окна нельзя суммировать.
+
+Для [закрытого списка ста имён за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review)
+используйте отдельную команду. Храните отчёт только в закрытом каталоге.
+Новый кандидат требует проверки владельца, общих сетей доставки,
+телеметрии и ложных совпадений. При сравнении применяйте обе версии
+каталога к одной выборке. Результат по сохранённым данным не заменяет
+проверку свежести и полноты опросов.
+
 ### Как обновляется сводка
 
 В [режиме v2](../modules/traffic-observatory/docs/traffic-intelligence-v2.md#русский)
@@ -251,6 +272,26 @@ and [Teams media endpoints](https://learn.microsoft.com/en-us/microsoft-365/netw
 The isolated worker reads only local `media.json`. A refresh failure preserves
 the previous file and expiry. After seven days the estimate is unavailable.
 Only a successful check can report zero. Consecutive windows can overlap.
+
+Console shows network-wide estimates for Zoom and Teams on both desktop
+and mobile Traffic Intelligence cards. The section is hidden when estimates
+are unavailable and is never part of a client breakdown.
+
+### Why a verified domain can lack an application
+
+At publication time Traffic Intelligence partitions H − A into
+`intelligence.catalogGaps`. Background, system and excluded traffic goes
+to `backgroundBytes`, shared infrastructure to `providerBytes`, and the
+remaining review candidates to `gapBytes`. These three totals plus A must
+equal H. Ambiguous and unverified names stay outside H. The operator status
+shows amounts and shares only. The worker needs no extra database scan.
+Do not sum overlapping windows.
+
+Use the [private 72-hour ranking](../modules/traffic-intelligence/README.md#private-catalog-review)
+for the top 100 candidates. Keep the report private. Check ownership,
+shared infrastructure, telemetry and lookalikes before adding a rule.
+Compare both catalogs against the same sample. Retained history cannot
+replace freshness and completeness checks on new polls.
 
 ### Collection and release
 

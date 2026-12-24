@@ -41,9 +41,32 @@ test('media delivery shares its catalog family without claiming shared networks'
     dns_candidate_domains: ['youtube.com', 'media.okcdn.ru']})), false);
 });
 
+test('editorial and community names exclude unrelated CDN tenants and background activity', () => {
+  for (const [host, family] of [
+    ['dzen.ru', 'Dzen'], ['STATIC.DZENINFRA.RU.', 'Dzen'], ['avatars.dzeninfra.ru', 'Dzen'],
+    ['www.sports.ru', 'Sports.ru'], ['smart-lab.ru', 'Smart-Lab'], ['habr.com', 'Habr'],
+  ]) {
+    const app = classifyAppFamily(host);
+    assert.equal(app.app_family, family);
+    assert.equal(app.app_confidence, 'medium');
+    assert.equal(isClientFacingAppFamily(app), true);
+  }
+  for (const host of ['foo.static.dzeninfra.ru', 'assets.dzeninfra.ru', 'dzen.azurefd.net',
+    'stats.dzen.ru', 'pixel.smart-lab.ru', 'ads.sports.ru', 'analytics.habr.com',
+    'dzen.ru.example.invalid', 'nothabr.com', 'notdzen.ru']) {
+    assert.equal(isClientFacingAppFamily(classifyAppFamily(host)), false, host);
+  }
+});
+
 test('every catalog suffix has a unique owner and wins over broader products', () => {
   const seen = new Set();
-  for (const { family, patterns } of appFamilyRules()) {
+  for (const { family, patterns, exactHosts } of appFamilyRules()) {
+    for (const host of exactHosts) {
+      assert.equal(seen.has(host), false, host);
+      seen.add(host);
+      assert.equal(classifyAppFamily(host).app_family, family, host);
+      assert.notEqual(classifyAppFamily('fixture.' + host).app_family, family, host);
+    }
     for (const suffix of patterns) {
       assert.equal(seen.has(suffix), false, suffix);
       seen.add(suffix);

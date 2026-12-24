@@ -1,4 +1,5 @@
 import { bytes } from "@/components/Widgets";
+import { UdpServiceEstimate } from "./UdpServiceEstimate";
 import type { TrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
 import { NameReaderStatus, share, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
 import styles from "./TrafficIntelligenceCard.module.css";
@@ -62,6 +63,12 @@ export function TrafficIntelligenceCard({ model }: { model: TrafficIntelligenceM
             </details>
           )}
           {report.intelligence && <TrafficIntelligenceEvidence intelligence={report.intelligence} />}
+          {report.intelligence?.udpServices && (
+            <UdpServiceEstimate
+              zoom={report.intelligence.udpServices.byService.zoom.bytes}
+              teams={report.intelligence.udpServices.byService.teams.bytes}
+            />
+          )}
           {report.collector && <NameReaderStatus collector={report.collector} />}
           <p className={styles.window}>Diagnostic estimate. Possible P2P video is a low-confidence signal.</p>
         </>

@@ -50,7 +50,8 @@ function isIpLiteral(value) {
 }
 
 function rule(family, category, role, confidence, patterns, options = {}) {
-  return { family, category, role, confidence, patterns, source: options.source || "app_family_catalog" };
+  return { family, category, role, confidence, patterns, exactHosts: options.exactHosts || [],
+    source: options.source || "app_family_catalog" };
 }
 
 const RULES = [
@@ -477,6 +478,12 @@ const RULES = [
     "flibusta.net",
     "flibusta.site",
   ]),
+  rule("Dzen", "news_media", "client", "medium", ["dzen.ru"], {
+    exactHosts: ["static.dzeninfra.ru", "avatars.dzeninfra.ru"],
+  }),
+  rule("Sports.ru", "news_media", "client", "medium", ["sports.ru"]),
+  rule("Smart-Lab", "finance", "client", "medium", ["smart-lab.ru"]),
+  rule("Habr", "developer_platform", "client", "medium", ["habr.com"]),
   rule("News / public media", "news_media", "client", "high", [
     "euronews.com",
     "meduza.io",
@@ -523,6 +530,8 @@ const RULES = [
     "maxmind.com",
   ]),
   rule("Provider / CDN", "provider_cdn", "provider_fallback", "medium", [
+    "azurefd.net",
+    "dzeninfra.ru",
     "cloudflare.com",
     "cloudflare.net",
     "cloudfront.net",
@@ -539,8 +548,10 @@ const RULES = [
 
 // Resolve from the full host up through its parents, independent of rule order.
 const suffixes = new Map();
+const exactHosts = new Map();
 for (const entry of RULES) {
   for (const suffix of entry.patterns) suffixes.set(suffix, entry);
+  for (const host of entry.exactHosts) exactHosts.set(host, entry);
 }
 
 function unknownFamily(host) {
@@ -608,10 +619,16 @@ function isPublicGoogleStun(host) {
 
 // Exclude background endpoints before direct, connection-host and shared
 // evidence can be grouped under the same application.
+const telemetry = /(^|[.-])(ads?|adv|adblogger|advk|analytics|events|metrics|pixel|sentry|stats|telemetry|tracker|tracking)([.-]|$)/;
+
 function backgroundEndpoint(host, family) {
   if (isPublicGoogleStun(host)) return true;
-  if (family !== "VK / Mail.ru" && family !== "Reddit" && family !== "Signal") return false;
-  return /(^|[.-])(ads?|adv|adblogger|advk|analytics|events|metrics|pixel|sentry|stats|telemetry|tracker|tracking)([.-]|$)/.test(host) ||
+  if (!["VK / Mail.ru", "Reddit", "Signal", "Dzen", "Sports.ru", "Smart-Lab", "Habr"].includes(family)) return false;
+  return knownBackgroundEndpoint(host);
+}
+
+function knownBackgroundEndpoint(host) {
+  return telemetry.test(host) ||
     /(^|\.)(ms|target)\.vk\.(com|ru)$/.test(host) ||
     /(^|\.)(r0\.mradx\.net|radar\.imgsmail\.ru|1l-hit\.vkplay\.ru)$/.test(host) ||
     /(^|\.)(1l-hit|ad4|an|b2|bs|r|r0|r1|reklama|relap|rs|t|top-fwz1|top-staging|whiteline|xray)\.mail\.ru$/.test(host) ||
@@ -621,7 +638,7 @@ function backgroundEndpoint(host, family) {
 function catalogFamily(host) {
   if (!validName(host)) return null;
   for (let suffix = host; suffix.includes("."); suffix = suffix.slice(suffix.indexOf(".") + 1)) {
-    const entry = suffixes.get(suffix);
+    const entry = (host === suffix && exactHosts.get(host)) || suffixes.get(suffix);
     if (!entry) continue;
     if (backgroundEndpoint(host, entry.family)) return unknownFamily(host);
     return {
@@ -654,6 +671,17 @@ export function isClientAppMatch(name, app) {
     return destination.reason_code === "dedicated_service_host";
   }
   return !["service_background", "service_system"].includes(destination.traffic_class);
+}
+
+// Only called for verified names without app credit. No hostnames leave
+// the worker. Use identical buckets when reviewing a private historical sample.
+export function unmatchedCatalogBucket(host, app, trafficClass) {
+  const service = value => value === "service_background" || value === "service_system";
+  if (service(trafficClass) || service(app.traffic_role)) return "backgroundBytes";
+  if (app.traffic_role === "provider_fallback") return "providerBytes";
+  if (app.app_source !== "none" || isPublicGoogleStun(host) || knownBackgroundEndpoint(host) ||
+      service(classifyDestination(host).traffic_class)) return "backgroundBytes";
+  return "gapBytes";
 }
 
 // traffic-facts only supplies the complete set of same-client DNS answers.
@@ -708,5 +736,5 @@ export function isClientFacingAppFamily(input) {
 }
 
 export function appFamilyRules() {
-  return RULES.map((entry) => ({ ...entry, patterns: [...entry.patterns] }));
+  return RULES.map((entry) => ({ ...entry, patterns: [...entry.patterns], exactHosts: [...entry.exactHosts] }));
 }
