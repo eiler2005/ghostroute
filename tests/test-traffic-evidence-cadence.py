@@ -112,7 +112,8 @@ class CadenceTests(unittest.TestCase):
     def test_persistent_dns_opt_in_survives_reboot_and_never_starts_hosts(self):
         for case in ('enabled', 'absent', 'wrong', 'symlink', 'trial', 'dns.disabled',
                      'hosts.disabled', 'events.disabled', 'low_ram', 'old_reader',
-                     'old_consumer', 'failed_poll', 'no_launch_after_window'):
+                     'old_consumer', 'failed_poll', 'no_launch_after_window',
+                     'before_admission', 'at_admission', 'recovered', 'removed'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
                 folder = Path(d)
                 calls = folder / 'calls'
@@ -126,8 +127,9 @@ class CadenceTests(unittest.TestCase):
                 if case == 'trial':
                     (folder / 'trial').mkdir()
                 (folder / 'loadavg').write_text('0.50 0.40\n')
-                (folder / 'meminfo').write_text('MemAvailable: %s kB\n' %
-                                                 (170000 if case == 'low_ram' else 240000))
+                ram = {'low_ram': 170000, 'before_admission': 204799, 'at_admission': 204800,
+                       'recovered': 190000, 'removed': 190000}.get(case, 240000)
+                (folder / 'meminfo').write_text(f'MemAvailable: {ram} kB\n')
                 py = folder / 'python'
                 py.write_text('#!/bin/sh\nprintf "%s %s %s\\n" "${4##*/}" "$5" "$GHOSTROUTE_EVIDENCE_DEADLINE" >> "' + str(calls) + '"\n')
                 py.chmod(0o700)
@@ -143,6 +145,10 @@ class CadenceTests(unittest.TestCase):
                                      ('/tmp/ghostroute-name-trial', folder / 'trial')]:
                     source = source.replace(path, str(target))
                 # Delayed polls may still start the ordinary event reader.
+                recovery = f'echo "MemAvailable: 215040 kB" > "{folder / "meminfo"}"'
+                if case == 'removed':
+                    recovery += f'; rm "{mode}"'
+                source = source.replace('sleep 3\n', (recovery if case in ('recovered', 'removed') else ':') + '\n')
                 job.write_text(source.replace('date +%s', 'echo 1800000090' if case == 'no_launch_after_window'
                                                else 'echo 1800000062'))
                 sampler = folder / 'lan-flow-facts-snapshot'
@@ -160,7 +166,7 @@ class CadenceTests(unittest.TestCase):
                     subprocess.run(['sh', '-c', '. "$0"; wait', str(job)], check=True,
                                    timeout=5, capture_output=True)
                     expected = [] if case in ('events.disabled', 'failed_poll') else ['lan-flow-events.py  1800000355']
-                    if case == 'enabled':
+                    if case in ('enabled', 'at_admission', 'recovered'):
                         expected.append('lan-dns-answers.py --guarded 1800000353')
                     self.assertCountEqual(calls.read_text().splitlines(), expected)
         self.assertIn('# guarded-dns-v1\n', (R / 'lan-dns-answers.py').read_text())

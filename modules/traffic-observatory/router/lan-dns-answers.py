@@ -4,12 +4,9 @@
 # guarded-name-v2
 import ctypes
 import fcntl
-import hashlib
-import ipaddress
 import os
 import re
 import signal
-import socket
 import stat
 import struct
 import sys
@@ -58,6 +55,9 @@ def dns_name(data, pos, suffixes):
 
 
 def parse_dns(data, reply):
+    # Keep packet and publication dependencies out of the admission wait.
+    import ipaddress
+
     ident, flags, questions, answers, authority, extra = struct.unpack_from("!6H", data)
     if (questions != 1 or answers + authority + extra > 96 or
             (reply and (flags & ~0x0430 != 0x8180 or not answers)) or
@@ -121,6 +121,9 @@ def parse_dns(data, reply):
 
 
 def consume(packet, direction, mac, local, leases, pending, now):
+    import ipaddress
+    import socket
+
     if (len(packet) < 40 or len(packet) > MAX_PACKET or direction not in (HOST, OUTGOING)
             or packet[0] != 0x45 or packet[9] != 17 or int.from_bytes(packet[6:8], "big") & 0x3fff
             or int.from_bytes(packet[2:4], "big") != len(packet)):
@@ -158,6 +161,8 @@ def consume(packet, direction, mac, local, leases, pending, now):
 
 
 def dns_filter(sock):
+    import socket
+
     class Instruction(ctypes.Structure):
         _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte),
                     ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint32)]
@@ -193,6 +198,8 @@ def request_flush(*_):
 
 
 def observe(leases, deadline, check=None, stats=None):
+    import socket
+
     events, pending = set(), {}
     count = 0
     # Protocol 0 receives nothing before filter installation. ETH_P_ALL
@@ -235,6 +242,8 @@ def private_file(path, flags):
 
 
 def lease_tokens(batch, stable):
+    import hashlib
+
     # Bind each lease to one atomic TSV publication without exposing MACs.
     info = os.fstat(batch.fileno())
     prefix = f"{info.st_ino}|{info.st_mtime_ns}|{info.st_size}|".encode()
@@ -310,6 +319,8 @@ def carry(previous, events, start, clients, check=None):
 
 
 def publish_lifetimes(path, events, start, end, stable):
+    import ipaddress
+
     """Keep complete lab observations, including expired and zero-TTL answers."""
     rows = {}
     if os.path.exists(path):
@@ -770,6 +781,8 @@ class GuardedV2(GuardedDNS):
             row[1] in stable and row[1] in self.selected_at_start and row[1] in selected for row in events)
 
     def capture_hosts(self):
+        import hashlib
+
         import runpy
 
         self.admission()

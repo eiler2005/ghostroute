@@ -299,9 +299,9 @@ class GuardedDNSTest(unittest.TestCase):
                 self.reset_slot(EPOCH)
                 self.clock.health = lambda at: (149 if at >= 8 else 220, 0, 12, 1, 0)
                 with patch.object(DNS, "time", self.clock), patch.object(
-                    DNS.socket, "AF_PACKET", 17, create=True
+                    socket, "AF_PACKET", 17, create=True
                 ), patch.object(
-                    DNS.socket, "socket", return_value=FixtureSocket(self.clock, idle)
+                    socket, "socket", return_value=FixtureSocket(self.clock, idle)
                 ), patch.object(DNS, "dns_filter"), patch.object(
                     DNS.fcntl, "ioctl", return_value=bytes(24)
                 ), patch.object(DNS, "consume", return_value=[]), patch.object(

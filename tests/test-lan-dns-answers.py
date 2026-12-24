@@ -7,6 +7,8 @@ from pathlib import Path
 import runpy
 import socket
 import struct
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -44,6 +46,17 @@ def packet(answers=(), question=QUESTION, client=CLIENT, port=15200, ident=17, f
 
 
 class Exchange(unittest.TestCase):
+    def test_idle_imports(self):
+        probe = """
+import runpy, sys
+before = set(sys.modules)
+runpy.run_path(sys.argv[1])
+import json
+loaded = {"socket", "ipaddress", "hashlib"} & (set(sys.modules) - before)
+assert not loaded, loaded
+"""
+        subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, str(path)], check=True)
+
     def setUp(self):
         self.pending = {}
 

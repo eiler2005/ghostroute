@@ -60,7 +60,13 @@ connection unnamed.
 
 ## Resource limits and diagnostics
 
-The shell requires 180 MiB available before starting the process. By
+The reader defers socket and address handling until capture and hashing
+until publication. A poll that stops during admission avoids loading these
+modules. The same memory checks apply during capture and publication.
+
+The shell checks for 200 MiB available before starting Python. Between
+180 and 200 MiB it can retry once after three seconds when the primary
+poll finishes early. A memory skip records `start_memory` in RAM. By
 second 25 the reader requires at least 200 MiB available, no swap,
 one- and five-minute load averages at most six and I/O wait below 10%.
 It checks pressure during capture and before publication. RSS above
@@ -143,7 +149,15 @@ RAM. Treat missing records as unknown. Keep all evidence private.
 
 ## Ограничения и диагностика
 
-Для запуска процесса требуется 180 МиБ доступной памяти. К 25-й секунде
+Читатель загружает модули для сокетов и обработки адресов при сборе,
+а для хеширования при публикации. Если проверка условий запуска не пройдена,
+эти модули не загружаются. При сборе и публикации действуют те же проверки
+памяти.
+
+До запуска Python проверяется наличие 200 МиБ доступной памяти. Если
+основной опрос завершился рано и доступно от 180 до 200 МиБ, проверка
+повторяется один раз через три секунды. При нехватке памяти в RAM
+остаётся отметка `start_memory`. К 25-й секунде
 интервала для начала наблюдения нужно минимум 200 МиБ, отсутствие swap,
 средняя нагрузка за одну и пять минут до шести и ожидание ввода-вывода
 ниже 10%. Защита действует при сборе и перед публикацией. При RSS выше
