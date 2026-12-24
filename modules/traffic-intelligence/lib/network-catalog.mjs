@@ -58,18 +58,31 @@ export function networkLookup(data, now = Date.now()) {
   };
 }
 
-export function readNetworkCatalog(path, now = Date.now()) {
+function readIndex(path, limit) {
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1 || info.size > LIMIT || info.size === 0) return null;
-    const data = JSON.parse(readFileSync(fd, "utf8"));
-    return { generatedAt: data.generatedAt, lookup: networkLookup(data, now) };
+    if (!info.isFile() || info.nlink !== 1 || info.size > limit || info.size === 0) return null;
+    return JSON.parse(readFileSync(fd, "utf8"));
   } catch {
     // Degraded enrichment must leave the independent byte and name checks running.
     return null;
   } finally {
     if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export function readMediaCatalog(path) {
+  return readIndex(path, 32 * 1024);
+}
+
+export function readNetworkCatalog(path, now = Date.now()) {
+  try {
+    const data = readIndex(path, LIMIT);
+    if (!data) return null;
+    return { generatedAt: data.generatedAt, lookup: networkLookup(data, now) };
+  } catch {
+    return null;
   }
 }

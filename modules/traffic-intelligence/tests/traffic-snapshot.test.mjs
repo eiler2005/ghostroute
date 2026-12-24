@@ -59,8 +59,17 @@ function workspace(t) {
     put("evidence", time, pair.evidence);
     return pair;
   };
+  const mount = join(dir, "catalog-fixture.mjs");
+  writeFileSync(mount, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const open = fs.openSync;
+    fs.openSync = (path, ...args) => open(path === "/catalog/media.json"
+      ? new URL("./media.json", import.meta.url) : path, ...args);
+    syncBuiltinESMExports();
+  `);
   const run = (...args) => {
-    const result = spawnSync(process.execPath, [cli, ...(args.length ? args : [input, output])],
+    const result = spawnSync(process.execPath, ["--import", mount, cli, ...(args.length ? args : [input, output])],
       { encoding: "utf8", timeout: 5000 });
     assert.equal(result.error, undefined);
     assert.doesNotMatch(result.stdout + result.stderr, /private-snapshot-marker|192\.0\.2\.77|203\.0\.113\.1/);
@@ -68,6 +77,28 @@ function workspace(t) {
   };
   return { dir, input, output, latest, path, put, putPair, run };
 }
+
+test("publishes medium service estimates only in the private aggregate without changing the check", t => {
+  const { dir, output, latest, putPair, run } = workspace(t);
+  const time = now - 1000, pair = fixture(time);
+  const sample = pair.evidence.flow_samples.at(-1), fact = pair.facts.traffic_facts.at(-1);
+  Object.assign(sample, { remote_port: "8801", proto: "udp", stream_key: "0000000000000001",
+    connection_start_utc: iso(time - 10_000) });
+  Object.assign(fact, { protocol: "udp", destination_port: "8801", traffic_class: "client",
+    evidence_json: JSON.stringify({ sample }) });
+  writeFileSync(join(dir, "media.json"), JSON.stringify({ reviewedAt: now - 2000, expiresAt: now + 60_000,
+    zoom: ["203.0.113.0/24"], teams: ["198.51.100.0/24"] }));
+  putPair(time, pair);
+  assert.equal(run().status, 0);
+  const { diagnosticOnly, generatedAt, processedAt, intelligence, ...result } = JSON.parse(readFileSync(latest));
+  assert.deepEqual(result, checkTrafficQuality({ ...pair.facts, traffic_evidence: pair.evidence }));
+  assert.equal(intelligence.udpServices.byService.zoom.bytes, sample.total_bytes);
+  assert.equal(intelligence.udpServices.all.samples, 1);
+  assert.equal(intelligence.udpServices.byService.teams.bytes, 0);
+  assert.equal(intelligence.namedBytes, 0);
+  assert.equal(intelligence.typedBytes, 0);
+  assert.doesNotMatch(readFileSync(join(output, "clients.json"), "utf8"), /udpServices|zoom|teams/);
+});
 
 test("publishes the whole diagnostic check privately and skips a processed pair before parsing again", t => {
   const { latest, output, path, putPair, run } = workspace(t);
@@ -84,6 +115,9 @@ test("publishes the whole diagnostic check privately and skips a processed pair 
   assert.equal(intelligence.flowBytes, result.coverage.flowBytes);
   assert.equal(intelligence.typedBytes, 0);
   assert.equal(intelligence.uploadBytes, 90);
+  assert.equal(intelligence.udpServices.diagnosticOnly, true);
+  assert.equal(intelligence.udpServices.available, false);
+  assert.equal(intelligence.udpServices.all, null);
   const privatePath = join(output, "clients.json");
   assert.equal(statSync(privatePath).mode & 0o777, 0o600);
   const privateJson = readFileSync(privatePath, "utf8");

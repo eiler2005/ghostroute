@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkTrafficQuality } from "../lib/traffic-quality.mjs";
 import { trafficDetails } from "../lib/traffic-details.mjs";
-import { readNetworkCatalog } from "../lib/network-catalog.mjs";
+import { readMediaCatalog, readNetworkCatalog } from "../lib/network-catalog.mjs";
+import { udpServices } from "../lib/udp-services.mjs";
 
 const PAIR_LIMIT = 384 * 1024 * 1024;
 const OUTPUT_LIMIT = 1024 * 1024;
@@ -159,7 +160,8 @@ function snapshot() {
   if (!loaded) return 0;
   const { facts, factsStat, evidenceStat } = loaded;
   const details = trafficDetails(readNetworkCatalog("/catalog/networks.json"));
-  const result = checkTrafficQuality(facts, Date.now(), details);
+  const now = Date.now();
+  const result = checkTrafficQuality(facts, now, details);
   if (!RESULT_STATUSES.has(result.status)) throw new Error();
   for (const key of ["firstSampleUtc", "lastSampleUtc"]) {
     const value = result.coverage[key];
@@ -168,6 +170,11 @@ function snapshot() {
       if (!utc(normalized)) throw new Error();
     }
   }
+  // Use the same observed polls and the original evidence, without adding
+  // service estimates to names, applications, typed bytes or the ledger.
+  const media = udpServices(facts, readMediaCatalog("/catalog/media.json"), {
+    now, since: Date.parse(result.coverage.firstSampleUtc), until: Date.parse(result.coverage.lastSampleUtc),
+  });
   if (newestPair(input).generatedAt !== generatedAt) return 2;
   if (!unchanged(factsStat, lstatSync(pair.facts, { bigint: true, throwIfNoEntry: false })) ||
       !unchanged(evidenceStat, lstatSync(pair.evidence, { bigint: true, throwIfNoEntry: false }))) return 2;
@@ -175,6 +182,7 @@ function snapshot() {
   if (latest === generatedAt) return 0;
   if (latest && latest > generatedAt) return 2;
   const { intelligence, clients } = details.finish(result.coverage, facts.traffic_evidence.observer_intervals, generatedAt);
+  intelligence.udpServices = media;
   // Reader checks the stamp against latest.json. A partial pair cannot identify a client.
   const detail = { generatedAt, clients };
   if (Buffer.byteLength(JSON.stringify(detail)) > 512 * 1024) detail.clients = {};

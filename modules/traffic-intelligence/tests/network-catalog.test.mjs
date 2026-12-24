@@ -70,8 +70,10 @@ test("an invalid or unsafe local file degrades enrichment", t => {
   const file = join(dir, "networks.json");
   assert.equal(readNetworkCatalog(file, now), null);
   assert.equal(readNetworkCatalog(dir, now), null);
-  writeFileSync(file, "{");
-  assert.equal(readNetworkCatalog(file, now), null);
+  for (const invalid of ["{", "false", "0", '""', "null", "[]"]) {
+    writeFileSync(file, invalid);
+    assert.equal(readNetworkCatalog(file, now), null);
+  }
   writeFileSync(file, JSON.stringify(fixture()));
   assert.equal(readNetworkCatalog(file, now + 8 * day), null);
   assert.equal(readNetworkCatalog(file, now).lookup(ip(20)), "google_cloud");

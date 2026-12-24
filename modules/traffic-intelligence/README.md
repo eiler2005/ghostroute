@@ -7,6 +7,13 @@ The isolated worker in `vps/` reads the existing paired Console snapshots.
 It publishes diagnostic aggregates for the desktop and mobile traffic views.
 The same calculations are available from the offline CLI.
 
+The private worker status also includes [UDP service estimates](../../docs/traffic-types.md#udp-service-estimates-on-the-vps).
+The [tests](tests/udp-services.test.mjs) cover conflicting stream evidence,
+range overlaps, time windows and separation from the release decision.
+В закрытой сводке VPS есть [оценка UDP-сервисов](../../docs/traffic-types.md#оценка-udp-сервисов-на-vps).
+Тесты проверяют противоречия в потоке, пересечения диапазонов, границы
+окна и независимость критериев допуска.
+
 The [bounded v2 trial](../traffic-observatory/docs/traffic-intelligence-v2.md)
 compares one optional reader at a time. The earlier
 [name observation trial](../traffic-observatory/docs/name-trial.md#measurement)

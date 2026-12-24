@@ -13,6 +13,7 @@
       - lib/classification.mjs
       - lib/traffic-coverage.mjs
       - lib/network-catalog.mjs
+      - lib/udp-services.mjs
       - lib/traffic-details.mjs
       - lib/traffic-name-evidence.mjs
       - lib/traffic-quality.mjs
@@ -99,7 +100,7 @@
           MemoryMax=256M
           MemorySwapMax=0
           Nice=15
-          TimeoutStartSec=180
+          TimeoutStartSec=240
 
     - name: Refresh the catalog daily without router or client data
       ansible.builtin.copy:

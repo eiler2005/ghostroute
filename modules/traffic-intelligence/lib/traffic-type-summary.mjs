@@ -122,5 +122,16 @@ export function formatTrafficTypeSummary(result, language, { check = false } = {
   const largest = [...rows].sort(([a, x], [b, y]) => y.total - x.total || a.localeCompare(b, locale)).slice(0, 6);
   if (largest.length) lines.push("", label(["Largest types by volume", "Крупнейшие типы по объёму"]));
   for (const [name, row] of largest) lines.push(`  ${name} — ${amount(row.total, total)} · ${breakdown(row)}`);
+  const media = result.intelligence?.udpServices;
+  if (media && !check) {
+    const zoom = media.byService?.zoom?.bytes, teams = media.byService?.teams?.bytes;
+    const valid = media.diagnosticOnly === true && media.available === true && media.status === "ok" &&
+      media.confidence === "medium" && bytes(zoom) && bytes(teams) && bytes(media.all?.bytes) &&
+      zoom + teams === media.all.bytes && bytes(total) && bytes(named) && media.all.bytes <= total - named;
+    lines.push("", label(["Possible UDP services (medium confidence, excluded from name coverage)",
+      "Вероятные UDP-сервисы (средняя уверенность, вне покрытия имён)"]));
+    if (valid) lines.push(`  Zoom — ${volume(zoom)} · Teams — ${volume(teams)}`);
+    else lines.push(`  ${unavailable}`);
+  }
   return lines.join("\n");
 }

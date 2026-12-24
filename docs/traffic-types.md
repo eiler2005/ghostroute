@@ -40,6 +40,30 @@
 ролика из такой метки не следует. Подтверждённые фоновые службы вынесены
 отдельно и не увеличивают A. Проверка WebRTC остаётся локальной и ручной.
 
+### Оценка UDP-сервисов на VPS
+
+В закрытом отчёте `intelligence.udpServices` и в команде статуса есть
+отдельная оценка для тех же девяти опросов. Traffic Intelligence сверяет
+исходную дельту с фактом, проверяет начало и идентификатор соединения,
+отсутствие имён и конфликтов, оба направления передачи, сеть назначения
+и медиапорт. Для оценки средней уверенности подходит только один сервис.
+Общий адрес, порт HTTPS или совпадение с сетью сами по себе недостаточны.
+Вызов, конкретный пользователь или содержимое передачи остаются неизвестны.
+
+`all` суммирует оценки по сервисам. `unknown` содержит остальные проверенные
+безымянные дельты UDP, включая `ambiguous` при пересечении диапазонов.
+Строки без начала соединения или с противоречиями не входят в этот разрез.
+Все измеренные байты сохраняются в основном учёте. Оценки не меняют H/F,
+A/H, типы трафика, критерии допуска, маршрутизацию и данные клиентов.
+
+Служба на VPS ежедневно загружает открытые диапазоны
+[Zoom Meetings](https://assets.zoom.us/docs/ipranges/ZoomMeetings.txt)
+и [медиаслужб Teams](https://learn.microsoft.com/en-us/microsoft-365/networking/urls-and-ip-address-ranges).
+Анализатор читает только локальный `media.json` без доступа к сети.
+При ошибке загрузки предыдущий файл хранится с прежним сроком действия.
+Через семь суток без обновления оценка недоступна. Настоящий ноль возможен
+только при успешной проверке. Суммы соседних окон могут пересекаться.
+
 ### Как обновляется сводка
 
 В [режиме v2](../modules/traffic-observatory/docs/traffic-intelligence-v2.md#русский)
@@ -204,6 +228,29 @@ Levels describe evidence strength. They carry no numeric probability.
 A service category cannot establish a particular user action. A verified
 background service can have a type without adding client application bytes.
 WebRTC verification remains an optional manual check on the Mac.
+
+### UDP service estimates on the VPS
+
+The private `intelligence.udpServices` object and operator status cover the
+same nine polls as the base check. Traffic Intelligence verifies each delta
+against its original sample and requires a connection start, stable stream
+identity, no name or conflicting evidence, bidirectional bytes and a unique
+service range with a matching media port. An address or HTTPS port alone
+cannot identify a service. Medium confidence cannot prove a call, the
+person behind a device or the content of a transfer.
+
+`all` sums service estimates. `unknown` contains other qualified unnamed UDP
+deltas, including `ambiguous` for overlapping ranges. Missing starts and
+conflicting streams are outside this breakdown. Every measured byte stays
+in the base accounting. Estimates leave H/F, A/H, traffic types, release
+criteria, routing and client records unchanged.
+
+The daily host updater downloads public
+[Zoom Meetings ranges](https://assets.zoom.us/docs/ipranges/ZoomMeetings.txt)
+and [Teams media endpoints](https://learn.microsoft.com/en-us/microsoft-365/networking/urls-and-ip-address-ranges).
+The isolated worker reads only local `media.json`. A refresh failure preserves
+the previous file and expiry. After seven days the estimate is unavailable.
+Only a successful check can report zero. Consecutive windows can overlap.
 
 ### Collection and release
 

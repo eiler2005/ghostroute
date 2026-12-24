@@ -70,6 +70,43 @@ def build(inputs):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_media_restricts_endpoint_policy_keeps_ipv4_and_expires_after_one_week(self):
+        record = dict(id=11, serviceArea="Skype", category="Optimize", required=True,
+                      udpPorts="3478,3479,3480,3481", ips=["198.51.100.0/24", "2001:db8::/32"])
+        def load(records):
+            payloads = [b"192.0.2.0/24\r\n\r\n", json.dumps(records).encode()]
+            with patch.object(catalog, "fetch", side_effect=payloads):
+                return catalog.build_media(NOW)
+        media = load([dict(record, id=12, ips=["203.0.113.0/24"]), record])
+        self.assertEqual(media["zoom"], ["192.0.2.0/24"])
+        self.assertEqual(media["teams"], ["198.51.100.0/24"])
+        self.assertEqual(media["reviewedAt"], int(NOW.timestamp()) * 1000)
+        self.assertEqual(media["expiresAt"] - media["reviewedAt"], 7 * 86400_000)
+        for records in [[], [record, record], [dict(record, udpPorts="443")],
+                        [dict(record, category="Allow")], [dict(record, required=False)],
+                        [dict(record, serviceArea="Other")], [dict(record, ips=["2001:db8::/32"])]]:
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                load(records)
+
+    def test_media_prefixes_require_a_bounded_canonical_set(self):
+        for values in [[], ["192.0.2.0/24"] * 513, ["192.0.2.1/24"], ["192.0.2.1"],
+                       ["0.0.0.0/0"], ["2001:db8::/32"], [0], "192.0.2.0/24"]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                catalog.media_ranges(values)
+
+    def test_independent_refresh_preserves_last_good_file_on_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for fail, other in [("build_media", "build"), ("build", "build_media")]:
+                bad, good = ("media.json", "networks.json") if fail == "build_media" else ("networks.json", "media.json")
+                (root / bad).write_bytes(b"previous")
+                with patch.object(catalog, fail, side_effect=ValueError("private")), \
+                        patch.object(catalog, other, return_value={"fresh": True}):
+                    with self.assertRaisesRegex(RuntimeError, bad):
+                        catalog.refresh(NOW, root)
+                self.assertEqual((root / bad).read_bytes(), b"previous")
+                self.assertEqual(json.loads((root / good).read_bytes()), {"fresh": True})
+
     def test_build_merges_exact_owner_matches_and_excludes_ipv6_and_near_matches(self):
         inputs = upstream()
         result = build(inputs)

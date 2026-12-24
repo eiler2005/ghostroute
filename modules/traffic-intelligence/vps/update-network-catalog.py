@@ -11,11 +11,14 @@ from pathlib import Path
 import re
 import tempfile
 import urllib.request
+import uuid
 
 ROOT = Path("/var/lib/ghostroute-network-catalog")
 BASE = "https://github.com/sapics/ip-location-db/releases/download"
 GOOGLE = "https://www.gstatic.com/ipranges/"
 SOURCE = "origin-asn-ipv4.csv"
+ZOOM_MEETINGS = "https://assets.zoom.us/docs/ipranges/ZoomMeetings.txt"
+TEAMS_MEDIA = "https://endpoints.office.com/endpoints/worldwide?ServiceAreas=Skype&clientrequestid="
 OWNERS = {
     "google llc": "google",
     "apple inc": "apple",
@@ -96,7 +99,40 @@ def build(now):
                 google=prefixes(goog, now), cloud=prefixes(cloud, now))
 
 
-def publish(data, directory):
+def media_ranges(values, *, allow_ipv6=False):
+    if not isinstance(values, list) or not 1 <= len(values) <= 512:
+        raise ValueError("invalid media range count")
+    result = set()
+    for value in values:
+        if not isinstance(value, str) or "/" not in value:
+            raise ValueError("invalid media prefix")
+        net = ipaddress.ip_network(value)
+        if allow_ipv6 and net.version == 6:
+            continue
+        if net.version != 4 or net.prefixlen < 12 or str(net) != value:
+            raise ValueError("invalid media prefix")
+        result.add(value)
+    if not result:
+        raise ValueError("empty media set")
+    return sorted(result)
+
+
+def build_media(now):
+    zoom = fetch(ZOOM_MEETINGS, 32 * 1024).decode("ascii").splitlines()
+    endpoints = json.loads(fetch(TEAMS_MEDIA + str(uuid.uuid4()), 1024 * 1024))
+    if not isinstance(endpoints, list):
+        raise ValueError("invalid endpoint set")
+    media = [row for row in endpoints if row.get("id") == 11]
+    if len(media) != 1 or media[0].get("category") != "Optimize" or media[0].get("serviceArea") != "Skype" or \
+            media[0].get("required") is not True or media[0].get("udpPorts") not in ("3478,3479,3480,3481", "3478-3481"):
+        raise ValueError("unexpected media endpoint policy")
+    reviewed = int(now.timestamp() * 1000)
+    return dict(reviewedAt=reviewed, expiresAt=reviewed + 7 * 86400_000,
+                zoom=media_ranges([line.strip() for line in zoom if line.strip()]),
+                teams=media_ranges(media[0]["ips"], allow_ipv6=True))
+
+
+def publish(data, directory, name="networks.json"):
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False).encode("ascii")
     if len(payload) > 4 * 1024 * 1024:
         raise ValueError("catalog size")
@@ -107,10 +143,22 @@ def publish(data, directory):
             stream.flush()
             os.fchmod(fd, 0o644)
             os.fsync(fd)
-        os.replace(path, directory / "networks.json")
+        os.replace(path, directory / name)
     finally:
         Path(path).unlink(missing_ok=True)
 
 
+def refresh(now, directory):
+    # A failed source never extends the lifetime of either last good index.
+    failed = []
+    for name, builder in (("networks.json", build), ("media.json", build_media)):
+        try:
+            publish(builder(now), directory, name)
+        except Exception:
+            failed.append(name)
+    if failed:
+        raise RuntimeError("catalog refresh failed for " + ", ".join(failed))
+
+
 if __name__ == "__main__":
-    publish(build(datetime.now(timezone.utc)), ROOT)
+    refresh(datetime.now(timezone.utc), ROOT)
