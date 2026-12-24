@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"test-(?:.+)\.(?:py|rb|sh)|test_.+\.py")
 CALL = re.compile(
-    r'^\s*(?:(?:python3|bash|sh|ruby|"\$PYTHON")\s+)?["\x27]?'
+    r'^\s*(?:(?:python3(?:\s+-[ISB])*|bash|sh|ruby|"\$PYTHON")\s+)?["\x27]?'
     r'(?:\$\{?(ROOT|PROJECT_ROOT|MODULE_DIR)\}?/|\./)?'
     r'((?:modules/[\w-]+/)?tests/test[-_][\w.$-]+)["\x27]?(?:\s|$)'
 )
@@ -31,6 +31,12 @@ def commands(path):
 
 
 def main():
+    fixture = '"$ROOT/modules/example/tests/test-sample.py"'
+    isolated = CALL.match(f"python3 -I -S -B {fixture}")
+    assert isolated and isolated.groups() == ("ROOT", "modules/example/tests/test-sample.py")
+    for prefix in ("python3 -c", "python3 -m", "bash -I"):
+        assert not CALL.match(f"{prefix} {fixture}")
+
     directories = [ROOT / "tests", *ROOT.glob("modules/*/tests")]
     tests = {p for directory in directories for p in directory.iterdir()
              if NAME.fullmatch(p.name) and p.is_file()}

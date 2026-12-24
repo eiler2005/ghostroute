@@ -249,7 +249,10 @@ runner. Document manual prerequisites for tests that need external artifacts.
 `python3 tests/test-runner-coverage.py` checks the paths of `test-*.py`,
 `test-*.sh`, `test-*.rb` and `test_*.py` files directly under `tests/` and
 `modules/*/tests/`. It follows named shell invocations, the Console fixture
-loop and module unittest discovery. For a manual test, add its repository-root
+loop and module unittest discovery. The checker recognizes standalone
+`-I`, `-S` and `-B` options on direct Python 3 invocations such as those in
+`./tests/run-traffic.sh --tcp-shadow`. Keep the isolation flags in place.
+For a manual test, add its repository-root
 command and rationale under a `### Manual …` heading here. This checks how a
 test is invoked. The runner must still be exercised to prove it passes.
 
