@@ -30,6 +30,10 @@ case "${1:-}" in
     python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test-lan-tcp-shadow.py"
     node --test "$ROOT/modules/traffic-intelligence/tests/tcp-shadow.test.mjs"
     ;;
+  --native-dns)
+    echo '[traffic/native-dns] Offline DNS differential fixtures and admission limits'
+    python3 "$ROOT/modules/traffic-observatory/tests/test_native_dns.py"
+    ;;
   --dns)
     echo '[traffic/dns] DNS logs, correlation and raw report compatibility'
     python3 "$ROOT/tests/test-traffic-evidence-ram.py"
@@ -121,5 +125,5 @@ case "${1:-}" in
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--tcp-shadow|--dns|--collection|--intelligence|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--tcp-shadow|--dns|--native-dns|--collection|--intelligence|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
 esac

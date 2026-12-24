@@ -85,6 +85,32 @@ its fact count with the VPS sample count and check for clipped input or
 dropped groups. A skipped shell launch has no reader record. A reboot clears
 RAM. Treat missing records as unknown. Keep all evidence private.
 
+## Native observer qualification
+
+The optional Linux ARM64 program under `native/` runs separately for twelve
+five-minute slots. It does not replace the scheduled reader. Only a fresh
+`start_memory` refusal from the shell and a completed primary poll can
+admit it. It takes the existing exclusive observer lock, requires 180 MiB
+available, zero swap and low I/O wait, and stops a capture below 150 MiB,
+on sustained pressure or above 5 MiB peak RSS. The address space limit is
+6 MiB. A storage error counter change, clock jump or opt-out ends the run.
+This cannot qualify the storage volume or change DNS policy.
+
+Run `tests/run-traffic.sh --native-dns` with a C11 compiler on macOS and
+Linux. Build a static executable on the matching Linux target with
+`cc -std=c11 -Os -Wall -Wextra -Werror -fstack-protector-strong -static -s native/dns-shadow.c native/lan-dns-answers.c -o dns-shadow`
+from the module root. Verify the digest and existing channel checks before
+an authorized RAM-only run. Use a fresh root-owned, mode 0700 directory
+`/tmp/ghostroute-native-dns` on tmpfs, umask 077, and run the binary
+with `--hour` from there. No boot, cron, USB or production evidence changes.
+The first slot starts at the next sampler boundary. Create `stop` there
+to cancel. Collect the private receipt (epoch, outcome, accepted rows,
+minimum available KiB, peak RSS KiB and peak I/O wait percent). Remove
+only this run's files after exit. A missing terminal marker is incomplete.
+Per-slot TSVs are immediately discarded. Successful rows measure collection
+opportunity only. They do not prove additional domain coverage. Exclude
+refusals and idle slots from quality comparisons and report them separately.
+
 # Дополнительный сбор DNS
 
 [Пилот v2](traffic-intelligence-v2.md#русский) на время меняет запуск
@@ -146,6 +172,29 @@ RAM. Treat missing records as unknown. Keep all evidence private.
   Оставьте новый планировщик или уберите **оба** дополнительных скрипта
   до возврата старого планировщика, который запускает их по наличию.
   Сохраните курсор штатного журнала, счётчики байтов и историю.
+
+## Проверка нативного сборщика
+
+Отдельная программа из `native/` работает 12 пятиминутных интервалов на
+Linux ARM64. Нужны свежий отказ оболочки `start_memory`, завершённый
+основной опрос и свободная блокировка наблюдателя. Для запуска нужны
+180 МиБ доступной памяти, отсутствие swap и низкое ожидание ввода-вывода.
+Сбор прекращается ниже 150 МиБ, при длительной нагрузке или пике RSS
+выше 5 МиБ. Адресное пространство ограничено 6 МиБ. Изменение счётчиков
+ошибок накопителя, сдвиг часов и отключение режима завершают проверку.
+
+Сначала выполните `tests/run-traffic.sh --native-dns` на macOS и Linux.
+Команда статической сборки приведена выше. После проверки каналов и
+контрольной суммы запустите согласованный тест с аргументом `--hour`
+в новом каталоге tmpfs `/tmp/ghostroute-native-dns` (root, 0700, umask 077).
+Старт со следующей границы опроса. Для отмены создайте файл `stop`.
+Сохраните приватный итог (время, результат, число строк, минимум доступной
+памяти и пик RSS в КиБ, пик ожидания ввода-вывода в процентах) и после
+завершения удалите только файлы этого запуска. Без отметки `finished`
+замер неполный. Временные таблицы сразу удаляются. Основной учёт, DNS,
+расписание и USB остаются прежними. Число наблюдений само по себе
+не показывает прирост распознавания. Отказы и пустые интервалы учитывайте
+отдельно. Тест не подтверждает исправность накопителя.
 
 ## Ограничения и диагностика
 
