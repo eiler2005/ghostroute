@@ -44,6 +44,15 @@
 остаётся подсказкой. Сравнение с TLS доступно только при наличии
 источника. Ноль запросов означает, что сравнения с API нет.
 
+Перед проверкой API воспроизведите рабочую сборку по
+[рецепту модуля](../../ghostroute-health-monitor/docs/egress-qualification.md)
+и сверьте SHA-256 с закреплённым значением. Сохраните версии инструментов,
+замены модулей, патчи и параметры компоновки. Добавьте только тег
+`with_clash_api` в отдельную сборку для стенда. Прогоните локальную проверку
+с одноразовым ключом, тестовым именем и отключённой внешней сетью.
+Проверка подтверждает чтение видимого имени и исчезновение закрытого
+соединения из снимка. Она не измеряет охват на рабочем роутере.
+
 ### Сравнение на VPS
 
 Передайте приватный журнал по защищённому операторскому каналу после
@@ -61,6 +70,35 @@
 TLS противоречит исходной привязке. Все байты остаются в общем объёме.
 Если консервативная доля ниже исходной, исследуйте причины расхождения
 перед расширением опыта. Разные имена могут относиться к одному сервису.
+
+В `dnsComparison` сравниваются только проверенные DNS и TLS одного
+соединения. В каждом разрезе есть число дельт и объём в байтах, в том
+числе с противоречиями. Одна дельта может относиться к долгому соединению.
+Сравнивайте каждый разрез с `dnsComparison.all` отдельно.
+Если сам факт или его DNS-привязка содержит конкурирующие имена,
+сохраните байты в общем объёме без подтверждения домена. Отдельно
+учитывайте расхождения корректной исходной привязки с независимым TLS.
+
+* `byAgeAtBirth` измеряет возраст ответа DNS в момент открытия соединения.
+  Границы групп составляют 10, 60 и 600 секунд. Это не время жизни записи.
+* `byProofType` различает привязки из реестра соединений, по адресу
+  клиента и по времени открытия.
+* `byNameRelation` сначала проверяет точное имя, затем общее клиентское
+  приложение по каталогу, вложенность доменов и прочие различия.
+  Только точное имя считается совпадением доменов.
+
+Остаток штатного расчёта разбит на четыре непересекающиеся группы.
+Сначала выделяются несколько имён на адресе (`sharedDnsBytes`), затем
+отклонённые привязки (`rejectedNameBytes`), отсутствие начала соединения
+(`unnamedWithoutStartBytes`) и начало без имени (`unnamedAtStartBytes`).
+Их сумма вместе с `baselineNamedBytes` равна `bytes` даже при успешном
+добавлении TLS. Для каждого транспорта проверяйте это соотношение отдельно.
+
+Для проверки нагрузки сопоставьте одинаковые интервалы счётчиков ожидания
+ввода-вывода, чтения и записи устройства, повторной загрузки страниц и
+доступной памяти до опыта и во время него. Счётчик ожидания сам по себе
+не указывает на устройство или процесс. При ошибке ext4 действуют
+[ограничения диагностики USB](usb-read-diagnostics.md).
 
 ## English
 
@@ -99,6 +137,15 @@ is a management surface. Never expose it to LAN or WAN for this trial.
 A snapshot misses short flows and its creation time may lag the SYN.
 API-only names stay diagnostic because origin and ECH are ambiguous.
 
+Reproduce the serving build with the
+[module recipe](../../ghostroute-health-monitor/docs/egress-qualification.md).
+Check its SHA-256 against the service pin. Preserve the toolchain, module
+replacements, patches and linker flags. Add only `with_clash_api` to a
+separate lab build. In an isolated network run the synthetic loopback
+test with an ephemeral token. It checks access control, visible TLS names
+and removal of closed connections. Production coverage needs a separate
+measurement.
+
 ### Reading the report
 
 * `all.baselineNamedPct` and `all.candidateNamedPct` have identical
@@ -112,6 +159,24 @@ API-only names stay diagnostic because origin and ECH are ambiguous.
 * `sharedDnsConfirmedBytes` requires a validated birth-time DNS candidate
   and independent TLS on the exact stream. It remains separate from the
   coverage gain. `dnsConflictBytes` and missing starts are reported.
+* `dnsComparison` counts deltas and bytes with verified DNS and independent
+  TLS on the same connection. It also counts disagreements. A long flow
+  may contribute several deltas. Reconcile each breakdown separately with
+  `dnsComparison.all`. Conflicting names within a fact or its DNS proof
+  leave the bytes unnamed and ineligible for comparison. A valid baseline
+  name can separately disagree with independent TLS.
+  DNS age at connection birth uses upper bounds of
+  10, 60 and 600 seconds in `byAgeAtBirth`. This measures elapsed time,
+  independent of TTL. `byProofType` separates pinned, exact client IP
+  and connection start evidence. `byNameRelation` checks exact match,
+  common client app, ancestor or descendant, then other differences.
+  Only exact names count as domain agreement.
+* Unnamed baseline bytes fall into four disjoint groups in priority order.
+  `sharedDnsBytes` covers shared answers, `rejectedNameBytes` covers failed
+  attribution checks, `unnamedWithoutStartBytes` lacks a start and
+  `unnamedAtStartBytes` has a start without a name. Their sum plus
+  `baselineNamedBytes` equals `bytes` for each transport even when TLS
+  adds a name.
 * Verify `slots`, `completeSlots`, `pairedSlots` and `verifiedHandoffSlots`
   against the plan. A receipt belongs to the following poll. A missing
   receipt leaves only diagnostic evidence. Missing samples and rejected
@@ -120,11 +185,16 @@ API-only names stay diagnostic because origin and ECH are ambiguous.
   day when the production importer uses the current day.
 * Compare [quiet and active use separately](traffic-intelligence-v2.md#observation-context).
   No automatic promotion or change to the domain coverage target occurs.
+* Match I/O wait to device reads and writes, page refaults and available
+  memory over the same intervals before and during the trial. I/O wait
+  alone cannot identify a device or process. Follow the
+  [USB diagnostic limits](usb-read-diagnostics.md) on any ext4 error.
 
 ## Commands
 
-Run the offline checks first. Set `SING_BOX_TEST_BINARY` to a verified
-compatible binary to include the authenticated loopback fixture.
+Run the offline checks first. Set `SING_BOX_TEST_BINARY` to a verified lab
+binary (1.14.4 or 1.14.7-ghr-strict with `with_clash_api`) to include the
+authenticated loopback fixture on the matching architecture.
 
 ```sh
 ./tests/run-traffic.sh --tcp-shadow

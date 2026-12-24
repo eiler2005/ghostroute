@@ -39,6 +39,9 @@ function fixture(t, path = ":memory:") {
       connection_start_utc: iso(born), stream_key: streamKey(serial), ...changes.sample,
     };
     const dns = changes.dns, shared = changes.shared;
+    const dnsAt = iso(born - (changes.dnsAge ?? 4));
+    const atStart = Boolean(changes.dnsAtStart || changes.pinnedDns);
+    if (changes.pinnedDns) Object.assign(s, { name_source: "dns_answer", connection_name: dns, name_observed_utc: dnsAt });
     if (shared) {
       s.name_source = "shared";
       const descriptor = shared.map(domain => `4:${domain}`).join(",");
@@ -56,22 +59,25 @@ function fixture(t, path = ":memory:") {
       via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: bytes, route: "Unknown",
       route_source: s.route_source, route_basis: s.route_basis, matched_ipset: s.matched_ipset,
       destination_kind: dns || changes.host ? "domain" : "ip", destination: dns || changes.host || s.remote_ip,
-      dns_status: dns ? "exact" : shared ? "shared" : "no_match", connection_host: changes.host ?? "",
+      dns_status: dns ? (atStart ? "approximate_ts" : "exact") : shared ? "shared" : "no_match",
+      connection_host: changes.host ?? "",
       evidence_json: JSON.stringify({ sample: s }), ...changes.fact,
     };
     if (dns || shared) {
-      const linkId = `link_${serial}`, at = iso(born - 4);
-      Object.assign(fact, { dns_qname: dns ?? "", dns_link_id: linkId, dns_link_confidence: shared ? "low" : "high" });
+      const linkId = `link_${serial}`, confidence = shared ? "low" : atStart ? "medium" : "high";
+      Object.assign(fact, { dns_qname: dns ?? "", dns_link_id: linkId, dns_link_confidence: confidence });
       if (shared) fact.dns_candidate_domains = shared;
       const query = { id: `answer_${serial}`, status: "ok", event_type: "answer", qtype: "A", domain: dns ?? shared[0],
-        client_ip: s.client_ip, answer_ip: s.remote_ip, ts: at, ts_source: "source_seconds" };
-      if (shared) query.source = "connection_registry";
+        client_ip: s.client_ip, answer_ip: s.remote_ip, ts: dnsAt, ts_source: "source_seconds" };
+      if (shared || changes.pinnedDns) query.source = "connection_registry";
+      if (changes.pinnedDns) delete query.qtype;
       const link = { id: linkId, client_ip: s.client_ip, client_key: s.client_ip, destination_ip: s.remote_ip,
         dns_answer_ip: s.remote_ip, destination_port: s.remote_port, protocol: s.proto, flow_event_ts_utc: ts,
-        confidence: shared ? "low" : "high", link_type: shared ? "shared_answer" : "exact_client_ip",
-        domain: dns ?? "", dns_event_ts_utc: at,
+        confidence, link_type: shared ? "shared_answer" : atStart ? "connection_start" : "exact_client_ip",
+        domain: dns ?? "", dns_event_ts_utc: dnsAt,
         evidence_json: JSON.stringify({ sample_id: s.sample_id, dns_query: query,
-          ...(shared ? { candidate_domains: shared, connection_start_utc: s.connection_start_utc } : {}) }) };
+          ...(atStart || shared ? { connection_start_utc: s.connection_start_utc } : {}),
+          candidate_domains: changes.proofNames ?? shared ?? [dns] }) };
       if (!changes.missingLink) dnsInsert.run(linkId, s.client_ip, s.remote_ip, serial, ts, JSON.stringify(link));
     }
     factInsert.run(fact.fact_id, ts, bytes, serial, JSON.stringify(fact), ts, fact.evidence_level);
@@ -186,6 +192,103 @@ test("conservative coverage keeps uncontested proof and accepts only clean shado
   assert.equal(x.all.conservativeNamedBytes, 260);
   assert.equal(x.all.conservativeNamedPct, 65);
   assert.equal(x.byTransport.udp.conservativeNamedPct, null);
+});
+
+test("competing names at either proof layer veto DNS, host and shadow credit", t => {
+  const { put, compare } = fixture(t);
+  const competing = ["other.invalid", name];
+  const a = put(0, 100, { dns: competing[0], dnsAtStart: true, fact: { dns_candidate_domains: competing } });
+  const b = put(0, 200, { dns: name, pinnedDns: true, proofNames: competing });
+  const c = put(0, 300, { host: name, fact: { dns_candidate_domains: competing },
+    sample: { name_source: "flow_host", connection_name: name, name_observed_utc: iso(start + 10) } });
+  const d = put(0, 400, { dns: name, fact: { sni: competing[0] } });
+  const e = put(0, 500, { dns: name, proofNames: [competing[0]] });
+  const x = compare(slot(0, [a, b, c, d, e]));
+  assert.equal(x.all.rejectedNameBytes, 1500);
+  assert.equal(x.all.baselineNamedBytes, 0);
+  assert.equal(x.all.conservativeNamedBytes, 0);
+  assert.equal(x.all.addedNamedBytes, 0);
+  assert.equal(x.dnsComparison.all.comparableBytes, 0);
+});
+
+test("one TCP stream can retain its original answer after DNS eviction without a query type", t => {
+  const { put, compare } = fixture(t);
+  const first = put(0, 10, { dns: name, dnsAtStart: true });
+  put(1, 25, { born: first.born, sample: { stream_key: first.key }, dns: name, pinnedDns: true });
+  const x = compare(slot(0, [first]), slot(1));
+  assert.equal(x.dnsComparison.byProofType.connectionStart.comparableBytes, 10);
+  assert.equal(x.dnsComparison.byProofType.pinnedRegistry.comparableBytes, 25);
+  assert.equal(x.dnsComparison.byAgeAtBirth.upTo10s.comparableBytes, 35);
+  assert.equal(x.all.dnsAgreementBytes, 35);
+  assert.equal(x.all.addedNamedBytes, 0);
+  assert.equal(x.diagnostics.matchedStarts, 1);
+});
+
+test("the four unnamed causes partition baseline bytes even when a shadow name is added", t => {
+  const { put, compare } = fixture(t);
+  const tls = put(0, 10);
+  put(0, 15, { dns: name });
+  put(0, 20, { shared: ["alternate.invalid", name] });
+  put(0, 30, { dns: name, missingLink: true });
+  put(0, 40, { sample: { connection_start_utc: undefined } });
+  put(0, 50, { sample: { proto: "udp" } });
+  put(0, 60, { sample: { proto: "udp", name_source: "invalid" } });
+  const x = compare(slot(0, [tls]));
+  assert.equal(x.all.bytes, 225);
+  assert.equal(x.all.baselineNamedBytes, 15);
+  assert.equal(x.all.sharedDnsBytes, 20);
+  assert.equal(x.all.rejectedNameBytes, 90);
+  assert.equal(x.all.unnamedWithoutStartBytes, 40);
+  assert.equal(x.all.unnamedAtStartBytes, 60);
+  assert.equal(x.all.addedNamedBytes, 10);
+  assert.equal(x.byTransport.tcp.unnamedAtStartBytes, 10);
+  assert.equal(x.byTransport.udp.rejectedNameBytes, 60);
+  assert.equal(x.byTransport.udp.unnamedAtStartBytes, 50);
+  assert.equal(x.slotCounts[0].unnamedAtStartBytes, x.all.unnamedAtStartBytes);
+  assert.equal(x.dnsComparison.all.comparableBytes, 0);
+});
+
+test("DNS comparison reconciles age, proof and disjoint name relation over exact comparable streams", t => {
+  const { put, compare } = fixture(t);
+  const exact = put(0, 10, { dns: name, dnsAge: 0 });
+  const sameApp = { ...put(0, 20, { dns: "my.konami.net.edgekey.net", dnsAge: 10 }), host: "my1.konami.net.edgekey.net" };
+  const appVeto = { ...put(0, 30, { dns: "maps.googleapis.com", dnsAtStart: true, dnsAge: 11 }),
+    host: "youtube.maps.googleapis.com" };
+  const notAncestor = { ...put(0, 40, { dns: "suffix.invalid", pinnedDns: true, dnsAge: 60 }), host: "notsuffix.invalid" };
+  const ancestor = { ...put(0, 50, { dns: "child.fixture.invalid", dnsAtStart: true, dnsAge: 61 }), host: name };
+  const oldest = put(0, 60, { dns: "other.invalid", pinnedDns: true, dnsAge: 600 });
+  const stale = put(0, 600, { dns: "other.invalid", dnsAtStart: true, dnsAge: 601 });
+  const malformed = put(0, 100, { dns: "other.invalid", missingLink: true });
+  const wrongTuple = { ...put(0, 200, { dns: "other.invalid" }), proof: "a".repeat(64) };
+  const duplicate = put(0, 300, { dns: "other.invalid" });
+  const ech = { ...put(0, 400, { dns: "other.invalid" }), ech: true };
+  const clash = { ...put(0, 500, { dns: "other.invalid" }), source: "clash" };
+  const flagged = { ...put(0, 600, { dns: "other.invalid" }), conflict: true };
+  const x = compare(slot(0, [exact, sameApp, appVeto, notAncestor, ancestor, oldest, stale, malformed, wrongTuple,
+    duplicate, duplicate, ech, clash, flagged]));
+  const d = x.dnsComparison;
+  const counts = (comparableSamples, comparableBytes, conflictingSamples, conflictingBytes) =>
+    ({ comparableSamples, comparableBytes, conflictingSamples, conflictingBytes });
+  assert.deepEqual(d.all, counts(6, 210, 5, 200));
+  assert.deepEqual(d.byAgeAtBirth, {
+    upTo10s: counts(2, 30, 1, 20), over10To60s: counts(2, 70, 2, 70), over60To600s: counts(2, 110, 2, 110),
+  });
+  assert.deepEqual(d.byProofType, {
+    pinnedRegistry: counts(2, 100, 2, 100), exactClientIp: counts(2, 30, 1, 20), connectionStart: counts(2, 80, 2, 80),
+  });
+  assert.deepEqual(d.byNameRelation, {
+    exact: counts(1, 10, 0, 0), sameClientApp: counts(1, 20, 1, 20),
+    ancestorOrDescendant: counts(2, 80, 2, 80), other: counts(2, 100, 2, 100),
+  });
+  for (const axis of [d.byAgeAtBirth, d.byProofType, d.byNameRelation]) {
+    for (const key of Object.keys(d.all)) {
+      assert.equal(Object.values(axis).reduce((sum, cell) => sum + cell[key], 0), d.all[key]);
+    }
+  }
+  assert.equal(d.all.comparableBytes, x.all.dnsComparedBytes);
+  assert.equal(d.all.conflictingBytes, x.all.dnsConflictBytes);
+  assert.equal(x.all.addedNamedBytes, 0);
+  assert.doesNotMatch(JSON.stringify(d), /fixture|edgekey|googleapis|invalid/);
 });
 
 test("duplicate records, stream key reuse and tuple mismatches never borrow names", t => {

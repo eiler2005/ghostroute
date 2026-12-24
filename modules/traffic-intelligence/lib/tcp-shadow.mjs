@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
+import { consensusFamily } from "./app-family.mjs";
 import { matchesObservedFlowSample } from "./traffic-coverage.mjs";
 import { qualifiedConsensus, qualifiedName, streamProof } from "./traffic-name-evidence.mjs";
 
@@ -87,14 +88,30 @@ function summarize(row, queries) {
     fact.event_ts_utc === row.event_ts_utc && fact.bytes === row.bytes &&
     fact.evidence_level === "flow_sample" && matchesObservedFlowSample(fact, sample));
   const ips = isIP(sample.client_ip) && isIP(sample.remote_ip);
-  let dns = "", host = "", sharedCandidates;
+  const ambiguous = fact.dns_status === "shared" || sample.name_source === "shared" || sample.name_source === "invalid" ||
+    (fact.dns_candidate_domains !== undefined &&
+      (!Array.isArray(fact.dns_candidate_domains) || fact.dns_candidate_domains.length > 0));
+  const consistent = name => !ambiguous &&
+    [fact.sni, fact.connection_host, sample.sni, sample.connection_host, sample.connection_name]
+      .every(hint => !hint || hostname(hint) === name);
+  let dns = "", host = "", dnsAge, dnsProofType, sharedCandidates;
   if (ips && fact.dns_link_id) {
     try {
       const link = dnsLink(fact, row, queries);
-      const query = link && JSON.parse(link.evidence_json).dns_query;
-      if (link && hostname(fact.dns_qname) && fact.destination === fact.dns_qname) {
+      const evidence = link && JSON.parse(link.evidence_json);
+      const query = evidence?.dns_query, candidates = evidence?.candidate_domains;
+      const name = hostname(fact.dns_qname);
+      // Older links omit the list. A single-name link must never conceal a competing answer.
+      if (link && name && fact.destination === fact.dns_qname && consistent(name) &&
+          (candidates === undefined || (Array.isArray(candidates) && candidates.length === 1 &&
+            hostname(candidates[0]) === name))) {
         const answers = query?.id && query.source !== "connection_registry" ? new Map([[query.id, query]]) : new Map();
-        if (qualifiedName(fact, sample, link, answers)) dns = hostname(fact.dns_qname);
+        if (qualifiedName(fact, sample, link, answers)) {
+          dns = name;
+          dnsAge = (Date.parse(sample.connection_start_utc) - Date.parse(query.ts)) / 1000;
+          dnsProofType = query.source === "connection_registry" ? "pinnedRegistry" :
+            link.link_type === "exact_client_ip" ? "exactClientIp" : "connectionStart";
+        }
       } else if (link && sample.proto === "tcp" && fact.dns_status === "shared" && sample.name_source === "shared" &&
           !fact.connection_host && !fact.sni && !sample.connection_name && !sample.connection_host && !sample.sni &&
           Object.hasOwn(sample, "candidate_descriptor") && query?.id && query.qtype === "A" && query.status === "ok" &&
@@ -110,6 +127,8 @@ function summarize(row, queries) {
     }
   }
   if (ips && fact.dns_status === "no_match" && !fact.dns_link_id && !fact.dns_qname &&
+      fact.destination_kind === "domain" && hostname(fact.destination) === hostname(fact.connection_host) &&
+      consistent(hostname(fact.connection_host)) &&
       streamProof(sample, "flow_host", fact.connection_host)) host = hostname(fact.connection_host);
   const end = Date.parse(sample.ts) / 1000;
   const born = Date.parse(sample.connection_start_utc) / 1000;
@@ -120,8 +139,6 @@ function summarize(row, queries) {
   const proof = key && hasStart && count(born) && ips && /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535
     ? createHash("sha256").update([sample.client_ip, sample.remote_ip, port, sample.proto, key, born].join("|")).digest("hex")
     : "";
-  const ambiguous = fact.dns_status === "shared" || Boolean(fact.dns_candidate_domains?.length) ||
-    sample.name_source === "shared" || sample.name_source === "invalid";
   const unnamed = fact.dns_status === "no_match" && fact.destination_kind === "ip" &&
     fact.destination === fact.destination_ip && !fact.dns_qname && !fact.dns_link_id && !fact.connection_host &&
     !fact.sni && !sample.connection_name && !sample.connection_host && !sample.sni && !sample.name_source;
@@ -130,8 +147,10 @@ function summarize(row, queries) {
     fact.route_status === "verified" && fact.route_verification === "verified_direct" &&
     fact.direct_bytes === fact.bytes ? "direct" : "unverified";
   return {
-    factId: fact.fact_id, sampleId: fact.sample_id, key, proof, born, hasStart, end, dns, host, sharedCandidates,
+    factId: fact.fact_id, sampleId: fact.sample_id, key, proof, born, hasStart, end, dns, host, dnsAge, dnsProofType,
+    sharedCandidates,
     sharedDigest: sharedCandidates && sample.candidate_digest,
+    shared: fact.dns_status === "shared",
     blocked: ambiguous || (!dns && !host && !unnamed),
     bytes: fact.bytes, up: fact.bytes_up, down: fact.bytes_down,
     transport: ["tcp", "udp"].includes(sample.proto) ? sample.proto : "other",
@@ -167,9 +186,44 @@ function readPoll(slot, queries, now) {
 
 function totals() {
   return { samples: 0, bytes: 0, upBytes: 0, downBytes: 0, baselineNamedBytes: 0, baselineDnsBytes: 0,
-    baselineHostBytes: 0, addedNamedBytes: 0, newTcpBytes: 0, newTcpSamples: 0, newTcpNamedBytes: 0,
+    baselineHostBytes: 0, sharedDnsBytes: 0, rejectedNameBytes: 0, unnamedWithoutStartBytes: 0, unnamedAtStartBytes: 0,
+    addedNamedBytes: 0, newTcpBytes: 0, newTcpSamples: 0, newTcpNamedBytes: 0,
     tcpWithoutStartBytes: 0, tcpUnlinkedStartBytes: 0, dnsAgreementBytes: 0, dnsConflictBytes: 0,
     clashOnlyBytes: 0, blockedBytes: 0, sharedDnsConfirmedBytes: 0, conflictingNamedBytes: 0 };
+}
+
+function comparesDns(sample, record) {
+  return sample.dns && record && record.source !== "clash" && !record.ech && !record.conflict;
+}
+
+function dnsComparisonTotals() {
+  const counts = () => ({ comparableSamples: 0, comparableBytes: 0, conflictingSamples: 0, conflictingBytes: 0 });
+  const breakout = keys => Object.fromEntries(keys.map(key => [key, counts()]));
+  return {
+    all: counts(),
+    byAgeAtBirth: breakout(["upTo10s", "over10To60s", "over60To600s"]),
+    byProofType: breakout(["pinnedRegistry", "exactClientIp", "connectionStart"]),
+    byNameRelation: breakout(["exact", "sameClientApp", "ancestorOrDescendant", "other"]),
+  };
+}
+
+function measureDnsComparison(comparison, sample, record) {
+  if (!comparesDns(sample, record)) return;
+  const { dns, dnsAge, dnsProofType, bytes } = sample;
+  const host = record.host;
+  const conflict = dns !== host;
+  const age = dnsAge <= 10 ? "upTo10s" : dnsAge <= 60 ? "over10To60s" : "over60To600s";
+  const relation = !conflict ? "exact" : consensusFamily([dns, host]) ? "sameClientApp" :
+    dns.endsWith(`.${host}`) || host.endsWith(`.${dns}`) ? "ancestorOrDescendant" : "other";
+  for (const counts of [comparison.all, comparison.byAgeAtBirth[age], comparison.byProofType[dnsProofType],
+    comparison.byNameRelation[relation]]) {
+    counts.comparableSamples++;
+    counts.comparableBytes += bytes;
+    if (conflict) {
+      counts.conflictingSamples++;
+      counts.conflictingBytes += bytes;
+    }
+  }
 }
 
 function measure(total, sample, record, state) {
@@ -178,6 +232,10 @@ function measure(total, sample, record, state) {
   total.upBytes += sample.up;
   total.downBytes += sample.down;
   if (sample.dns || sample.host) total.baselineNamedBytes += sample.bytes;
+  else if (sample.shared) total.sharedDnsBytes += sample.bytes;
+  else if (sample.blocked) total.rejectedNameBytes += sample.bytes;
+  else if (!sample.hasStart) total.unnamedWithoutStartBytes += sample.bytes;
+  else total.unnamedAtStartBytes += sample.bytes;
   if (sample.dns) total.baselineDnsBytes += sample.bytes;
   if (sample.host) total.baselineHostBytes += sample.bytes;
   if (state.added) total.addedNamedBytes += sample.bytes;
@@ -194,7 +252,7 @@ function measure(total, sample, record, state) {
   const baselineName = sample.dns || sample.host;
   if (baselineName && !sample.blocked && record.source !== "clash" && !record.ech && !record.conflict &&
       record.host !== baselineName) total.conflictingNamedBytes += sample.bytes;
-  if (sample.dns && record.source !== "clash" && !record.ech && !record.conflict) {
+  if (comparesDns(sample, record)) {
     total[record.host === sample.dns ? "dnsAgreementBytes" : "dnsConflictBytes"] += sample.bytes;
   }
   if (state.sharedConfirmed) total.sharedDnsConfirmedBytes += sample.bytes;
@@ -203,6 +261,8 @@ function measure(total, sample, record, state) {
 
 function result(total) {
   requireValid(Object.values(total).every(count));
+  requireValid(total.baselineNamedBytes + total.sharedDnsBytes + total.rejectedNameBytes +
+    total.unnamedWithoutStartBytes + total.unnamedAtStartBytes === total.bytes);
   const pct = (bytes, denominator = total.bytes) =>
     denominator ? Math.round(bytes / denominator * 10000) / 100 : null;
   const candidateNamedBytes = total.baselineNamedBytes + total.addedNamedBytes;
@@ -308,7 +368,7 @@ export function compareTcpShadow(db, text, now = Math.floor(Date.now() / 1000)) 
   }
   requireValid(Object.values(diagnostics).every(count));
 
-  const all = totals();
+  const all = totals(), dnsComparison = dnsComparisonTotals();
   const byTrafficRoute = buckets(["managed", "static", "full-vps", "direct", "unknown"]);
   const byVerifiedRoute = buckets(["vps", "direct", "unverified"]);
   const byTransport = buckets(["tcp", "udp", "other"]);
@@ -341,6 +401,7 @@ export function compareTcpShadow(db, text, now = Math.floor(Date.now() / 1000)) 
           !sharedVeto.has(record.key) && entry.sharedCandidates?.includes(record.host),
       };
       state.added = record && !state.blocked && record.source !== "clash" && !entry.dns && !entry.host;
+      measureDnsComparison(dnsComparison, entry, record);
       for (const total of [all, slotTotal, byTransport.get(entry.transport),
         byTrafficRoute.get(entry.trafficRoute), byVerifiedRoute.get(entry.verified)]) measure(total, entry, record, state);
     }
@@ -349,7 +410,7 @@ export function compareTcpShadow(db, text, now = Math.floor(Date.now() / 1000)) 
   return {
     version: 1, diagnosticOnly: true, slots: polls.size, completeSlots, pairedSlots, verifiedHandoffSlots,
     gaps, readerReasons,
-    slotCounts, diagnostics,
+    slotCounts, diagnostics, dnsComparison,
     all: result(all), byTrafficRoute: reportBuckets(byTrafficRoute), byVerifiedRoute: reportBuckets(byVerifiedRoute),
     byTransport: reportBuckets(byTransport),
   };

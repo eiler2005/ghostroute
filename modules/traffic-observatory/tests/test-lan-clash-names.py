@@ -37,7 +37,7 @@ def setUpModule():
 
 def connection(**changes):
     return {
-        "start": "2026-02-02T02:39:59.123456789Z",
+        "start": "2026-02-02T02:39:59.702040608Z",
         "metadata": {
             "type": "redirect/redirect-in",
             "network": "tcp",
@@ -197,12 +197,13 @@ class TransportTests(unittest.TestCase):
         self.assertLess(elapsed, SAMPLER["TIME_LIMIT"] + 0.4)
 
 
-@unittest.skipUnless(TEST_BINARY, "set SING_BOX_TEST_BINARY to a sing-box 1.14.4 binary with clash_api")
+@unittest.skipUnless(TEST_BINARY, "set SING_BOX_TEST_BINARY to a reviewed lab binary with clash_api")
 class SingBoxTests(unittest.TestCase):
     def test_authenticated_loopback_api_and_real_tls_sni(self):
         binary = str(Path(TEST_BINARY).resolve())
         version = subprocess.run([binary, "version"], capture_output=True, check=True, timeout=5).stdout
-        self.assertRegex(version, rb"(?m)^sing-box version 1\.14\.4$")
+        self.assertRegex(version, rb"(?m)^sing-box version 1\.14\.(?:4|7-ghr-strict)$")
+        self.assertRegex(version, rb"(?m)^Tags: (?:\w+,)*with_clash_api(?:,|$)")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bearer = token_urlsafe(24)
@@ -268,6 +269,14 @@ class SingBoxTests(unittest.TestCase):
                 unauth.close()
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        wrong = http.client.HTTPConnection("127.0.0.1", api_port, timeout=1)
+        try:
+            wrong.request("GET", "/connections", headers={"Authorization": "Bearer " + token_urlsafe(24)})
+            with wrong.getresponse() as response:
+                self.assertEqual(response.status, 401)
+        finally:
+            wrong.close()
+
         encrypted = ssl.MemoryBIO()
         tls = context.wrap_bio(ssl.MemoryBIO(), encrypted, server_hostname="observed.example.invalid")
         with self.assertRaises(ssl.SSLWantReadError):
@@ -291,6 +300,10 @@ class SingBoxTests(unittest.TestCase):
                 self.assertEqual(metadata["host"], "observed.example.invalid")
                 self.assertIsNotNone(SAMPLER["tracker_start"](record["start"], time.time()))
                 self.assertEqual(FETCH(probe, {"127.0.0.1"}, time.time()), ())
+        deadline = time.monotonic() + 2
+        while SAMPLER["request_snapshot"](*SAMPLER["load_config"](probe))["connections"]:
+            self.assertLess(time.monotonic(), deadline, "closed flow remained in the API snapshot")
+            time.sleep(0.03)
 
 
 if __name__ == "__main__":
