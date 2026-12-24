@@ -409,6 +409,33 @@ export function displayDeviceLabel(value, registry = loadDeviceAttributions()) {
   return fallbackLabelFor(resolved.client_key, text);
 }
 
+// DNS fallback is newest first. An event ID, answer or hostname being queried
+// cannot identify a device. Resolve only the source and never cache a DNS row.
+export function selectDnsAliasRows(rows, lookup, limit, aliases, decorate) {
+  const decisions = new Map(), matches = [];
+  for (const row of rows) {
+    let evidence;
+    try { evidence = JSON.parse(row.evidence_json || "{}"); } catch { evidence = {}; }
+    const raw = {};
+    for (const key of ["client", "client_key", "client_label", "client_ip", "device_key",
+      "device_id", "device_label", "label", "profile", "ip", "source_ip", "mac", "mac_address"]) {
+      if (typeof evidence?.[key] === "string" && evidence[key]) raw[key] = evidence[key];
+    }
+    const source = { client: row.client, client_ip: row.client_ip, device_key: row.device_key, raw };
+    const key = JSON.stringify(source);
+    let accepted = decisions.get(key);
+    if (accepted === undefined) {
+      accepted = aliases(source).some(value => lookup.has(value.toLowerCase()));
+      if (decisions.size < 512 && key.length <= 2048) decisions.set(key, accepted);
+    }
+    if (!accepted) continue;
+    const match = decorate(row);
+    if (match) matches.push(match);
+    if (matches.length >= limit) break;
+  }
+  return matches;
+}
+
 export function applyDeviceAttribution(row, registry = loadDeviceAttributions()) {
   const resolved = resolveClient(row, registry);
   const key = resolved.client_key || canonicalDeviceKey(row);

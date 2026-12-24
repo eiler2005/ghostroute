@@ -1,4 +1,7 @@
 export function canonicalDeviceKey(value: string | Record<string, any>): string;
+export function selectDnsAliasRows(rows: Iterable<unknown>, lookup: Set<string>, limit: number,
+  aliases: (source: Record<string, any>) => string[],
+  decorate: (row: any) => Record<string, any> | null): Record<string, any>[];
 export function loadDeviceAttributions(dataDir?: string): {
   clients: Record<string, Record<string, any>>;
   devices: Record<string, Record<string, any>>;

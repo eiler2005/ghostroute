@@ -884,6 +884,19 @@ Individual Apps and popular-site inference use only that client's measured
 destination detail. Do not reconcile one client against the global Dashboard
 total, and do not add synthetic `all` lanes to class-specific rows.
 
+## Apps without DNS evidence
+
+Check the first request to `/apps` and `/m/apps` for a device without DNS
+history. A long unrelated log must not trigger an inventory query per DNS
+event. The [source lookup](../../traffic-intelligence/README.md#client-dns-fallback)
+is tested with unrelated events and different profiles on the same address.
+The live performance check includes the first desktop request.
+
+Для устройства без данных DNS проверьте первое открытие `/apps` и `/m/apps`.
+Длинный журнал других устройств не должен вызывать поиск в инвентаре
+на каждый запрос. В тестах есть посторонние записи и разные профили на
+одном адресе. Проверка производительности включает первое открытие страницы.
+
 ## Traffic Intelligence card
 
 The Traffic Intelligence card on `/traffic` and `/m/traffic` displays Zoom and

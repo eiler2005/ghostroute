@@ -289,6 +289,24 @@ aggregate residual remains `Other / uncategorized`. DNS query frequency
 never allocates the remaining bytes. Historical estimates cannot raise the
 named or catalog coverage shown on the Dashboard.
 
+### Client DNS fallback
+
+When prepared DNS and direct source lookups are empty, the Apps view may
+need to check aliases. Traffic Intelligence resolves each distinct source
+once per scan, including the observed address, device and profile. Query
+IDs and destinations cannot identify a device. A bounded request-local map
+holds at most 512 match decisions. It never holds DNS answers. The lookup
+keeps newest-first order and decorates only the matching rows. DNS interest
+remains separate from transferred bytes.
+
+Когда по клиенту нет готовой сводки DNS и прямых совпадений, для страницы
+приложений может потребоваться поиск по псевдонимам. Traffic Intelligence
+разрешает источник с учётом адреса, устройства и профиля. Идентификатор
+запроса и домен не определяют устройство. На время одного поиска сохраняется
+до 512 решений о совпадении. Ответы DNS в этом кэше не хранятся. Порядок
+от новых записей к старым сохраняется. Обрабатываются только совпавшие
+строки. Запросы DNS не влияют на объём трафика.
+
 ### Private catalog review
 
 The worker publishes [aggregate reasons for missing app labels](../../docs/traffic-types.md#why-a-verified-domain-can-lack-an-application)

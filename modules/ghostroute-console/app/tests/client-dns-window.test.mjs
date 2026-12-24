@@ -48,5 +48,19 @@ test("client DNS uses prepared evidence first and reads only DNS window metadata
   assert.deepEqual(domains("fallback", "month"), ["month.example.invalid"]);
   assert.deepEqual(domains("raw", "month"), ["period.example.invalid"]);
   assert.deepEqual(domains("absent", "month"), []);
+  const many = db.transaction(() => {
+    for (let i = 0; i < 500; i++) write.run("query-" + i, null, now, "elsewhere", "other" + i + ".invalid");
+  });
+  many();
+  queries.length = 0;
+  assert.deepEqual(domains("query-80", "today"), [], "an observation ID cannot identify a device");
+  assert.ok(queries.filter(sql => /from device_inventory/i.test(sql)).length < 100,
+    "inventory work must scale with sources rather than DNS log volume");
+  const alias = db.prepare(`insert into dns_query_log(id,collected_at,client,client_ip,domain,count,evidence_json)
+    values(?,?,'shared-source','192.0.2.14',?,1,?)`);
+  alias.run("alice-event", now, "first.example.invalid", JSON.stringify({ profile: "first-profile" }));
+  alias.run("bob-event", now, "second.example.invalid", JSON.stringify({ profile: "second-profile" }));
+  assert.deepEqual(domains("first-profile", "today"), ["first.example.invalid"]);
+  assert.deepEqual(domains("second-profile", "today"), ["second.example.invalid"]);
   assert.ok(!queries.some(sql => /select (s\.\*|[^()]*payload_json) from snapshots/i.test(sql)), "avoid loading full snapshot payloads");
 });

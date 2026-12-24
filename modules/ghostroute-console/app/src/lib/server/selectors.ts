@@ -54,6 +54,7 @@ import {
   loadDeviceAttributions,
   observedClientLabel,
   resolveClient,
+  selectDnsAliasRows,
 } from "../device-attribution.mjs";
 import {
   dedupeAlerts,
@@ -3015,14 +3016,10 @@ function clientDnsRows(client: Record<string, any> | string, period = "today", o
         limit ?`
     )
     .iterate(bounds.startUtc, endExclusive, Math.max(limit * 20, 1000));
-  const matches: Array<Record<string, any>> = [];
-  for (const raw of scan) {
-    const row = operatorDnsRow(mapDnsReadModelRow(raw));
-    if (!row || !laneClientKeyCandidates(row).some(value => lookup.has(value.toLowerCase()))) continue;
-    matches.push(row);
-    if (matches.length >= limit) break;
-  }
-  return matches;
+  return selectDnsAliasRows(scan, lookup, limit, (source: Record<string, any>) => {
+    const resolved = registeredClientResolution(source);
+    return laneClientKeyCandidates({ ...source, ...resolved, raw_json: JSON.stringify(source.raw) });
+  }, (raw: unknown) => operatorDnsRow(mapDnsReadModelRow(raw)));
 }
 
 export function listClientDnsEvidence(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
