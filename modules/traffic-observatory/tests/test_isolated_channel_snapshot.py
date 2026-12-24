@@ -306,13 +306,23 @@ class SnapshotTests(unittest.TestCase):
                 if enabled:
                     config.with_name('enabled').touch()
                 channels = {'Snell': ('/fixture', str(config), ['fixture'])}
+                trace = []
+                open_store = module.open_store
+
+                def traced_store(path):
+                    db = open_store(path)
+                    db.set_trace_callback(trace.append)
+                    return db
 
                 def fixture_path(path):
                     if path == '/var/run/amneziawg/gr-amn.sock':
                         return state / 'absent-amn'
+                    if path == '/opt/etc/ghostroute-observability/channel-d-profiles.json':
+                        return state / 'absent-d'
                     return Path(path)
 
                 with (
+                    patch.object(module, 'open_store', side_effect=traced_store),
                     patch('channel_transport.poll', return_value=[]),
                     patch.object(module, 'STATE', state),
                     patch.object(module, 'CHANNELS', channels),
@@ -323,12 +333,56 @@ class SnapshotTests(unittest.TestCase):
                     patch.object(module, 'collect', side_effect=RuntimeError('test failure')) as collect,
                 ):
                     self.assertEqual(module.main(), int(enabled))
-                    self.assertEqual(collect.call_count, int(enabled))
+                    self.assertEqual(trace.count('COMMIT'), 1)
+                    trace.clear()
+                    self.assertEqual(module.main(), int(enabled))
+                    self.assertNotIn('COMMIT', trace)
+                    self.assertEqual(collect.call_count, 2 * int(enabled))
                 rows = (state / 'isolated-channel-deltas.jsonl').read_text().splitlines()
                 gaps = [json.loads(row) for row in rows]
                 self.assertEqual([gap['reason'] for gap in gaps if gap['channel'] == 'Snell'],
                                  ['sampling_failed' if enabled else 'inactive'])
 
+
+    def test_d_discovery_error_and_legacy_spool_preserve_other_channels(self):
+        for error in (OSError('unreadable'), ValueError('bad config'), None):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config = root / 'profiles'
+                config.touch()
+                def fixture_path(name):
+                    if name == '/opt/etc/ghostroute-observability/channel-d-profiles.json':
+                        return config
+                    if name == '/var/run/amneziawg/gr-amn.sock':
+                        return root / 'absent'
+                    return Path(name)
+                sample = dict(channel='anyT', instance_id='fixture',
+                              ts=module.datetime.now(module.timezone.utc).isoformat(),
+                              stats={'user>>>lab-client>>>traffic>>>uplink': 123})
+                path = root / 'store.db'
+                with (
+                    patch.object(module, 'STATE', root),
+                    patch.object(module, 'CHANNELS', {'anyT': ()}),
+                    patch.object(module, 'Path', side_effect=fixture_path),
+                    patch.object(module, 'channel_d_logging_enabled', side_effect=error, return_value=True),
+                    patch.object(module, 'collect_d', return_value=True) as spool,
+                    patch.object(module, 'collect', return_value=sample),
+                    patch('channel_transport.poll', return_value=[]),
+                    patch.object(module.sys, 'stderr'),
+                ):
+                    self.assertEqual(module._poll(path, module.PollTiming()), int(error is not None))
+                self.assertEqual(spool.call_count, int(error is None))
+                db = sqlite3.connect(path)
+                try:
+                    status = dict(db.execute('select channel, available from status'))
+                    self.assertEqual(status['anyT'], 1)
+                    self.assertEqual(status['D'], int(error is None))
+                    if error:
+                        self.assertEqual(db.execute("select reason from gaps where channel='D'").fetchall(),
+                                         [('sampling_failed',)])
+                finally:
+                    db.close()
+                self.assertIn('initial_baseline', (root / 'isolated-channel-deltas.jsonl').read_text())
 
     def test_busy_lock_skips_sampling_and_defers_recovery(self):
         with (

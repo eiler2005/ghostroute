@@ -26,14 +26,19 @@ def ingest(db, sample):
         return _ingest(db, sample)
 
 
-def ingest_poll(db, samples):
+def ingest_poll(db, samples, *, gaps=(), failure_ts=None):
     """Commit one completed poll. Reject malformed counters per channel."""
     failed = []
-    if not samples:
+    if not samples and not gaps:
         return failed
     with db:
+        for gap in gaps:
+            _record_gap(db, *gap)
+        if not samples:
+            return failed
         # An outer transaction keeps RELEASE from committing each sample.
-        db.execute('begin')
+        if not db.in_transaction:
+            db.execute('begin')
         for sample in samples:
             db.execute('savepoint channel_sample')
             try:
@@ -42,6 +47,9 @@ def ingest_poll(db, samples):
                 db.execute('rollback to channel_sample')
                 failed.append(sample['channel'])
             db.execute('release channel_sample')
+        if failure_ts is not None:
+            for channel in failed:
+                _record_gap(db, channel, failure_ts, 'sampling_failed')
     return failed
 
 
@@ -133,16 +141,20 @@ def recover_store(path, evidence_path, cutoff):
 
 
 def record_gap(db, channel, timestamp, reason):
+    with db:
+        _record_gap(db, channel, timestamp, reason)
+
+
+def _record_gap(db, channel, timestamp, reason):
     if channel not in ('anyT', 'Snell', 'Amn', 'D') or reason not in ('sampling_failed', 'inactive'):
         raise ValueError('invalid gap')
-    with db:
-        status = db.execute('select available from status where channel = ?', (channel,)).fetchone()
-        if status == (0,):
-            last_gap = db.execute('select reason from gaps where channel = ? order by rowid desc limit 1',
-                                  (channel,)).fetchone()
-            if last_gap == (reason,):
-                return
-        db.execute('insert into gaps values (?, ?, ?)', (channel, timestamp, reason))
-        db.execute('insert or replace into status values (?, 0)', (channel,))
-        if reason == 'inactive':
-            db.execute('delete from state where channel = ?', (channel,))
+    status = db.execute('select available from status where channel = ?', (channel,)).fetchone()
+    if status == (0,):
+        last_gap = db.execute('select reason from gaps where channel = ? order by rowid desc limit 1',
+                              (channel,)).fetchone()
+        if last_gap == (reason,):
+            return
+    db.execute('insert into gaps values (?, ?, ?)', (channel, timestamp, reason))
+    db.execute('insert or replace into status values (?, 0)', (channel,))
+    if reason == 'inactive':
+        db.execute('delete from state where channel = ?', (channel,))

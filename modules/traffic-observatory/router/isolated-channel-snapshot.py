@@ -252,7 +252,7 @@ def channel_d_logging_enabled():
     path = Path('/opt/etc/caddy/channel-d-naiveproxy/Caddyfile')
     try:
         config = path.read_text()
-    except OSError:
+    except FileNotFoundError:
         return False
     return all(item in config for item in ('channel-d-access.log', 'log_append method',
                                             'log_append proto', 'request delete', 'resp_headers delete'))
@@ -301,40 +301,48 @@ def _poll(path, timing):
     timing.mark('export_bookmark')
     errors = []
     samples = []
+    gaps = []
     for channel, args in CHANNELS.items():
         try:
             if (channel == 'Snell' and not Path(args[1]).with_name('enabled').is_file()
                     and not process_instance(*args[:2], optional=True)):
                 now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-                record_gap(db, channel, now, 'inactive')
+                gaps.append((channel, now, 'inactive'))
                 continue
             samples.append(collect(channel, *args))
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             errors.append(channel)
             now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-            record_gap(db, channel, now, 'sampling_failed')
+            gaps.append((channel, now, 'sampling_failed'))
         finally:
             timing.mark(channel)
     now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
     if not Path('/var/run/amneziawg/gr-amn.sock').exists():
-        record_gap(db, 'Amn', now, 'inactive')
+        gaps.append(('Amn', now, 'inactive'))
     else:
         try:
             samples.append(collect_amn())
         except (OSError, ValueError, KeyError, IndexError, RuntimeError):
             errors.append('Amn')
-            record_gap(db, 'Amn', now, 'sampling_failed')
+            gaps.append(('Amn', now, 'sampling_failed'))
     timing.mark('Amn')
-    for channel in ingest_poll(db, samples):
-        errors.append(channel)
-        record_gap(db, channel, now, 'sampling_failed')
-    timing.mark('ingest')
     d_profiles = Path('/opt/etc/ghostroute-observability/channel-d-profiles.json')
-    if not d_profiles.exists() or not channel_d_logging_enabled():
-        record_gap(db, 'D', now, 'inactive')
+    try:
+        d_enabled = d_profiles.exists() and channel_d_logging_enabled()
+    except (OSError, ValueError):
+        d_enabled = False
+        errors.append('D')
+        gaps.append(('D', now, 'sampling_failed'))
     else:
+        if not d_enabled:
+            gaps.append(('D', now, 'inactive'))
+    errors.extend(ingest_poll(db, samples, gaps=gaps, failure_ts=now))
+    timing.mark('ingest')
+    if d_enabled:
         try:
             if collect_d(db, STATE, d_profiles, now):
+                # Recovery-only installs may still have the previous spool.
+                # With a current spool the status check performs no write.
                 with db:
                     mark_available(db, 'D')
             else:
@@ -345,10 +353,14 @@ def _poll(path, timing):
             record_gap(db, 'D', now, 'sampling_failed')
     timing.mark('D')
     cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    expired = 0
     with db:
-        expired = db.execute('delete from intervals where ts < ?', (cutoff,)).rowcount
-        expired += db.execute('delete from gaps where ts < ?', (cutoff,)).rowcount
-        db.execute('delete from log_cursors where updated_ts < ?', (cutoff,))
+        for table, column in (('intervals', 'ts'), ('gaps', 'ts'), ('log_cursors', 'updated_ts')):
+            # Empty DELETEs start a write transaction even when nothing expires.
+            if db.execute(f'select 1 from {table} where {column} < ? limit 1', (cutoff,)).fetchone():
+                count = db.execute(f'delete from {table} where {column} < ?', (cutoff,)).rowcount
+                if table != 'log_cursors':
+                    expired += count
     timing.mark('retention')
     history = ()
     # A failed optional observer must not block profile counter publication.

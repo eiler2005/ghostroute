@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from channel_d_log import parse_record, validate_profiles
+from isolated_channel_store import mark_available
 
 
 def collect(db, state_dir, profiles_path, now):
@@ -14,15 +15,17 @@ def collect(db, state_dir, profiles_path, now):
     refresh_before = (datetime.fromisoformat(now.replace('Z', '+00:00')) - timedelta(days=1)).isoformat().replace('+00:00', 'Z')
     state = Path(state_dir)
     candidates = sorted(state.glob('channel-d-access-*.log')) + [state / 'channel-d-access.log']
-    available = False
-    for path in candidates:
+    files = [path for path in candidates if path.is_file() and not path.is_symlink()]
+    for path in files:
         if not path.is_file() or path.is_symlink():
-            continue
-        available = True
+            raise ValueError('log changed during collection')
         with path.open('rb') as stream:
             stat = os.fstat(stream.fileno())
             first = stream.readline(65537)
             if not first:
+                if path == files[-1]:
+                    with db:
+                        mark_available(db, 'D')
                 continue
             if len(first) > 65536 or not first.endswith(b'\n'):
                 raise ValueError('invalid first log line')
@@ -55,4 +58,6 @@ def collect(db, state_dir, profiles_path, now):
                 end = stream.tell()
                 if not entry or end != offset or entry[1] <= refresh_before:
                     db.execute('insert or replace into log_cursors values (?, ?, ?)', (file_id, end, now))
-    return available
+                if path == files[-1]:
+                    mark_available(db, 'D')
+    return bool(files)

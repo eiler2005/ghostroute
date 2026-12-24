@@ -60,6 +60,15 @@ collection and remove the result when done. The diagnostic uses no USB
 output. Keep durable SQLite, JSONL and checksum verification in service
 throughout the measurement.
 
+The local SQLite trace in `tests/test_isolated_channel_snapshot.py` counts
+one commit for three new gaps and zero on the unchanged repeat. The previous
+path used four and one respectively, including an empty retention transaction.
+Counter samples and their availability changes share one transaction. Channel D
+commits each log with its cursor and records availability with the last log.
+Retention checks for expired rows before issuing deletes. These counts describe
+transactions, not physical writes. Quiet exports still compare all retained
+events against JSONL to detect corruption or an interrupted publication.
+
 # Учёт мобильных клиентов и диагностика изолированного сборщика
 
 ## Перед запуском
@@ -123,3 +132,13 @@ throughout the measurement.
 заменяет предыдущий. Для остановки удалите `enabled`. По окончании удалите
 результат. Диагностика не пишет на USB. На время замеров оставьте штатные
 SQLite, JSONL и контроль целостности в работе.
+
+Локальный тест `tests/test_isolated_channel_snapshot.py` по трассировке SQLite
+показывает одну фиксацию транзакции при трёх новых разрывах и ноль при повторе
+без изменений. Раньше было четыре и одна соответственно, включая пустую
+транзакцию очистки. Показания счётчиков и изменения доступности фиксируются
+вместе. Для канала D каждый журнал фиксируется вместе с позицией чтения,
+а статус доступности записывается с последним журналом. Перед удалением
+сборщик проверяет наличие устаревших строк. Число транзакций отличается
+от числа физических записей. Даже без новых событий сборщик сверяет всю
+сохранённую историю с JSONL, чтобы выявить повреждение или прерванную выгрузку.

@@ -41,6 +41,23 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(single.execute(query).fetchall(), batch.execute(query).fetchall())
         self.assertEqual(batch.execute('select count(*) from intervals').fetchone(), (3,))
 
+    def test_mixed_poll_commits_gaps_and_valid_counters_once(self):
+        db = self.database()
+        samples = self.poll(5)
+        samples[1]['stats'] = {next(iter(samples[1]['stats'])): -1}
+        now = samples[0]['ts']
+        gaps = [('Amn', now, 'inactive'), ('D', now, 'inactive')]
+        trace = []
+        db.set_trace_callback(trace.append)
+        self.assertEqual(store.ingest_poll(db, samples[:2], gaps=gaps, failure_ts=now), ['Snell'])
+        self.assertEqual(trace.count('COMMIT'), 1)
+        self.assertEqual(db.execute('select channel, available from status order by channel').fetchall(),
+                         [('Amn', 0), ('D', 0), ('Snell', 0), ('anyT', 1)])
+        self.assertEqual(db.execute('select count(*) from gaps').fetchone(), (4,))
+        trace.clear()
+        store.ingest_poll(db, [], gaps=gaps)
+        self.assertNotIn('COMMIT', trace)
+
     def test_invalid_sample_isolated_and_storage_error_rolls_back_whole_poll(self):
         db = self.database()
         store.ingest_poll(db, self.poll(0))
@@ -51,7 +68,8 @@ class StoreTests(unittest.TestCase):
         db.execute("""create trigger storage_fault before insert on state when new.channel='Amn'
                        begin select raise(abort, 'write failed'); end""")
         with self.assertRaises(sqlite3.IntegrityError):
-            store.ingest_poll(db, self.poll(10))
+            store.ingest_poll(db, self.poll(10), gaps=[('D', '2026-01-01T00:10:00Z', 'inactive')])
+        self.assertIsNone(db.execute("select available from status where channel='D'").fetchone())
         self.assertEqual(db.execute('select count(*) from intervals').fetchone(), (2,))
         self.assertFalse(db.in_transaction)
         db.execute('drop trigger storage_fault')

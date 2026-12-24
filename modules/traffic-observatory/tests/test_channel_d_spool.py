@@ -27,11 +27,14 @@ class SpoolTests(unittest.TestCase):
             self.addCleanup(db.close)
             store.initialize(db)
             start = '2026-01-01T00:02:00Z'
-            self.assertTrue(spool.collect(db, root, profiles, start))
-            self.assertEqual(db.execute('select count(*) from intervals').fetchone()[0], 3)
-            changes = db.total_changes
             trace = []
             db.set_trace_callback(trace.append)
+            self.assertTrue(spool.collect(db, root, profiles, start))
+            self.assertEqual(trace.count('COMMIT'), 2)
+            self.assertEqual(db.execute("select available from status where channel='D'").fetchone(), (1,))
+            self.assertEqual(db.execute('select count(*) from intervals').fetchone()[0], 3)
+            changes = db.total_changes
+            trace.clear()
             for now in ('2026-01-01T00:03:00Z', '2026-01-02T00:01:59Z'):
                 self.assertTrue(spool.collect(db, root, profiles, now))
             self.assertEqual(db.total_changes, changes)
