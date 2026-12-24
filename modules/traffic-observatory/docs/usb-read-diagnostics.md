@@ -35,6 +35,19 @@ refreshes share a kernel lock. An interrupted write leaves the previous
 cursor usable. Missing, invalid or oversized state and files use the cold
 scan or the legacy streaming scan as applicable.
 
+After a successful cursor scan, `last-refresh` in the same RAM directory
+holds one line with four space-separated integers. They give the completion
+time in Unix seconds, whether the reader reused the cursor (1 or 0), the log
+size at the start of the scan and the number of bytes parsed. A warm scan
+can parse zero bytes when the log is quiet. A partial final line counts
+again when reread. These are logical bytes. Anchor reads and physical USB
+I/O are measured separately.
+
+Check the timestamp against each scheduled poll before the next refresh
+replaces the receipt. An old cursor or receipt can survive a fallback.
+Count missing or stale receipts as unverified. Failure to publish a receipt
+does not interrupt accounting. Check the rules and counters independently.
+
 The full scan resumes on the first poll after expiry. Remove `enabled` to
 resume it early. Stop or wait for
 an active refresh before removing its directory. The opt-in and cursor are
@@ -93,6 +106,19 @@ events against JSONL to detect corruption or an interrupted publication.
 `MemAvailable` и выключен swap. В Linux виртуальная память процесса
 ограничена 48 МиБ. Курсор и временный файл замены занимают до 64 КиБ каждый.
 Курсор хранит до 4096 IP-адресов клиентов, поэтому доступ к каталогу закрыт.
+
+После успешной проверки журнала сборщик заменяет в том же каталоге RAM
+файл `last-refresh`. В нём одна строка из четырёх целых чисел через пробел.
+По порядку это время завершения в секундах Unix, признак использования
+курсора (1 или 0), размер журнала на начало чтения и число разобранных байтов.
+Если журнал не менялся, повторный проход может обработать ноль байтов.
+Незавершённая строка при повторном разборе учитывается ещё раз. Проверку
+хешей и физические чтения USB измеряют отдельно.
+
+Сверяйте время с каждым запуском до следующей замены файла. После перехода
+на запасной способ чтения могут остаться прежний курсор и старый отчёт.
+Без свежего отчёта запуск нельзя засчитать. Ошибка записи отчёта не мешает
+учёту. Состояние правил и приращения счётчиков проверяйте отдельно.
 
 Курсор хранит адреса за текущий день из текущего журнала. При повторном запуске
 сверяются идентификатор файла, метаданные и хеши ограниченных участков

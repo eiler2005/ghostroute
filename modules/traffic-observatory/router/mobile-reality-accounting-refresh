@@ -181,6 +181,19 @@ def scan(log, date, offset, end, ips):
     return offset, provisional
 
 
+def publish(directory, name, data):
+    temporary = "." + name
+    try:
+        os.unlink(temporary, dir_fd=directory)
+    except FileNotFoundError:
+        pass
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+    os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+
+
 def refresh(directory, path, day):
     try:
         source = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -189,7 +202,7 @@ def refresh(directory, path, day):
             os.unlink("cursor", dir_fd=directory)
         except FileNotFoundError:
             pass
-        return set()
+        return set(), None
     with os.fdopen(source, "rb") as log:
         before = os.fstat(log.fileno())
         if not stat.S_ISREG(before.st_mode):
@@ -201,10 +214,10 @@ def refresh(directory, path, day):
                 and 0 < cursor["size"] <= size
                 and (cursor["size"] < size or cursor.get("version") == version(before))
                 and cursor.get("anchors") == (anchor if size == cursor["size"] else anchors(log, cursor["size"]))):
-            offset, ips = cursor["offset"], set(cursor["ips"])
+            start, ips, warm = cursor["offset"], set(cursor["ips"]), 1
         else:
-            offset, ips = 0, set()
-        offset, provisional = scan(log, b" " + day.encode("ascii") + b" ", offset, size, ips)
+            start, ips, warm = 0, set(), 0
+        offset, provisional = scan(log, b" " + day.encode("ascii") + b" ", start, size, ips)
         after = os.stat(path)
         if (identity(after) != identity(before) or after.st_size < size
                 or (after.st_size == size and version(after) != version(before))
@@ -218,18 +231,28 @@ def refresh(directory, path, day):
         record = hashlib.sha256(data).hexdigest().encode("ascii") + b"\n" + data
         if len(record) > MAX_STATE:
             raise OSError("client set exceeds cache limit")
-        try:
-            os.unlink(".cursor", dir_fd=directory)
-        except FileNotFoundError:
-            pass
-        fd = os.open(".cursor", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o600, dir_fd=directory)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(record)
-        os.replace(".cursor", "cursor", src_dir_fd=directory, dst_dir_fd=directory)
+        publish(directory, "cursor", record)
     if provisional:
         ips.add(provisional)
-    return ips
+    return ips, (warm, size, size - start)
+
+
+def emit(directory, ips, scan_stats):
+    for ip in sorted(ips):
+        print(ip)
+    sys.stdout.flush()
+    if scan_stats is None:
+        return
+    # A previous cursor can survive a fallback. Only a fresh receipt proves this scan.
+    warm, size, scanned_bytes = scan_stats
+    try:
+        receipt = f"{int(time.time())} {warm} {size} {scanned_bytes}\n".encode("ascii")
+        publish(directory, "last-refresh", receipt)
+    except (OSError, MemoryError):
+        try:
+            os.unlink(".last-refresh", dir_fd=directory)
+        except (OSError, MemoryError):
+            pass
 
 
 if __name__ == "__main__":
@@ -253,9 +276,7 @@ if __name__ == "__main__":
             sys.exit(75)
         if sys.platform.startswith("linux"):
             resource.setrlimit(resource.RLIMIT_AS, (48 * 1024**2, 48 * 1024**2))
-        ips = refresh(directory, sys.argv[2], sys.argv[3])
-        for ip in sorted(ips):
-            print(ip)
+        emit(directory, *refresh(directory, sys.argv[2], sys.argv[3]))
     except (OSError, ValueError, MemoryError):
         sys.exit(1)
 PY

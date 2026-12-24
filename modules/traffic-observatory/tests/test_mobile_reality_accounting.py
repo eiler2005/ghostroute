@@ -1,7 +1,9 @@
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,6 +70,80 @@ class MobileAccountingTests(unittest.TestCase):
     def cursor(self):
         return json.loads((self.state / "cursor").read_bytes().split(b"\n", 1)[1])
 
+    def receipt(self):
+        return (self.state / "last-refresh").read_text()
+
+    def test_receipt_fields_cold_append_noop_and_truncation(self):
+        self.log.write_text(line("192.0.2.1"))
+        end = self.log.stat().st_size
+        before = int(time.time())
+        self.equivalent(["192.0.2.1"])
+        self.assertRegex(self.receipt(), r"^[0-9]+ 0 [0-9]+ [0-9]+\n$")
+        stamp = int(self.receipt().split()[0])
+        self.assertTrue(before <= stamp <= int(time.time()))
+        self.assertEqual(self.receipt().split()[2:], [str(end), str(end)])
+        info = (self.state / "last-refresh").stat()
+        self.assertEqual((stat.S_IMODE(info.st_mode), info.st_nlink), (0o600, 1))
+        with self.log.open("a") as stream:
+            stream.write(line("192.0.2.2"))
+        appended = self.log.stat().st_size
+        self.equivalent(["192.0.2.1", "192.0.2.2"])
+        self.assertEqual(self.receipt().split()[1:], ["1", str(appended), str(appended - end)])
+        (self.state / "last-refresh").write_text("stale\n")
+        self.equivalent(["192.0.2.1", "192.0.2.2"])
+        self.assertEqual(self.receipt().split()[1:], ["1", str(appended), "0"])
+        self.log.write_text(line("192.0.2.3"))
+        self.equivalent(["192.0.2.3"])
+        size = self.log.stat().st_size
+        self.assertEqual(self.receipt().split()[1:], ["0", str(size), str(size)])
+
+    def test_receipt_stays_stale_on_fallback_and_expiry(self):
+        self.log.write_text(line("192.0.2.1"))
+        self.equivalent(["192.0.2.1"])
+        receipt = self.state / "last-refresh"
+        before = b"stale\n"
+        receipt.write_bytes(before)
+        self.enabled.chmod(0o644)
+        self.assertTrue(any("192.0.2.1/32" in rule for rule in self.refresh()))
+        self.assertEqual(receipt.read_bytes(), before)
+        self.enabled.chmod(0o600)
+        past = time.time() - 3661
+        os.utime(self.enabled, (past, past))
+        with self.log.open("a") as stream:
+            stream.write(line("192.0.2.2"))
+        self.assertTrue(any("192.0.2.2/32" in rule for rule in self.refresh()))
+        self.assertEqual(receipt.read_bytes(), before)
+
+    def test_failed_receipt_publication_never_blocks_rules(self):
+        self.log.write_text(line("192.0.2.1"))
+        (self.state / "last-refresh").mkdir()
+        self.assertTrue(any("192.0.2.1/32" in rule for rule in self.refresh()))
+        self.assertTrue((self.state / "cursor").exists())
+        self.assertTrue((self.state / "last-refresh").is_dir())
+        self.assertFalse((self.state / ".last-refresh").exists())
+
+    def test_receipt_failure_keeps_output_and_cursor_without_fallback(self):
+        self.log.write_text(line("192.0.2.1"))
+        fd = os.open(self.state, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        ips, stats = self.reader["refresh"](fd, self.log, DAY)
+        for error in (OSError, MemoryError):
+            with self.subTest(error=error), patch("sys.stdout", new_callable=io.StringIO) as out, \
+                    patch.dict(self.reader, publish=Mock(side_effect=error)):
+                self.reader["emit"](fd, ips, stats)
+                self.assertEqual(out.getvalue(), "192.0.2.1\n")
+                self.assertEqual(self.cursor()["ips"], ["192.0.2.1"])
+
+    def test_failed_output_has_no_fresh_receipt(self):
+        self.log.write_text(line("192.0.2.1"))
+        fd = os.open(self.state, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        with patch("sys.stdout") as out:
+            out.flush.side_effect = OSError
+            with self.assertRaises(OSError):
+                self.reader["emit"](fd, *self.reader["refresh"](fd, self.log, DAY))
+        self.assertFalse((self.state / "last-refresh").exists())
+
     def test_cold_incremental_and_rebuilt_chains(self):
         self.log.write_text(line("192.0.2.1") + line("192.0.2.2", YESTERDAY)
                             + line("192.0.2.1") + line("999.0.0.1") + line("2001:db8::1"))
@@ -122,6 +198,7 @@ class MobileAccountingTests(unittest.TestCase):
         with self.log.open("a") as stream:
             stream.write("0:9999\n")
         self.equivalent(["192.0.2.1", "192.0.2.20"])
+        self.assertEqual(int(self.receipt().split()[3]), self.log.stat().st_size - len(complete))
 
     def test_corruption_restart_crash_and_overlap(self):
         self.log.write_text(line("192.0.2.1"))
@@ -160,7 +237,9 @@ class MobileAccountingTests(unittest.TestCase):
             with self.log.open("a") as stream:
                 stream.write(line("192.0.2.2"))
             with patch.object(os, "pread", wraps=os.pread) as pread:
-                self.assertEqual(reader["refresh"](fd, self.log, DAY), {"192.0.2.1", "192.0.2.2"})
+                ips, stats = reader["refresh"](fd, self.log, DAY)
+                self.assertEqual(ips, {"192.0.2.1", "192.0.2.2"})
+                self.assertEqual(stats, (1, self.log.stat().st_size, self.log.stat().st_size - end))
             self.assertLessEqual(sum(call.args[1] for call in pread.call_args_list), 16384)
             self.assertEqual(reader["scan"].call_args.args[2:4], (end, self.log.stat().st_size))
 
@@ -169,6 +248,7 @@ class MobileAccountingTests(unittest.TestCase):
         self.equivalent(["192.0.2.1"])
         cursor = self.state / "cursor"
         before = cursor.read_bytes()
+        (self.state / "last-refresh").write_text("stale\n")
         fd = os.open(self.state, os.O_RDONLY)
         self.addCleanup(os.close, fd)
 
@@ -181,7 +261,8 @@ class MobileAccountingTests(unittest.TestCase):
         scan = self.reader["scan"]
         with patch.dict(self.reader, scan=rotate):
             with self.assertRaises(OSError):
-                self.reader["refresh"](fd, self.log, DAY)
+                self.reader["emit"](fd, *self.reader["refresh"](fd, self.log, DAY))
+        self.assertEqual(self.receipt(), "stale\n")
         self.assertEqual(cursor.read_bytes(), before)
         self.equivalent(["192.0.2.2"])
 
