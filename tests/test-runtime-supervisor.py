@@ -27,8 +27,17 @@ cru() { return 1; }
 seed_samples() { echo seeded; }
 ensure_channel_c_tls() { :; }
 ensure_singbox() { [ "$scenario" != engine ]; }
-ensure_dnscrypt() { :; }
-service() { :; }
+ensure_dnscrypt() { case "$scenario" in offline*) return 1;; esac; }
+pidof() { [ "$1" = dnsmasq ] && [ "$scenario" = offline-running ]; }
+dnsmasq() {
+  [ "$1" = --test ] || return 1
+  echo tested >> checks
+  [ "$scenario" != offline-invalid ]
+}
+service() {
+  echo "$1" >> calls
+  [ "$scenario" != offline-refused ]
+}
 firewall() { [ "$scenario" != apply ]; }
 route_init() { :; }
 routing_rules_present() {
@@ -49,6 +58,7 @@ class SupervisorTests(unittest.TestCase):
         self.work = Path(temp.name)
         body = SOURCE[SOURCE.index('owner_token() {'):]
         # Skip startup hooks, environment files and the actual router resources.
+        body = body.replace('/etc/dnsmasq.conf', './dnsmasq.conf')
         functions, dispatch = body.split('recovery_rc=0\ncase ', 1)
         script = functions + STUBS + '\nrecovery_rc=0\ncase ' + dispatch
         (self.work / 'fixture.sh').write_text(script)
@@ -72,6 +82,42 @@ class SupervisorTests(unittest.TestCase):
         self.exercise('engine', 1, 1)
         self.exercise('cron', 1, 1)
         self.assertIn('seeded', self.exercise('missing', 1, 6, 'boot'))
+
+    def test_network_offline_recovery(self):
+        config = self.work / 'dnsmasq.conf'
+        calls = self.work / 'calls'
+        checks = self.work / 'checks'
+        for scenario, contents, expected, tested in (
+                ('offline', 'no-resolv\n', ['start_dnsmasq'], True),
+                ('offline-running', 'no-resolv\n', [], False),
+                ('offline-invalid', 'no-resolv\n', [], True),
+                ('offline-refused', 'no-resolv\n', ['start_dnsmasq'], True),
+                ('offline', '# no-resolv\n', [], False),
+                ('offline', None, [], False),
+                ('healthy', 'no-resolv\n', ['restart_dnsmasq'], False)):
+            with self.subTest(scenario=scenario, config=contents):
+                for path in (config, calls, checks):
+                    path.unlink(missing_ok=True)
+                if contents is not None:
+                    config.write_text(contents)
+                output = self.exercise(scenario, int(scenario != 'healthy'), 1)
+                self.assertEqual(calls.read_text().splitlines() if calls.exists() else [], expected)
+                self.assertEqual(checks.exists(), tested)
+                self.assertEqual(config.read_text() if config.exists() else None, contents)
+                if scenario == 'offline-refused':
+                    self.assertIn('dnsmasq start failed', output)
+
+    def test_offline_boot_then_recovery_preserves_local_service(self):
+        (self.work / 'dnsmasq.conf').write_text('no-resolv\n')
+        output = self.exercise('offline', 1, 2, 'boot')
+        self.assertIn('seeded', output)
+        self.assertIn('boot recovery finished rc=1', output)
+        self.exercise('offline-running', 1, 1)
+        self.assertEqual((self.work / 'calls').read_text().splitlines(), ['start_dnsmasq'])
+        self.assertEqual((self.work / 'checks').read_text().splitlines(), ['tested'])
+        self.exercise('healthy', 0, 1)
+        self.assertEqual((self.work / 'calls').read_text().splitlines(),
+                         ['start_dnsmasq', 'restart_dnsmasq'])
 
     def test_disabled_channel_and_enabled_failure(self):
         self.exercise('', 0, 1)

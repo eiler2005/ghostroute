@@ -369,7 +369,18 @@ recover_runtime() {
   ensure_channel_c_tls
   ensure_singbox || recovery_rc=1
   stabilize_routing || recovery_rc=1
-  ensure_dnscrypt && service restart_dnsmasq >/dev/null 2>&1 || recovery_rc=1
+  if ensure_dnscrypt; then
+    service restart_dnsmasq >/dev/null 2>&1 || recovery_rc=1
+  else
+    # A late USB mount can leave DHCP down while upstream DNS waits for WAN.
+    recovery_rc=1
+    if ! pidof dnsmasq >/dev/null 2>&1 &&
+       grep -qx 'no-resolv' /etc/dnsmasq.conf 2>/dev/null &&
+       dnsmasq --test >/dev/null 2>&1; then
+      log "dnscrypt unavailable, requesting local dnsmasq startup"
+      service start_dnsmasq >/dev/null 2>&1 || log "dnsmasq start failed"
+    fi
+  fi
   ensure_channel_b || recovery_rc=1
   ensure_channel_d || recovery_rc=1
   ensure_channel_m_reverse || recovery_rc=1

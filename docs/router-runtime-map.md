@@ -76,6 +76,31 @@ an enabled marker and configured client count. Separate checks establish cron,
 firewall, TLS, authentication and unchanged issued imports; see
 [status semantics and maintenance acceptance](../modules/routing-core/docs/channel-anytls-lab.md#reading-status-correctly).
 
+## Local DNS and DHCP during an offline boot
+
+If firmware starts before the USB configuration is readable, dnsmasq can
+exit before serving DHCP. During boot and recovery, the supervisor still
+reports a failure when DNSCrypt is unavailable. It leaves a running dnsmasq
+alone. For a missing process it requests a firmware start only when
+`/etc/dnsmasq.conf` contains an active `no-resolv` line and `dnsmasq --test`
+accepts all includes. No upstream or policy is changed. Check a fresh client
+lease and a local DNS answer separately from external HTTPS after WAN returns.
+If the test fails, inspect the [USB recovery procedure](../modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
+before changing storage.
+
+### Локальные DNS и DHCP при загрузке без интернета
+
+Если при старте прошивки файлы на USB ещё недоступны, dnsmasq может
+завершиться до начала выдачи адресов. При загрузке и восстановлении
+супервизор сохраняет признак ошибки DNSCrypt. Работающий dnsmasq продолжает
+обслуживать клиентов. Если процесс отсутствует, супервизор запрашивает
+у прошивки его запуск только при действующей строке `no-resolv` в
+`/etc/dnsmasq.conf` и успешной проверке всех подключаемых файлов через
+`dnsmasq --test`. Политика и серверы DNS сохраняются. Проверьте получение
+новой аренды и локальный ответ DNS. После подключения WAN отдельно проверьте
+внешний HTTPS. При ошибке конфигурации сначала выполните
+[диагностику USB](../modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors).
+
 ## Storage ownership and operating modes
 
 The **main operating mode** uses a healthy writable ext4 USB volume for Entware.
