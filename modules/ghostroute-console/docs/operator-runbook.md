@@ -892,10 +892,27 @@ event. The [source lookup](../../traffic-intelligence/README.md#client-dns-fallb
 is tested with unrelated events and different profiles on the same address.
 The live performance check includes the first desktop request.
 
+Both Apps views use the prepared health summary in the page header. When
+a wide DNS alias search returns no matches, the smaller panel can reuse that
+absence for the same sources and database version. It first checks whether
+the time window now includes new events. Verify that a new DNS record appears
+after ingestion. Traffic table cells use ordinary links to the selected flow,
+so opening the page does not hydrate a separate navigation control per cell.
+Check the page size, selected row and inline detail after following a link.
+
 Для устройства без данных DNS проверьте первое открытие `/apps` и `/m/apps`.
 Длинный журнал других устройств не должен вызывать поиск в инвентаре
 на каждый запрос. В тестах есть посторонние записи и разные профили на
 одном адресе. Проверка производительности включает первое открытие страницы.
+
+В обеих версиях Apps заголовок использует готовую сводку состояния. Если
+поиск по всем именам устройства в длинном списке не дал результатов, короткий
+список может использовать этот результат при тех же источниках и версии базы.
+Сначала проверяется, не вошли ли в окно новые события. Проверьте появление
+записи после импорта. В таблице трафика ячейки ведут к потоку по обычным
+ссылкам. При открытии страницы браузеру не нужно подключать отдельный
+скрипт навигации к каждой ячейке. После перехода проверьте размер страницы,
+выбранную строку и панель подробностей.
 
 ## Traffic Intelligence card
 

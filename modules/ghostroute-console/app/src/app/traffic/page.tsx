@@ -344,51 +344,51 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
                     return (
                       <tr key={row.id} className={`clickable-row ${row.id === selectedId ? "selected" : ""}`}>
                         <td className="col-client" title={row.client}>
-                          <Link className="row-link row-pair" aria-current={row.id === selectedId ? "true" : undefined} href={href}>
+                          <a className="row-link row-pair" aria-current={row.id === selectedId ? "true" : undefined} href={href}>
                             <span>{row.client}</span>
                             {clientContext && clientContext !== row.client && <small>{clientContext}</small>}
-                          </Link>
+                          </a>
                         </td>
                         <td className="col-destination" title={`${destination.label} · ${destination.kind}`}>
-                          <Link className="row-link row-pair destination-cell" href={href}>
+                          <a className="row-link row-pair destination-cell" href={href}>
                             <span>{destination.label}</span>
                             <small>
                               <span className="evidence-kind">{destination.kind}</span>
                               {protocol && ` · ${protocol}`}
                               {noisy && ` · display ÷${noisy.factor} (${bytes(rowPresentationBytes(row))})`}
                             </small>
-                          </Link>
+                          </a>
                         </td>
-                        <td className="col-route"><Link className="row-link row-link-with-badges" href={href}><RouteBadge value={row.route} /></Link></td>
-                        <td className="col-traffic"><Link className="row-link row-pair" href={href} title={`${row.connections || 0} connection observations`}>
+                        <td className="col-route"><a className="row-link row-link-with-badges" href={href}><RouteBadge value={row.route} /></a></td>
+                        <td className="col-traffic"><a className="row-link row-pair" href={href} title={`${row.connections || 0} connection observations`}>
                           <strong>{measuredTrafficBytes(row)}</strong>
                           <small>{compactNumber(row.connections || 0)} {row.connections === 1 ? "observation" : "observations"}</small>
-                        </Link></td>
-                        <td className="col-channel"><Link className="row-link row-link-with-badges" href={href}><ChannelBadge value={row.channel} /></Link></td>
-                        <td className="col-time"><Link className="row-link" href={href}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</Link></td>
-                        <td><Link className="row-link row-pair" href={href}>
+                        </a></td>
+                        <td className="col-channel"><a className="row-link row-link-with-badges" href={href}><ChannelBadge value={row.channel} /></a></td>
+                        <td className="col-time"><a className="row-link" href={href}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.event_ts || row.collected_at, true)}</a></td>
+                        <td><a className="row-link row-pair" href={href}>
                           <span>{String(intel.traffic_role || "unknown").replace(/_/g, " ")}</span>
                           <small>{String(intel.dns_category || intel.category || "unknown").replace(/_/g, " ")}</small>
-                        </Link></td>
-                        <td><Link className="row-link row-link-with-badges" href={href}>
+                        </a></td>
+                        <td><a className="row-link row-link-with-badges" href={href}>
                           <span className={`badge action-${String(intel.decision_hint || "monitor").replace(/_/g, "-")}`}>{String(intel.decision_hint || "monitor").replace(/_/g, " ")}</span>
-                        </Link></td>
+                        </a></td>
                         <td className="col-evidence">
-                          <Link className="row-link row-pair" href={href}>
+                          <a className="row-link row-pair" href={href}>
                             <EvidenceBadge label={row.intended_route || row.route || "Unknown"} value={routeStatus(row)} />
                             <EvidenceBadge label="DNS" value={dnsStatus(row)} />
-                          </Link>
+                          </a>
                         </td>
                         <td className="col-policy" title={[policy, detail].filter(Boolean).join(" · ")}>
-                          <Link className="row-link row-pair" href={href}>
+                          <a className="row-link row-pair" href={href}>
                             <span>{policy}</span>
                             {detail && <small>{detail}</small>}
-                          </Link>
+                          </a>
                         </td>
-                        <td className="col-duration"><Link className="row-link" href={href}>{durationLabel(row.duration_seconds)}</Link></td>
-                        <td className="col-domain" title={flowDomain(row)}><Link className="row-link" href={href}>{flowDomain(row)}</Link></td>
-                        <td className="col-risk"><Link className="row-link row-link-with-badges" href={href}>{riskBadge(row.risk)}</Link></td>
-                        <td className="col-confidence"><Link className="row-link row-link-with-badges" href={href}><ConfidenceBadge value={row.confidence} /></Link></td>
+                        <td className="col-duration"><a className="row-link" href={href}>{durationLabel(row.duration_seconds)}</a></td>
+                        <td className="col-domain" title={flowDomain(row)}><a className="row-link" href={href}>{flowDomain(row)}</a></td>
+                        <td className="col-risk"><a className="row-link row-link-with-badges" href={href}>{riskBadge(row.risk)}</a></td>
+                        <td className="col-confidence"><a className="row-link row-link-with-badges" href={href}><ConfidenceBadge value={row.confidence} /></a></td>
                       </tr>
                     );
                   })}

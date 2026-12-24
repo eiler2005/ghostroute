@@ -34,10 +34,16 @@ test("client DNS uses prepared evidence first and reads only DNS window metadata
   write.run("third", month, now, "prepared", "raw.example.invalid");
   write.run("fourth", null, now, "raw", "period.example.invalid");
   const queries = [];
+  let aliasScans = 0;
   const prepare = db.prepare.bind(db);
   t.mock.method(db, "prepare", sql => {
     queries.push(sql);
-    return prepare(sql);
+    const statement = prepare(sql);
+    if (/from dns_query_log/i.test(sql)) {
+      const iterate = statement.iterate.bind(statement);
+      statement.iterate = (...args) => { aliasScans++; return iterate(...args); };
+    }
+    return statement;
   });
   const domains = (client, period) => listClientDnsEvidence(client, period).map(row => row.domain);
   for (const window of ["week", "month"]) {
@@ -58,7 +64,12 @@ test("client DNS uses prepared evidence first and reads only DNS window metadata
     "inventory work must scale with sources rather than DNS log volume");
   const alias = db.prepare(`insert into dns_query_log(id,collected_at,client,client_ip,domain,count,evidence_json)
     values(?,?,'shared-source','192.0.2.14',?,1,?)`);
+  aliasScans = 0;
+  assert.deepEqual(listClientDnsEvidence("first-profile", "today", { limit: 2000 }), []);
+  assert.deepEqual(listClientDnsEvidence("first-profile", "today", { limit: 300 }), []);
+  assert.equal(aliasScans, 1, "an empty wide alias search also covers the smaller panel");
   alias.run("alice-event", now, "first.example.invalid", JSON.stringify({ profile: "first-profile" }));
+  assert.equal(listClientDnsEvidence("first-profile", "today", { limit: 300 })[0]?.domain, "first.example.invalid");
   alias.run("bob-event", now, "second.example.invalid", JSON.stringify({ profile: "second-profile" }));
   assert.deepEqual(domains("first-profile", "today"), ["first.example.invalid"]);
   assert.deepEqual(domains("second-profile", "today"), ["second.example.invalid"]);

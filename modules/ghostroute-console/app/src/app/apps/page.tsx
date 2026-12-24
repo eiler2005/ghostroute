@@ -3,7 +3,7 @@ import { ConsoleShell } from "@/components/ConsoleShell";
 import { bytes, ChannelBadge, EmptyState, Pagination, RouteBadge, StatusBadge, timeWithMillis } from "@/components/Widgets";
 import { selectedClientValue } from "@/lib/server/selectors/clients";
 import { appDeviceLabel, appEvidence, appFilterParams } from "@/lib/server/selectors/apps";
-import { buildShellModel } from "@/lib/server/selectors/shell";
+import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
 import { filtersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { dnsInterestTrafficClass } from "@/lib/traffic-window.mjs";
 import { ndpiDiagnosticForApp } from "@/lib/ndpi-diagnostics.mjs";
@@ -34,7 +34,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
   const evidence = appEvidence(filters, page, pageSize, includeServiceDns);
   const { apps, selected, selectedClientId, selectedTitle, totalBytes, exceedsMeasured } = evidence;
   const { appDeviceRows, dnsRows } = evidence;
-  const model = buildShellModel(filters, { devices: evidence.devices });
+  const model = buildLightweightShellModel(filters, { devices: evidence.devices });
   const extraParams = appFilterParams(filters, includeServiceDns, selectedClientId);
   if (scalar(params.desktop) === "1") extraParams.desktop = "1";
   if (scalar(params.pageSize)) extraParams.pageSize = String(pageSize);

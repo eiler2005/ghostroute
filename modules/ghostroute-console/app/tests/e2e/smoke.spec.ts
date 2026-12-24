@@ -678,6 +678,23 @@ test("clients expose lane drilldown and route evidence", async ({ page, isMobile
   expect(new URL(page.url()).searchParams.get("trafficClass")).toBe("client");
 });
 
+test("a traffic cell opens the selected inline detail with the existing page size", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the table is desktop only");
+  await page.goto("/traffic?pageSize=25");
+  const row = page.locator(".flow-events-table tbody tr:not(.selected)").first();
+  const destination = row.locator(".col-destination a");
+  const href = await destination.getAttribute("href");
+  expect(href).toBeTruthy();
+  expect(await row.locator(".col-client a").getAttribute("href")).toBe(href);
+  const expected = new URL(href!, page.url());
+  expect(expected.searchParams.get("pageSize")).toBe("25");
+  expect(expected.searchParams.get("flow")).toBeTruthy();
+  await destination.click();
+  await expect(page).toHaveURL(expected.href);
+  await expect(page.locator(".flow-events-table tr.selected .col-client a")).toHaveAttribute("aria-current", "true");
+  await expect(page.locator(".flow-detail-panel")).toBeVisible();
+});
+
 test("traffic and live primary destinations hide raw IP labels", async ({ page, isMobile }) => {
   await page.goto(isMobile ? "/traffic?desktop=1" : "/traffic");
   if (!(await page.getByText("No traffic rows").isVisible().catch(() => false))) {

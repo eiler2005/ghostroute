@@ -3004,6 +3004,15 @@ function clientDnsRows(client: Record<string, any> | string, period = "today", o
   const lookup = new Set(candidates.map((value) => value.toLowerCase()));
   // The alias search can inspect many unrelated devices. Keep only the
   // requested matches in memory, in the same newest-first order.
+  const scanLimit = Math.max(limit * 20, 1000);
+  const version = dbContentVersion();
+  const empty = cacheGet(`dns-alias-miss:${version}:${bounds.startUtc}:${JSON.stringify(candidates)}`,
+    () => ({ limit: 0, end: "" }));
+  // The DNS panel asks for a shorter prefix than the app list. Even with
+  // unchanged SQLite contents, a future-dated observation may now be visible.
+  if (version !== "unknown" && empty.limit >= scanLimit && empty.end <= endExclusive &&
+      !getDb().prepare(`select 1 from dns_query_log where ${dnsRowTime} >= ? and ${dnsRowTime} < ? limit 1`)
+        .get(empty.end, endExclusive)) return [];
   const scan = getDb()
     .prepare(
       `select id, snapshot_id, collected_at, event_ts, event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip, device_key, domain,
@@ -3015,11 +3024,16 @@ function clientDnsRows(client: Record<string, any> | string, period = "today", o
         order by ${dnsRowTime} desc, id desc
         limit ?`
     )
-    .iterate(bounds.startUtc, endExclusive, Math.max(limit * 20, 1000));
-  return selectDnsAliasRows(scan, lookup, limit, (source: Record<string, any>) => {
+    .iterate(bounds.startUtc, endExclusive, scanLimit);
+  const matches = selectDnsAliasRows(scan, lookup, limit, (source: Record<string, any>) => {
     const resolved = registeredClientResolution(source);
     return laneClientKeyCandidates({ ...source, ...resolved, raw_json: JSON.stringify(source.raw) });
   }, (raw: unknown) => operatorDnsRow(mapDnsReadModelRow(raw)));
+  if (!matches.length) {
+    empty.limit = scanLimit;
+    empty.end = endExclusive;
+  }
+  return matches;
 }
 
 export function listClientDnsEvidence(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
