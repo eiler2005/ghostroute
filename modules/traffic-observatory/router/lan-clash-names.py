@@ -1,4 +1,4 @@
-"""Read one bounded, private sing-box Clash API snapshot for TCP name shadowing.
+"""Read a private sing-box snapshot for TCP names or an isolated UDP diagnostic.
 
 The owner-only JSON config supplies host, port and an absolute token_file path.
 Call fetch with current lease keys and the sampling wall clock in Unix seconds.
@@ -134,8 +134,8 @@ def parse_port(value):
     return value if type(value) is int and 1 <= value <= 65535 else None
 
 
-def exact_flow(metadata, leases):
-    if (not isinstance(metadata, dict) or metadata.get("network") != "tcp"
+def exact_flow(metadata, leases, *, network="tcp"):
+    if (network not in ("tcp", "udp") or not isinstance(metadata, dict) or metadata.get("network") != network
             or metadata.get("type") not in (REDIRECT, TPROXY)):
         return None
     client, remote = metadata.get("sourceIP"), metadata.get("destinationIP")
@@ -150,7 +150,9 @@ def exact_flow(metadata, leases):
             or destination.is_reserved or source.is_unspecified or source.is_multicast
             or source.is_loopback or (metadata["type"] == TPROXY and dport == 53)):
         return None
-    return client, remote, dport, "tcp", sport
+    if network == "udp" and (metadata["type"] != TPROXY or dport != 443):
+        return None
+    return client, remote, dport, network, sport
 
 
 def tracker_start(value, now):
@@ -174,6 +176,43 @@ def host_name(value):
             and all(LABEL.fullmatch(label) for label in labels)):
         return name
     return None
+
+
+def valid_udp_context(leases, now):
+    return (isinstance(leases, dict) and bool(leases)
+            and type(now) in (int, float) and 0 < now < math.inf)
+
+
+def selected_udp_summary(payload, leases, now):
+    """Count selected UDP tuples once. Missing evidence is distinct from an idle snapshot."""
+    records = payload.get("connections") if isinstance(payload, dict) else None
+    if (not isinstance(records, list) or len(records) > RECORD_LIMIT
+            or not valid_udp_context(leases, now)):
+        return None
+    seen = {}
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("metadata"), dict):
+            return None
+        meta = record["metadata"]
+        flow = exact_flow(meta, leases, network="udp")
+        if flow is None:
+            continue
+        if flow in seen:
+            seen[flow] = None
+        else:
+            seen[flow] = bool(host_name(meta.get("host")) and tracker_start(record.get("start"), now))
+    return {"eligible": len(seen), "with_name": sum(v is True for v in seen.values()),
+            "ambiguous": sum(v is None for v in seen.values()), "unusable": sum(v is False for v in seen.values())}
+
+
+def probe_selected_udp(config_path, leases, now):
+    """One explicit loopback request. Never return names, endpoints or byte credit."""
+    if not valid_udp_context(leases, now):
+        return None
+    try:
+        return selected_udp_summary(request_snapshot(*load_config(config_path)), leases, now)
+    except (http.client.HTTPException, OSError, ValueError, RecursionError):
+        return None
 
 
 def snapshot_rows(payload, leases, now):

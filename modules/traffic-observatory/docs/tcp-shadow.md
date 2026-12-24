@@ -53,6 +53,33 @@
 Проверка подтверждает чтение видимого имени и исчезновение закрытого
 соединения из снимка. Она не измеряет охват на рабочем роутере.
 
+### Проверка имён UDP для Full-VPS
+
+В [адаптере](../router/lan-clash-names.py) функция
+`probe_selected_udp(config_path, leases, now)` делает один запрос к уже
+настроенному локальному API. Передайте непустой словарь действующих аренд
+из `read_leases` и время Unix в секундах. Для ранее полученного снимка используйте
+`selected_udp_summary(payload, leases, now)`. Оба варианта возвращают
+только числа. Планировщик их не запускает. Штатный `fetch` по-прежнему
+возвращает только TCP.
+
+В `eligible` входят уникальные сочетания адресов, портов и транспорта
+для UDP к стандартному порту HTTPS через выделенный вход TPROXY.
+Учитываются только источники из переданного набора аренд. Каждое сочетание
+попадает в одну группу. В `with_name` есть корректное имя и допустимое время
+начала наблюдения. В `ambiguous` попадают повторы, даже с одинаковыми именами.
+В `unusable` отсутствует пригодное имя или время. Нулевые счётчики означают
+пустую выборку, `None` означает отсутствие достоверного снимка.
+
+Для контрольного опыта в изолированной сети направьте на один тестовый
+вход два потока по очереди. Первый передаёт обычную датаграмму без имени,
+второй начинает QUIC-соединение с известным тестовым именем. У первого
+ожидается `unusable=1`, у второго `with_name=1`. При замене аренды клиента
+на чужую в обоих случаях ожидается `eligible=0`. Повторные снимки одного
+потока нельзя суммировать. Снимок не доказывает приложение, исходное имя
+при ECH или покрытие байтов. Для зачёта имени нужно независимо подтвердить
+соединение и его начало. Эти счётчики не меняют факты, отчёт TCP или Console.
+
 ### Сравнение на VPS
 
 Передайте приватный журнал по защищённому операторскому каналу после
@@ -145,6 +172,32 @@ separate lab build. In an isolated network run the synthetic loopback
 test with an ephemeral token. It checks access control, visible TLS names
 and removal of closed connections. Production coverage needs a separate
 measurement.
+
+### Full-VPS UDP name check
+
+The [adapter](../router/lan-clash-names.py) provides an opt-in
+`probe_selected_udp(config_path, leases, now)` for one read of an existing
+loopback API. Supply the nonempty dictionary of current leases from
+`read_leases` and Unix time in seconds. Use
+`selected_udp_summary(payload, leases, now)` to inspect a snapshot already
+in memory. Both return counts only. There is no scheduled invocation and
+`fetch` still returns only TCP rows.
+
+`eligible` counts unique address, port and transport tuples on the selected
+TPROXY inbound for leased clients using UDP to the standard HTTPS port.
+Each tuple belongs to one group. `with_name` requires a valid name and
+tracker timestamp. `ambiguous` includes all duplicates, even if the names
+agree. `unusable` covers missing or invalid names or times. Zero counts
+denote an empty selection. `None` means the snapshot was unavailable.
+
+In an isolated network send a plain datagram and a QUIC connection with
+a known test name through the same fixture inbound in separate trials.
+Expect `unusable=1` for the first and `with_name=1` for the second. An
+unrelated lease must yield `eligible=0` for both. Do not add successive
+snapshots of a long flow. A tracker name cannot prove the application,
+the original name under ECH or byte coverage. Keep the counts out of
+traffic facts, TCP results and Console until independent evidence links
+the name to a specific connection and its start.
 
 ### Reading the report
 

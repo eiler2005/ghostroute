@@ -97,6 +97,47 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(SAMPLER["snapshot_rows"](payload, LEASES, NOW), ())
 
 
+def selected_udp(**changes):
+    return connection(**{"type": SAMPLER["TPROXY"], "network": "udp", **changes})
+
+
+class SelectedUdpTests(unittest.TestCase):
+    def summary(self, *rows):
+        return SAMPLER["selected_udp_summary"]({"connections": list(rows)}, LEASES, NOW)
+
+    def test_scoped_counts_never_enter_tcp_names(self):
+        rows = [selected_udp(), selected_udp(sourcePort=51986, host=""),
+                connection(network="udp"), selected_udp(destinationPort=53),
+                selected_udp(destinationPort="8443"), selected_udp(sourceIP="192.0.2.18"),
+                selected_udp(destinationIP="127.0.0.1"), selected_udp(sourcePort=True)]
+        self.assertEqual(self.summary(*rows, connection()),
+                         {"eligible": 2, "with_name": 1, "ambiguous": 0, "unusable": 1})
+        self.assertEqual(SAMPLER["snapshot_rows"]({"connections": rows}, LEASES, NOW), ())
+
+    def test_duplicates_cannot_restore_an_ambiguous_tuple(self):
+        for other in (selected_udp(host=""), selected_udp(host="other.example.invalid"),
+                      dict(selected_udp(), start=None), selected_udp()):
+            for pair in ((selected_udp(), other), (other, selected_udp())):
+                self.assertEqual(self.summary(*pair, selected_udp()),
+                                 {"eligible": 1, "with_name": 0, "ambiguous": 1, "unusable": 0})
+
+    def test_unusable_records_stay_in_denominator(self):
+        for row in (selected_udp(host=REMOTE), selected_udp(host="bad..name"),
+                    dict(selected_udp(), start=None), dict(selected_udp(), start="2030-01-01T00:00:00Z")):
+            self.assertEqual(self.summary(row), {"eligible": 1, "with_name": 0, "ambiguous": 0, "unusable": 1})
+
+    def test_missing_input_is_distinct_from_no_eligible_connections(self):
+        self.assertEqual(self.summary(), {"eligible": 0, "with_name": 0, "ambiguous": 0, "unusable": 0})
+        for rows in ([selected_udp(), None], [{}], [selected_udp()] * (SAMPLER["RECORD_LIMIT"] + 1)):
+            self.assertIsNone(self.summary(*rows))
+        for leases, now in (({}, NOW), (CLIENT, NOW), (True, NOW), (LEASES, False),
+                            (LEASES, float("nan")), (LEASES, float("inf"))):
+            self.assertIsNone(SAMPLER["selected_udp_summary"]({"connections": []}, leases, now))
+            probe = SAMPLER["probe_selected_udp"]
+            with patch.dict(probe.__globals__, load_config=lambda _: self.fail("unexpected config read")):
+                self.assertIsNone(probe(None, leases, now))
+
+
 class TransportTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -129,7 +170,7 @@ class TransportTests(unittest.TestCase):
         self.token_file.write_text(self.bearer + "\r\nAuthorization: Other")
         self.assertEqual(FETCH(self.config, LEASES, NOW), ())
 
-    def query(self, response, *, trickle=False):
+    def query(self, response, *, trickle=False, fetch=FETCH):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -160,13 +201,21 @@ class TransportTests(unittest.TestCase):
             server = threading.Thread(target=serve, daemon=True)
             server.start()
             started = time.monotonic()
-            rows = FETCH(self.config, LEASES, NOW)
+            rows = fetch(self.config, LEASES, NOW)
             elapsed = time.monotonic() - started
             server.join(timeout=3)
             self.assertFalse(server.is_alive())
             self.assertTrue(requests and requests[0][0] == b"GET /connections HTTP/1.1\r\n")
             self.assertTrue(f"Authorization: Bearer {self.bearer}\r\n".encode() in requests[0])
             return rows, elapsed
+
+    def test_selected_udp_probe_returns_counts_only(self):
+        fetch = SAMPLER["probe_selected_udp"]
+        body = json.dumps({"connections": [connection(), selected_udp()]}).encode()
+        header = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        result, _ = self.query(header + body, fetch=fetch)
+        self.assertEqual(result, {"eligible": 1, "with_name": 1, "ambiguous": 0, "unusable": 0})
+        self.assertIsNone(self.query(b"HTTP/1.1 503 Unavailable\r\n\r\n", fetch=fetch)[0])
 
     def test_json_response_and_proxy_environment(self):
         body = json.dumps({"connections": [connection()]}).encode()
