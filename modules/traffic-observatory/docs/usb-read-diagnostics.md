@@ -11,6 +11,24 @@ Follow the [offline recovery procedure](../../recovery-verification/docs/usb-rep
 in a separately approved maintenance window. Resume trials only after
 checking the repaired or replacement volume and channel health.
 
+## Comparing one-hour runs
+
+Schedule the control and each change separately, outside certificate renewal
+and other service maintenance. Record the device, boot, process owners, log
+cursors and existing gaps before each run. Keep the two readers on their
+usual schedules. Require twelve fresh receipts for the reader under test and
+reconcile all twelve traffic intervals by row count and bytes in each
+direction with Traffic Intelligence. Compare physical operations and bytes
+for similar workloads. A faster parser alone cannot establish USB savings.
+
+If a service restarts or the trial stops early, keep the full hour for
+diagnosis only. A disk sampler can keep running after the code reverts.
+Record the failing check and time in RAM, verify the original files and
+wait for the sampler to finish. Check two fresh polls after recovery,
+including an authenticated anyT request. Confirm that SQLite and JSONL
+agree and all unexpired events remain. Preserve existing gaps in a new
+baseline. Any added, missing or duplicated gap requires investigation.
+
 ## Mobile accounting
 
 On an approved pilot, create `/tmp/ghostroute-mobile-accounting` with owner
@@ -93,6 +111,26 @@ events against JSONL to detect corruption or an interrupted publication.
 и неизменный счётчик ошибок не подтверждают целостность тома. Согласуйте
 отдельное время обслуживания и выполните [проверку отключённого тома](../../recovery-verification/docs/usb-replacement.md#active-filesystem-errors).
 Перед возобновлением опытов проверьте восстановленный или новый том и каналы.
+
+## Сравнение часовых замеров
+
+Выделите отдельный час для контроля и каждого изменения вне обновления
+сертификатов и обслуживания служб. Перед каждым запуском зафиксируйте
+устройство, загрузку роутера, экземпляры процессов, курсоры журналов и
+существующие разрывы. Сохраните штатные расписания обоих сборщиков.
+Проверьте 12 свежих результатов тестируемого сборщика. По каждому из
+12 интервалов сверьте число строк и байты в обоих направлениях с Traffic
+Intelligence. Сравните операции и байты на диске при сопоставимой нагрузке.
+Ускорение разбора журнала само по себе не доказывает экономию ресурса USB.
+
+При перезапуске службы или досрочном завершении опыта оставьте весь час
+только для диагностики. Замер диска может продолжаться после отката кода.
+Сохраните в RAM время и причину остановки, проверьте исходные файлы и
+дождитесь конца замера. После восстановления проверьте два свежих опроса
+и выполните запрос через anyT с аутентификацией. Сверьте SQLite с JSONL
+и сохранность всех событий в пределах срока хранения. Перенесите сведения
+о прежних разрывах в новую точку отсчёта. Разберите каждый новый, пропавший
+или продублированный разрыв.
 
 ## Учёт мобильных клиентов
 
