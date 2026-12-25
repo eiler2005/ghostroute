@@ -339,6 +339,44 @@ def evidence_id(*parts)
   Digest::SHA1.hexdigest(parts.map { |part| text(part) }.join('|'))
 end
 
+# Adjacent rows from one sampler publication share an end time. Check the
+# receipt and row count as a unit before accepting even the first row.
+def each_lan_delta(path, cutoff, warnings)
+  first_batch = nil
+  File.foreach(path, chomp: true).with_index.chunk { |line, _| line.partition('|').first }.each do |stamp, batch|
+    rows = batch.map { |line, index| [line.split('|', -1), index] }
+    next unless rows.any? { |parts, _| parts.length >= 14 }
+    finish = parse_time(stamp)
+    unless finish
+      warnings << { 'code' => 'unparsable_timestamp', 'source' => 'lan-flow-facts.tsv', 'line' => rows.first.last + 1, 'raw_ts' => stamp }
+      next
+    end
+    next if cutoff && finish < cutoff
+    first_batch ||= finish
+    start = nil
+    if rows.any? { |parts, _| parts.size == 22 || parts.size == 26 || parts.last&.start_with?('i1:') }
+      receipt = rows.first.first.last
+      match = /\Ai1:([1-9]\d{9}|-):([1-9]\d{0,3})\z/.match(receipt)
+      unless match && match[2].to_i == rows.size && rows.size <= 2400 &&
+             rows.all? { |parts, _| [21, 22, 26].include?(parts.size) && parts.last == receipt }
+        warnings << { 'code' => 'lan_flow_incomplete_batch', 'source' => 'lan-flow-facts.tsv', 'line' => rows.first.last + 1 }
+        next
+      end
+      start = Time.at(match[1].to_i).utc unless match[1] == '-'
+      if (start && start >= finish) || (cutoff && !start)
+        warnings << { 'code' => 'lan_flow_unverified_interval', 'source' => 'lan-flow-facts.tsv', 'line' => rows.first.last + 1 }
+        next
+      end
+      next if cutoff && start < cutoff
+      rows.each { |parts, _| parts.pop }
+    elsif cutoff && finish <= first_batch
+      # End-only legacy rows cannot prove the first surviving interval.
+      next
+    end
+    rows.each { |parts, index| yield parts, index, finish, start if parts.length >= 14 }
+  end
+end
+
 def valid_shared_descriptor?(value, started, cutoff)
   return false if value.bytesize > 384
   entries = value.split(',', -1)
@@ -461,23 +499,7 @@ else
   end
   lan_path = File.join(state_dir, 'lan-flow-facts.tsv')
   if File.file?(lan_path) && !File.zero?(lan_path)
-    first_batch = nil
-    File.readlines(lan_path, chomp: true).each_with_index do |line, index|
-      next if line.strip.empty?
-      parts = line.split('|', -1)
-      next if parts.length < 14
-      parsed_ts = parse_time(parts[0])
-      unless parsed_ts
-        warnings << { 'code' => 'unparsable_timestamp', 'source' => 'lan-flow-facts.tsv', 'line' => index + 1, 'raw_ts' => text(parts[0]) }
-        next
-      end
-      # LAN deltas have an end timestamp only. Their first retained batch
-      # after the cutoff can include bytes from before it, across all clients.
-      if origin.cutoff
-        next if parsed_ts < origin.cutoff
-        first_batch ||= parsed_ts
-        next if parsed_ts <= first_batch
-      end
+    each_lan_delta(lan_path, origin.cutoff, warnings) do |parts, index, parsed_ts, interval_start|
       next unless in_window?(parsed_ts, window_start, window_end)
       ts = parsed_ts.iso8601(3)
       # Grouped cumulative counters can replay bytes when connections close.
@@ -512,6 +534,7 @@ else
         'conn_state' => text(parts[19]),
         'raw_refs' => [{ 'source' => 'lan-flow-facts.tsv', 'line' => index + 1 }]
       }
+      row['interval_start_utc'] = interval_start.iso8601(3) if interval_start
       # Legacy hints expire after one hour. A live stream key survives only
       # while the router witnessed the same tuple and connection generation.
       streamed = parts.length == 25 && parts[24].match?(/\A[0-9a-f]{16}\z/)

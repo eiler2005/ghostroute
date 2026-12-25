@@ -3,6 +3,7 @@
 import hashlib
 import fcntl
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -404,6 +405,125 @@ class ProductionDns(unittest.TestCase):
             self.publish(stamp)
             self.assertEqual(self.names(), [""])
 
+    def test_interrupted_reader_and_consumer_agree_on_lease_and_expiry(self):
+        fixture = runpy.run_path(str(ROUTER.parent / "tests/test-lan-dns-guard.py"))
+        reader, clock = fixture["DNS"], fixture["Clock"]()
+        self.trial.rmdir()
+        self.globals["NAME_V2"] = str(self.state / "v2")
+        facts = Path(self.globals["STATE"])
+        facts.mkdir(0o700)
+        status = facts / "lan-flow-facts.status"
+        status.write_text("timestamp|ok|reason=sampled|facts=2\n")
+        status.chmod(0o600)
+        epoch = self.slot - 300
+        os.utime(status, (epoch,) * 2)
+        clock.time = lambda: epoch + clock.elapsed
+        clock.health = lambda at: (149 if at >= 180 else 220, 0, 12, 1, 0)
+        guard = reader.GuardedDNS(epoch, clock)
+        tokens, publish = reader.lease_tokens, reader.publish
+
+        # Match filesystem timestamps to the fixture clock. Let the actual
+        # writer bind the lease marker and sign both generations.
+        def leases_at(out, leases):
+            os.utime(out.name, (epoch + 150,) * 2)
+            return tokens(out, leases)
+
+        def publish_at(path, *args, **kwargs):
+            result = publish(path, *args, **kwargs)
+            os.utime(path + ".lock", (epoch + 150,) * 2)
+            return result
+
+        def capture(leases, _deadline):
+            while clock.elapsed < 210:
+                clock.sleep(1)
+                guard.check()
+                if clock.elapsed == 150:
+                    guard.checkpoint({(epoch + 12, CLIENT, PEER, "pair.invalid", 119)}, leases)
+            self.fail("memory guard did not stop the reader")
+
+        guard.capture_dns = capture
+        owners = {CLIENT: bytes.fromhex(self.mac.replace(":", ""))}
+        with patch.multiple(reader, STATE=str(self.state), FACTS=str(facts), MODE=str(self.marker),
+                            OWNER=os.getuid(), TRIAL=str(self.trial), NAME_V2=self.globals["NAME_V2"],
+                            guard_resources=clock.resources, read_leases=lambda *_: owners,
+                            lease_tokens=leases_at, publish=publish_at):
+            self.assertEqual(guard.run(), 1)
+        receipt = self.state / reader.GUARD_STATUS
+        os.utime(receipt, (epoch + 180,) * 2)
+        for start, expected in ((11, ""), (12, "pair.invalid"), (131, ""), (130, "pair.invalid")):
+            self.batch.write_text(f"{CLIENT}|{PEER}|443|tcp|10002|open|000000aa|{epoch + start}\n")
+            self.assertEqual(self.names(), [expected])
+        self.leases.write_text(f"0 02:00:00:00:00:02 {CLIENT}\n")
+        self.assertEqual(self.names(), [""])
+
+    def prefix(self):
+        self.trial.rmdir()
+        self.globals["NAME_V2"] = str(self.state / "v2")
+        self.wire = self.state / "lan-dns-prefix.tsv"
+        self.lock = self.state / "lan-dns-prefix.tsv.lock"
+        self.publish(self.slot - 150)
+        self.born = self.slot - 151
+        self.batch.write_text(f"{CLIENT}|{PEER}|443|tcp|10002|open|000000aa|{self.born}\n")
+        pair = [[i.st_dev, i.st_ino, i.st_mtime_ns, i.st_size] for i in (self.wire.stat(), self.lock.stat())]
+        self.receipt = dict(epoch=self.slot - 300, start_s=5, stop_s=201, prefix=dict(end_s=150),
+                            outcome="skipped", reason="iowait", partial=True, prefix_pair=pair)
+        self.write_receipt()
+
+    def write_receipt(self, **overrides):
+        path = self.state / "lan-dns-guard.status.json"
+        path.write_text(json.dumps(self.receipt | overrides))
+        path.chmod(0o600)
+        os.utime(path, (self.slot - 99,) * 2)
+
+    def test_partial_names_only_verified_starts_before_checkpoint(self):
+        self.prefix()
+        self.batch.write_text("".join(
+            f"{CLIENT}|{PEER}|443|tcp|{10000+i}|open|000000aa|{self.slot-age}\n"
+            for i, age in enumerate((171, 151, 150, 140))))
+        for reason in ("memory", "iowait"):
+            self.write_receipt(reason=reason)
+            self.assertEqual(self.names(30), ["", "wire.invalid", "", ""])
+            self.assertEqual(self.names(31), [""] * 4)
+        self.log_answer("log.invalid", self.slot - 141)
+        self.assertEqual(self.names()[-1], "log.invalid")
+
+    def test_partial_requires_matching_generation_and_receipt(self):
+        self.prefix()
+        for bad in (dict(epoch=self.slot - 600), dict(outcome="complete"), dict(partial=1),
+                    dict(reason="kernel_drops"), dict(planned_mode="dns"), dict(stop_s=100),
+                    dict(prefix=None), dict(prefix_pair=[]), dict(start_s=True),
+                    *(dict(prefix=dict(end_s=end)) for end in (149, 160, True, 150.0, "150"))):
+            with self.subTest(bad=bad):
+                self.write_receipt(**bad)
+                self.assertEqual(self.names(), [""])
+        self.write_receipt()
+        for path in (self.trial, Path(self.globals["NAME_V2"]), self.state / "lan-dns-answers.tsv"):
+            path.touch()
+            self.assertEqual(self.names(), [""])
+            path.unlink()
+        self.assertEqual(self.names(), ["wire.invalid"])
+        os.utime(self.lock, (self.slot - 149,) * 2)
+        self.assertEqual(self.names(), [""])
+
+    def test_partial_does_not_restore_a_journal_duplicate_after_lease_change(self):
+        self.prefix()
+        self.log_answer("wire.invalid", self.slot - 170)
+        self.leases.write_text(f"0 02:00:00:00:00:02 {CLIENT}\n")
+        self.assertEqual(self.names(), [""])
+        self.log_answer("other.invalid", self.born - 2)
+        self.assertEqual(self.names(), ["other.invalid"])
+
+    def test_partial_cannot_override_conflicting_or_expired_evidence(self):
+        self.prefix()
+        self.log_answer("other.invalid", self.born - 2)
+        bindings = list(events["bindings"](str(self.batch), str(self.journal),
+                                           str(self.hosts), self.slot))
+        self.assertEqual(bindings[0][9], "shared")
+        self.journal.unlink()
+        self.log_answer("wire.invalid", self.slot - 170)
+        self.batch.write_text(f"{CLIENT}|{PEER}|443|tcp|10002|open|000000aa|{self.slot-109}\n")
+        self.assertEqual(self.names(), [""])
+
     def test_bad_marker_disabled_or_missing_reader_keeps_the_journal(self):
         self.publish(self.slot - 7)
         self.log_answer("log.invalid", self.born - 4)
@@ -502,6 +622,24 @@ class Handoff(unittest.TestCase):
         f = self.fixture = fixtures["SamplerWindow"]()
         f.setUp()
         self.addCleanup(f.doCleanups)
+        # Exercise the actual date conversion across midnight, including
+        # wall-clock tests that happen to run just after the day rolls over.
+        f.env["BSD_DATE"] = "1" if sys.platform == "darwin" else "0"
+        f.stub("date", """
+            PATH=/usr/bin:/bin
+            if [ "$1" = -d ]; then
+                [ "$NO_EPOCH" != 1 ] || exit 1
+                if [ "$BSD_DATE" = 1 ]; then exec date -r "${2#@}" "$3"; fi
+                exec date -d "$2" "$3"
+            fi
+            if [ "$MIDNIGHT" = 1 ]; then
+                case "$1" in
+                  +%s) echo 1704067260 ;;
+                  *) echo "2024-01-01T00:01:00+0000|1704067260" ;;
+                esac
+            else
+                exec date "$@"
+            fi""")
         f.sample(1000)
         self.batch = f.ram / "lan-flow-facts.events"
 
@@ -716,14 +854,14 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(first[22], state)
                 self.stage({})
                 f.sample(210)
-                self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], first[21:])
+                self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:-1], first[21:-1])
                 # A later pre-birth refresh, outside the log duplicate window,
                 # supersedes that wire observation and expires exactly at birth.
                 wire.write_text(f"{born-2}|{CLIENT}|{PEER}|one.invalid|2\n"
                                 f"{born-5}|{CLIENT}|{PEER}|one.invalid|60\n")
                 self.stage({})
                 f.sample(220)
-                self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "expired", "", first[24]])
+                self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:-1], ["", "expired", "", first[24]])
 
     def test_later_independent_log_lookup_survives_earlier_expiry(self):
         self.use_bindings()
@@ -822,7 +960,7 @@ class Handoff(unittest.TestCase):
             log.write_text(f"{stamp}|{CLIENT}|one.invalid|A|{PEER}|answer|fixture|ok|source_seconds\n")
             self.stage({})
             f.sample(210)
-            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[20:], proof[20:])
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[20:-1], proof[20:-1])
             log.write_text("")
             host.write_text(f"{born+3}|{CLIENT}|{PEER}|443|tcp|10001|one.invalid\n")
             self.stage({})
@@ -833,7 +971,7 @@ class Handoff(unittest.TestCase):
             self.assertTrue(f.facts.read_text().startswith(first))
             for row in f.facts.read_text().splitlines()[-2:]:
                 self.assertEqual(row.split("|")[8], "20")
-                self.assertEqual(row.split("|")[21:], ["one.invalid", "flow_host", str(born+3), proof[24]])
+                self.assertEqual(row.split("|")[21:-1], ["one.invalid", "flow_host", str(born+3), proof[24]])
 
     def test_late_proof_requires_complete_lab_handoff_and_intact_origin(self):
         f = self.fixture
@@ -902,7 +1040,7 @@ class Handoff(unittest.TestCase):
         for size in (220, 230):
             self.stage({})
             f.sample(size)
-            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "expired", "", first[24]])
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:-1], ["", "expired", "", first[24]])
             wire.write_text("")
 
     def test_lab_late_shared_set_cannot_name_an_initially_blank_stream_after_rotation(self):
@@ -919,7 +1057,7 @@ class Handoff(unittest.TestCase):
             self.publish_lab_wire(born, [f"{name}.invalid" for name in names], 10)
             self.stage({})
             f.sample(size)
-            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "conflict", "", first[24]])
+            self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:-1], ["", "conflict", "", first[24]])
 
     def test_conflicting_names_stay_unassigned(self):
         self.use_bindings()
@@ -963,11 +1101,11 @@ class Handoff(unittest.TestCase):
         wire.write_text("")
         self.stage({})
         f.sample(300)
-        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[20:], first[20:])
+        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[20:-1], first[20:-1])
         wire.write_text(f"{born-3}|{CLIENT}|{PEER}|other.invalid|10\n")
         self.stage({})
         f.sample(400)
-        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:], ["", "conflict", "", first[24]])
+        self.assertEqual(f.facts.read_text().splitlines()[-1].split("|")[21:-1], ["", "conflict", "", first[24]])
 
     def test_failed_bindings_discard_partial_and_carried_names_but_keep_deltas(self):
         self.use_bindings()
@@ -984,7 +1122,7 @@ class Handoff(unittest.TestCase):
         rows = [line.split("|") for line in f.facts.read_text().splitlines()]
         self.assertCountEqual([row[8] for row in rows], ["200", "1000"])
         for row in rows:
-            self.assertEqual(row[21:], ["", "bindings_failed", "", ""])
+            self.assertEqual(row[21:-1], ["", "bindings_failed", "", ""])
         self.assertIn("|id-000000aa|", f.baseline.read_text())
         self.assertNotIn(".invalid", f.baseline.read_text())
 
@@ -1041,7 +1179,7 @@ class Handoff(unittest.TestCase):
         f.baseline.write_text(f"{previous}|id-000000aa|{now-7200}|{now-300}|{original.split('|', 1)[1]}\n")
         self.stage({})
         f.sample(1250)
-        self.assertEqual(f.facts.read_text().strip().split("|")[20:], original.split("|"))
+        self.assertEqual(f.facts.read_text().strip().split("|")[20:-1], original.split("|"))
 
     def test_late_conflict_or_proven_expiry_revokes_only_future_deltas(self):
         self.use_bindings()
@@ -1077,17 +1215,11 @@ class Handoff(unittest.TestCase):
             f.sample(350)
             self.assertTrue(f.facts.read_text().startswith(first))
             for line in f.facts.read_text().splitlines()[-2:]:
-                self.assertEqual(line.split("|")[21:], ["", reason, "", label[24]])
+                self.assertEqual(line.split("|")[21:-1], ["", reason, "", label[24]])
 
     def midnight_clock(self):
         # 2024-01-01 00:01 UTC, independent of the test host timezone.
-        self.fixture.stub("date", """
-            case "$1" in
-              +%s) echo 1704067260 ;;
-              -d) [ "$NO_EPOCH" != 1 ] || exit 1
-                  [ "${2#@}" -lt 1704067200 ] && echo 2023-12-31 || echo 2024-01-01 ;;
-              *) echo 2024-01-01T00:01:00+0000 ;;
-            esac""")
+        self.fixture.env.update(TZ="UTC", MIDNIGHT="1")
 
     def test_midnight_preserves_validated_stream_and_closed_event(self):
         self.midnight_clock()

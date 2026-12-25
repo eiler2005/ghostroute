@@ -188,6 +188,9 @@ test('named app bytes agree in client-day, flow coverage, client usage and dashb
     ['youtube.storage.googleapis.com', ''], ['YOUTUBE.content-storage-upload.googleapis.com', ''],
     ['school.mos.ru', 'Education / learning'], ['foxford.ru', 'Education / learning'],
     ['web.max.ru', 'MAX'], ['api.oneme.ru', ''],
+    ['imap.mail.me.com', 'iCloud Mail'], ['SMTP.MAIL.ME.COM', 'iCloud Mail'],
+    ['mail.me.com', ''], ['me.com', ''], ['imap.mail.me.com.example.invalid', ''],
+    ['m.smtp.mail.me.com', ''], ['notimap.mail.me.com', ''],
     ['other.mos.ru', ''], ['other.oneme.ru', ''], ['other.max.ru', ''],
     ['ad.web.max.ru', ''], ['foxford.ru.example.invalid', ''], ['other.school.mos.ru', ''],
     ['other.googleapis.com', ''], ['maps.googleapis.com.example.invalid', ''],
@@ -215,8 +218,18 @@ test('named app bytes agree in client-day, flow coverage, client usage and dashb
   }
 });
 
+test('mail endpoints require the exact verified service name', () => {
+  for (const host of ['IMAP.MAIL.ME.COM.', 'smtp.mail.me.com']) {
+    assert.equal(classifyDestination(host).category, 'client.mail.icloud');
+    assert.equal(classifyAppFamily(host).app_family, 'iCloud Mail');
+  }
+  for (const host of ['imap.mail.me.com.example.invalid', 'x.smtp.mail.me.com', 'notimap.mail.me.com']) {
+    assert.notEqual(classifyDestination(host).category, 'client.mail.icloud');
+  }
+});
+
 test('shared delivery requires all candidates to be eligible and service evidence always wins', () => {
-  for (const dns_qname of ['school.mos.ru', 'foxford.ru', 'web.max.ru']) {
+  for (const dns_qname of ['school.mos.ru', 'foxford.ru', 'web.max.ru', 'imap.mail.me.com', 'smtp.mail.me.com']) {
     const veto = { ...named, dns_qname, traffic_class:'service_background' };
     const conflict = { ...named, dns_qname, sni:'other.example.invalid' };
     for (const row of [veto, conflict]) {

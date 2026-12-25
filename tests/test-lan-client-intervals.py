@@ -30,9 +30,8 @@ class ClientIntervals(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         self.output = f.ram / "lan-client-intervals.json"
         shutil.copyfile(ROUTER / "lan-client-intervals.py", f.root / "lan-client-intervals.py")
-        f.script.write_text(f.script.read_text()
-                            .replace("/opt/bin/python3", sys.executable)
-                            .replace("start_epoch=\"$(date '+%s')\"", 'start_epoch="$INTERVAL_AT"'))
+        f.script.write_text(f.script.read_text().replace("/opt/bin/python3", sys.executable))
+        f.stub("date", 'case "$1" in +%s) echo "$INTERVAL_AT" ;; *) echo "2026-01-01T10:00:00+0000|$INTERVAL_AT" ;; esac')
         (f.root / "lan-flow-events.py").write_text("""
 import os, sys
 assert sys.argv[1] == "--identities"
@@ -147,7 +146,6 @@ class PartialHostLab(unittest.TestCase):
         reader = f.root / "lan-client-intervals.py"
         reader.write_text(reader.read_text().replace("/tmp/ghostroute-lab/state", lab)
                           .replace("LAB_OWNER = 0", f"LAB_OWNER = {f.root.stat().st_uid}"))
-        f.stub("date", 'case "$1" in +%s) echo "$INTERVAL_AT" ;; *) echo "2026-01-01T10:00:00+0000" ;; esac')
         f.stub("conntrack", """sed 's/tcp 6 100 ESTABLISHED/udp 17 100/;s/=443 /=8443 /g' "$FIXTURE" |
                               sed "s/192.0.2.10/${SRC}/g" """)
         self.stream = hashlib.sha256(f"{self.key}|{IDENTITY}|{self.born}".encode()).hexdigest()[:16]
@@ -184,7 +182,9 @@ class PartialHostLab(unittest.TestCase):
         self.poll(2, partial=True)
         self.assertIn("|media.example|flow_host|", self.fixture.baseline.read_text())
         # Partial event evidence must never promote this slot to a full v3 row.
-        self.assertEqual(len(self.fixture.facts.read_text().splitlines()[-1].split("|")), 20)
+        row = self.fixture.facts.read_text().splitlines()[-1].split("|")
+        self.assertEqual(len(row), 21)
+        self.assertTrue(row[-1].startswith("i1:"))
         self.poll(3, partial=True, sent=20, received=100)
         rows = self.poll(4)
         self.assertEqual([r["events"] for r in rows], [True, False, False, True])

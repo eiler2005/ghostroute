@@ -212,6 +212,7 @@ test("v2 uses fixed washouts and the full timeline, never chooses a remainder af
   const result = () => compareV2(log, [part], status);
   const complete = result();
   assert.equal(complete.comparisonReady, true);
+  assert.equal(complete.selectedUdpComparisonReady, true);
   assert.deepEqual(complete.slots.flatMap((slot, i) => slot.transition ? [i] : []), [0, 1, 6, 7, 18, 19]);
   assert.equal(complete.modes.dns.scored, 8);
   assert.equal(complete.modes.hosts.scored, 10);
@@ -228,9 +229,43 @@ test("v2 uses fixed washouts and the full timeline, never chooses a remainder af
   assert.equal(result().skipReasons.memory_below_100_mib, 1);
   assert.equal(result().diagnostics.unknownDropSlots, 1);
   assert.equal(result().comparisonReady, false);
+  assert.equal(result().selectedUdpComparisonReady, false);
   assert.equal(result().modes.hosts.score, null);
   assert.equal(result().modes.dns.score, null);
   assert.throws(() => compareV2(log, [part, part], status));
+});
+
+test("v2 distinguishes overall starts from a usable selected UDP comparison", () => {
+  const { log, status, part } = duration("abba");
+  const compare = () => compareV2(log, [part], status);
+  const validation = duration("validate-hosts", 25 * 300);
+  const control = prior => compareV2(validation.log, [validation.part], validation.status, prior).validation;
+  const full = compare();
+  assert.equal(control(full).status, "below_minimum");
+  assert.equal(control({ ...full, complete: false }).status, "insufficient");
+  for (const host of [-1, "1", 0.5, Number.MAX_SAFE_INTEGER]) {
+    const broken = structuredClone(full);
+    broken.modes.hosts.score.selectedUdpOpened.host = host;
+    assert.equal(control(broken).status, "insufficient");
+  }
+  for (const empty of [null, v2Counts(0, 0, 0, 0)]) {
+    for (const p of part.polls.slice(2, 6)) p.selectedUdpOpened = empty;
+    const thin = compare();
+    assert.equal(thin.complete, true);
+    assert.equal(thin.comparisonReady, true);
+    assert.equal(thin.selectedUdpComparisonReady, false);
+    assert.equal(control(thin).status, "insufficient");
+  }
+  assert.equal(control({ ...full, selectedUdpComparisonReady: undefined }).status, "insufficient");
+  for (const poll of validation.part.polls) {
+    const all = v2Counts(poll.all.bytes, poll.all.bytes, 0, poll.all.bytes);
+    Object.assign(poll, { all, opened: all, selectedUdpAll: null, selectedUdpOpened: null });
+  }
+  assert.equal(control(full).reason, "missing_selected_udp_evidence");
+  for (const poll of validation.part.polls) {
+    poll.selectedUdpAll = poll.selectedUdpOpened = poll.opened;
+  }
+  assert.equal(control(full).reason, "missing_selected_udp_evidence");
 });
 
 test("v2 requires a following handoff, unclipped counts, fresh poll times and no host contamination", () => {
@@ -284,19 +319,19 @@ test("v2 keeps lower post-import admission guarded and validates exactly nine fr
   assert.equal(run(prior).validation.status, "insufficient");
 });
 
-test("v2 validation compares exact bytes at 42.81% near MAX_SAFE_INTEGER", () => {
+test("v2 validation compares exact bytes at 45% near MAX_SAFE_INTEGER", () => {
   const abba = duration("abba");
   const prior = compareV2(abba.log, [abba.part], abba.status);
   const { log, status, part } = duration("validate-dns", 25 * 300);
   for (const delta of [-1, 0, 1]) {
     part.polls.forEach((poll, i) => {
       const bytes = 1_000_000_000_000_000;
-      const named = 428_100_000_000_000 + (i === 8 ? delta : 0);
+      const named = 450_000_000_000_000 + (i === 8 ? delta : 0);
       const all = v2Counts(bytes, named, 0, named);
       Object.assign(poll, { all, opened: all, selectedUdpAll: all, selectedUdpOpened: all, down: bytes - 1 });
     });
     const { validation } = compareV2(log, [part], status, prior);
-    assert.equal(validation.minimumPct, 42.81);
+    assert.equal(validation.minimumPct, 45);
     assert.equal(validation.status, delta < 0 ? "below_minimum" : "pass");
   }
 });

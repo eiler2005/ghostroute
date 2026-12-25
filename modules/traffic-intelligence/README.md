@@ -225,6 +225,20 @@ Console. Для проверки экрана используйте `./tests/ru
 
 ## Application catalog
 
+For iCloud Mail, match only the [IMAP and SMTP hosts published by Apple](https://support.apple.com/en-ie/102525).
+The match identifies the mail service at medium confidence. It cannot
+prove that a person read a message. The v3 facts adapter also distinguishes
+an embedded `dns` substring in a well-formed opaque video edge identifier
+from an explicit DNS label. Other background markers still veto app credit.
+These changes leave verified name bytes and shared CDN accounting intact.
+
+Для iCloud Mail подходят только [два адреса IMAP и SMTP из документации Apple](https://support.apple.com/en-ie/102525).
+Средняя уверенность относится к почтовому сервису. Факт чтения писем
+не устанавливается. Адаптер фактов v3 отличает вхождение `dns` внутри
+идентификатора узла видеосети известного формата от явной метки DNS.
+Остальные признаки фоновой службы по-прежнему исключают зачёт приложения.
+Объём подтверждённых имён и учёт общих CDN остаются прежними.
+
 Dedicated education and messaging portals use exact host matches at medium
 confidence. Check each published entry point against the service's own
 documentation. The parent zone, subdomains, similar names, unverified APIs
@@ -393,7 +407,7 @@ Unix. За 72 часа проверяются исходные измерени�
 
 For release acceptance run `./tests/run-traffic.sh --quality`. This
 [separate live check](../../docs/traffic-quality.md) requires verified links
-and current observations. The first stage needs at least 42.81% of measured
+and current observations. The first stage needs at least 45% of measured
 flow bytes to have a name, with a target of 60%. The calculation uses
 the union of verified DNS and independent connection names. At least 80%
 of those named bytes must map to a catalog application. Pure DNS below

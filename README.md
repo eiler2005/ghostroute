@@ -411,7 +411,7 @@ names, traffic types, tentative classifications and unknown bytes for the
 whole LAN. The operator laptop can be off.
 
 The [traffic release check](docs/traffic-quality.md) checks byte arithmetic
-and two byte-weighted rates. Require a verified name for 42.81% of observed LAN flow
+and two byte-weighted rates. Require a verified name for 45% of observed LAN flow
 bytes (target 60%) and at least 80% of those
 bytes matched to a catalog app. The report lists DNS alone and total app
 coverage separately. [Client traffic](modules/ghostroute-console/docs/client-traffic.md)

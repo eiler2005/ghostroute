@@ -649,7 +649,7 @@ has no network access or router keys. Console displays both results.
 Гипотезы о типе не повышают долю подтверждённых имён.
 
 The [release check](traffic-quality.md) validates byte arithmetic and live
-data sufficiency before requiring 42.81% name coverage and 80% application
+data sufficiency before requiring 45% name coverage and 80% application
 coverage within the named bytes. The
 [client views](../modules/ghostroute-console/docs/client-traffic.md) group
 measured traffic by stable client key and period. The RAM observer matches

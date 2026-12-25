@@ -385,13 +385,21 @@ export function contextV2(context, parts) {
 
 function validationV2(ready, kind, start, previous, polls) {
   const recentComparison = previous?.version === 2 && previous.diagnosticOnly === true &&
-    previous.kind === "abba" && previous.comparisonReady === true && isEpoch(previous.endEpoch) &&
+    previous.kind === "abba" && previous.complete === true && previous.comparisonReady === true &&
+    isEpoch(previous.endEpoch) &&
     Number.isSafeInteger(previous.latestCaptureEpoch) && previous.latestCaptureEpoch > previous.endEpoch &&
     start >= previous.latestCaptureEpoch;
   const reference = recentComparison ? "after_abba" : "missing_or_overlapping_abba";
   if (!ready || !recentComparison) return { status: "insufficient", reference };
   const score = scoreV2(polls), { all } = score;
   const blockBytes = [0, 3, 6].map(i => polls.slice(i, i + 3).reduce((n, p) => sum(n, p.all.bytes), 0));
+  // A DNS-heavy or TCP-only control cannot qualify the selected UDP reader.
+  const priorUdp = previous.modes?.hosts?.score?.selectedUdpOpened;
+  if (kind === "validate-hosts" && (previous.selectedUdpComparisonReady !== true ||
+      !nonnegative(priorUdp?.bytes) || !nonnegative(priorUdp?.host) || priorUdp.host === 0 ||
+      priorUdp.host > priorUdp.bytes || !score.selectedUdpOpened?.host)) {
+    return { status: "insufficient", reference, reason: "missing_selected_udp_evidence", blockBytes };
+  }
   const { criteria } = coverageCriteria(all.named, all.bytes, all.apps, all.dns);
   const enoughTraffic = blockBytes.every(n => n >= 10 * 1024 * 1024);
   const status = !enoughTraffic ? "insufficient" : criteria.destinationsPass && criteria.appsPass ? "pass" : "below_minimum";
@@ -484,10 +492,13 @@ export function compareV2(log, parts, status, previous) {
       score: complete ? scoreV2(included.map(slot => polls.get(slot.epoch))) : null };
   }) : null;
   const comparisonReady = Boolean(complete && blocks?.every(block => block.score.opened.bytes > 0));
+  // A separate data sufficiency check, not an automatic choice of reader.
+  const selectedUdpComparisonReady = comparisonReady &&
+    blocks.every(({ score }) => score.selectedUdpOpened?.bytes > 0);
   const validation = status.kind.startsWith("validate-") ?
     validationV2(complete, status.kind, start, previous, plan.map((_, i) => polls.get(start + i * SLOT))) : null;
   return { diagnosticOnly: true, version: 2, kind: status.kind, startEpoch: start, endEpoch: end, complete,
-    comparisonReady, validation, latestCaptureEpoch, slots, blocks, modes, memory, skipReasons, pollIssues,
+    comparisonReady, selectedUdpComparisonReady, validation, latestCaptureEpoch, slots, blocks, modes, memory, skipReasons, pollIssues,
     lossReasons, diagnostics };
 }
 

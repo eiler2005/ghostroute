@@ -15,7 +15,7 @@ const P2P_POLL_MINIMUM_BYTES = 1024 * 1024;
 const P2P_POLL_MINIMUM_PEERS = 4;
 
 // Use the same byte thresholds for snapshots and trial comparisons, before rounding.
-const DESTINATIONS_MINIMUM_BP = 4281n;
+const DESTINATIONS_MINIMUM_BP = 4500n;
 const DESTINATIONS_TARGET = 60;
 const DNS_TARGET = 80;
 const APPS_MINIMUM = 80;

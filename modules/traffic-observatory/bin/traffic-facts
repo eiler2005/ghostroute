@@ -198,10 +198,20 @@ def dns_status_for(link_type, confidence, ts_source)
   confidence.to_s.empty? ? 'no_match' : 'exact'
 end
 
+# The opaque edge ID can contain "dns" by chance. Exempt only that marker.
+def dns_in_video_edge_id?(host)
+  return false unless host.ascii_only?
+  match = /\Arr?[0-9]{1,3}---sn-([a-z0-9][a-z0-9-]*[a-z0-9])\.googlevideo\.com\z/i.match(host)
+  return false unless match && host.index('.') <= 63
+  id = match[1].downcase
+  id.scan('dns').length == 1 && id.match?(/[a-z0-9]dns[a-z0-9]/)
+end
+
 def traffic_class_for(destination)
   value = text(destination).downcase
   return 'personal_cloud' if value.match?(/icloud|google (drive|photos)|photos\.google|drive\.google|dropbox|onedrive|sharepoint|backup/)
-  return 'service_background' if value.match?(/dns|resolver|ocsp|crash|analytics|app-measurement|connectivity|gvt|gstatic|ntp|telemetry|push\.apple|itunes|mzstatic|cloudfront|akamai|fastly|cloudflare/)
+  return 'service_background' if value.match?(/resolver|ocsp|crash|analytics|app-measurement|connectivity|gvt|gstatic|ntp|telemetry|push\.apple|itunes|mzstatic|cloudfront|akamai|fastly|cloudflare/)
+  return 'service_background' if value.include?('dns') && !dns_in_video_edge_id?(text(destination))
   return 'unclassified' if value.empty? || value.include?('unknown/unattributed') || value == 'other/ip'
   'client'
 end

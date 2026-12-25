@@ -335,7 +335,41 @@ def v2_dns_handoff(now, publication):
         return False
 
 
-def production_wire(path, now, peers, opt_in, *, handoff_at=None):
+def prefix_handoff(now):
+    """Only a stopped ordinary reader may offer its earlier checkpoint."""
+    offset = (int(now) - 60) % 300
+    epoch = int(now) - offset - 300
+    path = PRODUCTION_EVIDENCE + "/lan-dns-guard.status.json"
+    try:
+        if (offset > 30 or path_present(NAME_V2) or path_present(NAME_TRIAL)
+                or path_present(STATE + "/dns.partial.disabled")
+                or path_present(PRODUCTION_EVIDENCE + "/lan-dns-answers.tsv")):
+            return None
+        directory = os.lstat(PRODUCTION_EVIDENCE)
+        if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+            return None
+        import json
+
+        with open(path, "rb", opener=nofollow) as source:
+            info = os.fstat(source.fileno())
+            version = private_file_version(info)
+            if not 0 < info.st_size <= 2048 or not epoch + 150 <= info.st_mtime < epoch + 300:
+                return None
+            row = json.loads(source.read(2049))
+        start, end, stop = row["start_s"], row["prefix"]["end_s"], row["stop_s"]
+        if (row["epoch"] != epoch or row["outcome"] != "skipped" or "planned_mode" in row
+                or row["reason"] not in ("memory", "iowait") or row.get("partial") is not True
+                or any(type(value) is not int for value in (row["epoch"], start, end, stop))
+                or not (0 <= start <= 25 and 150 <= end < 160 and end <= stop < 300)
+                or row.get("batch") is not None or row.get("candidate") is not None
+                or file_version(os.lstat(path)) != version):
+            return None
+        return (epoch + start, epoch + end, row["prefix_pair"], version)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def production_wire(path, now, peers, opt_in, *, handoff_at=None, checkpoint=None):
     directory = os.path.dirname(path)
     lock_path = path + ".lock"
     handoff_at = now if handoff_at is None else handoff_at
@@ -350,9 +384,16 @@ def production_wire(path, now, peers, opt_in, *, handoff_at=None):
                 marker, publication = os.fstat(lock.fileno()), os.fstat(batch.fileno())
                 lock_version = private_file_version(marker)
                 batch_version = private_file_version(publication)
-                if (not all(recent_handoff(row, handoff_at) for row in (marker, publication)) or
-                        not 0 < marker.st_size <= WIRE_LIMIT * 32 or marker.st_size % 32 or
-                        not 0 < publication.st_size <= WIRE_LIMIT * 320 or
+                limit = 1024 if checkpoint else WIRE_LIMIT
+                if checkpoint:
+                    pair = [[f.st_dev, f.st_ino, f.st_mtime_ns, f.st_size] for f in (publication, marker)]
+                    if (not opt_in or checkpoint[2] != pair or not all(
+                            checkpoint[1] <= f.st_mtime < checkpoint[1] + 10 for f in (marker, publication))):
+                        return {}, {}
+                elif not all(recent_handoff(row, handoff_at) for row in (marker, publication)):
+                    return {}, {}
+                if (not 0 < marker.st_size <= limit * 32 or marker.st_size % 32 or
+                        not 0 < publication.st_size <= limit * 320 or
                         (opt_in and publication.st_mtime_ns < opt_in[-2])):
                     return {}, {}
                 if opt_in and not v2_dns_handoff(handoff_at, publication):
@@ -364,17 +405,17 @@ def production_wire(path, now, peers, opt_in, *, handoff_at=None):
                 prefix = f"{publication.st_ino}|{publication.st_mtime_ns}|{publication.st_size}|".encode()
                 owners = current_wire_owners(prefix, tokens, now, DHCP_LEASES)
                 wire, unowned = {}, {}
-                for index in range(WIRE_LIMIT + 1):
+                for index in range(limit + 1):
                     line = batch.readline(321)
                     if not line:
                         break
-                    if index == WIRE_LIMIT or len(line) > 320 or not line.endswith(b"\n"):
+                    if index == limit or len(line) > 320 or not line.endswith(b"\n"):
                         return {}, {}
                     row = wire_row(line[:-1].decode("ascii").split("|"))
                     if row is None:
                         return {}, {}
                     peer, packet = row
-                    if packet[0] > publication.st_mtime:
+                    if packet[0] > publication.st_mtime or (checkpoint and packet[0] > checkpoint[1]):
                         return {}, {}
                     if peer in peers:
                         target = wire if peer[0] in owners else unowned
@@ -384,6 +425,7 @@ def production_wire(path, now, peers, opt_in, *, handoff_at=None):
                         file_version(os.lstat(lock_path)) != lock_version or
                         file_version(os.lstat(path)) != batch_version or
                         current_wire_owners(prefix, tokens, now, DHCP_LEASES) != owners or
+                        (checkpoint and prefix_handoff(now) != checkpoint) or
                         (opt_in and not v2_dns_handoff(handoff_at, publication)) or
                         not production_wire_allowed(directory, opt_in)):
                     return {}, {}
@@ -602,8 +644,14 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
     production = not lab and PRODUCTION_EVIDENCE in (os.path.abspath(directory), os.path.realpath(directory))
     opt_in = dns_opt_in() if production else None
     wire, old_wire, old_unowned = {}, {}, {}
+    checkpoint = None
     if production:
         wire, unowned = production_wire(os.path.join(PRODUCTION_EVIDENCE, "lan-dns-answers.tsv"), now, peers, opt_in)
+        if opt_in and not wire and not unowned:
+            checkpoint = prefix_handoff(now)
+            if checkpoint:
+                wire, unowned = production_wire(PRODUCTION_EVIDENCE + "/lan-dns-prefix.tsv",
+                                                now, peers, opt_in, checkpoint=checkpoint)
         if not wire and not unowned:
             old_wire, old_unowned = v2_transition_veto(now, peers, opt_in)
         for peer, packets in unowned.items():
@@ -650,17 +698,26 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
     resolved, expired = {}, set()
     for key, (ident, born) in starts.items():
         peer = key[:2], born
+        # A partial generation says nothing about starts outside its
+        # observed span. Keep the independent journal intact there.
+        in_window = not checkpoint or checkpoint[0] <= born < checkpoint[1]
+        packets = wire.get(key[:2], ()) if in_window else ()
         if peer not in resolved:
             names = resolved[peer] = {}
             # A later short or zero TTL can invalidate a previously longer
             # answer for this name. Only wire observations have such proof.
             revoked, confirmed = {}, set()
-            for ts, name, ttl in wire.get(key[:2], ()):
+            for ts, name, ttl in packets:
                 if ttl and 0 <= born - ts <= 600:
                     confirmed.add(name)
                 if ttl <= born - ts <= 600:
                     revoked[name] = max(revoked.get(name, 0), ts)
-            answers = transition_veto(dns.get(key[:2], ()), old_wire.get(key[:2], ()),
+            answers = dns.get(key[:2], ())
+            if not in_window:
+                # Only the packet prefix is ineligible. Keep journal
+                # entries and the vetoes for matching duplicates.
+                answers = answers[len(wire.get(key[:2], ())):]
+            answers = transition_veto(answers, old_wire.get(key[:2], ()),
                                       old_unowned.get(key[:2], ()), born)
             for ts, name, ttl in answers:
                 age = born - ts
@@ -695,7 +752,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                     previous[domain] = born - int(age)
             if not (names.keys() | direct.keys()) <= previous.keys() or len(direct) > 1:
                 source = "conflict"
-            elif wire_revoked(previous, born, wire.get(key[:2], ())):
+            elif wire_revoked(previous, born, packets):
                 source = "expired"
             elif promote and direct and stream == stream_key and valid_shared(
                     key, born, stream, digest, descriptor, previous):
@@ -736,7 +793,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
             if source in ("conflict", "shared") or (name and name != old_name):
                 name, source, when = "", "conflict", ""
             elif not (source == "expired" and old_source == "dns_answer" and
-                      wire_revoked({old_name: observed}, born, wire.get(key[:2], ()))):
+                      wire_revoked({old_name: observed}, born, packets)):
                 # Eviction or an unrelated expiry is not a contradiction.
                 continue
         yield ("bind", *key, ident, born, name, source, when, stream_key)

@@ -72,7 +72,7 @@ test("summary labels type and confidence in both languages and keeps unknown key
 });
 
 test("release JSON and text use the same fail-closed verdict at a rounding boundary", () => {
-  for (const [named, status, code] of [[4_281_000, "pass", 0], [4_280_999, "below_minimum", 1]]) {
+  for (const [named, status, code] of [[4_500_000, "pass", 0], [4_499_999, "below_minimum", 1]]) {
     const input = fixture({ named });
     const json = run(input, "--check");
     const result = JSON.parse(json.stdout);
@@ -80,8 +80,8 @@ test("release JSON and text use the same fail-closed verdict at a rounding bound
     assert.equal(json.status, code);
     const text = run(input, "--check", "--summary", "en");
     assert.equal(text.status, code);
-    assert.match(text.stdout, new RegExp(`42\\.81% .*minimum 42\\.81% — ${code ? "not met" : "met"}`));
-    assert.match(formatTrafficTypeSummary(result, "ru", { check: true }), /минимум 42,81\s%/);
+    assert.match(text.stdout, new RegExp(`45% .*minimum 45% — ${code ? "not met" : "met"}`));
+    assert.match(formatTrafficTypeSummary(result, "ru", { check: true }), /минимум 45\s%/);
     assert.match(text.stdout, /Polls — 9 \/ 9/);
     assert.match(text.stdout, /Sample window \(UTC\) — \d{4}-\d{2}-\d{2}T/);
     assert.match(text.stdout, /Measured flow volume \(F\) — 85\.83 MiB/);

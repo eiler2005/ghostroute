@@ -19,7 +19,7 @@ connection unnamed.
    reader never starts from this scheduler.
 2. The reader matches the question, client, resolver and reply. It checks
    the DHCP lease before and after capture and limits the TTL to ten minutes.
-   Only a finished batch can replace the RAM file. The lock carries lease
+   Only a finished batch can replace the main RAM file. The lock carries lease
    tokens tied to this exact generation. No packets or USB logs are saved.
 3. At the next poll, `lan-flow-events.py` accepts a pair written in the
    previous slot's final 20 seconds, within 30 seconds of the new slot.
@@ -85,14 +85,29 @@ its fact count with the VPS sample count and check for clipped input or
 dropped groups. A skipped shell launch has no reader record. A reboot clears
 RAM. Treat missing records as unknown. Keep all evidence private.
 
-The standard `--guarded` reader can record a diagnostic `prefix` when a
-capture stops early. At 150–159 seconds into the slot it checks resources,
-packet drops and leases. It counts distinct clients and answers with positive
-or zero TTL, using the shortest TTL per answer. A later stop preserves only
-these counts and the checkpoint time. They contain no addresses or names.
-This checkpoint cannot supply evidence to the next poll or qualify a slot.
-Completed captures omit it. The comparison reader uses its own full-slot
-checks. The history keeps whole records within 128 KiB.
+### Early DNS answers
+
+At 150–159 seconds the ordinary `--guarded` reader checks packet loss,
+resources and leases. The private history records only counts and timing in
+`prefix`, including zero TTL answers. It keeps whole records within 128 KiB.
+Before the channel poll at +180 seconds the reader may also save up to
+1,024 answers in the separate private tmpfs pair `lan-dns-prefix.tsv` and
+`.lock`. This requires at least 200 MiB available, RSS at most 30 MiB and
+I/O wait below 10%. Prior complete answers count towards the cap and retain
+their expiry and conflict checks. No extra collection runs under pressure.
+
+Only a subsequent `memory` or `iowait` stop with `partial=true` permits this
+handoff. Within 30 seconds of the next slot the consumer checks the receipt,
+both file generations, lease, TTL and observed connection start. The start
+must fall within the captured span, strictly before the checkpoint. A complete
+batch takes precedence. Partial windows stay `skipped`. They cannot pass the
+reader check or supply the comparison trial. Missing proof gives no credit.
+
+The next ordinary run retires its previous verified checkpoint. An orphaned
+file blocks new checkpoints. Inspect it only after the reader exits. To
+disable this path alone until reboot, place `dns.partial.disabled` in
+`/tmp/ghostroute-lan-flow`. Remove that flag to resume. Upgrade both readers
+together between polls. Keep the ordinary counters and resolver unchanged.
 
 ## Native observer qualification
 
@@ -236,12 +251,29 @@ Linux ARM64. Нужны свежий отказ оболочки `start_memory`,
 записи не будет. При перезагрузке история в памяти очищается.
 Отсутствие записи означает, что результат неизвестен. Данные приватны.
 
-При досрочной остановке обычного сборщика `--guarded` журнал может
-содержать поле `prefix`. На 150–159-й секунде интервала сборщик проверяет
-ресурсы, потери пакетов и аренды адресов. Он считает уникальных клиентов
-и ответы с положительным и нулевым TTL, выбирая кратчайший TTL для каждого
-ответа. Сохраняются только счётчики и время проверки, без адресов и имён.
-Эти данные служат для диагностики. Они не поступают в следующий опрос
-и не засчитываются как полный интервал. При успешном завершении поле
-удаляется. В сравнительном режиме действуют отдельные проверки полного
-интервала. Журнал хранит целые записи в пределах 128 КиБ.
+### Ответы DNS за первую часть интервала
+
+На 150–159-й секунде штатный сборщик `--guarded` проверяет потери пакетов,
+ресурсы и аренды адресов. В поле `prefix` закрытого журнала остаются только
+время и счётчики, включая ответы с нулевым TTL. Журнал хранит целые записи
+в пределах 128 КиБ. До опроса каналов на 180-й секунде сборщик может также
+сохранить до 1 024 ответов в отдельной паре `lan-dns-prefix.tsv` и `.lock`
+в закрытом каталоге tmpfs. Для этого нужны минимум 200 МиБ доступной памяти,
+RSS до 30 МиБ и ожидание I/O ниже 10%. Учитываются перенесённые ответы
+прошлого полного окна, сроки действия и конфликты. При нехватке ресурсов
+дополнительный сбор не запускается.
+
+Только последующая остановка по `memory` или `iowait` с отметкой
+`partial=true` разрешает использовать пару. В первые 30 секунд следующего
+интервала обработчик проверяет квитанцию, поколения обоих файлов, аренду,
+TTL и начало соединения. Оно должно попасть в наблюдавшийся отрезок строго
+до контрольной точки. Полная выборка имеет приоритет. Неполное окно
+остаётся в статусе `skipped`. Оно не проходит проверку сборщика и не даёт
+имён в сравнительном пилоте. Недостаточные свидетельства отклоняются.
+
+Следующий штатный запуск убирает свою прошлую проверенную копию. Файл без
+подтверждения блокирует новые копии. Проверяйте его только после остановки
+сборщика. Для отключения этого механизма до перезагрузки создайте
+`dns.partial.disabled` в `/tmp/ghostroute-lan-flow`. Для возврата удалите
+этот флаг. Обновляйте оба обработчика между опросами. Счётчики и настройки
+системного DNS сохраняются.

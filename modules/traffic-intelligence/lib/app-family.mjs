@@ -1,4 +1,4 @@
-import { classifyDestination, MEET_EXACT_HOSTS } from "./classification.mjs";
+import { classifyDestination, ICLOUD_MAIL_HOSTS, MEET_EXACT_HOSTS } from "./classification.mjs";
 import { hasConnectionHost, validName } from "./traffic-name-evidence.mjs";
 
 function text(value, fallback = "") {
@@ -205,6 +205,7 @@ const RULES = [
     "vmailru.net",
     "myteam.vmailru.net",
   ]),
+  rule("iCloud Mail", "productivity_mail", "client", "medium", [], { exactHosts: ICLOUD_MAIL_HOSTS }),
   rule("Apple / iCloud", "apple_ecosystem", "mixed_client_system", "medium", [
     "apple.com",
     "icloud.com",

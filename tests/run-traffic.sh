@@ -102,6 +102,7 @@ case "${1:-}" in
     python3 "$ROOT/modules/traffic-observatory/tests/test_traffic_origin.py"
     python3 "$ROOT/modules/traffic-observatory/tests/test_channel_d_spool.py"
     python3 "$ROOT/tests/test-traffic-facts-index.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test_traffic_class.py"
     python3 "$ROOT/tests/test-traffic-evidence-retention.py"
     python3 "$ROOT/tests/test-universal-traffic-evidence.py"
     bash "$ROOT/tests/test-traffic-summary-midnight.sh"

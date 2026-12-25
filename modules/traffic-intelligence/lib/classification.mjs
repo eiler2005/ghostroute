@@ -163,6 +163,7 @@ function isAppleSystemDomain(value) {
 export const MEET_EXACT_HOSTS = Object.freeze([
   "meet.turns.goog", "workspace.turns.goog", "meetings.googleapis.com",
 ]);
+export const ICLOUD_MAIL_HOSTS = Object.freeze(["imap.mail.me.com", "smtp.mail.me.com"]);
 
 export function classifyDestination(input) {
   const row = input && typeof input === "object" ? input : {};
@@ -452,11 +453,12 @@ export function classifyDestination(input) {
       traffic_purpose: "developer_tool",
     });
   }
-  if (includesAny(value, ["imap.gmail.com", "gmail.com", "mail.google.com", "imap.mail.me.com"])) {
+  const iCloudMail = ICLOUD_MAIL_HOSTS.includes(value.replace(/\.$/, ""));
+  if (iCloudMail || includesAny(value, ["imap.gmail.com", "gmail.com", "mail.google.com"])) {
     return result(input, {
       value,
-      category: value.includes("mail.me.com") ? "client.mail.icloud" : "client.mail.gmail",
-      provider: value.includes("mail.me.com") ? "apple" : "google",
+      category: iCloudMail ? "client.mail.icloud" : "client.mail.gmail",
+      provider: iCloudMail ? "apple" : "google",
       traffic_class: "client",
       decision_hint: "monitor",
       confidence: "medium",

@@ -96,7 +96,8 @@ class GuardedDNSTest(unittest.TestCase):
         self.status_file = self.state / DNS.GUARD_STATUS
         self.history_file = self.state / DNS.GUARD_HISTORY
         patcher = patch.multiple(DNS, STATE=str(self.state), FACTS=str(self.facts),
-                                 TRIAL=str(self.trial), MODE=str(self.mode), OWNER=os.getuid(),
+                                 TRIAL=str(self.trial), NAME_V2=str(base / "v2"),
+                                 MODE=str(self.mode), OWNER=os.getuid(),
                                  guard_resources=lambda: self.clock.resources())
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -311,25 +312,29 @@ class GuardedDNSTest(unittest.TestCase):
                 self.assertEqual(self.status()["reason"], "memory")
                 self.assertEqual(self.status()["stop_s"], 8)
 
-    def timed_reader(self, *, idle=False, drops=(0, 0), changed=False, stop=180):
-        self.clock.health = lambda at: (220, 0, 12, 1, 15 if at >= stop else 0)
+    def timed_reader(self, *, idle=False, drops=(0, 0), changed=False, stop=180, memory=False):
+        offset = self.guard.epoch - EPOCH
+        stop += offset
+        self.clock.health = lambda at: (149 if memory and at >= stop else 220, 0, 12, 1,
+                                        15 if not memory and at >= stop else 0)
         reader = FixtureSocket(self.clock, idle)
         losses = iter(drops)
         reader.getsockopt = lambda *_: struct.pack("=II", 10, next(losses))
         def leases(*_):
-            return {CLIENT: bytes([1]) * 6 if changed and self.clock.elapsed >= 150 else MAC}
+            return {CLIENT: bytes([1]) * 6 if changed and self.clock.elapsed >= 150 + offset else MAC}
+        row = (ROW[0] + offset, *ROW[1:])
         with patch.object(DNS, "time", self.clock), patch.object(
             socket, "AF_PACKET", 17, create=True
         ), patch.object(socket, "socket", return_value=reader), patch.object(
             DNS, "dns_filter"
         ), patch.object(DNS.fcntl, "ioctl", return_value=bytes(24)), patch.object(
-            DNS, "consume", return_value=[ROW, (*ROW[:3], "zero.invalid", 0),
-                                          (*ROW[:3], "zero.invalid", 120)]
+            DNS, "consume", return_value=[row, (*row[:3], "zero.invalid", 0),
+                                          (*row[:3], "zero.invalid", 120)]
         ), patch.object(DNS, "read_leases", side_effect=leases):
             self.guard.run()
         return self.status()
 
-    def test_interrupted_slot_retains_only_anonymous_prefix(self):
+    def test_interrupted_slot_keeps_verified_prefix_and_anonymous_history(self):
         for idle in (False, True):
             with self.subTest(idle=idle):
                 self.reset_slot(EPOCH)
@@ -339,9 +344,57 @@ class GuardedDNSTest(unittest.TestCase):
                                                        positive=int(not idle), zero=int(not idle)))
                 self.assertIsNone(status["rows"])
                 self.assertFalse(self.output.exists())
+                self.assertEqual(status.get("partial", False), not idle)
+                if not idle:
+                    prefix = self.state / "lan-dns-prefix.tsv"
+                    self.assertEqual(prefix.read_text().splitlines(), [
+                        "|".join(map(str, ROW)), "|".join(map(str, (*ROW[:3], "zero.invalid", 0)))])
+                    self.assertEqual(prefix.stat().st_mode & 0o777, 0o600)
                 for text in (self.status_file.read_text(), self.history_file.read_text()):
                     self.assertNotIn(".invalid", text)
                     self.assertNotIn(CLIENT, text)
+
+    def test_memory_stop_uses_only_an_existing_checkpoint(self):
+        for stop in (80, 180):
+            with self.subTest(stop=stop):
+                self.reset_slot(EPOCH)
+                status = self.timed_reader(memory=True, stop=stop)
+                self.assertEqual(status["reason"], "memory")
+                self.assertEqual(status["stop_s"], stop)
+                self.assertEqual(status.get("partial", False), stop > 150)
+                self.assertEqual(status["outcome"], "skipped")
+                self.assertFalse(self.output.exists())
+
+    def test_prefix_preserves_verified_history_but_never_carries_itself(self):
+        self.assertEqual(self.run_reader(), (0, 1))
+        self.reset_slot(EPOCH + 300)
+        status = self.timed_reader()
+        prefix = self.state / "lan-dns-prefix.tsv"
+        self.assertTrue(status["partial"])
+        self.assertEqual(status["prefix_pair"], [
+            DNS.evidence_signature(str(prefix)), DNS.evidence_signature(str(prefix) + ".lock")])
+        self.assertEqual(len(prefix.read_text().splitlines()), 3)
+        self.reset_slot(EPOCH + 600)
+        self.assertTrue(self.timed_reader()["partial"])
+        self.assertEqual(len(prefix.read_text().splitlines()), 2)
+
+    def test_optional_prefix_never_truncates_or_overlaps_a_pilot(self):
+        with patch.object(DNS, "PREFIX_LIMIT", 2):
+            self.assertNotIn("partial", self.timed_reader())
+        for flag in (self.facts / "dns.partial.disabled", Path(DNS.NAME_V2)):
+            self.reset_slot(EPOCH)
+            flag.touch()
+            self.assertNotIn("partial", self.timed_reader())
+            flag.unlink()
+        self.assertFalse((self.state / "lan-dns-prefix.tsv").exists())
+
+    def test_foreign_prefix_cannot_block_a_complete_observation(self):
+        prefix = self.state / "lan-dns-prefix.tsv"
+        self.write(prefix, b"unrelated")
+        status = self.timed_reader(stop=400)
+        self.assertEqual(status["outcome"], "complete")
+        self.assertEqual(prefix.read_bytes(), b"unrelated")
+        self.assertTrue(self.output.exists())
 
     def test_checkpoint_never_hides_packet_loss_or_claims_a_full_slot(self):
         for first, last in ((1, 0), (0, 1)):
@@ -349,6 +402,8 @@ class GuardedDNSTest(unittest.TestCase):
                 self.reset_slot(EPOCH)
                 status = self.timed_reader(drops=(first, last), stop=400)
                 self.assertEqual((status["outcome"], status["reason"]), ("skipped", "kernel_drops"))
+                self.assertNotIn("partial", status)
+                self.assertFalse((self.state / "lan-dns-prefix.tsv").exists())
                 if first:
                     self.assertNotIn("prefix", status)
                 self.assertFalse(self.output.exists())
@@ -356,6 +411,7 @@ class GuardedDNSTest(unittest.TestCase):
         full = self.timed_reader(stop=400)
         self.assertEqual((full["outcome"], full["rows"]), ("complete", 2))
         self.assertNotIn("prefix", full)
+        self.assertFalse((self.state / "lan-dns-prefix.tsv").exists())
 
     def test_checkpoint_requires_stable_leases_and_live_guard(self):
         self.assertNotIn("prefix", self.timed_reader(changed=True))

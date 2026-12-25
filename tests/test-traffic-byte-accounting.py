@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import unittest
 
@@ -42,7 +43,8 @@ class ByteAccounting(unittest.TestCase):
         loadavg = f.root / 'loadavg'
         loadavg.write_text('0.01 0.02 0.03\n')
         f.script.write_text(f.script.read_text().replace('/proc/loadavg', str(loadavg)))
-        f.stub('date', 'case "$1" in +%s) echo "$EPOCH" ;; *) echo "$STAMP" ;; esac')
+        (f.root / 'boot').write_text('0' * 36 + '\n')
+        f.stub('date', 'case "$1" in +%s) echo "$EPOCH" ;; *) echo "$STAMP|$EPOCH" ;; esac')
         f.stub('ipset', f'[ "$1" != save ] || {{ echo "create GR_A_FULL_VPS hash:ip family inet"; exit 0; }}\n[ "$2" = STEALTH_DOMAINS ] && [ "$3" = {VPS} ]')
         self.poll(0, [(10001, 100, BASE), (10002, 300, 500)], (900, 400), (500, 700))
         self.assertFalse(f.facts.exists())
@@ -66,7 +68,7 @@ class ByteAccounting(unittest.TestCase):
             f'{stamp(2)}|1|VPS|reality-out|{VPS}:443|{VPS}|443|fixture|ok|||{CLIENT}|Home Wi-Fi/LAN|tcp\n'
             f'{stamp(2)}|2|Direct|direct-out|{DIRECT}:443|{DIRECT}|443|fixture|ok|||{CLIENT}|Home Wi-Fi/LAN|udp\n')
 
-    def poll(self, step, parallel, direct, other):
+    def poll(self, step, parallel, direct, other, *, elapsed=None, fail_move=''):
         f = self.fixture
         rows = [(VPS, port, up, down) for port, up, down in parallel]
         rows.extend([(DIRECT, 11001, *direct), (OTHER, 12001, *other)])
@@ -76,20 +78,143 @@ class ByteAccounting(unittest.TestCase):
                 proto = 'udp 17 90' if peer == DIRECT else 'tcp 6 90 ESTABLISHED'
                 stream.write(f'ipv4 2 {proto} src={CLIENT} dst={peer} sport={port} dport=443 bytes={up} '
                              f'src={peer} dst={CLIENT} sport=443 dport={port} bytes={down}\n')
-        env = dict(f.env, FIXTURE=str(fixture), EPOCH=str(int(START.timestamp()) + step * 300),
+        age = step * 300 if elapsed is None else elapsed
+        (f.root / 'uptime').write_text(f'{age}.25 0.00\n')
+        env = dict(f.env, FIXTURE=str(fixture), FAIL_MOVE=fail_move, EPOCH=str(int(START.timestamp()) + step * 300),
                    STAMP=stamp(step).replace('.000Z', '+0000'))
         subprocess.run(['sh', f.script], env=env, cwd=f.root, check=True, timeout=10)
 
-    def read(self):
+    def read(self, cutoff=None):
         f = self.fixture
         # Keep the Ruby wrappers off the live router and out of operator data.
         env = dict(PATH=os.environ['PATH'], HOME=str(f.root), GHOSTROUTE_TRAFFIC_STATE_DIR=str(f.ram),
-                   GHOSTROUTE_TRAFFIC_WINDOW_NOW=stamp(4), GHOSTROUTE_TRAFFIC_WINDOW_TZ='UTC',
+                   GHOSTROUTE_TRAFFIC_WINDOW_NOW=stamp(9), GHOSTROUTE_TRAFFIC_WINDOW_TZ='UTC',
                    GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN='0',
                    GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE='0',
                    GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE='0')
+        if cutoff:
+            origin = f.root / 'origin'
+            origin.mkdir(exist_ok=True, mode=0o700)
+            (origin / 'cutoff.txt').write_text(cutoff + '\n')
+            (origin / 'interface-counters.tsv').write_text(cutoff + '|wan0|0|0\n')
+            for name in ('mobile-reality-counters.tsv', 'lan-device-counters.tsv'):
+                (origin / name).write_text('')
+            env['GHOSTROUTE_TRAFFIC_ORIGIN_DIR'] = str(origin)
         return json.loads(subprocess.check_output([FACTS, '--json', 'today', '--with-evidence'],
                                                   env=env, cwd=f.root, timeout=30))
+
+    def test_origin_first_complete_batch_replay_and_eviction(self):
+        # A quiet poll at step 4, then no poll at step 5. The next interval
+        # starts at step 4, independently of connection birth or cadence.
+        self.poll(6, [(10001, 120, BASE + LARGE + 1031)], (4, 1607), (505, 710))
+        old = '2026-05-04T00:00:00Z'
+        expected = EXPECTED + [(6, VPS, POLL, 9, 11, 1)]
+
+        def verify(cutoff, steps):
+            report = self.read(cutoff)
+            self.assertEqual(report['schema_version'], 3)
+            raw = report['traffic_evidence']['flow_samples']
+            rows = [r for r in report['traffic_facts'] if r['measurement_kind'] == 'flow_sample']
+            wanted = [(stamp(i), peer, up, down) for i, peer, _, up, down, _ in expected if i in steps]
+            self.assertCountEqual([(r['ts'], r['remote_ip'], r['out_bytes'], r['in_bytes']) for r in raw], wanted)
+            self.assertCountEqual([(r['event_ts'], r['destination_ip'], r['bytes_up'], r['bytes_down']) for r in rows], wanted)
+            starts = {stamp(i): stamp(4 if i == 6 else i-1) for i in steps}
+            for row in raw:
+                self.assertEqual(row['interval_start_utc'], starts[row['ts']])
+            ids = {(r['sample_id'], r['fact_id']) for r in rows}
+            self.assertEqual(len(ids), len(wanted))
+            return ids
+
+        steps = (1, 2, 3, 6)
+        control = verify(None, steps)
+        for cutoff in (old, old, '2026-05-11T09:00:00Z'):
+            self.assertEqual(verify(cutoff, steps), control)
+        keep = verify('2026-05-11T09:01:00Z', steps[1:])
+        self.assertLess(keep, control)
+        verify('2026-05-11T09:21:00Z', ())
+        path = self.fixture.facts
+        lines = path.read_text().splitlines(keepends=True)
+        for removed in (1, 4):
+            path.write_text(''.join(lines[removed:]))
+            self.assertEqual(verify(old, steps[1:]), keep)
+
+    def test_clock_generation_and_interrupted_publication(self):
+        f = self.fixture
+        def advance(step, **args):
+            self.poll(step, [(10001, 111 + step, BASE + LARGE + 1020)], (4, 1607), (505, 710), **args)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            advance(5, fail_move='clock')
+        advance(6)
+        (f.root / 'boot').write_text('1' * 36 + '\n')
+        advance(7)
+        advance(8, elapsed=2200)
+        (f.ram / 'lan-flow-facts.clock').unlink()
+        advance(9)
+        data = self.read('2026-05-11T09:20:00Z')['traffic_evidence']
+        self.assertIn('lan_flow_unverified_interval', [w['code'] for w in data['warnings']])
+        rows = data['flow_samples']
+        self.assertEqual([(r['interval_start_utc'], r['ts'], r['out_bytes']) for r in rows],
+                         [(stamp(4), stamp(5), 5), (stamp(5), stamp(6), 1)])
+        self.assertFalse(any(r['ts'] in (stamp(7), stamp(8))
+                             for r in self.read()['traffic_evidence']['flow_samples']))
+
+    def test_interval_receipt_is_separate_from_birth_and_stream_identity(self):
+        f = self.fixture
+        fields = f.facts.read_text().splitlines()[4].split('|')
+        receipt = fields.pop()
+        born = str(int(START.timestamp()) + 20)
+        key = 'abcd' * 4
+        old = '2026-05-04T00:00:00Z'
+        for extra in ([], [born], [born, 'service.invalid', 'flow_host', born, key]):
+            row = '|'.join(fields + extra)
+            f.facts.write_text(row + '\n')
+            legacy, = [r for r in self.read()['traffic_facts'] if r['measurement_kind'] == 'flow_sample']
+            f.facts.write_text(row + '|' + receipt + '\n')
+            result = self.read(old)
+            sample, = result['traffic_evidence']['flow_samples']
+            self.assertEqual(sample['interval_start_utc'], stamp(1))
+            self.assertEqual(sample.get('stream_key'), key if len(extra) == 5 else None)
+            self.assertEqual(sample.get('connection_start_utc'), '2026-05-11T09:00:20.000Z' if extra else None)
+            current, = [r for r in result['traffic_facts'] if r['measurement_kind'] == 'flow_sample']
+            self.assertEqual(current['fact_id'], legacy['fact_id'])
+        # A connection start can never certify a missing or invalid sampling interval.
+        for invalid in ('i1:-:1', 'i1:bad:1', f'i1:{int(START.timestamp()) + 600}:1'):
+            f.facts.write_text(row + '|' + invalid + '\n')
+            self.assertEqual(self.read(old)['traffic_evidence']['flow_samples'], [])
+        # A damaged receipt on the extended format must not turn a streamed
+        # row into an unverified legacy row, even without an origin cutoff.
+        for invalid in ('', 'i1', 'i2:bad:1'):
+            f.facts.write_text(row + '|' + invalid + '\n')
+            self.assertEqual(self.read()['traffic_evidence']['flow_samples'], [])
+
+    def test_replaced_baseline_and_cold_boot_require_a_fresh_pair(self):
+        f = self.fixture
+        next_file = f.root / 'replacement'
+        next_file.write_bytes(f.baseline.read_bytes())
+        next_file.replace(f.baseline)
+        history = f.facts.read_bytes()
+        self.poll(5, [(10001, 130, BASE + LARGE + 1050)], (4, 1607), (505, 710))
+        self.assertEqual(f.facts.read_bytes(), history)
+        shutil.rmtree(f.ram)
+        self.poll(6, [(10001, 200, BASE + LARGE + 2000)], (4, 1607), (505, 710))
+        self.assertFalse(f.facts.exists())
+        self.poll(7, [(10001, 205, BASE + LARGE + 2007)], (4, 1607), (505, 710))
+        row, = self.read('2026-05-04T00:00:00Z')['traffic_evidence']['flow_samples']
+        self.assertEqual((row['interval_start_utc'], row['ts'], row['out_bytes'], row['in_bytes']),
+                         (stamp(6), stamp(7), 5, 7))
+
+    def test_row_and_byte_retention_cut_between_batches(self):
+        f = self.fixture
+        history = f.facts.read_bytes()
+        original = f.script.read_text()
+        for limit, value in [('MAX_HISTORY=50000', 8), ('MAX_BYTES=12582912', len(history))]:
+            # One more row forces out all four rows of the oldest poll.
+            f.script.write_text(original.replace(limit, limit.split('=')[0] + '=' + str(value)))
+            f.facts.write_bytes(history)
+            step = 5 if limit.startswith('MAX_HISTORY') else 6
+            self.poll(step, [(10001, 111 + step, BASE + LARGE + 1020)], (4, 1607), (505, 710))
+            self.assertEqual(f.facts.read_bytes().splitlines()[:-1], history.splitlines()[4:])
 
     def assert_volume(self, report, vps, direct, unknown):
         total = vps + direct + unknown
