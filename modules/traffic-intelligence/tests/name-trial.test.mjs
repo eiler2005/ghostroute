@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -284,6 +284,23 @@ test("v2 keeps lower post-import admission guarded and validates exactly nine fr
   assert.equal(run(prior).validation.status, "insufficient");
 });
 
+test("v2 validation compares exact bytes at 42.81% near MAX_SAFE_INTEGER", () => {
+  const abba = duration("abba");
+  const prior = compareV2(abba.log, [abba.part], abba.status);
+  const { log, status, part } = duration("validate-dns", 25 * 300);
+  for (const delta of [-1, 0, 1]) {
+    part.polls.forEach((poll, i) => {
+      const bytes = 1_000_000_000_000_000;
+      const named = 428_100_000_000_000 + (i === 8 ? delta : 0);
+      const all = v2Counts(bytes, named, 0, named);
+      Object.assign(poll, { all, opened: all, selectedUdpAll: all, selectedUdpOpened: all, down: bytes - 1 });
+    });
+    const { validation } = compareV2(log, [part], status, prior);
+    assert.equal(validation.minimumPct, 42.81);
+    assert.equal(validation.status, delta < 0 ? "below_minimum" : "pass");
+  }
+});
+
 function contextPart(first = start, slots = 1) {
   const polls = Array.from({ length: slots }, (_, i) => {
     const epoch = first + i * 300, all = v2Counts(100, 100, 0, 100);
@@ -385,6 +402,12 @@ test("VPS capture wrapper validates and publishes both stdin snapshot formats", 
   for (const [source, name] of [
     ["../vps/name-trial-capture.sh", "name-trial-capture.sh"], ["../bin/name-trial.mjs", "name-trial.mjs"],
   ]) copyFileSync(new URL(source, import.meta.url), join(dir, name));
+  // Only the shared runtime files are available when the CLI runs from stdin.
+  const lib = join(dir, "lib");
+  mkdirSync(lib);
+  for (const name of ["app-family", "classification", "traffic-coverage", "traffic-name-evidence", "network-catalog"]) {
+    copyFileSync(new URL(`../lib/${name}.mjs`, import.meta.url), join(lib, name + ".mjs"));
+  }
   writeFileSync(join(dir, "docker"), `#!/bin/sh
 set -eu
 [ "$1 $2 $3 $4 $5 $6" = 'exec -i -w /traffic-intelligence/lib ghostroute-console node' ]
@@ -397,7 +420,7 @@ exec "$TRIAL_TEST_NODE" "$1" "$2" "$3" "$4" "$TRIAL_TEST_DB" "$6" "$7"
   const run = (options, prefix) => {
     execFileSync("sh", [join(dir, "name-trial-capture.sh"), ...options, String(epoch), "1"], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRIAL_TEST_DB: dbPath,
-        TRIAL_TEST_NODE: process.execPath, TRIAL_TEST_LIB: fileURLToPath(new URL("../lib/", import.meta.url)) },
+        TRIAL_TEST_NODE: process.execPath, TRIAL_TEST_LIB: lib },
       timeout: 5000,
     });
     return JSON.parse(readFileSync(join(dir, `${prefix}-${epoch}.json`), "utf8"));

@@ -1,7 +1,7 @@
 import { bytes } from "@/components/Widgets";
 import { UdpServiceEstimate } from "./UdpServiceEstimate";
 import type { TrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
-import { NameReaderStatus, share, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
+import { NamedTraffic, NameReaderStatus, share, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
 import styles from "./TrafficIntelligenceCard.module.css";
 
 const confidence = [["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unknown", "Unknown"]] as const;
@@ -46,6 +46,7 @@ export function TrafficIntelligenceCard({ model }: { model: TrafficIntelligenceM
             <div><dt>Possible P2P video (low)</dt><dd>{share(report.shares.p2p)}</dd></div>
             <div><dt>Unknown type</dt><dd>{share(report.shares.unknown)}</dd></div>
           </dl>
+          {report.intelligence?.namedTraffic && <NamedTraffic intelligence={report.intelligence} />}
           {report.rows.length > 0 && (
             <details className={styles.details}>
               <summary>Type breakdown</summary>

@@ -185,6 +185,11 @@ test('named app bytes agree in client-day, flow coverage, client usage and dashb
     ['meetings.googleapis.com.example.invalid', ''], ['meet.turns.goog.example.invalid', ''],
     ['edgekey.net', ''], ['my2.konami.net.edgekey.net', ''], ['front.maps.googleapis.com', ''],
     ['youtube.my1.konami.net.edgekey.net', ''], ['youtube.maps.googleapis.com', ''],
+    ['youtube.storage.googleapis.com', ''], ['YOUTUBE.content-storage-upload.googleapis.com', ''],
+    ['school.mos.ru', 'Education / learning'], ['foxford.ru', 'Education / learning'],
+    ['web.max.ru', 'MAX'], ['api.oneme.ru', ''],
+    ['other.mos.ru', ''], ['other.oneme.ru', ''], ['other.max.ru', ''],
+    ['ad.web.max.ru', ''], ['foxford.ru.example.invalid', ''], ['other.school.mos.ru', ''],
     ['other.googleapis.com', ''], ['maps.googleapis.com.example.invalid', ''],
     ['ads.youtube.com', ''], ['push.apple.com', ''], ['tenant.cloudfront.net', ''],
   ]) {
@@ -211,6 +216,18 @@ test('named app bytes agree in client-day, flow coverage, client usage and dashb
 });
 
 test('shared delivery requires all candidates to be eligible and service evidence always wins', () => {
+  for (const dns_qname of ['school.mos.ru', 'foxford.ru', 'web.max.ru']) {
+    const veto = { ...named, dns_qname, traffic_class:'service_background' };
+    const conflict = { ...named, dns_qname, sni:'other.example.invalid' };
+    for (const row of [veto, conflict]) {
+      const coverage = trafficCoverage(report(row));
+      assert.equal(coverage.destinations.identifiedBytes, 300);
+      assert.equal(coverage.applications.identifiedCatalogBytes, 0);
+    }
+  }
+  const tenants = ['youtube.storage.googleapis.com', 'youtube.content-storage-upload.googleapis.com'];
+  assert.equal(trafficCoverage(report({ ...media, dns_status:'shared', dns_candidate_domains:tenants }))
+    .applications.consensusBytes, 0);
   const first = 'my.konami.net.edgekey.net', second = 'my1.konami.net.edgekey.net';
   const shared = { ...media, dns_status:'shared', dns_candidate_domains:[first, second.toUpperCase() + '.'] };
   assert.equal(trafficCoverage(report(shared)).applications.consensusBytes, 500);

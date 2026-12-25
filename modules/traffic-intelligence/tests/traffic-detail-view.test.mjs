@@ -104,6 +104,50 @@ test("v1 keeps its coverage denominators and v2 uses the same flow basis", t => 
   assert.equal(JSON.stringify(report).includes(digest(clientKey)), false);
 });
 
+test("the named partition uses H, excludes consensus, and never distributes shared bytes to clients", t => {
+  const { put, putClients, client, latest } = workspace(t);
+  const sample = fixture();
+  const gaps = { providerBytes: 90, backgroundBytes: 45, gapBytes: 15, privateName: privateMarker };
+  sample.intelligence.catalogGaps = gaps;
+  put("latest", sample);
+  const report = latest().report;
+  assert.deepEqual(report.intelligence.namedTraffic, {
+    apps: { bytes: 450, share: 0.75 }, shared: { bytes: 90, share: 0.15 },
+    background: { bytes: 45, share: 0.075 }, other: { bytes: 15, share: 0.025 },
+  });
+  assert.equal(report.shares.app, 0.75);
+  assert.equal(report.shares.named, 0.6);
+  assert.equal(report.intelligence.unknownAppBytes, 500);
+  assert.ok(!JSON.stringify(report).includes(privateMarker));
+  putClients(sample.generatedAt, [[clientKey, { ...clientFixture(sample),
+    catalogGaps: { providerBytes: 10, backgroundBytes: 0, gapBytes: 0 } }]]);
+  assert.equal(client().namedTraffic, null);
+});
+
+test("missing, unbalanced or invalid gaps hide just the partition and zero names have no percentages", t => {
+  const { put, latest } = workspace(t);
+  const sample = fixture();
+  const valid = { providerBytes: 150, backgroundBytes: 0, gapBytes: 0 };
+  for (const gaps of [undefined, null, [], {}, { ...valid, providerBytes: "150" },
+    { ...valid, gapBytes: 1 }, { ...valid, providerBytes: 149 }, { ...valid, backgroundBytes: -1, gapBytes: 1 },
+    { ...valid, providerBytes: 149.5, gapBytes: 0.5 }, { ...valid, providerBytes: 2 ** 53 }]) {
+    sample.intelligence.catalogGaps = gaps;
+    put("latest", sample);
+    const report = latest().report;
+    assert.equal(report.intelligence.namedTraffic, null);
+    assert.equal(report.shares.app, 0.75);
+  }
+  sample.intelligence.catalogGaps = valid;
+  put("latest", sample);
+  assert.deepEqual(latest().report.intelligence.namedTraffic.background, { bytes: 0, share: 0 });
+  valid.providerBytes = sample.intelligence.namedBytes = sample.intelligence.appBytes = 0;
+  sample.coverage.destinations.identifiedBytes = sample.coverage.applications.identifiedCatalogBytes = 0;
+  sample.intelligence.fullVps = null;
+  put("latest", sample);
+  assert.equal(latest().report.intelligence.namedTraffic, null);
+  assert.equal(latest().report.shares.app, null);
+});
+
 test("UDP services are a network-only estimate with safe totals and no effect on verified coverage", t => {
   const { put, putClients, client, latest } = workspace(t);
   const base = fixture(), data = base.intelligence;

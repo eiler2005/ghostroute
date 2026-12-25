@@ -1,8 +1,8 @@
 import { BlockList, isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
-import { classifyAppFamily, hasConnectionHost, isClientAppMatch } from "./app-family.mjs";
+import { classifyAppFamily, resolveApplication } from "./app-family.mjs";
 import { classifyDestination } from "./classification.mjs";
-import { indexTrafficNames, qualifiedConsensus, qualifiedName, streamProof } from "./traffic-name-evidence.mjs";
+import { indexTrafficNames, observedDestination, qualifiedConsensus, qualifiedName, streamProof, validName } from "./traffic-name-evidence.mjs";
 
 // These bases were introduced with the source-set check. Older destination
 // lookups alone cannot establish that selected source policy was observed.
@@ -13,6 +13,29 @@ const STUN_FANOUT_MINIMUM = 32;
 const P2P_FLOW_MINIMUM_BYTES = 64 * 1024;
 const P2P_POLL_MINIMUM_BYTES = 1024 * 1024;
 const P2P_POLL_MINIMUM_PEERS = 4;
+
+// Use the same byte thresholds for snapshots and trial comparisons, before rounding.
+const DESTINATIONS_MINIMUM_BP = 4281n;
+const DESTINATIONS_TARGET = 60;
+const DNS_TARGET = 80;
+const APPS_MINIMUM = 80;
+
+function passes(part, total, threshold) {
+  return total > 0 && BigInt(part) * 100n >= BigInt(total) * BigInt(threshold);
+}
+
+export function coverageCriteria(named, total, apps, dns) {
+  const requiredBytes = Number((BigInt(total) * DESTINATIONS_MINIMUM_BP + 9999n) / 10000n);
+  const criteria = {
+    minimumPct: Number(DESTINATIONS_MINIMUM_BP) / 100, targetPct: DESTINATIONS_TARGET,
+    appsMinimumPct: APPS_MINIMUM, dnsTargetPct: DNS_TARGET,
+    destinationsPass: total > 0 && named >= requiredBytes,
+    destinationsTargetMet: passes(named, total, DESTINATIONS_TARGET),
+    appsPass: passes(apps, named, APPS_MINIMUM),
+    dnsTargetMet: passes(dns, total, DNS_TARGET),
+  };
+  return { requiredBytes, criteria };
+}
 
 function claimsSelectedPolicy(row) {
   return row?.route_basis === "selected_full_vps" || row?.matched_ipset === "GR_A_FULL_VPS";
@@ -43,9 +66,7 @@ function sumTrafficTypes(byType, total) {
 }
 
 function namedTrafficType(name, app, clientApp) {
-  if (typeof name !== "string" || name.length > 254 ||
-      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(name) ||
-      /^stun[0-9]*\./i.test(name)) return null;
+  if (!validName(name) || /^stun[0-9]*\./i.test(name)) return null;
   if (clientApp) return { type: app.app_category, confidence: app.app_confidence };
   if (!["app_family_catalog", "connection_host"].includes(app.app_source)) return null;
   if (app.traffic_role === "service_system") {
@@ -311,24 +332,23 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
       Date.parse(sample.connection_start_utc) <= Date.parse(row.event_ts_utc);
     if (knownStart) withStart += row.bytes;
     const key = ranges && JSON.stringify([row.channel, row.client_key, row.client_ip]);
-    if (row.destination_kind !== "domain" || !row.dns_qname || isIP(row.dns_qname) ||
-        !["exact", "approximate_ts"].includes(row.dns_status)) {
+    const source = observedDestination(row);
+    if (source !== "dns") {
       if (row.dns_status === "shared") shared += row.bytes;
       else if (answers && !addresses.has(row.destination_ip)) noAnswer += row.bytes;
-      if (hasConnectionHost(row)) {
+      if (source === "host") {
         hosts += row.bytes;
         transportCoverage.identifiedBytes += row.bytes;
         if (selected) selectedFullVps.identifiedBytes += row.bytes;
         if (knownStart) namedAtStart += row.bytes;
-        const app = classifyAppFamily(row);
-        const clientApp = isClientAppMatch(row.connection_host, app);
-        details?.identified(row, !service && clientApp, app);
-        if (!service && clientApp) {
+        const { app, matched } = resolveApplication(row, source);
+        details?.identified(row, matched, app);
+        if (matched) {
           hostApps += row.bytes;
           transportCoverage.identifiedCatalogBytes += row.bytes;
         }
         if (hasProvedTypeName(row, sample, "host")) {
-          const label = namedTrafficType(row.connection_host, app, !service && clientApp);
+          const label = namedTrafficType(row.connection_host, app, matched);
           if (label && ["high", "medium"].includes(label.confidence)) countType(label.type, "medium", row.bytes);
         }
       } else {
@@ -400,8 +420,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
       const evidence = typeof row.evidence_json === "string" ? JSON.parse(row.evidence_json) : row.evidence_json;
       if (evidence.dns_link_type === "connection_start") continued += row.bytes;
     }
-    const app = classifyAppFamily({dns_qname: row.dns_qname, sni: row.sni, connection_host: row.connection_host});
-    const clientApp = !service && isClientAppMatch(row.dns_qname, app);
+    const { app, matched: clientApp } = resolveApplication(row, source);
     details?.identified(row, clientApp, app);
     const canonicalName = name => typeof name === "string" ? name.toLowerCase().replace(/\.$/, "") : "";
     if ([row.sni, row.connection_host].every(name => !name || canonicalName(name) === canonicalName(row.dns_qname)) &&

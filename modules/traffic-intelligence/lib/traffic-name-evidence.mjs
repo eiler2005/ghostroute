@@ -1,6 +1,29 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 
+export function validName(value) {
+  return typeof value === "string" && value.length <= 254 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(value);
+}
+
+const canonical = value => typeof value === "string" ? value.trim().toLowerCase().replace(/\.$/, "") : "";
+
+export function hasConnectionHost(row) {
+  return row?.destination_confidence === "connection_host" && row.destination_kind === "domain" &&
+    row.dns_status === "no_match" && !row.dns_qname && validName(row.connection_host) &&
+    canonical(row.destination) === canonical(row.connection_host) &&
+    (!row.sni || canonical(row.sni) === canonical(row.connection_host));
+}
+
+// Select the source on an admitted fact. Evidence checks for release still
+// require the original sample and link. An app hint can never supply a name.
+export function observedDestination(row) {
+  if (row?.destination_kind !== "domain") return null;
+  // Keep the DNS evidence contract. The app catalog has stricter hostname syntax.
+  if (row.dns_qname && !isIP(row.dns_qname) && ["exact", "approximate_ts"].includes(row.dns_status)) return "dns";
+  return hasConnectionHost(row) ? "host" : null;
+}
+
 export function indexTrafficNames(links, answers) {
   const byLinkId = new Map(links.map(link => [link.id, link]));
   const byAnswerId = new Map(answers.map(answer => [answer.id, answer]));

@@ -6,7 +6,7 @@ import { recordNetworkBoundary } from "./network-boundary.mjs";
 import { trafficRetentionPolicy } from "./traffic-retention.mjs";
 import crypto from "node:crypto";
 import { classifyDestination } from "../classification.mjs";
-import { hasConnectionHost } from "../app-family.mjs";
+import { hasConnectionHost } from "../traffic-name-evidence.mjs";
 import { addAppEvidence, splitAppEvidence } from "./app-evidence.mjs";
 import { cumulativeClientTrafficToday, buildDashboardAnalyticsFromRows, destinationAttributionCoverage, preparedEvidenceRankings } from "./dashboard-analytics.mjs";
 import { addressKeyedClient, ingressObservation, lanReportAddress, loadDeviceAttributions, observedClientLabel, resolveClient } from "./device-attribution.mjs";

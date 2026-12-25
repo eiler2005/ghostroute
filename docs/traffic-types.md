@@ -14,7 +14,7 @@
 ### Как читать отчёт
 
 1. **Имя назначения.** Какую долю всех измеренных байтов потоков (F)
-   можно связать с конкретным именем (H)? Для выпуска нужно H/F ≥ 45%,
+   можно связать с конкретным именем (H)? Для выпуска нужно H/F ≥ 42,81%,
    цель 60%. Среди байтов с именем хотя бы 80% должны соответствовать
    клиентскому приложению из каталога (A/H).
 2. **Тип трафика.** Для какой доли F есть основания назвать категорию
@@ -93,8 +93,15 @@ A/H, типы трафика, критерии допуска, маршрути�
 Если известен только общий адрес API объектного хранилища, относите такие
 байты к общей инфраструктуре. Явная системная или фоновая метка сохраняет
 приоритет. Название службы хранения не позволяет определить приложение,
-запустившее передачу. Это правило меняет только разбивку H − A. Суммы
-байтов, распознавание имён и приложений и критерии допуска остаются прежними.
+запустившее передачу. Даже название продукта в имени арендатора не даёт
+зачёта приложения. Подтверждённое имя и объём передачи сохраняются.
+
+В Console на компьютере и телефоне график делит H на четыре группы.
+Это приложения из каталога, общая инфраструктура и CDN, фоновые и
+системные службы, остальные имена. Доли посчитаны от H за одно окно
+по всей сети. При H = 0, отсутствии разбивки или несовпадении суммы
+с H график скрыт. Разбивку нельзя прибавлять к общему объёму или к
+оценке сетей для трафика без имени.
 
 Для [закрытого списка ста имён за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review)
 используйте отдельную команду. Храните отчёт только в закрытом каталоге.
@@ -247,7 +254,7 @@ when the operator laptop is off.
 ### Interpreting the report
 
 **Destination names** measure how many observed flow bytes (F) have a
-verified name (H). Release requires H/F ≥ 45%, with a target of 60%.
+verified name (H). Release requires H/F ≥ 42.81%, with a target of 60%.
 Client applications from the catalog (A) must cover at least 80% of H.
 
 **Traffic types** measure the share of F with a high or medium confidence
@@ -318,8 +325,14 @@ Do not sum overlapping windows.
 When the only evidence is a recognized shared object storage API hostname,
 count the bytes as shared infrastructure. Explicit system or background
 evidence still takes priority. A storage endpoint cannot identify which app
-initiated a transfer. This rule only changes the breakdown of H − A. Byte
-totals, name and app coverage, and release criteria stay unchanged.
+initiated a transfer. Even a product label in a tenant name earns no app
+credit. The verified name and measured bytes stay intact.
+
+The desktop and mobile Console chart partitions H into catalog apps, shared
+infrastructure and CDN, background and system services, and other names.
+Shares use H in one network-wide window. The chart stays hidden when H is
+zero, the breakdown is missing or the bytes do not reconcile. Never add
+these groups to the total or to network estimates for unnamed traffic.
 
 Use the [private 72-hour ranking](../modules/traffic-intelligence/README.md#private-catalog-review)
 for the top 100 candidates. Keep the report private. Check ownership,

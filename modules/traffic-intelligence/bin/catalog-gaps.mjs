@@ -3,9 +3,9 @@ import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { classifyAppFamily, hasConnectionHost, isClientAppMatch, unmatchedCatalogBucket } from "../lib/app-family.mjs";
+import { classifyAppFamily, isClientAppMatch, unmatchedCatalogBucket } from "../lib/app-family.mjs";
 import { matchesObservedFlowSample } from "../lib/traffic-coverage.mjs";
-import { qualifiedName, streamProof } from "../lib/traffic-name-evidence.mjs";
+import { hasConnectionHost, qualifiedName, streamProof } from "../lib/traffic-name-evidence.mjs";
 
 const iso = seconds => new Date(seconds * 1000).toISOString();
 const service = value => ["service_system", "service_background"].includes(value);

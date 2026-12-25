@@ -57,6 +57,32 @@ export function TrafficIntelligenceBreakdown({ title, rows }: { title: string; r
 
 type Intelligence = NonNullable<NonNullable<TrafficIntelligenceModel["report"]>["intelligence"]>;
 
+export function NamedTraffic({ intelligence }: { intelligence: Intelligence }) {
+  const groups = intelligence.namedTraffic;
+  if (!groups) return null;
+  const rows = [
+    ["apps", "Catalog apps"], ["shared", "Shared infrastructure / CDN"],
+    ["background", "Background and system"], ["other", "Other named traffic"],
+  ] as const;
+  return (
+    <section className={styles.named} data-intelligence-breakdown aria-labelledby="named-traffic-title">
+      <h3 id="named-traffic-title">Traffic with a verified name · {bytes(intelligence.namedBytes)}</h3>
+      <div className={styles.bar} aria-hidden="true">
+        {rows.map(([key]) => <span key={key} data-group={key} style={{ flexGrow: groups[key].bytes }} />)}
+      </div>
+      <dl>
+        {rows.map(([key, label]) => (
+          <div key={key}>
+            <dt><span data-group={key} aria-hidden="true" />{label}</dt>
+            <dd>{bytes(groups[key].bytes)} · {share(groups[key].share)}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className={styles.window}>Shares use only bytes with a verified name. Shared hosting, storage and CDN names can serve many apps, so they receive no app credit.</p>
+    </section>
+  );
+}
+
 export function TrafficIntelligenceEvidence({ intelligence }: { intelligence: Intelligence }) {
   const { fullVps } = intelligence;
   return (

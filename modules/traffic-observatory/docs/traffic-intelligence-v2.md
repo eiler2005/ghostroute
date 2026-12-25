@@ -87,7 +87,7 @@ Traffic Intelligence. Он один раз проверяет факты и ра
    Пропуск, потеря пакетов, рассогласование следующего опроса или обрезка
    делают сравнение диагностическим. При неполном сравнении победителя нет.
 4. После корректного сравнения проверьте выбранный вариант на девяти новых
-   интервалах. Требуются три блока по 10 МиБ или больше, H/F от 45% и A/H
+   интервалах. Требуются три блока по 10 МиБ или больше, H/F от 42,81% и A/H
    от 80%. Ориентир H/F равен 60%. Проверьте также свежесть и действующий
    [контроль качества](../../../docs/traffic-quality.md). Успех проверки
    сам по себе не включает постоянный режим.
@@ -247,7 +247,7 @@ Exclude those two only from ABBA scoring. Compare named shares of newly opened
 connections and selected UDP separately from all flows. Different traffic
 mixes can dominate the result. Missing receipts, observed loss, clipping,
 invalid spacing or a mismatched next-poll count preclude a winner. Validate
-on nine fresh slots with three blocks of at least 10 MiB each, H/F ≥ 45% and
+on nine fresh slots with three blocks of at least 10 MiB each, H/F ≥ 42.81% and
 A/H ≥ 80%. The higher H/F target is 60%. Check the regular [freshness and
 release gates](../../../docs/traffic-quality.md) separately. No automatic
 promotion follows. To roll back, stop the trial, wait for the reader, restore

@@ -255,6 +255,11 @@ hidden assumptions, over-engineering, broad diffs, and weak verification.
   windows and coverage in `modules/traffic-intelligence/lib`. Keep that library
   independent of Console, React and Next.js. The existing collector supplies
   transport, scheduling and a single SQLite writer. Keep source facts intact.
+- Keep name evidence upstream of application classification. Only DNS and
+  connection evidence can add named bytes. Compare the same facts with and
+  without the app catalog in tests. Require unchanged names, measured bytes
+  and destination coverage. Keep consensus and shared infrastructure separate
+  from catalog matches among named bytes.
 - GhostRoute Console presents prepared traffic data. UI work may format values,
   paginate, filter or scale a chart. Do not select a new source of bytes,
   calculate a coverage denominator, classify a destination or repair history

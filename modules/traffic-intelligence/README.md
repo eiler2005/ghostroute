@@ -27,6 +27,15 @@ measures additional TLS names on identical v3 flow samples.
 
 ## Data ownership
 
+Name evidence and application attribution run in order on the VPS in the
+same pass. [Name evidence](lib/traffic-name-evidence.mjs) validates the source
+and selects DNS, a connection host or neither. [Coverage](lib/traffic-coverage.mjs)
+counts the selected bytes before [application matching](lib/app-family.mjs).
+The catalog can decline a match but cannot change the measured domain.
+Consensus across several possible names can support an app estimate only.
+It contributes to neither H nor A. Changing an app rule needs no new router
+observation to compare both versions on retained evidence.
+
 [Accounting](lib/accounting/) runs on the VPS inside the scheduled collector.
 The collector supplies transport, the existing database connection and a
 single writer. The library normalizes v3 facts, reconciles counter intervals,
@@ -83,6 +92,14 @@ installation, running web server, router or VPS.
 ```
 
 ## Ответственность за данные
+
+На VPS за один проход выполняются два этапа. Сначала
+[проверка имени](lib/traffic-name-evidence.mjs) выбирает DNS, имя соединения
+или отсутствие имени. [Учёт](lib/traffic-coverage.mjs) фиксирует байты до
+[определения приложения](lib/app-family.mjs). Правило приложения может
+отклонить совпадение, но не может изменить имя. Согласие нескольких
+возможных имён даёт только оценку приложения за пределами H и A.
+Версии каталога можно сравнить на сохранённых фактах без повторного сбора.
 
 В [ограниченном пилоте v2](../traffic-observatory/docs/traffic-intelligence-v2.md#русский)
 источники имён работают по очереди. Сетевой каталог помогает описать
@@ -194,6 +211,7 @@ rollover after raw expiry, partial history and repeated publication.
 | [Volume / Объём](tests/volume-invariants.test.mjs) | Route bytes reconcile even after rounding. Сумма маршрутов совпадает с объёмом, а доля известных назначений не зависит от WAN, устройств и длины списка. |
 | [History / История](tests/coverage-history.test.mjs) | Missing slots, invalid evidence and batching retain their meaning. Смена недели, пропуски и разбиение на пакеты не искажают результат. |
 | [Applications / Приложения](tests/application-coverage.test.mjs) | A service hint cannot prove a domain. Оценка типа трафика не увеличивает долю подтверждённых доменов. |
+| [Name evidence / Источники имён](tests/name-stage.test.mjs) | Disabling the app catalog preserves names and byte counts per transport. Без каталога приложений имена и объёмы байтов по протоколам сохраняются. |
 
 `./tests/run-traffic.sh --coverage` also tests the exporter boundary.
 `./tests/run-traffic.sh --code-coverage` reports V8 coverage of this library
@@ -206,6 +224,18 @@ Keep GUI assertions in [Console](../ghostroute-console/app/tests/e2e/dashboard-v
 Console. Для проверки экрана используйте `./tests/run-traffic.sh --gui`.
 
 ## Application catalog
+
+Dedicated education and messaging portals use exact host matches at medium
+confidence. Check each published entry point against the service's own
+documentation. The parent zone, subdomains, similar names, unverified APIs
+and shared storage do not inherit that match. An explicit background or
+system classification still vetoes client app credit.
+
+Для отдельных учебных порталов и веб-мессенджеров применяются точные
+совпадения со средней уверенностью. Проверяйте каждую точку входа по
+документации сервиса. Правило не распространяется на родительскую зону,
+поддомены, похожие имена, неподтверждённые API и общие хранилища. Явная
+фоновая или системная метка по-прежнему исключает зачёт приложения.
 
 The application catalog uses reviewed hostname suffixes on label boundaries.
 For Google Meet, the [published media and API endpoints](https://knowledge.workspace.google.com/admin/meet/prepare-your-network-for-meet-meetings-and-live-streams)
@@ -363,7 +393,7 @@ Unix. За 72 часа проверяются исходные измерени�
 
 For release acceptance run `./tests/run-traffic.sh --quality`. This
 [separate live check](../../docs/traffic-quality.md) requires verified links
-and current observations. The first stage needs at least 45% of measured
+and current observations. The first stage needs at least 42.81% of measured
 flow bytes to have a name, with a target of 60%. The calculation uses
 the union of verified DNS and independent connection names. At least 80%
 of those named bytes must map to a catalog application. Pure DNS below

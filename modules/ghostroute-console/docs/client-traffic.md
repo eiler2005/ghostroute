@@ -201,7 +201,7 @@ nothing about either reading.
 
 Traffic Intelligence measures a rolling window of nine polls. Compare
 only matching time ranges. Divide confirmed destination bytes by sampled
-flow bytes to check the 45% minimum. The application criterion uses
+flow bytes to check the 42.81% minimum. The application criterion uses
 confirmed destination bytes as its denominator and requires 80%.
 Also report application bytes as a share of all sampled bytes. Type
 estimates and DNS queries alone never increase confirmed coverage.

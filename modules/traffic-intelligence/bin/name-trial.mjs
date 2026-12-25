@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { matchesObservedFlowSample, trafficCoverage } from "../lib/traffic-coverage.mjs";
+import { coverageCriteria, matchesObservedFlowSample, trafficCoverage } from "../lib/traffic-coverage.mjs";
 import { qualifiedName, streamProof } from "../lib/traffic-name-evidence.mjs";
 
 const SLOT = 300;
@@ -281,8 +281,6 @@ const nonnegative = n => Number.isSafeInteger(n) && n >= 0;
 const within = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 const countReason = (breakdown, reason) => { breakdown[reason] = (breakdown[reason] ?? 0) + 1; };
 const sum = (a, b) => { check(nonnegative(a) && nonnegative(b) && nonnegative(a + b)); return a + b; };
-const ratioPasses = (numerator, denominator, floor) =>
-  denominator > 0 && BigInt(numerator) * 100n >= BigInt(denominator) * BigInt(floor);
 
 function completeV2Reader(slot, kind) {
   const admissionMin = (kind === "admission" ? 180 : 200) * 1024;
@@ -394,15 +392,10 @@ function validationV2(ready, kind, start, previous, polls) {
   if (!ready || !recentComparison) return { status: "insufficient", reference };
   const score = scoreV2(polls), { all } = score;
   const blockBytes = [0, 3, 6].map(i => polls.slice(i, i + 3).reduce((n, p) => sum(n, p.all.bytes), 0));
-  const destinationsPass = ratioPasses(all.named, all.bytes, 45);
-  const destinationsTargetMet = ratioPasses(all.named, all.bytes, 60);
-  const appsPass = ratioPasses(all.apps, all.named, 80);
-  const dnsTargetMet = ratioPasses(all.dns, all.bytes, 80);
+  const { criteria } = coverageCriteria(all.named, all.bytes, all.apps, all.dns);
   const enoughTraffic = blockBytes.every(n => n >= 10 * 1024 * 1024);
-  const status = !enoughTraffic ? "insufficient" : destinationsPass && appsPass ? "pass" : "below_minimum";
-  return { status, reference, mode: V2_PLANS.get(kind)[0], blockBytes, enoughTraffic,
-    destinationsPass, destinationsTargetMet, appsPass, dnsTargetMet,
-    minimumPct: 45, targetPct: 60, appsMinimumPct: 80, dnsTargetPct: 80 };
+  const status = !enoughTraffic ? "insufficient" : criteria.destinationsPass && criteria.appsPass ? "pass" : "below_minimum";
+  return { status, reference, mode: V2_PLANS.get(kind)[0], blockBytes, enoughTraffic, ...criteria };
 }
 
 export function compareV2(log, parts, status, previous) {

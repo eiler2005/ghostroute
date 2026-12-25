@@ -31,7 +31,7 @@ function fixture(t) {
 function report(generated = now - 60_000, processed = now) {
   return { diagnosticOnly: true, generatedAt: iso(generated), processedAt: iso(processed), status: "below_minimum",
     polls: 9,
-    reasons: ["private-fixture-reason"], minimumPct: 45, appsMinimumPct: 80, destinationsPass: false, appsPass: false,
+    reasons: ["private-fixture-reason"], minimumPct: 42.81, appsMinimumPct: 80, destinationsPass: false, appsPass: false,
     coverage: { firstSampleUtc: iso(generated - 600_000), lastSampleUtc: iso(generated - 300_000), flowBytes: 1200 } };
 }
 

@@ -97,9 +97,9 @@ test("shared storage API names explain bytes without identifying the caller or a
   const details = trafficDetails(null);
   for (const [name, bytes, traffic_class] of [
     ["storage.googleapis.com", 10, "client"],
-    ["bucket.storage.googleapis.com", 20, "client"],
+    ["youtube.storage.googleapis.com", 20, "client"],
     ["content-storage-upload.googleapis.com", 30, "client"],
-    ["bucket.content-storage-upload.googleapis.com", 40, "client"],
+    ["youtube.content-storage-upload.googleapis.com", 40, "client"],
     ["system.storage.googleapis.com", 50, "service_system"],
     ["sync.content-storage-upload.googleapis.com", 60, "service_background"],
     ["private.example.invalid", 70, "client"],
@@ -125,6 +125,9 @@ test("shared storage API names explain bytes without identifying the caller or a
 
 test("shared storage detection respects label boundaries and explicit service evidence", () => {
   const bucket = name => unmatchedCatalogBucket(name, classifyAppFamily(name), "client");
+  const tenant = "YOUTUBE.storage.googleapis.com.";
+  assert.equal(isClientAppMatch(tenant, classifyAppFamily(tenant)), false);
+  assert.equal(bucket(tenant), "providerBytes");
   assert.equal(bucket("Storage.Googleapis.Com."), "providerBytes");
   assert.equal(unmatchedCatalogBucket("storage.googleapis.com", { traffic_role: "service_system" }, "client"), "backgroundBytes");
   for (const name of ["mystorage.googleapis.com", "storage-api.googleapis.com", "storage.googleapis.com.fake.invalid",

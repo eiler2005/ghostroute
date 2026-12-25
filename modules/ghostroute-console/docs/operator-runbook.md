@@ -916,6 +916,20 @@ Check the page size, selected row and inline detail after following a link.
 
 ## Traffic Intelligence card
 
+On both traffic pages, **Traffic with a verified name** shows a partition
+prepared by Traffic Intelligence. Check that the four byte counts add up to
+named bytes (H) before rounding. **Shared infrastructure / CDN** includes
+shared storage. It remains in H and adds nothing to catalog apps (A).
+If H is zero or the snapshot lacks a consistent partition, only the chart
+is omitted. No client inherits the network's distribution.
+
+На обеих страницах трафика раздел **Traffic with a verified name** показывает
+разбивку из Traffic Intelligence. До округления сумма четырёх групп должна
+совпадать с объёмом трафика с известным именем (H). В **Shared infrastructure / CDN**
+входят общие хранилища. Они остаются в H и не увеличивают объём приложений
+из каталога (A). При нулевом H или неполной разбивке скрывается только график.
+Доли всей сети не переносятся на клиентов.
+
 The Traffic Intelligence card on `/traffic` and `/m/traffic` displays Zoom and
 Teams bytes from `latest.json` → `intelligence.udpServices.byService` for the
 network-wide observation window shown in the card. These medium-confidence UDP

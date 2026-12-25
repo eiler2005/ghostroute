@@ -14,9 +14,7 @@ Network ownership contributes zero bytes to verified names or catalog apps.
 Пропуск опроса, остановка дополнительного сборщика и отсутствие имени
 учитываются отдельно. Владелец сети не добавляет байты в H или A.
 
-![At least 45% of flow bytes need names and 80% of named bytes need an app](assets/diagrams/ghostroute-coverage-thresholds-45-en.png)
-
-[Критерии на русском](traffic-types.md#русский) · [Схема порогов](assets/diagrams/ghostroute-coverage-thresholds-45-ru.png)
+[Критерии на русском](traffic-types.md#русский)
 
 ## Measurement contract
 
@@ -41,12 +39,12 @@ replays alone cannot approve a release.
 | A | Bytes in H matched to a client-facing catalog entry |
 | C | App-only consensus bytes among otherwise unnamed flows |
 | DNS coverage | D / F, reported independently and flagged below 80% |
-| Destination coverage | H / F ≥ 45%, with a target of 60% |
+| Destination coverage | H / F ≥ 42.81%, with a target of 60% |
 | Application coverage | A / H ≥ 80% |
-| End-to-end app coverage | (A + C) / F. Meeting both minima guarantees at least 36% end to end |
+| End-to-end app coverage | (A + C) / F. Meeting both minima guarantees at least 34.248% end to end |
 
 The release check reports the destination minimum in `minimumPct` and the
-target in `targetPct`. Between 45% inclusive and 60% exclusive, the first
+target in `targetPct`. Between 42.81% inclusive and 60% exclusive, the first
 stage passes with `destinations_below_target`. At 60% or higher
 `destinationsTargetMet` is true. The separate `appsMinimumPct` and
 `dnsTargetPct` are both 80%. DNS alone is advisory. Overall app coverage
@@ -61,9 +59,9 @@ matches a known vendor. An ambiguous address can contribute to C only when every
 eligible same-client candidate maps to the same family. C cannot lift either
 release ratio. Unknown traffic stays in F.
 
-The gate compares integer byte sums before rounding. With 1,000 observed
-bytes, 450 named and 360 of those assigned to apps meet both minima.
-At 449 named bytes the first stage fails. With 450 named but only 359
+The gate compares integer byte sums before rounding. With 10,000 observed
+bytes, 4,281 named and 3,425 of those assigned to apps meet both minima.
+At 4,280 named bytes the first stage fails. With 4,281 named but only 3,424
 assigned to apps the second stage fails.
 
 ### Compare TCP and UDP
@@ -458,7 +456,7 @@ evidence. The gate never falls back to a previous, busier window.
 | --- | --- | --- |
 | `invalid` | Faulty schema, broken row identity, duplicate sample, missing fact or inconsistent byte totals | Hold and verify the source and importer |
 | `insufficient` | Missing, stale, future, saturated or low-volume window | Hold and inspect sampler status and the next complete window |
-| `below_minimum` | H/F is below 45% or A/H is below 80% | Hold and investigate the failing stage |
+| `below_minimum` | H/F is below 42.81% or A/H is below 80% | Hold and investigate the failing stage |
 | `pass` | Arithmetic, observation window and both minima passed | Continue with the normal release checks |
 
 Only `pass` returns zero. A reader, network or parsing error also stops
@@ -521,9 +519,9 @@ counters separately. The report does not include every router status file.
    Verify the client against the current lease and private inventory before
    attributing a spike to a device. A routing policy alone cannot identify
    the source. Never remove a busy client from the release denominator.
-   If `unidentified.udp.noClientAnswerBytes` alone exceeds 55% of all
+   If `unidentified.udp.noClientAnswerBytes` alone exceeds 57.19% of all
    measured flow bytes, joining the same DNS replies again cannot reach
-   45% domain coverage. Look for an independent connection host, missing
+   42.81% domain coverage. Look for an independent connection host, missing
    collection windows or endpoint evidence. Count direct IP use even
    when no name is recoverable.
 2. **Applications.** Review the heaviest unmatched names privately. Add

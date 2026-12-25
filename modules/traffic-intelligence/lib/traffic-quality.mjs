@@ -1,17 +1,9 @@
-import { matchesObservedFlowSample, trafficCoverage } from "./traffic-coverage.mjs";
+import { coverageCriteria, matchesObservedFlowSample, trafficCoverage } from "./traffic-coverage.mjs";
 import { indexTrafficNames, qualifiedConsensus, qualifiedName, streamProof } from "./traffic-name-evidence.mjs";
 
 const POLLS = 9;
 const INTERVAL = 300_000;
 const MIN_BLOCK_BYTES = 10 * 1024 * 1024;
-const DESTINATIONS_MINIMUM = 45;
-const DESTINATIONS_TARGET = 60;
-const DNS_TARGET = 80;
-const APPS_MINIMUM = 80;
-
-function passes(part, total, threshold) {
-  return total > 0 && BigInt(part) * 100n >= BigInt(total) * BigInt(threshold);
-}
 
 function timestamp(value) {
   return typeof value === "string" && value.endsWith("Z") ? Date.parse(value) : NaN;
@@ -127,16 +119,15 @@ export function checkTrafficQuality(report, now = Date.now(), details) {
   // An exact hit on the legacy ceiling cannot prove a complete interval.
   if (counts.some(n => n === 1200 || n >= 2400)) reasons.push("poll_limit");
   if (blocks.some(n => n < MIN_BLOCK_BYTES)) reasons.push("low_volume");
-  const dnsPass = passes(coverage.dns.namedBytes, coverage.flowBytes, DNS_TARGET);
-  const destinationsPass = passes(coverage.destinations.identifiedBytes, coverage.flowBytes, DESTINATIONS_MINIMUM);
-  const destinationsTargetMet = passes(coverage.destinations.identifiedBytes, coverage.flowBytes, DESTINATIONS_TARGET);
-  const appsPass = passes(coverage.applications.identifiedCatalogBytes, coverage.destinations.identifiedBytes, APPS_MINIMUM);
+  const { requiredBytes, criteria: { dnsTargetMet: dnsPass, ...criteria } } = coverageCriteria(
+    coverage.destinations.identifiedBytes, coverage.flowBytes,
+    coverage.applications.identifiedCatalogBytes, coverage.dns.namedBytes);
+  const { destinationsPass, destinationsTargetMet, appsPass } = criteria;
   const status = reasons.length ? "insufficient" : destinationsPass && appsPass ? "pass" : "below_minimum";
   // A verified per-flow host counts toward name coverage, never DNS coverage.
   const warnings = [];
   if (destinationsPass && !dnsPass) warnings.push("dns_below_target");
   if (destinationsPass && !destinationsTargetMet) warnings.push("destinations_below_target");
-  const requiredBytes = Number((BigInt(coverage.flowBytes) * BigInt(DESTINATIONS_MINIMUM) + 99n) / 100n);
   const { noClientAnswerBytes } = coverage.unidentified.udp;
   // Optimistic bound for improving correlation with answers in this report.
   const upperBoundBytes = noClientAnswerBytes == null ? null : coverage.flowBytes - noClientAnswerBytes;
@@ -145,7 +136,5 @@ export function checkTrafficQuality(report, now = Date.now(), details) {
     upperBoundBytes,
     needsNewEvidence: upperBoundBytes === null ? null : upperBoundBytes < requiredBytes,
   };
-  return { status, minimumPct: DESTINATIONS_MINIMUM, targetPct: DESTINATIONS_TARGET,
-    appsMinimumPct: APPS_MINIMUM, dnsTargetPct: DNS_TARGET, dnsPass, destinationsPass, destinationsTargetMet,
-    appsPass, warnings, reasons, polls: times.length, blockBytes: blocks, coverage, destinationGap };
+  return { status, ...criteria, dnsPass, warnings, reasons, polls: times.length, blockBytes: blocks, coverage, destinationGap };
 }

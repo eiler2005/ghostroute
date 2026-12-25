@@ -1,4 +1,5 @@
-import { classifyAppFamily, hasConnectionHost } from "../app-family.mjs";
+import { classifyAppFamily } from "../app-family.mjs";
+import { hasConnectionHost } from "../traffic-name-evidence.mjs";
 
 export const APP_EVIDENCE_TABLES = [
   "client_destination_traffic_5min", "client_destination_traffic_hourly", "client_destination_traffic_daily",

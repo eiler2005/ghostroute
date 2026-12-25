@@ -1,4 +1,5 @@
 import { classifyDestination, MEET_EXACT_HOSTS } from "./classification.mjs";
+import { hasConnectionHost, validName } from "./traffic-name-evidence.mjs";
 
 function text(value, fallback = "") {
   if (value === undefined || value === null || value === "") return fallback;
@@ -375,7 +376,8 @@ const RULES = [
     "coursera.org",
     "udemy.com",
     "stepik.org",
-  ]),
+  ], { exactHosts: ["school.mos.ru", "foxford.ru"] }),
+  rule("MAX", "messenger", "client", "medium", [], { exactHosts: ["web.max.ru"] }),
   rule("Discord", "messenger", "client", "high", [
     "discord.com",
     "discord.gg",
@@ -656,18 +658,13 @@ function catalogFamily(host) {
   return null;
 }
 
-function validName(value) {
-  return typeof value === "string" && value.length <= 254 &&
-    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\.?$/i.test(value);
-}
-
 // The app catalog can identify a vendor even on a background endpoint.
 // Destination classification may veto that credit, never grant it.
 export function isClientAppMatch(name, app) {
   if (!validName(name) || !isClientFacingAppFamily(app) ||
       !["app_family_catalog", "connection_host", "dns_exact", "dns_linked"].includes(app.app_source)) return false;
   const host = lower(name);
-  if (isPublicGoogleStun(host)) return false;
+  if (isPublicGoogleStun(host) || sharedStorageApi(host)) return false;
   const destination = classifyDestination(host);
   // A product keyword in a child label must not bypass the exact host rule.
   if (host.endsWith(".edgekey.net") || host.endsWith(".maps.googleapis.com") ||
@@ -717,10 +714,16 @@ export function consensusFamily(candidates) {
   return { ...family, app_source: "dns_consensus", app_confidence: "medium", matched_pattern: "" };
 }
 
-export function hasConnectionHost(row) {
-  return row?.destination_confidence === "connection_host" && row.destination_kind === "domain" &&
-    row.dns_status === "no_match" && !row.dns_qname && validName(row.connection_host) &&
-    lower(row.destination) === lower(row.connection_host) && (!row.sni || lower(row.sni) === lower(row.connection_host));
+// Only the name stage selects a source. Shared DNS sets are app-only evidence
+// handled by consensusFamily, never part of the named-byte numerator.
+export function resolveApplication(row, source) {
+  if (source !== "dns" && source !== "host") return { app: unknownFamily(""), matched: false };
+  const { dns_qname, sni, connection_host, traffic_class } = row;
+  const name = source === "dns" ? dns_qname : connection_host;
+  const app = classifyAppFamily(source === "dns" ? { dns_qname, sni, connection_host } : row);
+  const matched = traffic_class !== "service_system" && traffic_class !== "service_background" &&
+    isClientAppMatch(name, app);
+  return { app, matched };
 }
 
 export function classifyAppFamily(input) {

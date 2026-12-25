@@ -59,3 +59,15 @@
   border-bottom: 1px solid var(--line, #3a444f);
 }
 .evidence dd { margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.named { margin: 16px 0 8px; font-size: 13px; }
+.named h3 { margin: 0; font-size: 15px; }
+.bar { display: flex; height: 8px; margin: 10px 0; border-radius: 4px; overflow: hidden; }
+.named dl { display: grid; gap: 6px 24px; margin: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(340px, 42%)), 1fr)); }
+.named[data-intelligence-breakdown] dl > div { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 2px 8px; }
+.named dt { display: flex; min-width: 0; overflow-wrap: anywhere; align-items: center; gap: 7px; }
+.named dd { margin: 0 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.named dt span { flex: 0 0 9px; height: 9px; border-radius: 2px; }
+.named [data-group="apps"] { background: #64debc; }
+.named [data-group="shared"] { background: #af9cff; }
+.named [data-group="background"] { background: #edbd6b; }
+.named [data-group="other"] { background: #8394ab; }

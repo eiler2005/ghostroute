@@ -1102,6 +1102,7 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
   intelligence: {
     windowStart, windowEnd, catalogAt: generatedAt, flowBytes: 1000, downloadBytes: 760, uploadBytes: 240,
     namedBytes: 600, appBytes: 450, typedBytes: 500, udpHttpsBytes: 160,
+    catalogGaps: { backgroundBytes: 45, providerBytes: 90, gapBytes: 15 },
     udpServices: {
       diagnosticOnly: true, available: true, status: "ok", confidence: "medium",
       all: { samples: 2, bytes: 120, upBytes: 40, downBytes: 80 },

@@ -49,6 +49,19 @@ test.describe("Traffic Intelligence", () => {
       ["Possible P2P video (low)", "12%"]]) {
       await expect(card.locator("dl > div").filter({ hasText: label }).getByText(value, { exact: true })).toBeVisible();
     }
+    const named = card.getByRole("region", { name: "Traffic with a verified name · 600 B" });
+    await expect(named).toBeVisible();
+    await expect(named.locator("dl > div")).toHaveText([
+      "Catalog apps450 B · 75%", "Shared infrastructure / CDN90 B · 15%",
+      "Background and system45 B · 7.5%", "Other named traffic15 B · 2.5%",
+    ]);
+    const segment = named.locator('div[aria-hidden] [data-group="shared"]');
+    await expect(named.locator("dl > div").first()).toHaveCSS("flex-direction", "row");
+    const labels = await named.locator("dt").evaluateAll(items => items.map(el => el.getBoundingClientRect().left));
+    expect(new Set(labels.map(Math.round)).size).toBe(isMobile ? 1 : 2);
+    await expect(segment).toBeVisible();
+    expect(await segment.evaluate(el => el.getBoundingClientRect().width / el.parentElement!.getBoundingClientRect().width))
+      .toBeCloseTo(0.15, 2);
     const breakdown = card.locator("details").filter({ hasText: "Type breakdown" });
     await expect(breakdown).not.toHaveAttribute("open");
     await breakdown.getByText("Type breakdown").click();
@@ -76,6 +89,7 @@ test.describe("Traffic Intelligence", () => {
     const usage = page.getByRole("region", { name: "Client usage" });
     await expect(usage.getByRole("link", { name: /^Domains/ })).toHaveAttribute("aria-current", "page");
     const latest = usage.getByRole("region", { name: "Latest sampled traffic" });
+    await expect(latest.getByText("Shared infrastructure / CDN", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("udp-service-estimate")).toHaveCount(0);
     await expect(latest).toContainText("250 B sampled. Independent of the selected period and filters.");
     await expect(latest.locator("dl > div").filter({ hasText: "Unknown app" }).locator("dd")).toHaveText("160 B");

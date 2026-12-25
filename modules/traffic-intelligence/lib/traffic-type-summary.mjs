@@ -88,7 +88,7 @@ export function formatTrafficTypeSummary(result, language, { check = false } = {
   const catalog = coverage.applications?.identifiedCatalogBytes;
   const fraction = (value, base) => bytes(value) && bytes(base)
     ? `${ratio(value, base)} (${integer.format(value)} / ${integer.format(base)} ${unit})` : unavailable;
-  const criterion = (minimum, passed) => check && bytes(minimum) && typeof passed === "boolean"
+  const criterion = (minimum, passed) => check && Number.isFinite(minimum) && minimum >= 0 && minimum <= 100 && typeof passed === "boolean"
     ? ` · ${label(["minimum", "минимум"])} ${percent.format(minimum / 100)} — ${passed
       ? label(["met", "выполнен"]) : label(["not met", "не выполнен"])}` : "";
   lines.push(
