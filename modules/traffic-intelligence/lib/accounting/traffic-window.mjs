@@ -33,6 +33,7 @@ const CATEGORY_LABELS = {
   "client.ai.anthropic": "Anthropic API",
   "client.ai.openai": "OpenAI / ChatGPT",
   "client.meeting.zoom": "Zoom meeting traffic",
+  "client.meeting.google": "Google Meet service",
   "personal_cloud.dropbox": "Dropbox",
   "system.apple.push": "Apple push service",
   "analytics.firebase": "Firebase analytics",

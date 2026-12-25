@@ -208,6 +208,17 @@ Console. Для проверки экрана используйте `./tests/ru
 ## Application catalog
 
 The application catalog uses reviewed hostname suffixes on label boundaries.
+For Google Meet, the [published media and API endpoints](https://knowledge.workspace.google.com/admin/meet/prepare-your-network-for-meet-meetings-and-live-streams)
+`meet.turns.goog`, `workspace.turns.goog` and `meetings.googleapis.com` require
+an exact match. Shared infrastructure, public STUN and child labels do not
+qualify. A verified name can identify the service. It cannot prove a call
+took place. A missing hostname remains missing.
+
+Для Google Meet три [официальных имени для передачи медиа и API](https://knowledge.workspace.google.com/admin/meet/prepare-your-network-for-meet-meetings-and-live-streams)
+выше требуют точного совпадения. Общая инфраструктура, публичный STUN и
+вложенные поддомены не подходят. Подтверждённое имя указывает на сервис.
+Оно не доказывает участие в звонке. Правило не восстанавливает пропущенные имена.
+
 For example, dedicated media, API and legacy names in the
 [public OK domain list](https://github.com/v2fly/domain-list-community/blob/master/data/ok)
 can support the existing VK / Mail.ru family at medium confidence.

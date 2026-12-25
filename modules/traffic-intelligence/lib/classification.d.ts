@@ -72,4 +72,5 @@ export type TrafficIntelligenceResult = {
   evidence_sources: string[];
 };
 
+export const MEET_EXACT_HOSTS: readonly string[];
 export function classifyDestination(input: TrafficIntelligenceInput | string | unknown): TrafficIntelligenceResult;

@@ -1,4 +1,5 @@
 import { trafficCoverage, meetingRanges } from '../lib/traffic-coverage.mjs';
+import { classifyDestination } from '../lib/classification.mjs';
 import { enrich } from '../lib/client-day.mjs';
 import { clientUsage } from '../lib/accounting/client-usage.mjs';
 import test from 'node:test';
@@ -89,6 +90,34 @@ test('every catalog suffix has a unique owner and wins over broader products', (
   assert.equal(isClientFacingAppFamily(classifyAppFamily(shared)), false);
 });
 
+test('Meet media and API names require an exact match and consistent evidence', () => {
+  for (const host of ['meet.turns.goog', 'workspace.turns.goog', 'meetings.googleapis.com']) {
+    for (const variant of [host, host.toUpperCase() + '.']) {
+      for (const input of [{dns_qname: variant}, {sni: variant}]) {
+        const app = classifyAppFamily(input);
+        assert.equal(app.app_family, 'Google Meet', variant);
+        assert.equal(app.app_confidence, 'high', variant);
+        assert.equal(app.app_source, 'app_family_catalog', variant);
+      }
+    }
+    for (const name of ['front.' + host, host + '.example.invalid', 'not' + host]) {
+      assert.notEqual(classifyAppFamily(name).app_family, 'Google Meet', name);
+    }
+    assert.equal(classifyDestination({dns_qname:host, sni:host.toUpperCase() + '.'}).category, 'client.meeting.google');
+    for (const conflict of [
+      {dns_qname:'zoom.us', sni:host}, {dns_qname:host, sni:'zoom.us'},
+      {dns_qname:host, connection_host:'zoom.us'}, {dns_qname:host, dns_status:'shared'},
+      {dns_qname:host + '..'},
+    ]) {
+      assert.equal(classifyAppFamily(conflict).app_confidence, 'unknown', host);
+      assert.notEqual(classifyDestination(conflict).category, 'client.meeting.google', host);
+    }
+  }
+  for (const name of ['turns.goog', 'stun.l.google.com', 'hangouts.googleapis.com', 'accounts.google.com']) {
+    assert.notEqual(classifyAppFamily(name).app_family, 'Google Meet', name);
+  }
+});
+
 test('a generic hostname prefix is only a hint, including on shared addresses and connection names', () => {
   const host = 'owa.unrelated.invalid';
   const hint = classifyAppFamily(host);
@@ -149,6 +178,11 @@ test('named app bytes agree in client-day, flow coverage, client usage and dashb
   for (const [domain, family] of [
     ['my.konami.net.edgekey.net', 'Games'], ['MY1.KONAMI.NET.EDGEKEY.NET', 'Games'],
     ['maps.googleapis.com', 'Travel / maps'], ['front.my.konami.net.edgekey.net', ''],
+    ['meet.turns.goog', 'Google Meet'], ['WORKSPACE.TURNS.GOOG', 'Google Meet'],
+    ['meetings.googleapis.com', 'Google Meet'], ['front.meet.turns.goog', ''],
+    ['other.workspace.turns.goog', ''], ['front.meetings.googleapis.com', ''],
+    ['youtube.meetings.googleapis.com', ''], ['ads.meetings.googleapis.com', ''],
+    ['meetings.googleapis.com.example.invalid', ''], ['meet.turns.goog.example.invalid', ''],
     ['edgekey.net', ''], ['my2.konami.net.edgekey.net', ''], ['front.maps.googleapis.com', ''],
     ['youtube.my1.konami.net.edgekey.net', ''], ['youtube.maps.googleapis.com', ''],
     ['other.googleapis.com', ''], ['maps.googleapis.com.example.invalid', ''],

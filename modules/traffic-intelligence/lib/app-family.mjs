@@ -1,4 +1,4 @@
-import { classifyDestination } from "./classification.mjs";
+import { classifyDestination, MEET_EXACT_HOSTS } from "./classification.mjs";
 
 function text(value, fallback = "") {
   if (value === undefined || value === null || value === "") return fallback;
@@ -10,7 +10,8 @@ function lower(value) {
 }
 
 function hostname(value) {
-  const host = lower(value).replace(/^https?:\/\//, "").split(/[/?#]/)[0];
+  // Strip a single root dot after removing the optional port.
+  const host = text(value).trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0];
   const bracketed = host.match(/^\[([0-9a-f:.]+)\](?::\d+)?$/);
   if (bracketed) return bracketed[1];
   return isIpLiteral(host) ? host : host.replace(/:\d+$/, "").replace(/\.$/, "");
@@ -249,7 +250,9 @@ const RULES = [
     "teams.microsoft.com",
     "teams.cloud.microsoft",
   ]),
-  rule("Google Meet", "collaboration", "client", "high", ["meet.google.com"]),
+  rule("Google Meet", "collaboration", "client", "high", ["meet.google.com"], {
+    exactHosts: MEET_EXACT_HOSTS,
+  }),
   rule("Webex", "collaboration", "client", "high", ["webex.com"]),
   rule("Google", "google_services", "mixed_client_system", "medium", [
     "google.com",
@@ -667,7 +670,8 @@ export function isClientAppMatch(name, app) {
   if (isPublicGoogleStun(host)) return false;
   const destination = classifyDestination(host);
   // A product keyword in a child label must not bypass the exact host rule.
-  if (host.endsWith(".edgekey.net") || host.endsWith(".maps.googleapis.com")) {
+  if (host.endsWith(".edgekey.net") || host.endsWith(".maps.googleapis.com") ||
+      host.endsWith(".meetings.googleapis.com")) {
     return destination.reason_code === "dedicated_service_host";
   }
   return !["service_background", "service_system"].includes(destination.traffic_class);

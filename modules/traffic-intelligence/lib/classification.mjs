@@ -160,6 +160,10 @@ function isAppleSystemDomain(value) {
   ]);
 }
 
+export const MEET_EXACT_HOSTS = Object.freeze([
+  "meet.turns.goog", "workspace.turns.goog", "meetings.googleapis.com",
+]);
+
 export function classifyDestination(input) {
   const row = input && typeof input === "object" ? input : {};
   const rawDestination = lower(row.destination || row.domain || row.dns_qname || "");
@@ -265,6 +269,24 @@ export function classifyDestination(input) {
   // Only these full catalog names identify a specific service on shared
   // infrastructure. Do not assign their parent zones or aliases to the app.
   const host = value.replace(/\.$/, "");
+  if (MEET_EXACT_HOSTS.includes(host)) {
+    const conflicting = [row.sni, row.connection_host].some(name =>
+      hasUsefulDomain(name) && lower(name).replace(/\.$/, "") !== host);
+    if (row.dns_status === "shared" || conflicting) {
+      return result(input, { value, category: "unknown.domain", reason_code: "ambiguous_service_name" });
+    }
+    return result(input, {
+      value,
+      category: "client.meeting.google",
+      provider: "google",
+      traffic_class: "client",
+      decision_hint: "monitor",
+      confidence: "high",
+      reason_code: "dedicated_service_host",
+      traffic_role: "client_interactive",
+      traffic_purpose: "meeting",
+    });
+  }
   const maps = host === "maps.googleapis.com";
   if (maps || host === "my.konami.net.edgekey.net" || host === "my1.konami.net.edgekey.net") {
     return result(input, {
