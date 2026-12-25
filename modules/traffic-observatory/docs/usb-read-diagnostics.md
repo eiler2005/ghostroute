@@ -91,6 +91,19 @@ collection and remove the result when done. The diagnostic uses no USB
 output. Keep durable SQLite, JSONL and checksum verification in service
 throughout the measurement.
 
+During export, `export_check` measures comparison with an existing file,
+`export_stream` covers creation and streaming of the new file,
+`export_sync` covers flush, fsync and close, and `export_replace` measures
+atomic replacement. A matching file skips the write stages. The final
+`export` value covers only the remaining work. Sum the recorded stages
+for total export time. An interrupted stage contributes to the error time.
+
+SQLite updates the existing channel state row in place on conflict.
+Every sample, including one with unchanged counters, advances the durable
+timestamp used to identify the next interval. This keeps the same boundary
+after a restart. Compare physical writes over matched windows before
+estimating any change in USB load.
+
 The local SQLite trace in `tests/test_isolated_channel_snapshot.py` counts
 one commit for three new gaps and zero on the unchanged repeat. The previous
 path used four and one respectively, including an empty retention transaction.
@@ -196,6 +209,19 @@ Intelligence. Сравните операции и байты на диске п
 заменяет предыдущий. Для остановки удалите `enabled`. По окончании удалите
 результат. Диагностика не пишет на USB. На время замеров оставьте штатные
 SQLite, JSONL и контроль целостности в работе.
+
+При выгрузке `export_check` измеряет сверку с текущим файлом,
+`export_stream` — создание и потоковую запись нового файла,
+`export_sync` — сброс буферов, fsync и закрытие, а `export_replace` —
+атомарную замену. При совпадении файла этапы записи пропускаются.
+В `export` остаётся время прочих операций. Для полной длительности
+выгрузки сложите записанные этапы. Прерванный этап входит во время ошибки.
+
+SQLite обновляет существующую строку канала на месте. Каждый опрос,
+даже с прежними значениями счётчиков, сохраняет на диске новую отметку
+времени. После перезапуска она определяет ту же границу следующего
+интервала. Влияние на USB оценивайте по физическим записям за сопоставимые
+интервалы.
 
 Локальный тест `tests/test_isolated_channel_snapshot.py` по трассировке SQLite
 показывает одну фиксацию транзакции при трёх новых разрывах и ноль при повторе

@@ -85,6 +85,15 @@ its fact count with the VPS sample count and check for clipped input or
 dropped groups. A skipped shell launch has no reader record. A reboot clears
 RAM. Treat missing records as unknown. Keep all evidence private.
 
+The standard `--guarded` reader can record a diagnostic `prefix` when a
+capture stops early. At 150–159 seconds into the slot it checks resources,
+packet drops and leases. It counts distinct clients and answers with positive
+or zero TTL, using the shortest TTL per answer. A later stop preserves only
+these counts and the checkpoint time. They contain no addresses or names.
+This checkpoint cannot supply evidence to the next poll or qualify a slot.
+Completed captures omit it. The comparison reader uses its own full-slot
+checks. The history keeps whole records within 128 KiB.
+
 ## Native observer qualification
 
 The optional Linux ARM64 program under `native/` runs separately for twelve
@@ -226,3 +235,13 @@ Linux ARM64. Нужны свежий отказ оболочки `start_memory`,
 проверьте усечение входа и потерю групп. Если планировщик пропустил запуск,
 записи не будет. При перезагрузке история в памяти очищается.
 Отсутствие записи означает, что результат неизвестен. Данные приватны.
+
+При досрочной остановке обычного сборщика `--guarded` журнал может
+содержать поле `prefix`. На 150–159-й секунде интервала сборщик проверяет
+ресурсы, потери пакетов и аренды адресов. Он считает уникальных клиентов
+и ответы с положительным и нулевым TTL, выбирая кратчайший TTL для каждого
+ответа. Сохраняются только счётчики и время проверки, без адресов и имён.
+Эти данные служат для диагностики. Они не поступают в следующий опрос
+и не засчитываются как полный интервал. При успешном завершении поле
+удаляется. В сравнительном режиме действуют отдельные проверки полного
+интервала. Журнал хранит целые записи в пределах 128 КиБ.

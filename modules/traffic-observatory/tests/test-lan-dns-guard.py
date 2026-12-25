@@ -108,7 +108,7 @@ class GuardedDNSTest(unittest.TestCase):
     def status(self):
         return json.loads(self.status_file.read_text())
 
-    def observe(self, _leases, deadline, check):
+    def observe(self, _leases, deadline, check, checkpoint=None):
         while self.clock.monotonic() < deadline:
             check()
             self.clock.sleep(1)
@@ -311,6 +311,69 @@ class GuardedDNSTest(unittest.TestCase):
                 self.assertEqual(self.status()["reason"], "memory")
                 self.assertEqual(self.status()["stop_s"], 8)
 
+    def timed_reader(self, *, idle=False, drops=(0, 0), changed=False, stop=180):
+        self.clock.health = lambda at: (220, 0, 12, 1, 15 if at >= stop else 0)
+        reader = FixtureSocket(self.clock, idle)
+        losses = iter(drops)
+        reader.getsockopt = lambda *_: struct.pack("=II", 10, next(losses))
+        def leases(*_):
+            return {CLIENT: bytes([1]) * 6 if changed and self.clock.elapsed >= 150 else MAC}
+        with patch.object(DNS, "time", self.clock), patch.object(
+            socket, "AF_PACKET", 17, create=True
+        ), patch.object(socket, "socket", return_value=reader), patch.object(
+            DNS, "dns_filter"
+        ), patch.object(DNS.fcntl, "ioctl", return_value=bytes(24)), patch.object(
+            DNS, "consume", return_value=[ROW, (*ROW[:3], "zero.invalid", 0),
+                                          (*ROW[:3], "zero.invalid", 120)]
+        ), patch.object(DNS, "read_leases", side_effect=leases):
+            self.guard.run()
+        return self.status()
+
+    def test_interrupted_slot_retains_only_anonymous_prefix(self):
+        for idle in (False, True):
+            with self.subTest(idle=idle):
+                self.reset_slot(EPOCH)
+                status = self.timed_reader(idle=idle)
+                self.assertEqual((status["reason"], status["outcome"]), ("iowait", "skipped"))
+                self.assertEqual(status["prefix"], dict(end_s=150, clients=int(not idle),
+                                                       positive=int(not idle), zero=int(not idle)))
+                self.assertIsNone(status["rows"])
+                self.assertFalse(self.output.exists())
+                for text in (self.status_file.read_text(), self.history_file.read_text()):
+                    self.assertNotIn(".invalid", text)
+                    self.assertNotIn(CLIENT, text)
+
+    def test_checkpoint_never_hides_packet_loss_or_claims_a_full_slot(self):
+        for first, last in ((1, 0), (0, 1)):
+            with self.subTest(first=first):
+                self.reset_slot(EPOCH)
+                status = self.timed_reader(drops=(first, last), stop=400)
+                self.assertEqual((status["outcome"], status["reason"]), ("skipped", "kernel_drops"))
+                if first:
+                    self.assertNotIn("prefix", status)
+                self.assertFalse(self.output.exists())
+        self.reset_slot(EPOCH)
+        full = self.timed_reader(stop=400)
+        self.assertEqual((full["outcome"], full["rows"]), ("complete", 2))
+        self.assertNotIn("prefix", full)
+
+    def test_checkpoint_requires_stable_leases_and_live_guard(self):
+        self.assertNotIn("prefix", self.timed_reader(changed=True))
+        self.reset_slot(EPOCH)
+        self.assertNotIn("prefix", self.timed_reader(stop=40))
+
+    def test_large_history_evicts_only_whole_lines(self):
+        line = json.dumps({"epoch": 1, "pad": "a" * 640}).encode() + b"\n"
+        size = 128 * 1024
+        self.write(self.history_file, line * (size // len(line)))
+        self.timed_reader()
+        blob = self.history_file.read_bytes()
+        self.assertLessEqual(len(blob), size)
+        rows = [json.loads(row) for row in blob.splitlines()]
+        self.assertGreater(len(rows), 170)
+        self.assertEqual(rows[-1]["prefix"]["positive"], 1)
+        self.assertTrue(all(row["epoch"] == 1 for row in rows[:-1]))
+
     def test_abort_after_staging_never_publishes(self):
         original = self.guard.prepare_commit
 
@@ -329,7 +392,7 @@ class GuardedDNSTest(unittest.TestCase):
         self.assertEqual(len(self.history_file.read_bytes().splitlines()), 288)
         self.reset_slot(EPOCH + 300)
 
-        def observer(leases, deadline, check):
+        def observer(leases, deadline, check, checkpoint=None):
             events = self.observe(leases, deadline, check)
             return {(stamp + 300, client, remote, name, ttl)
                     for stamp, client, remote, name, ttl in events}

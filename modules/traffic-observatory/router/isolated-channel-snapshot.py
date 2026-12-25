@@ -229,20 +229,30 @@ def export_tail(db):
     return db.execute('select (select max(rowid) from intervals), (select max(rowid) from gaps)').fetchone()
 
 
-def export(db, state_dir, observations=(), *, changed=False):
+def export(db, state_dir, observations=(), *, changed=False, timing=None):
     target = state_dir / 'isolated-channel-deltas.jsonl'
     # New events and fresh observations need only one SQL pass. A quiet
     # database alone cannot prove that the last publication succeeded.
-    if not changed and not observations and _matches_existing(target, _payload_lines(db, ())):
-        return
+    if not changed and not observations:
+        identical = _matches_existing(target, _payload_lines(db, ()))
+        if timing is not None:
+            timing.mark('export_check')
+        if identical:
+            return
     fd, temporary = tempfile.mkstemp(prefix='.isolated-channel-', dir=state_dir)
     try:
         with os.fdopen(fd, 'wb') as stream:
             for line in _payload_lines(db, observations):
                 stream.write(line.encode('utf-8'))
+            if timing is not None:
+                timing.mark('export_stream')
             stream.flush()
             os.fsync(stream.fileno())
+        if timing is not None:
+            timing.mark('export_sync')
         os.replace(temporary, target)
+        if timing is not None:
+            timing.mark('export_replace')
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -377,7 +387,8 @@ def _poll(path, timing):
     except (ImportError, OSError, ValueError, IndexError, KeyError, TypeError):
         errors.append('observations')
     timing.mark('observations')
-    export(db, STATE, history, changed=bool(expired) or export_tail(db) != prior_tail)
+    export(db, STATE, history, changed=bool(expired) or export_tail(db) != prior_tail,
+           timing=timing)
     timing.mark('export')
     db.close()
     timing.mark('store_close')

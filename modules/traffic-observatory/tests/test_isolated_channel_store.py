@@ -41,6 +41,32 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(single.execute(query).fetchall(), batch.execute(query).fetchall())
         self.assertEqual(batch.execute('select count(*) from intervals').fetchone(), (3,))
 
+    def test_idle_poll_preserves_state_rows_and_advances_durable_start(self):
+        with tempfile.TemporaryDirectory() as parent:
+            path = Path(parent) / 'channels.sqlite'
+            def rows(db):
+                return dict(db.execute('select channel, rowid from state'))
+
+            with closing(store.open_store(path)) as db:
+                store.ingest_poll(db, self.poll(0))
+                initial = rows(db)
+                idle = self.poll(0)
+                for sample in idle:
+                    sample['ts'] = '2026-01-01T00:05:00Z'
+                self.assertEqual(store.ingest_poll(db, idle), [])
+                self.assertEqual(rows(db), initial)
+                self.assertEqual(db.execute('select count(*) from intervals').fetchone(), (0,))
+
+            # A cold reader must use the last quiet poll as the left edge.
+            with closing(store.open_store(path)) as db:
+                self.assertEqual(store.ingest_poll(db, self.poll(10)), [])
+                self.assertEqual(rows(db), initial)
+                events = [json.loads(payload) for payload, in db.execute('select payload from intervals')]
+                self.assertEqual(len(events), 3)
+                self.assertEqual({row['start'] for row in events}, {'2026-01-01T00:05:00Z'})
+                self.assertEqual(sum(row['bytes_up'] for row in events), 30)
+                self.assertEqual(db.execute('pragma integrity_check').fetchone(), ('ok',))
+
     def test_mixed_poll_commits_gaps_and_valid_counters_once(self):
         db = self.database()
         samples = self.poll(5)

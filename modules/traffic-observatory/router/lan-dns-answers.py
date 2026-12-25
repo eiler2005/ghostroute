@@ -197,11 +197,13 @@ def request_flush(*_):
     flush = True
 
 
-def observe(leases, deadline, check=None, stats=None):
+def observe(leases, deadline, check=None, stats=None, checkpoint=None):
     import socket
 
     events, pending = set(), {}
     count = 0
+    inspect_prefix = checkpoint is not None
+    prefix_due = deadline - (CAPTURE_END - PREFIX_END)
     # Protocol 0 receives nothing before filter installation. ETH_P_ALL
     # after bind is necessary to receive the router's own outgoing replies.
     with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0) as sock:
@@ -212,6 +214,13 @@ def observe(leases, deadline, check=None, stats=None):
         while not flush and time.monotonic() < deadline:
             if check is not None:
                 check()
+            if checkpoint is not None and time.monotonic() >= prefix_due:
+                # Reading PACKET_STATISTICS resets it. Reject any earlier loss
+                # immediately and still check the remaining span on exit.
+                if struct.unpack("=II", sock.getsockopt(263, 6, 8))[1]:
+                    raise GuardStopped("kernel_drops")
+                checkpoint(events, leases)
+                checkpoint = None
             try:
                 packet, addr = sock.recvfrom(MAX_PACKET)
             except socket.timeout:
@@ -233,6 +242,8 @@ def observe(leases, deadline, check=None, stats=None):
         if drops:
             if stats is not None:
                 stats["loss_reason"] = "kernel_drops"
+            if inspect_prefix:
+                raise GuardStopped("kernel_drops")
             raise ValueError("incomplete DNS batch")
     return events
 
@@ -404,6 +415,8 @@ MODE = "/jffs/configs/traffic-name-observer"
 PROC = "/proc"
 GUARD_STATUS = "lan-dns-guard.status.json"
 GUARD_HISTORY = "lan-dns-guard.history.jsonl"
+CAPTURE_END = 293
+PREFIX_END = 150
 IOWAIT_LIMITS = ((10, 20, 12), (35, 15, 8), (60, 10, 7))
 MIB = 1024
 OWNER = 0
@@ -628,7 +641,7 @@ class GuardedDNS:
     def capture(self, path):
         started = self.admission()
         self.row["start_s"] = int(started - self.epoch)
-        duration = self.epoch + 293 - started
+        duration = self.epoch + CAPTURE_END - started
         deadline = self.clock.monotonic() + duration
         leases = read_leases(int(started), duration)
         if not leases:
@@ -645,7 +658,37 @@ class GuardedDNS:
                                     self.check, self.prepare_commit)
 
     def capture_dns(self, leases, deadline):
-        return observe(leases, deadline, self.check)
+        return observe(leases, deadline, self.check, checkpoint=self.checkpoint)
+
+    def checkpoint(self, events, leases):
+        # One aggregate before the channel poll at +180 s. A stopped
+        # observation must never provide names to the production join.
+        self.check(force=True)
+        end = int(self.clock.time())
+        if not PREFIX_END <= end - self.epoch < PREFIX_END + 10:
+            return
+        try:
+            current = read_leases(end, 0)
+        except (OSError, ValueError):
+            return
+        # Match the publisher's shortest lifetime for the same answer.
+        previous = None
+        positive = zero = 0
+        clients = set()
+        for row in sorted(events):
+            client = row[1]
+            if client not in leases or leases[client] != current.get(client):
+                return
+            clients.add(client)
+            if row[:-1] != previous:
+                previous = row[:-1]
+                if row[-1]:
+                    positive += 1
+                else:
+                    zero += 1
+        self.check(force=True)
+        self.row["prefix"] = dict(end_s=end - self.epoch, clients=len(clients),
+                                  positive=positive, zero=zero)
 
     def dns_counts(self, events, leases, final):
         pass
@@ -685,7 +728,9 @@ class GuardedDNS:
             history = b""
         lines = history.splitlines(keepends=True)
         retained = b"".join(lines[-287:]) + line
-        self.artifact(GUARD_HISTORY, retained if len(retained) <= 128 * 1024 else line)
+        if len(retained) > 128 * 1024:
+            retained = retained[-128 * 1024 - 1:].partition(b"\n")[2]
+        self.artifact(GUARD_HISTORY, retained)
 
     def run(self):
         import json
@@ -725,6 +770,7 @@ class GuardedDNS:
                     self.status("running")
                     self.row["rows"] = self.capture(path)
                     self.batch = evidence_signature(path)
+                    self.row.pop("prefix", None)
                     self.row["outcome"] = "complete"
                 finally:
                     if (self.row["outcome"] != "complete" and self.batch is not None
@@ -796,7 +842,7 @@ class GuardedV2(GuardedDNS):
         selected = self.selected()
         started = self.admission()
         self.row["start_s"] = int(started - self.epoch)
-        duration = self.epoch + 293 - started
+        duration = self.epoch + CAPTURE_END - started
         deadline = self.clock.monotonic() + duration
         leases = {ip: mac for ip, mac in read_leases(int(started), duration).items() if ip in selected}
         self.row["eligible_clients"] = len(leases)
@@ -876,7 +922,7 @@ def guarded_main(v2=False):
     started = time.time()
     epoch = int(started) - (int(started) - 60) % 300
     if (started > epoch + 25
-            or os.environ.get("GHOSTROUTE_EVIDENCE_DEADLINE") != str(epoch + 293)):
+            or os.environ.get("GHOSTROUTE_EVIDENCE_DEADLINE") != str(epoch + CAPTURE_END)):
         return 1
     fd = directory_fd(STATE)
     try:

@@ -70,7 +70,10 @@ def _ingest(db, sample):
         db.execute('insert or ignore into intervals values (?, ?, ?)', (row['sample_id'], row['ts'], json.dumps(row, separators=(',', ':'))))
     for reason in gaps:
         db.execute('insert into gaps values (?, ?, ?)', (channel, sample['ts'], reason))
-    db.execute('insert or replace into state values (?, ?)', (channel, json.dumps(sample, separators=(',', ':'))))
+    # Keep the existing row and its primary-key index entry. Even a quiet
+    # sample advances the durable left edge used for the next interval ID.
+    db.execute('insert into state values (?, ?) on conflict(channel) do update set sample = excluded.sample',
+               (channel, json.dumps(sample, separators=(',', ':'))))
     mark_available(db, channel)
     return len(rows), gaps
 

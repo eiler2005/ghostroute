@@ -119,6 +119,26 @@ class SnapshotTests(unittest.TestCase):
         db.execute('create table gaps (channel text, ts text, reason text)')
         return db
 
+    def test_timing_separates_export_compare_stream_sync_and_replace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            db = self._store()
+            db.execute('insert into intervals values (?, ?, ?)', ('a', 't1', '{"sample_id":"a"}'))
+            marks = []
+            with patch.object(module.PollTiming, 'mark', lambda _, stage: marks.append(stage)):
+                timing = module.PollTiming()
+                module.export(db, state, changed=True, timing=timing)
+                self.assertEqual(marks, ['export_stream', 'export_sync', 'export_replace'])
+                marks.clear()
+                with patch.object(module.os, 'fsync', side_effect=AssertionError):
+                    module.export(db, state, timing=timing)
+                self.assertEqual(marks, ['export_check'])
+                marks.clear()
+                with patch.object(module.os, 'fsync', side_effect=OSError), self.assertRaises(OSError):
+                    module.export(db, state, changed=True, timing=timing)
+                self.assertEqual(marks, ['export_stream'])
+                self.assertEqual([p.name for p in state.iterdir()], ['isolated-channel-deltas.jsonl'])
+
     def test_export_unchanged_skips_writes(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary)
