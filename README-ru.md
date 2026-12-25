@@ -926,7 +926,9 @@ VPS observer хранит свой local-only статус на VPS в
   home-first A/B/C/D могут выглядеть сломанными одновременно, даже когда
   listeners/iptables зелёные. Channel M сохраняет отдельную служебную политику и не
   использует managed DNS split. `/jffs/scripts/dnscrypt-watchdog.sh` проверяет
-  listener каждую минуту и перезапускает только dnscrypt-proxy. Init path и
+  listener каждую минуту и перезапускает только dnscrypt-proxy. Обе проверки
+  слушателей реагируют на первый сбой. При успешной проверке они больше
+  не записывают счётчик на USB. Init path и
   GhostRoute runtime supervisor также выставляют `vm.overcommit_memory=1` перед
   стартом, чтобы Entware Go `dnscrypt-proxy2` мог зарезервировать runtime heap
   после перезагрузки роутера. `services-start` теперь только делегирует boot

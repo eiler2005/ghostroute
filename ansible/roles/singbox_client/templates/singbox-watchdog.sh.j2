@@ -1,15 +1,11 @@
 #!/bin/sh
-# Restart sing-box only after repeated local listener failures.
+# Restart sing-box when a required local listener disappears.
 if [ -f /opt/etc/ghostroute-egress-emergency/guard.py ] && [ "${GR_EGRESS_GUARD_WRAPPED:-0}" != 1 ]; then
   exec /opt/bin/python3 /opt/etc/ghostroute-egress-emergency/guard.py -- /bin/sh "$0" "$@"
 fi
 
 PORTS="{{ singbox_redirect_port }} {{ singbox_dnscrypt_socks_port }} {{ router_vps_dns_forward_port }}{% if home_reality_enabled | default(false) | bool %} {{ home_reality_ingress_port }}{% endif %}"
 INIT={{ singbox_init_path }}
-STATE_FILE=/opt/tmp/singbox-watchdog.state
-FAIL_LIMIT=1
-
-mkdir -p "$(dirname "$STATE_FILE")"
 
 listener_present() {
   port="$1"
@@ -38,20 +34,8 @@ for PORT in $PORTS; do
 done
 
 if [ "$ALL_OK" = "1" ]; then
-  echo 0 > "$STATE_FILE"
   exit 0
 fi
 
-FAILS=0
-[ -f "$STATE_FILE" ] && FAILS="$(cat "$STATE_FILE" 2>/dev/null || echo 0)"
-case "$FAILS" in
-  ''|*[!0-9]*) FAILS=0 ;;
-esac
-FAILS=$((FAILS + 1))
-echo "$FAILS" > "$STATE_FILE"
-
-if [ "$FAILS" -ge "$FAIL_LIMIT" ]; then
-  logger -t singbox-watchdog "sing-box listener probe failed for ports $PORTS ($FAILS checks); restarting"
-  "$INIT" restart >/dev/null 2>&1 || logger -t singbox-watchdog "restart command failed"
-  echo 0 > "$STATE_FILE"
-fi
+logger -t singbox-watchdog "sing-box listener probe failed for ports $PORTS; restarting"
+"$INIT" restart >/dev/null 2>&1 || logger -t singbox-watchdog "restart command failed"

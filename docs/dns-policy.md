@@ -92,7 +92,12 @@ down, managed lookups can fail for LAN/Wi-Fi and for home-first mobile Channels
 A/B/C/D at the same time. Channel M is service-only direct-out and does not use
 the managed DNS split. The router-side guardrail is
 `/jffs/scripts/dnscrypt-watchdog.sh`, installed by the dnscrypt role and run by
-cron every minute; it restarts only dnscrypt-proxy when that listener disappears.
+cron every minute. It restarts only dnscrypt-proxy when that listener disappears.
+Both the DNS and sing-box watchdogs check once per invocation and recover on
+the first failed probe. Neither needs to create or reset a file in
+`/opt/tmp`. Old counter files are ignored. This removes two application
+writes per healthy minute. Physical device operations depend on writeback
+and filesystem activity. A failed storage device can still prevent startup.
 Because Entware `dnscrypt-proxy2` is a Go binary, the init script sets
 `vm.overcommit_memory=1` before start. strict overcommit can make the binary
 fail before config parsing, which has the same operator symptom as a missing

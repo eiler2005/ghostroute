@@ -1009,7 +1009,9 @@ Expected invariants:
   home-first mobile Channels A/B/C/D can fail together even when listeners and
   iptables still look healthy. Channel M keeps a separate service policy and does
   not use the managed DNS split. `/jffs/scripts/dnscrypt-watchdog.sh` monitors
-  that listener every minute and restarts only dnscrypt-proxy. The dnscrypt
+  that listener every minute and restarts only dnscrypt-proxy. Both listener
+  watchdogs act on the first failed check. Successful checks no longer write
+  a counter to USB. The dnscrypt
   init path and GhostRoute runtime supervisor also set `vm.overcommit_memory=1`
   before startup so Entware's Go `dnscrypt-proxy2` can reserve its runtime heap
   after router reboot. `services-start` delegates boot recovery to the runtime
