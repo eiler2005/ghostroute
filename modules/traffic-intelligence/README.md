@@ -50,6 +50,13 @@ rewrites. An updated raw reference remains available in the source fact.
 Later windows read the persisted layers in the same transaction. See the
 [collector contract](../ghostroute-console/docs/data-pyramid.md#collector-contract).
 
+For [late LAN polls](../ghostroute-console/docs/data-pyramid.md#late-lan-polls-across-midnight),
+the writer accepts only a fully verified, previously absent timestamp. A
+partial match stays visible as a gap. A pending rebuild is recorded with
+the insert and cleared with the rebuilt traffic tiers, including a change
+of week or month. The DNS window stays fixed. If only daily history remains,
+preserve the existing total and reconcile the raw rows separately.
+
 Client totals and route splits use measured volume. Destination rankings
 can include detail even when a client or traffic class has no volume sample.
 The writer tracks the most recent observation across buckets. If a correction
@@ -118,6 +125,13 @@ installation, running web server, router or VPS.
 интервал можно использовать повторно. Новая ссылка на строку журнала
 сохраняется в исходном факте. Остальные сводки читают сохранённые данные
 в той же транзакции. Подробнее в [описании сборщика](../ghostroute-console/docs/data-pyramid.md#collector-contract).
+
+Для [поздних опросов LAN](../ghostroute-console/docs/data-pyramid.md#late-lan-polls-across-midnight)
+импорт принимает только целые проверенные группы с отсутствующей отметкой
+времени. Частичное совпадение остаётся пропуском. Вместе с фактами сохраняется
+задание пересчёта. Оно снимается в транзакции обновления сводок трафика,
+включая переход недели и месяца. Окно DNS остаётся прежним. Если сохранились
+лишь суточные итоги, их нужно сохранить и сверить исходные строки отдельно.
 
 Для итогов по устройствам и маршрутам используется измеренный объём.
 Рейтинг направлений может содержать детализацию и при отсутствии замера

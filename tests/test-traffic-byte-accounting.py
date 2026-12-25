@@ -84,11 +84,11 @@ class ByteAccounting(unittest.TestCase):
                    STAMP=stamp(step).replace('.000Z', '+0000'))
         subprocess.run(['sh', f.script], env=env, cwd=f.root, check=True, timeout=10)
 
-    def read(self, cutoff=None):
+    def read(self, cutoff=None, *, now=None, combined=True):
         f = self.fixture
         # Keep the Ruby wrappers off the live router and out of operator data.
         env = dict(PATH=os.environ['PATH'], HOME=str(f.root), GHOSTROUTE_TRAFFIC_STATE_DIR=str(f.ram),
-                   GHOSTROUTE_TRAFFIC_WINDOW_NOW=stamp(9), GHOSTROUTE_TRAFFIC_WINDOW_TZ='UTC',
+                   GHOSTROUTE_TRAFFIC_WINDOW_NOW=now or stamp(9), GHOSTROUTE_TRAFFIC_WINDOW_TZ='Europe/Moscow' if now else 'UTC',
                    GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN='0',
                    GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE='0',
                    GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE='0')
@@ -100,8 +100,39 @@ class ByteAccounting(unittest.TestCase):
             for name in ('mobile-reality-counters.tsv', 'lan-device-counters.tsv'):
                 (origin / name).write_text('')
             env['GHOSTROUTE_TRAFFIC_ORIGIN_DIR'] = str(origin)
-        return json.loads(subprocess.check_output([FACTS, '--json', 'today', '--with-evidence'],
+        return json.loads(subprocess.check_output([FACTS, '--json', 'today'] + (['--with-evidence'] if combined else []),
                                                   env=env, cwd=f.root, timeout=30))
+
+    def test_midnight_handoff_is_private_and_requires_the_matching_poll(self):
+        f = self.fixture
+        end = '2026-05-31T20:56:00'
+        first = '2026-05-31T21:01:00'
+        day = '2026-05-31T21:00:00.000Z'
+        now = '2026-06-01T00:20:00+03:00'
+        template = f.facts.read_text().splitlines()[4].split('|')
+        def line(clock, start):
+            return '|'.join([clock + '+0000', *template[1:20], f'i1:{start}:1']) + '\n'
+        start = int(START.fromisoformat(end + '+00:00').timestamp()) - 300
+        f.facts.write_text(line(end, start) + line(first, start + 300))
+        status = f.ram / 'lan-flow-facts.status'
+        status.write_text(f'{first}+0000|ok|reason=sampled|rows=1|facts=1|duration_ms=1|acct=1|input_capped=0|'
+                          f'dropped_groups=0|dropped_bytes=0|source=conntrack|complete_polls={end}+0000/1\n')
+        plain = self.read(now=now, combined=False)
+        self.assertNotIn('previous_day', plain)
+        result = self.read(now=now, combined=True)
+        self.assertEqual(result['window']['start_ts_utc'], day)
+        self.assertNotIn('previous_day', result['traffic_evidence'])
+        for key in ('clients', 'coverage', 'traffic_facts', 'dns_links'):
+            self.assertEqual(result[key], plain[key])
+        self.assertEqual([row['ts'] for row in result['traffic_evidence']['flow_samples']], [first + '.000Z'])
+        previous = result['previous_day']
+        self.assertEqual(self.read(now='2026-05-31T21:20:00Z', combined=True)['previous_day'], previous)
+        self.assertEqual(previous['flow_poll_counts'], [{'ts': end + '.000Z', 'facts': 1}])
+        self.assertEqual([row['event_ts_utc'] for row in previous['traffic_facts']], [end + '.000Z'])
+        self.assertNotIn('previous_day', self.read(now='2026-05-31T22:00:00Z', combined=True))
+        self.assertNotIn('previous_day', self.read('2026-05-31T20:52:00Z', now=now, combined=True))
+        status.write_text(status.read_text().replace('/1\n', '/2\n'))
+        self.assertNotIn('previous_day', self.read(now=now, combined=True))
 
     def test_origin_first_complete_batch_replay_and_eviction(self):
         # A quiet poll at step 4, then no poll at step 5. The next interval

@@ -4,6 +4,7 @@ import { recordDailyCounterVolumes, retainedVolumeRows } from "./daily-counter-v
 import { explicitAccessChannel } from "./channels.mjs";
 import { recordNetworkBoundary } from "./network-boundary.mjs";
 import { trafficRetentionPolicy } from "./traffic-retention.mjs";
+import { previousDayFlows } from "./previous-day.mjs";
 import crypto from "node:crypto";
 import { classifyDestination } from "../classification.mjs";
 import { hasConnectionHost } from "../traffic-name-evidence.mjs";
@@ -2345,7 +2346,23 @@ export function rebuildPreparedWindows(db, computedAt = new Date().toISOString()
       v3Day = today;
     }
   }
+  // A crash between publishing a late poll and building the pyramid must
+  // not lose the rebuild. Consume the marker in this same transaction.
+  const { rawDays, fineDays } = trafficRetentionPolicy();
+  const retained = isoMinusHours(computedAt, Math.min(rawDays, fineDays) * 24);
+  const pending = db.prepare(`select min(window_key) as start from aggregate_state
+    where model='client_traffic_midnight' and status='pending' and built_until_utc <= ?
+      and window_key >= ?`).get(computedAt, retained).start;
+  if (pending && pending < dirtyStart) {
+    const day = bucketStartUtc(pending, "day");
+    const dailyOnly = db.prepare(`select 1 from client_traffic_daily where day_start_utc = ?
+      and not exists (select 1 from client_traffic_hourly where hour_start_utc >= ? and hour_start_utc < ?)
+      limit 1`).get(day, day, isoPlusMs(day, 86400000));
+    if (!dailyOnly) dirtyStart = pending;
+  }
   const { factCount, inputBuckets, reusedBuckets } = rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, incremental ? previous : {}, v3Day);
+  db.prepare(`delete from aggregate_state where model='client_traffic_midnight'
+    and status='pending' and built_until_utc <= ?`).run(computedAt);
   const dnsStart = bucketStartUtc(rollingStart, "5min");
   const dnsEnd = parseSourceTimestamp(computedAt);
   rebuildDnsAggregates(db, computedAt, dnsStart, dnsEnd);
@@ -2684,7 +2701,17 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
   `);
   const dnsLinksById = new Map((payload.dns_links || []).filter(link => link.id || link.dns_link_id)
     .map((link) => [text(link.id || link.dns_link_id), link]));
-  for (const source of payload.traffic_facts || []) {
+  const prior = previousDayFlows(db, collectedAt, payload);
+  const current = payload.traffic_facts || [];
+  const priorLinks = new Map();
+  if (prior.length) {
+    const first = prior.reduce((ts, row) => row.event_ts_utc < ts ? row.event_ts_utc : ts, collectedAt);
+    writeAggregateState(db, "client_traffic_midnight", first, collectedAt, String(snapshotId), "pending");
+    const links = Array.isArray(payload.previous_day.dns_links) ? payload.previous_day.dns_links : [];
+    for (const link of links) if (link?.id) priorLinks.set(link.id, link);
+  }
+  const sources = prior.length ? current.concat(prior) : current;
+  for (const [index, source] of sources.entries()) {
     const resolved = resolveOperatorClient({ ...source, raw: source }, registry, networkHints);
     const row = reconcileSampleDns(source, previousDns, resolved.client_key, resolved.channel);
     const timing = timestampContract(row, collectedAt);
@@ -2693,7 +2720,8 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
     const key = resolved.client_key;
     const label = resolved.client_label;
     const channel = resolved.channel;
-    const linkedDns = row === source ? dnsLinksById.get(text(row.dns_link_id || row.link_id)) : undefined;
+    const links = index < current.length ? dnsLinksById : priorLinks;
+    const linkedDns = row === source ? links.get(text(row.dns_link_id || row.link_id)) : undefined;
     const destination = resolvedTrafficDestination(row, linkedDns);
     const dnsQname = resolvedDnsQname(row, linkedDns);
     const rowConfidence = confidence(row.confidence || row.byte_confidence, "estimated");

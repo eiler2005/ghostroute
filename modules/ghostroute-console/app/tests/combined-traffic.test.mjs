@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
+import { ensureConsoleSchema, normalizeSnapshot, rebuildPreparedWindows } from "../scripts/lib/normalize.mjs";
+import { filterTrafficOrigin } from "../scripts/lib/traffic-origin.mjs";
+import { validateSnapshotPayload } from "../scripts/lib/snapshot-contracts.mjs";
 
 const source = path.resolve(import.meta.dirname, "../../../traffic-observatory");
 const cutoff = "2026-01-01T00:00:00Z";
@@ -150,6 +153,68 @@ test("combined collection honors explicit limits and hides failed command argume
     { message: "Combined traffic command failed", output_sample: "" },
     { message: "Combined traffic command failed", output_sample: "" },
   ]);
+});
+
+test("a single combined read repairs the last poll across day, week and month without changing today", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "console-midnight-"));
+  const db = new Database(":memory:");
+  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  ensureConsoleSchema(db);
+  const collected = "2026-05-31T21:20:00.000Z";
+  const first = "2026-05-31T20:51:00", late = "2026-05-31T20:56:00", fresh = "2026-05-31T21:01:00";
+  const line = (ts, up) => [
+    ts + "+0000", "192.0.2.9", "198.51.100.10", "443", "tcp", "Direct", up, 10, up + 10, 1,
+    "conntrack_connection_delta", "observed_delta", "ip", "ok", "", "", "", "", "", "",
+    ...(ts === late ? [Date.parse(ts + "Z") / 1000 - 20, "prior.example.invalid", "dns_answer",
+      Date.parse(ts + "Z") / 1000 - 22, "0123456789abcdef"] : []),
+    "i1:" + (Date.parse(ts + "Z") / 1000 - 300) + ":1",
+  ].join("|");
+  fs.writeFileSync(path.join(dir, "lan-flow-facts.tsv"), [line(first, 1), line(late, 2), line(fresh, 3)].join("\n") + "\n");
+  fs.writeFileSync(path.join(dir, "lan-flow-facts.status"),
+    fresh + "+0000|ok|reason=sampled|rows=1|facts=1|duration_ms=1|acct=1|input_capped=0|dropped_groups=0|dropped_bytes=0|source=conntrack|complete_polls=" +
+    first + "+0000/1," + late + "+0000/1\n");
+  const run = spawnSync(path.join(source, "bin/traffic-facts"), ["--json", "today", "--with-evidence"], {
+    encoding: "utf8", env: {
+      PATH: process.env.PATH, HOME: dir, GHOSTROUTE_TRAFFIC_STATE_DIR: dir,
+      GHOSTROUTE_TRAFFIC_WINDOW_NOW: collected, GHOSTROUTE_TRAFFIC_WINDOW_TZ: "Europe/Moscow",
+      GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN: "0", GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE: "0",
+      GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE: "0",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const { traffic_evidence, ...payload } = JSON.parse(run.stdout);
+  validateSnapshotPayload("traffic_facts", payload);
+  assert.deepEqual(traffic_evidence.flow_samples.map(row => row.total_bytes), [13]);
+  assert.deepEqual(payload.traffic_facts.map(row => row.bytes), [13]);
+  assert.deepEqual(payload.previous_day.traffic_facts.map(row => row.bytes), [11, 12]);
+  assert.equal(payload.dns_links.length, 0);
+  assert.equal(payload.previous_day.dns_links.length, 1);
+  const clipped = filterTrafficOrigin("traffic_facts", payload, Date.parse(late + "Z"));
+  assert.equal(clipped.previous_day, undefined);
+  assert.deepEqual(clipped.traffic_facts, payload.traffic_facts);
+
+  const saved = { ...payload.previous_day.traffic_facts[0], destination: "saved.example.invalid", destination_kind: "domain" };
+  normalizeSnapshot(db, 1, "traffic_facts", first + ".000Z", { traffic_facts: [saved] });
+  rebuildPreparedWindows(db, "2026-05-31T20:55:58.000Z");
+  normalizeSnapshot(db, 2, "traffic_facts", collected, payload);
+  db.prepare(`insert into aggregate_state(model, window_key, built_until_utc, status, updated_at_utc)
+    values ('client_traffic_midnight','2026-01-01T20:56:00.000Z',?,'pending',?)`).run(collected, collected);
+  normalizeSnapshot(db, 3, "traffic_facts", "2026-05-31T21:48:00.000Z", payload);
+  const check = () => {
+    assert.equal(db.prepare("select count(*) from aggregate_state where model='client_traffic_midnight'").pluck().get(), 0);
+    assert.equal(db.prepare("select count(*) from traffic_facts").pluck().get(), 3);
+    assert.equal(db.prepare("select destination from traffic_facts where fact_id=?").pluck().get(saved.fact_id), saved.destination);
+    assert.deepEqual(db.prepare("select domain from traffic_dns_links").pluck().all(), ["prior.example.invalid"]);
+    for (const [table, key] of [["daily", "day"], ["weekly", "week"], ["monthly", "month"]]) {
+      const sums = db.prepare(`select sum(bytes) from client_traffic_${table} group by ${key}_start_utc order by ${key}_start_utc`).pluck().all();
+      assert.deepEqual(sums, [23, 13], table);
+    }
+  };
+  rebuildPreparedWindows(db, "2026-05-31T22:01:00.000Z");
+  check();
+  normalizeSnapshot(db, 3, "traffic_facts", "2026-05-31T21:48:00.000Z", payload);
+  rebuildPreparedWindows(db, "2026-05-31T22:10:00.000Z");
+  check();
 });
 
 test("combined facts refuse a legacy source before running the report", t => {

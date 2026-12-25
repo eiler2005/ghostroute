@@ -52,6 +52,7 @@ fi
 START_MS="$(ruby -e 'puts (Time.now.to_f * 1000).to_i')"
 TMP_JSON="$(mktemp)"
 trap 'rm -f "$TMP_JSON"' EXIT
+GHOSTROUTE_LAN_DAY_HANDOFF=0
 
 if [ -n "${GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE:-}" ]; then
   cat "$GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE" > "$TMP_JSON"
@@ -59,6 +60,11 @@ if [ -n "${GHOSTROUTE_TRAFFIC_FACTS_EVIDENCE_FILE:-}" ]; then
 elif [ "$SOURCE_MODE" = "report" ]; then
   "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-report" --json "$PERIOD_ARG" > "$TMP_JSON"
 else
+  # The read-only SSH command carries the combined flag, not the caller's environment.
+  if [ "$PERIOD_ARG" = today ] && [ "$WITH_EVIDENCE" = 1 ]; then
+    GHOSTROUTE_LAN_DAY_HANDOFF=1
+  fi
+  export GHOSTROUTE_LAN_DAY_HANDOFF
   "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-evidence" --json "$PERIOD_ARG" > "$TMP_JSON"
   SOURCE_MODE="evidence"
 fi
@@ -487,6 +493,10 @@ generated_at = iso_time(input['generated_at'], Time.now.utc.iso8601(3))
 window = input['window'].is_a?(Hash) ? input['window'] : { 'period' => period }
 facts = []
 dns_links = []
+prior = input.delete('previous_day')
+prior = nil unless with_evidence && ENV['GHOSTROUTE_LAN_DAY_HANDOFF'] == '1'
+prior_facts = []
+prior_links = []
 gaps = []
 clients = {}
 warnings = []
@@ -587,23 +597,29 @@ else
   window_seconds = [1, number(ENV['GHOSTROUTE_DNS_LINK_WINDOW_SECONDS'] || 600)].max
   window_start = Time.iso8601(window['start_ts_utc']) rescue nil
   (input['warnings'] || []).each { |warning| warnings << warning if warning.is_a?(Hash) }
-  (input['flow_samples'] || []).each_with_index do |sample, index|
+  samples = input['flow_samples'] || []
+  prior_start = Time.iso8601(prior['start_ts_utc']) if prior
+  (prior ? samples + prior['flow_samples'] : samples).each_with_index do |sample, index|
     next unless sample.is_a?(Hash)
+    # Prior polls can carry their own connection proof. Today's queries,
+    # exit log and counters cannot verify yesterday's connections.
+    earlier = index >= samples.length
     total = number(sample['total_bytes'])
     next if total <= 0 && number(sample['connections']) <= 0
-    dns_link, link_type, link_confidence, dns_ts_source, route_dns, candidate_names, host = dns_link_for(sample, answers, generated_at, window_seconds, window_start)
-    dns_links << dns_link unless dns_link.empty?
+    dns_link, link_type, link_confidence, dns_ts_source, route_dns, candidate_names, host =
+      dns_link_for(sample, earlier ? {} : answers, generated_at, window_seconds, earlier ? prior_start : window_start)
+    (earlier ? prior_links : dns_links) << dns_link unless dns_link.empty?
     dns_status = dns_status_for(link_type, link_confidence, dns_ts_source)
     destination = text(dns_link['domain'], text(sample['remote_ip'], 'unknown destination'))
     destination_kind = text(dns_link['domain']).empty? ? 'ip' : 'domain'
     destination_confidence = destination_kind == 'ip' ? 'ip_only' : "dns_#{link_confidence}"
     destination, destination_kind, destination_confidence = host, 'domain', 'connection_host' if host
-    route_verification, log_route_evidence = verification_with_evidence(sample, route_dns, sing_box_evidence, generated_at, window_seconds)
+    route_verification, log_route_evidence = verification_with_evidence(sample, route_dns, earlier ? {} : sing_box_evidence, generated_at, window_seconds)
     route_status = route_status_for(route_verification)
     total, vps, direct, unknown = split_for_verification(route_verification, total)
     total, vps, direct, unknown, corrected_split = enforce_split(total, vps, direct, unknown)
     event_ts = iso_time(sample['ts'], generated_at)
-    covering_interval = (volume_intervals[text(sample['client_ip'])] || []).bsearch { |interval| interval[1] >= event_ts }
+    covering_interval = !earlier && (volume_intervals[text(sample['client_ip'])] || []).bsearch { |interval| interval[1] >= event_ts }
     covered = covering_interval && covering_interval[0] < event_ts
     covered_lan_counters[covering_interval[2]] = true if covered
     key = text(sample['client_key'], text(sample['client_ip'], 'unknown-client'))
@@ -672,7 +688,7 @@ else
     if corrected_split
       warnings << { 'code' => 'accounting_split_corrected', 'sample_id' => text(sample['sample_id']), 'message' => 'byte split was corrected to unknown_bytes to preserve invariant' }
     end
-    facts << fact
+    (earlier ? prior_facts : facts) << fact
   end
   if facts.any? { |fact| fact['route_basis'] == 'selected_full_vps' }
     warnings << {
@@ -841,6 +857,11 @@ output = {
 
 if with_evidence
   output['traffic_evidence'] = input
+  if prior && !prior_facts.empty?
+    prior_facts.each { |fact| TrafficMeasurements.annotate!(fact) }
+    output['previous_day'] = prior.slice('start_ts_utc', 'flow_poll_counts')
+      .merge('traffic_facts' => prior_facts, 'dns_links' => prior_links)
+  end
   puts JSON.generate(output)
 else
   puts JSON.pretty_generate(output)

@@ -392,10 +392,10 @@ def local_midnight(date)
   Time.local(date.year, date.month, date.day, 0, 0, 0)
 end
 
-def window_for(period, timezone)
+def window_for(period, timezone, now)
   original_tz = ENV['TZ']
   ENV['TZ'] = timezone
-  now = ENV['GHOSTROUTE_TRAFFIC_WINDOW_NOW'] ? Time.parse(ENV['GHOSTROUTE_TRAFFIC_WINDOW_NOW']) : Time.now
+  now = (ENV['GHOSTROUTE_TRAFFIC_WINDOW_NOW'] ? Time.parse(ENV['GHOSTROUTE_TRAFFIC_WINDOW_NOW']) : now).getlocal
   today = Date.new(now.year, now.month, now.day)
   normalized = period.to_s
 
@@ -425,12 +425,13 @@ def window_for(period, timezone)
       start_date + 1
     end
 
-  {
+  window = {
     'period' => period,
     'timezone' => timezone,
     'start_ts_utc' => local_midnight(start_date).utc.iso8601(3),
     'end_ts_utc' => local_midnight(end_date).utc.iso8601(3)
   }
+  [window, now]
 ensure
   ENV['TZ'] = original_tz
 end
@@ -442,12 +443,18 @@ end
 period = ENV.fetch('TRAFFIC_EVIDENCE_PERIOD', 'today')
 timezone = ENV.fetch('GHOSTROUTE_TRAFFIC_WINDOW_TZ', 'Europe/Moscow')
 state_dir = text(ENV['TRAFFIC_EVIDENCE_STATE_DIR'])
-generated_at = Time.now.utc.iso8601(3)
-window = window_for(period, timezone)
+generated = Time.now.utc
+generated_at = generated.iso8601(3)
+window, now = window_for(period, timezone, generated)
 origin = TrafficOrigin.new
 window_end = Time.parse(window['end_ts_utc'])
-window_start = origin.window_start(Time.parse(window['start_ts_utc']), window_end)
+day_start = Time.parse(window['start_ts_utc'])
+window_start = origin.window_start(day_start, window_end)
 window['start_ts_utc'] = window_start.utc.iso8601(3)
+prior_samples = []
+if period == 'today' && ENV['GHOSTROUTE_LAN_DAY_HANDOFF'] == '1' && now < day_start + 3600
+  prior_start = [day_start - 3600, origin.cutoff].compact.max
+end
 warnings = []
 flow_samples = []
 dns_queries = []
@@ -500,7 +507,8 @@ else
   lan_path = File.join(state_dir, 'lan-flow-facts.tsv')
   if File.file?(lan_path) && !File.zero?(lan_path)
     each_lan_delta(lan_path, origin.cutoff, warnings) do |parts, index, parsed_ts, interval_start|
-      next unless in_window?(parsed_ts, window_start, window_end)
+      prior = prior_start && in_window?(parsed_ts, prior_start, day_start)
+      next unless prior || in_window?(parsed_ts, window_start, window_end)
       ts = parsed_ts.iso8601(3)
       # Grouped cumulative counters can replay bytes when connections close.
       # Retain a visible gap rather than treating those legacy rows as facts.
@@ -544,7 +552,7 @@ else
          %w[conntrack_connection_delta conntrack_event_delta].include?(row['source'])
         started = Time.at(parts[20].to_i).utc
         if started <= parsed_ts && (!origin.cutoff || started > origin.cutoff) &&
-           (streamed || (started > window_start && parsed_ts - started <= 3600))
+           (streamed || (started > (prior ? prior_start : window_start) && parsed_ts - started <= 3600))
           row['connection_start_utc'] = started.iso8601(3)
           if streamed && parts[22] == 'shared' && parts[21].match?(/\A[0-9a-f]{64}\z/) &&
              (parts[23].empty? || valid_shared_descriptor?(parts[23], started, origin.cutoff))
@@ -570,6 +578,10 @@ else
         row['name_source'] = 'invalid'
       end
       row['sample_id'] = sample_id(row)
+      if prior
+        prior_samples << row
+        next
+      end
       flow_samples << row
       route_evidence << {
         'sample_id' => row['sample_id'],
@@ -885,6 +897,23 @@ output = {
     }
   }
 }
+
+# A RAM read can straddle two days. The combined importer alone gets a
+# separate tail, and only while a matching complete-poll receipt survives.
+unless prior_samples.empty?
+  receipts = flow_poll_counts.group_by { |receipt| receipt['ts'] }
+  groups = prior_samples.group_by { |sample| sample['ts'] }.select do |ts, rows|
+    receipts[ts]&.length == 1 && receipts[ts].first['facts'] == rows.length &&
+      rows.all? { |row| row['interval_start_utc'] && row['interval_start_utc'] >= prior_start.utc.iso8601(3) }
+  end
+  unless groups.empty?
+    output['previous_day'] = {
+      'start_ts_utc' => prior_start.utc.iso8601(3),
+      'flow_poll_counts' => groups.keys.map { |ts| receipts[ts].first },
+      'flow_samples' => groups.values.flatten(1)
+    }
+  end
+end
 
 puts JSON.pretty_generate(output)
 RUBY
