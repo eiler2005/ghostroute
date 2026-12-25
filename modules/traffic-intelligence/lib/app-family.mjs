@@ -673,12 +673,19 @@ export function isClientAppMatch(name, app) {
   return !["service_background", "service_system"].includes(destination.traffic_class);
 }
 
+// A storage endpoint can serve many callers. The name alone establishes
+// neither a specific app nor a system task.
+function sharedStorageApi(name) {
+  const host = lower(name);
+  return /(^|\.)(storage|content-storage-upload)\.googleapis\.com$/.test(host) && validName(host);
+}
+
 // Only called for verified names without app credit. No hostnames leave
 // the worker. Use identical buckets when reviewing a private historical sample.
 export function unmatchedCatalogBucket(host, app, trafficClass) {
   const service = value => value === "service_background" || value === "service_system";
   if (service(trafficClass) || service(app.traffic_role)) return "backgroundBytes";
-  if (app.traffic_role === "provider_fallback") return "providerBytes";
+  if (app.traffic_role === "provider_fallback" || sharedStorageApi(host)) return "providerBytes";
   if (app.app_source !== "none" || isPublicGoogleStun(host) || knownBackgroundEndpoint(host) ||
       service(classifyDestination(host).traffic_class)) return "backgroundBytes";
   return "gapBytes";

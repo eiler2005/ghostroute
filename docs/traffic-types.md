@@ -78,6 +78,12 @@ A/H, типы трафика, критерии допуска, маршрути�
 В статусе видны только объёмы и доли. Сводка создаётся за один проход без
 повторного чтения базы. Перекрывающиеся окна нельзя суммировать.
 
+Если известен только общий адрес API объектного хранилища, относите такие
+байты к общей инфраструктуре. Явная системная или фоновая метка сохраняет
+приоритет. Название службы хранения не позволяет определить приложение,
+запустившее передачу. Это правило меняет только разбивку H − A. Суммы
+байтов, распознавание имён и приложений и критерии допуска остаются прежними.
+
 Для [закрытого списка ста имён за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review)
 используйте отдельную команду. Храните отчёт только в закрытом каталоге.
 Новый кандидат требует проверки владельца, общих сетей доставки,
@@ -286,6 +292,12 @@ remaining review candidates to `gapBytes`. These three totals plus A must
 equal H. Ambiguous and unverified names stay outside H. The operator status
 shows amounts and shares only. The worker needs no extra database scan.
 Do not sum overlapping windows.
+
+When the only evidence is a recognized shared object storage API hostname,
+count the bytes as shared infrastructure. Explicit system or background
+evidence still takes priority. A storage endpoint cannot identify which app
+initiated a transfer. This rule only changes the breakdown of H − A. Byte
+totals, name and app coverage, and release criteria stay unchanged.
 
 Use the [private 72-hour ranking](../modules/traffic-intelligence/README.md#private-catalog-review)
 for the top 100 candidates. Keep the report private. Check ownership,

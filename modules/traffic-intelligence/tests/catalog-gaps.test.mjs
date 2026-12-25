@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { catalogGaps } from "../bin/catalog-gaps.mjs";
-import { classifyAppFamily, isClientAppMatch } from "../lib/app-family.mjs";
+import { classifyAppFamily, isClientAppMatch, unmatchedCatalogBucket } from "../lib/app-family.mjs";
 import { trafficDetails } from "../lib/traffic-details.mjs";
 import { formatTrafficTypeSummary } from "../lib/traffic-type-summary.mjs";
 
@@ -90,6 +90,50 @@ test("the private review and public numeric breakdown agree without publishing n
   const { backgroundBytes, providerBytes, gapBytes } = result;
   assert.deepEqual(report.intelligence.catalogGaps, { backgroundBytes: 60, providerBytes: 20, gapBytes: 30 });
   assert.deepEqual(report.intelligence.catalogGaps, { backgroundBytes, providerBytes, gapBytes });
+});
+
+test("shared storage API names explain bytes without identifying the caller or a system task", t => {
+  const { db, put } = fixture(t);
+  const details = trafficDetails(null);
+  for (const [name, bytes, traffic_class] of [
+    ["storage.googleapis.com", 10, "client"],
+    ["bucket.storage.googleapis.com", 20, "client"],
+    ["content-storage-upload.googleapis.com", 30, "client"],
+    ["bucket.content-storage-upload.googleapis.com", 40, "client"],
+    ["system.storage.googleapis.com", 50, "service_system"],
+    ["sync.content-storage-upload.googleapis.com", 60, "service_background"],
+    ["private.example.invalid", 70, "client"],
+  ]) {
+    put(name, name, bytes, { traffic_class });
+    const row = { bytes, bytes_up: 0, bytes_down: bytes, connection_host: name, traffic_class,
+      client_key: "anonymous", client_ip: "192.0.2.10" };
+    const app = classifyAppFamily(name);
+    assert.equal(isClientAppMatch(name, app), false);
+    details.observe(row, false);
+    details.identified(row, false, app);
+  }
+  const result = catalogGaps(db, end);
+  const report = details.finish({ flowBytes: 280, destinations: { identifiedBytes: 280 },
+    applications: { identifiedCatalogBytes: 0, consensusBytes: 0 }, trafficTypes: { typedBytes: 0 } });
+  assert.equal(result.identifiedBytes, 280);
+  assert.equal(result.matchedBytes, 0);
+  const { backgroundBytes, providerBytes, gapBytes } = result;
+  assert.deepEqual({ backgroundBytes, providerBytes, gapBytes }, { backgroundBytes: 110, providerBytes: 100, gapBytes: 70 });
+  assert.deepEqual(report.intelligence.catalogGaps, { backgroundBytes, providerBytes, gapBytes });
+  assert.doesNotMatch(JSON.stringify(report), /googleapis|example\.invalid/);
+});
+
+test("shared storage detection respects label boundaries and explicit service evidence", () => {
+  const bucket = name => unmatchedCatalogBucket(name, classifyAppFamily(name), "client");
+  assert.equal(bucket("Storage.Googleapis.Com."), "providerBytes");
+  assert.equal(unmatchedCatalogBucket("storage.googleapis.com", { traffic_role: "service_system" }, "client"), "backgroundBytes");
+  for (const name of ["mystorage.googleapis.com", "storage-api.googleapis.com", "storage.googleapis.com.fake.invalid",
+    "content.googleapis.com", "upload.googleapis.com", "storage--download.googleapis.com",
+    "cdn.storage.evil.googleapis.com", "upload-storage-upload.googleapis.com", "maps.googleapis.com",
+    "upload-content-storage.googleapis.com", "content-storage-upload.googleapis.com.example.invalid",
+    "fake-content-storage-upload.googleapis.com", "bucket..storage.googleapis.com"]) {
+    assert.notEqual(bucket(name), "providerBytes", name);
+  }
 });
 
 test("the summary explains only balanced aggregates and keeps the release check unchanged", () => {
