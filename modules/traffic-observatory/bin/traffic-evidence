@@ -793,11 +793,36 @@ end
 # Fixed, bounded status command already shared with the operator report.
 # Do not use a diagnostic receipt as evidence of a zero-volume interval.
 observer_intervals = []
+flow_poll_counts = []
 if state_dir && !state_dir.empty?
   path = File.join(state_dir, 'lan-flow-facts.status')
   if File.file?(path) && !File.symlink?(path)
     line = File.binread(path, 4097).to_s
     if line.bytesize <= 4096
+      # Use sampler receipts only. Optional reader outcomes do not prove
+      # that all endpoint groups were published.
+      fields = line.chomp.split('|', -1)
+      stamp_format = /\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}\z/
+      fields.pop if fields.last&.start_with?('observer=')
+      if fields.length == 12 && fields.last.start_with?('complete_polls=') && !line.chomp.include?("\n")
+        prior = fields.pop.delete_prefix('complete_polls=').split(',', -1)
+        if prior.length <= 8
+          prior.each do |item|
+            raw, count, extra = item.split('/', -1)
+            next if extra || !raw&.match?(stamp_format) || !count&.match?(/\A[1-9]\d{0,3}\z/) || count.to_i > 2400
+            stamp = iso_time(raw)
+            flow_poll_counts << { 'ts' => stamp, 'facts' => count.to_i } if stamp
+          end
+        end
+      end
+      if !line.chomp.include?("\n") && fields.length == 11 && fields[0].match?(stamp_format) &&
+          fields[1, 2] == %w[ok reason=sampled] && fields[3].match?(/\Arows=\d+\z/) &&
+          fields[4].match?(/\Afacts=[1-9]\d{0,3}\z/) && fields[5].match?(/\Aduration_ms=\d+\z/) &&
+          fields[6, 5] == %w[acct=1 input_capped=0 dropped_groups=0 dropped_bytes=0 source=conntrack]
+        count = fields[4].split('=').last.to_i
+        stamp = iso_time(fields[0])
+        flow_poll_counts << { 'ts' => stamp, 'facts' => count } if stamp && count <= 2400
+      end
       encoded = line.chomp.split('|').find { |v| v.start_with?('observer=') }
       if encoded && encoded.match?(/\Aobserver=\d{10}:[a-z0-9_]{1,40}(?:,\d{10}:[a-z0-9_]{1,40}){0,8}\z/)
         observer_intervals = encoded.sub(/\Aobserver=/, '').split(',').map do |value|
@@ -815,6 +840,7 @@ output = {
   'window' => window,
   'source' => { 'command' => 'traffic-evidence', 'schema' => 'traffic-evidence-v1', 'state_dir' => state_dir },
   'flow_samples' => flow_samples,
+  'flow_poll_counts' => flow_poll_counts,
   'observer_intervals' => observer_intervals,
   'lan_device_route_deltas' => lan_device_route_deltas,
   'sing_box_route_evidence' => sing_box_route_evidence,

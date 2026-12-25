@@ -44,15 +44,27 @@
 
 В закрытом отчёте `intelligence.udpServices` и в команде статуса есть
 отдельная оценка для тех же девяти опросов. Traffic Intelligence сверяет
-исходную дельту с фактом, проверяет начало и идентификатор соединения,
+исходную дельту с фактом. Для одиночного потока проверяет начало и идентификатор соединения,
 отсутствие имён и конфликтов, оба направления передачи, сеть назначения
 и медиапорт. Для оценки средней уверенности подходит только один сервис.
 Общий адрес, порт HTTPS или совпадение с сетью сами по себе недостаточны.
 Вызов, конкретный пользователь или содержимое передачи остаются неизвестны.
 
+Роутер может объединить несколько соединений к одному адресу и порту.
+У такой строки нет общего времени начала. Роутер сохраняет в существующем
+статусе в RAM число строк последних полных опросов. `traffic-evidence`
+передаёт в `flow_poll_counts` до девяти пар времени и количества. Для
+групповой оценки число строк должно совпасть. В том же опросе нужно
+независимое соединение того же клиента к тому же узлу по тому же маршруту
+с проверенным DNS-именем этого сервиса. Противоречие, повтор группы,
+усечение или отсутствие квитанции исключают оценку. Передача в обе стороны
+проверяется для группы в целом. Имена отдельных соединений не переносятся.
+
 `all` суммирует оценки по сервисам. `unknown` содержит остальные проверенные
 безымянные дельты UDP, включая `ambiguous` при пересечении диапазонов.
-Строки без начала соединения или с противоречиями не входят в этот разрез.
+Поле `grouped` при наличии показывает уже включённую в `all` часть групповых
+оценок. Не прибавляйте её повторно. Одиночные строки без начала соединения
+и неподтверждённые группы остаются вне этого разреза.
 Все измеренные байты сохраняются в основном учёте. Оценки не меняют H/F,
 A/H, типы трафика, критерии допуска, маршрутизацию и данные клиентов.
 
@@ -260,15 +272,25 @@ WebRTC verification remains an optional manual check on the Mac.
 
 The private `intelligence.udpServices` object and operator status cover the
 same nine polls as the base check. Traffic Intelligence verifies each delta
-against its original sample and requires a connection start, stable stream
+against its original sample. Single streams require a connection start, stable stream
 identity, no name or conflicting evidence, bidirectional bytes and a unique
 service range with a matching media port. An address or HTTPS port alone
 cannot identify a service. Medium confidence cannot prove a call, the
 person behind a device or the content of a transfer.
 
+The router can combine connections to the same endpoint. The group has
+no single start time. The existing RAM status carries counts for complete
+polls. `traffic-evidence` publishes up to nine timestamp and count pairs
+as `flow_poll_counts`. A group requires a matching count and a separate
+stream with verified DNS evidence for the same service, client, endpoint,
+route and poll. Conflicts, duplicate groups, clipping or a missing receipt
+prevent attribution. Direction checks apply to the group as a whole.
+The worker never copies a peer's name onto a group.
+
 `all` sums service estimates. `unknown` contains other qualified unnamed UDP
-deltas, including `ambiguous` for overlapping ranges. Missing starts and
-conflicting streams are outside this breakdown. Every measured byte stays
+deltas, including `ambiguous` for overlapping ranges. Optional `grouped`
+totals are a subset of `all`. Never add them twice. Single streams without
+starts and unverified groups stay outside this breakdown. Every measured byte stays
 in the base accounting. Estimates leave H/F, A/H, traffic types, release
 criteria, routing and client records unchanged.
 

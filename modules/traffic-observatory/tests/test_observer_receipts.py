@@ -53,6 +53,18 @@ class ObserverStatus(unittest.TestCase):
         self.assertEqual(self.result(), expected)
         self.assertEqual(self.result(2700), "")
 
+    def test_only_eight_prior_complete_polls_in_existing_status(self):
+        old = [f"2026-03-16T08:{i:02}:04+0000/{i}" for i in range(1, 41, 5)]
+        valid = ("2026-03-16T08:41:04+0000|ok|reason=sampled|rows=32|facts=15|duration_ms=3000|acct=1|"
+                 "input_capped=0|dropped_groups=0|dropped_bytes=0|source=conntrack")
+        self.status.write_text(valid + "|complete_polls=" + ",".join(old) + "\n")
+        self.assertEqual(self.result(), "|complete_polls=" + ",".join(old[1:] + [valid.split("|")[0]+"/15"]))
+        for line in (valid.replace("groups=0", "groups=1"), valid.replace("capped=0", "capped=1"),
+                     valid.replace("sampled", "other"), valid.replace("facts=15", "facts=0"),
+                     valid.replace("facts=15", "facts=2401"), valid.replace("08:41", "label")):
+            self.status.write_text(line + "|complete_polls=private_marker/1\n")
+            self.assertEqual(self.result(), "")
+
     def test_guard_v2_reader_and_shell_failure(self):
         slot = self.root / "name-v2" / str(LAST)
         slot.mkdir(parents=True)
@@ -95,6 +107,31 @@ class ObserverStatus(unittest.TestCase):
             raw = json.loads(proc.stdout)
             self.assertEqual(raw["observer_intervals"], expected)
             self.assertFalse(raw["flow_samples"])
+
+    def test_only_complete_sampler_receipts_reach_media_diagnostics(self):
+        env = {**os.environ, "GHOSTROUTE_TRAFFIC_STATE_DIR": str(self.root),
+               "GHOSTROUTE_TRAFFIC_REQUIRE_REMOTE": "0", "GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE": "0",
+               "GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN": "0",
+               "GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE": "0"}
+        valid = ("2026-03-16T08:01:04+0000|ok|reason=sampled|rows=32|facts=15|duration_ms=3000|acct=1|"
+                 "input_capped=0|dropped_groups=0|dropped_bytes=0|source=conntrack")
+        for line in (valid, valid.replace("sampled", "failed"), valid.replace("ok", "partial"),
+                     valid.replace("facts=15", "facts=0"), valid.replace("facts=15", "facts=2401"),
+                     valid.replace("capped=0", "capped=1"), valid.replace("groups=0", "groups=1"),
+                     valid.replace("bytes=0", "bytes=7"), valid + "|facts=2", valid + "\n" + valid):
+            self.status.write_text(line + "\n")
+            proc = subprocess.run([MODULE / "bin/traffic-evidence", "--json", "today"], env=env,
+                                  capture_output=True, check=True, timeout=15)
+            raw = json.loads(proc.stdout)
+            expected = [{"ts": "2026-03-16T08:01:04.000Z", "facts": 15}] if line == valid else []
+            self.assertEqual(raw.get("flow_poll_counts", []), expected)
+        old = "2026-03-16T10:56:04+0300/11"
+        self.status.write_text(valid + "|complete_polls=" + old + f"|observer={LAST}:complete\n")
+        raw = json.loads(subprocess.check_output([MODULE / "bin/traffic-evidence", "--json", "today"],
+                                                  env=env, timeout=15))
+        self.assertEqual(raw["flow_poll_counts"], [{"ts":"2026-03-16T07:56:04.000Z", "facts":11},
+                                                   {"ts":"2026-03-16T08:01:04.000Z", "facts":15}])
+        self.assertEqual(raw["observer_intervals"], [{"epoch":LAST, "reason":"complete"}])
 
 
 if __name__ == "__main__":

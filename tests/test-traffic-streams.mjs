@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { checkTrafficQuality } from "../modules/traffic-intelligence/lib/traffic-quality.mjs";
 import { classifyAppFamily } from "../modules/traffic-intelligence/lib/app-family.mjs";
+import { udpServices } from "../modules/traffic-intelligence/lib/udp-services.mjs";
 
 const exporter = fileURLToPath(new URL("../modules/traffic-observatory/bin/traffic-facts", import.meta.url));
 const end = Date.parse("2026-03-16T08:42:00.000Z");
@@ -46,6 +47,34 @@ function read(streams, answers = [], ageMinutes = 180) {
     return result;
   } finally { rmSync(state, { recursive: true, force: true }); }
 }
+
+test("a complete media poll can use a retained DNS witness without naming grouped bytes", t => {
+  const state = mkdtempSync(join(tmpdir(), "media-poll-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const birth = end / 1000 - 7200;
+  const stamp = "2026-03-16T08:41:04+0000";
+  const row = [stamp, client, remote, 8801, "udp", "Unknown", 40, 60, 100, 2,
+    "conntrack_connection_delta", "observed_delta", "ip", "ok", "", "", "", "", "", ""];
+  const named = [...row.slice(0, 9), 1, ...row.slice(10), birth, "media.zoom.us",
+    "dns_answer", birth - 3, "0000000000000001"];
+  writeFileSync(join(state, "lan-flow-facts.tsv"), [row, named].map(r => r.join("|")).join("\n") + "\n");
+  const catalog = { reviewedAt:end-1000, expiresAt:end+1000, zoom:["198.51.100.0/24"], teams:["203.0.113.0/24"] };
+  for (const count of [2, 3]) {
+    writeFileSync(join(state, "lan-flow-facts.status"),
+      `${stamp}|ok|reason=sampled|rows=3|facts=${count}|duration_ms=3000|acct=1|` +
+      "input_capped=0|dropped_groups=0|dropped_bytes=0|source=conntrack\n");
+    const data = JSON.parse(execFileSync(exporter, ["--json", "today", "--with-evidence"], {
+      env: { PATH:process.env.PATH, GHOSTROUTE_TRAFFIC_STATE_DIR:state, GHOSTROUTE_TRAFFIC_WINDOW_NOW:iso(end),
+        GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_LAN:"0", GHOSTROUTE_TRAFFIC_EVIDENCE_APPEND_CURRENT_MOBILE:"0",
+        GHOSTROUTE_TRAFFIC_EVIDENCE_REFRESH_REMOTE:"0" },
+    }));
+    assert.equal(data.traffic_evidence.dns_queries.length, 0);
+    assert.equal(JSON.parse(data.dns_links[0].evidence_json).dns_query.source, "connection_registry");
+    assert.equal(udpServices(data, catalog, {now:end}).byService.zoom.bytes, count === 2 ? 100 : 0);
+    assert.equal(data.traffic_facts.find(f => f.connections === 2).dns_status, "no_match");
+    assert.equal(data.traffic_facts.reduce((sum, f) => sum + f.bytes, 0), 200);
+  }
+});
 
 test("legacy rows retain both directions without borrowing a parallel stream's name", () => {
   const data = read([

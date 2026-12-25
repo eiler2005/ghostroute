@@ -81,8 +81,8 @@ observer_summary() {
       if [ -f "$file" ] && [ ! -L "$file" ]; then set -- "$@" "$file"; fi
     done
   fi
-  if [ "$#" = 0 ] && ! grep -q '|observer=' "$STATUS_FILE" 2>/dev/null; then return; fi
   if [ -f "$STATUS_FILE" ]; then set -- "$STATUS_FILE" "$@"; fi
+  [ "$#" -gt 0 ] || return
   ls -ldn "$@" 2>/dev/null | awk -v n="$#" -v prod="$production" '
     $1 !~ /^-/ || $2 != 1 || (prod && ($3 != 0 || $1 != "-rw-------")) ||
       $5 !~ /^[0-9]+$/ || $5 > 4096 {bad=1}
@@ -103,8 +103,24 @@ observer_summary() {
       if (ts <= last && ts >= last-2400 && (last-ts)%300 == 0 &&
           reason ~ /^(complete|start_memory|start_window_elapsed|load|memory|memory_below_100_mib|iowait|rss_limit|swap_enabled|reader_error|disabled|runtime_unavailable|late|facts_unavailable|resources_unavailable|legacy_conflict|incomplete_observation|output_conflict|reader_no_receipt|scheduler_missing|kernel_drops|packet_limit|event_limit|clock_changed|signal|publication_timeout|resource_probe_failed|history_limit|iowait_unavailable|busy|capture_limit|observer_error|no_leases|no_eligible_leases|lock_conflict|policy_unavailable|reader_conflict|mode_disabled|trial_conflict|disabled_flag|hosts_conflict|plan_inactive|status_conflict)$/) result[ts]=reason
     }
+    # Eight prior counts plus the current status cover the reporting window.
+    # Only emit fixed-format timestamps and bounded decimal counts.
+    function keep(stamp,count) {
+      if (length(stamp)==24 && stamp ~ /^[0-9]+-[0-9]+-[0-9]+T[0-9]+:[0-9]+:[0-9]+[+-][0-9]+$/ &&
+          count ~ /^[1-9][0-9]*$/ && count+0 <= 2400)
+        polls[++kept]=stamp "/" count
+    }
     FNR!=1 || length($0)>4096 {next}
     FILENAME ~ /lan-flow-facts.status$/ {
+      for (i=12;i<=NF;i++) if ($i ~ /^complete_polls=/) {
+        n=split(substr($i,16),batch,",")
+        if (n<=8) for (j=1;j<=n;j++)
+          if (split(batch[j],b,"/")==2) keep(b[1],b[2])
+      }
+      if ($2=="ok" && $3=="reason=sampled" && $4~/^rows=[0-9]+$/ && $5~/^facts=[0-9]+$/ &&
+          $6~/^duration_ms=[0-9]+$/ && $7=="acct=1" && $8=="input_capped=0" &&
+          $9=="dropped_groups=0" && $10=="dropped_bytes=0" && $11=="source=conntrack")
+        keep($1,substr($5,7))
       for (i=1;i<=NF;i++) if ($i ~ /^observer=/) {
         n=split(substr($i,10),history,",")
         for (j=1;j<=n && j<=9;j++) {
@@ -125,6 +141,11 @@ observer_summary() {
       else if (outcome=="skipped") add(last,field("reason"))
     }
     END {
+      sep="|complete_polls="
+      for (i=(kept>8 ? kept-7 : 1);i<=kept;i++) {
+        printf "%s%s",sep,polls[i]
+        sep=","
+      }
       sep="|observer="
       for (t=last-2400;t<=last;t+=300) if (t in result) {
         printf "%s%.0f:%s",sep,t,result[t]

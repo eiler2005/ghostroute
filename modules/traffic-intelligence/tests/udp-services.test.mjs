@@ -115,6 +115,187 @@ test("a conflicting or invalid earlier delta cannot be relabelled through a late
   }
 });
 
+// The router omits single-flow proof for an endpoint with multiple contributors.
+function group(put, host = zoom, port = 8801, changes = {}) {
+  const { fact, sample } = put(host, port, { ...changes, sample: {
+    source: "conntrack_connection_delta", connections: 2, ...changes.sample,
+  } });
+  delete sample.stream_key;
+  delete sample.connection_start_utc;
+  return { fact, sample };
+}
+
+function witness(put, report, host = zoom, port = 8801, stamp = iso(now-1000)) {
+  const domain = host === zoom ? "media.zoom.us" : "media.teams.microsoft.com";
+  const { fact, sample } = put(host, port, { sample: {
+    name_source:"dns_answer", connection_name:domain, name_observed_utc:iso(now-4000), ts:stamp,
+  } });
+  const id = "link-" + fact.fact_id;
+  Object.assign(fact, {dns_qname:domain, destination:domain, destination_kind:"domain", dns_link_id:id,
+    dns_status:"approximate_ts", dns_link_confidence:"medium"});
+  const query = {id, domain, event_type:"answer", qtype:"A", status:"ok", ts_source:"source_seconds",
+    ts:sample.name_observed_utc, client_ip:sample.client_ip, answer_ip:host};
+  (report.traffic_evidence.dns_queries ??= []).push(query);
+  (report.dns_links ??= []).push({id, domain, link_type:"connection_start", confidence:"medium",
+    client_ip:sample.client_ip, client_key:fact.client_key, destination_ip:host, destination_port:port,
+    dns_answer_ip:host, flow_event_ts_utc:stamp, dns_event_ts_utc:query.ts, protocol:"udp",
+    evidence_json:JSON.stringify({dns_query:query, sample_id:sample.sample_id, connection_start_utc:sample.connection_start_utc})});
+  return {fact,sample};
+}
+
+function seal(report) {
+  const counts = new Map();
+  for (const {ts} of report.traffic_evidence.flow_samples) counts.set(ts,(counts.get(ts)||0)+1);
+  report.traffic_evidence.flow_poll_counts = [...counts].map(([ts,facts]) => ({ts,facts}));
+}
+
+test("unique grouped endpoints contribute once to the medium service estimate only", () => {
+  const { put, report, run } = fixture();
+  const first = group(put);
+  first.fact.evidence_json = JSON.stringify({ sample:first.sample });
+  group(put, zoom, "8801", { sample: { ts:iso(now), connections:3 } });
+  group(put, teams, 3480);
+  witness(put, report);
+  witness(put, report, zoom, 8801, iso(now));
+  witness(put, report, teams, 3480);
+  put(zoom, 8802);
+  seal(report);
+  const before = structuredClone(report);
+  const result = run();
+  assert.deepEqual(result.all, totals(4, 400, 160, 240));
+  assert.deepEqual(result.byService.zoom, totals(3, 300, 120, 180));
+  assert.deepEqual(result.byService.teams, totals(1, 100, 40, 60));
+  assert.deepEqual(result.grouped, totals(3, 300, 120, 180));
+  assert.deepEqual(run({since:now}).grouped, totals(1, 100, 40, 60));
+  assert.deepEqual(report, before);
+  assert.doesNotMatch(JSON.stringify(result), /sample-|192\.0\.2\./);
+});
+
+test("a group needs complete receipts, independent verified names and no contradiction", () => {
+  for (const corrupt of [
+    ({evidence}) => delete evidence.flow_poll_counts,
+    ({evidence}) => evidence.flow_poll_counts[0].facts++,
+    ({evidence}) => evidence.flow_poll_counts.push(evidence.flow_poll_counts[0]),
+    ({evidence}) => evidence.dns_queries.push({...evidence.dns_queries[0], id:"other", domain:"other.invalid"}),
+    ({evidence}) => evidence.dns_queries.length = 0,
+    ({report}) => report.dns_links[0].evidence_json = "{}",
+    ({peer}) => peer.sample.name_source = "invalid",
+    ({peer}) => peer.fact.client_key = "elsewhere",
+    ({peer}) => peer.fact.dns_status = "shared",
+    ({peer}) => peer.fact.route_basis = peer.sample.route_basis = "inbound",
+    ({peer}) => peer.fact.bytes++,
+    ({peer}) => peer.fact.sni = "other.invalid",
+    ({peer}) => peer.fact.evidence_json = JSON.stringify({sample:{...peer.sample, remote_ip:teams}}),
+    ({peer}) => peer.fact.evidence_json = "{",
+    ({peer}) => peer.sample.candidate_descriptor = "conflict",
+    ({peer}) => peer.fact.destination_port = "8802",
+    ({peer}) => peer.sample.connection_start_utc = iso(now+1),
+  ]) {
+    const { put, report, run } = fixture();
+    group(put);
+    const peer = witness(put, report);
+    seal(report);
+    corrupt({evidence:report.traffic_evidence,report,peer});
+    assert.equal(run().all.bytes,0,String(corrupt));
+  }
+});
+
+test("the named witness must be consistent across the report, including outside the window", () => {
+  for (const change of ["stable", "address", "stamp", "start", "link", "unnamed", "ambiguous"]) {
+    const { put, report, run } = fixture();
+    group(put);
+    const current = witness(put, report);
+    const stamp = iso(now - (change === "stamp" ? 1000 : 2000));
+    const previous = change === "unnamed" ? put(zoom, 8801, {sample:{ts:stamp}}) :
+      witness(put, report, change === "address" ? teams : zoom, 8801, stamp);
+    previous.sample.stream_key = current.sample.stream_key;
+    if (change === "start") previous.sample.connection_start_utc = iso(now - 2500);
+    if (change === "link") report.dns_links[1].evidence_json = "{}";
+    if (change === "ambiguous") previous.fact.dns_status = "shared";
+    seal(report);
+    assert.equal(run({since:now-1000}).all.bytes, change === "stable" ? 100 : 0, change);
+    assert.equal(run().all.bytes, change === "stable" ? 100 : 0, change);
+  }
+});
+
+test("incomplete or invalid receipts leave independently qualified single streams intact", () => {
+  const { put, report, run } = fixture();
+  group(put);
+  witness(put, report);
+  put(teams, 3480);
+  seal(report);
+  const evidence = report.traffic_evidence;
+  const [receipt] = evidence.flow_poll_counts;
+  assert.equal(run().grouped.bytes, 100);
+  for (const counts of [null, [], Array(10).fill(receipt), [{...receipt, facts:2401}],
+    [{...receipt, facts:"3"}], [{...receipt, ts:"invalid"}]]) {
+    evidence.flow_poll_counts = counts;
+    assert.deepEqual(run().all, totals(1,100,40,60));
+    assert.equal(run().grouped, undefined);
+  }
+  evidence.flow_poll_counts = [receipt];
+  report.dns_links[0].evidence_json = "{";
+  assert.equal(run().all.bytes, 100);
+  report.dns_links = [];
+  evidence.flow_samples.length = 100_000;
+  report.traffic_facts.length = 100_000;
+  assert.equal(run().all.bytes, 100);
+});
+
+test("groups never replace a missing single stream proof or resolve collisions", () => {
+  for (const change of [
+    {connections:1}, {connections:"2"}, {connections:2.5}, {connections:101},
+    {stream_key:""}, {stream_key:"0".repeat(16)}, {connection_start_utc:iso(now-2000)},
+    {name_source:"invalid"}, {candidate_descriptor:"conflict"}, {dns_candidate_domains:["a.example"]},
+    {status:"partial"}, {source:"conntrack_event_delta"}, {remote_port:"08801"},
+    {client_ip:"invalid"}, {ts:iso(now + 1)}, {ts:"invalid"}, {out_bytes:1},
+  ]) {
+    const { put, report, run } = fixture();
+    const { sample, fact } = group(put);
+    witness(put, report);
+    seal(report);
+    Object.assign(sample, change);
+    fact.connections = sample.connections;
+    fact.sources[1] = sample.source;
+    assert.equal(run().all.bytes, 0, JSON.stringify(change));
+  }
+  for (const fact of [
+    {dns_status:"shared"}, {dns_link_id:"conflict"}, {sni:"media.example"},
+    {traffic_class:"service_system"}, {evidence_json:"{}"}, {bytes_up:41},
+    {route_basis:"inbound"}, {destination_ip:teams}, {accounting_status:"partial"},
+  ]) {
+    const { put, report, run } = fixture();
+    group(put, zoom, 8801, { fact });
+    witness(put, report);
+    seal(report);
+    assert.equal(run().all.bytes, 0, JSON.stringify(fact));
+  }
+  for (const collision of ["fact", "sample", "group", "named"]) {
+    const { put, report, run } = fixture();
+    const { fact, sample } = group(put);
+    if (collision === "fact") report.traffic_facts.push({ ...fact });
+    if (collision === "sample") report.traffic_evidence.flow_samples.push({ ...sample });
+    if (collision === "group") group(put, zoom, "8801");
+    if (collision === "named") put(zoom, 8801, { fact:{ dns_qname:"a.example" } });
+    witness(put, report);
+    seal(report);
+    assert.equal(run().all.bytes, 0, collision);
+  }
+});
+
+test("grouped endpoints require both directions, a matching media port and a unique network", () => {
+  const { put, report, run } = fixture();
+  group(put, zoom, 443);
+  group(put, teams, 8801);
+  group(put, zoom, 8801, { sample:{ out_bytes:0, in_bytes:100 } });
+  group(put, "203.0.113.1", 3478);
+  for (const [server, port] of [[zoom,443],[teams,8801],[zoom,8801],["203.0.113.1",3478]]) {
+    witness(put,report,server,port);
+  }
+  seal(report);
+  assert.equal(run().all.bytes, 0);
+});
+
 test("catalog validity, missing evidence and resource bounds fail closed with distinct unavailable statuses", () => {
   const { report, run } = fixture();
   assert.equal(run().status, "ok");
