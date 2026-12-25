@@ -297,6 +297,13 @@ def main(recover=False):
             timing.publish(result != 0)
 
 
+def _expire(db, table, column, cutoff):
+    # Even an empty DELETE can start a write transaction on the USB store.
+    if not db.execute(f'select 1 from {table} where {column} < ? limit 1', (cutoff,)).fetchone():
+        return 0
+    return db.execute(f'delete from {table} where {column} < ?', (cutoff,)).rowcount
+
+
 def _poll(path, timing):
     try:
         db = open_store(path)
@@ -346,7 +353,19 @@ def _poll(path, timing):
     else:
         if not d_enabled:
             gaps.append(('D', now, 'inactive'))
-    errors.extend(ingest_poll(db, samples, gaps=gaps, failure_ts=now))
+    # Only intervals are independent of gap deduplication and D log cursors.
+    # ingest_poll commits the pending delete with the counters before any D I/O.
+    cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    with db:
+        try:
+            expired = _expire(db, 'intervals', 'ts', cutoff)
+        except sqlite3.Error:
+            # Preserve the counter checkpoint on a failed delete. The normal
+            # post-D sweep retries it and propagates any persistent error.
+            db.rollback()
+            expired = 0
+        timing.mark('interval_expiry')
+        errors.extend(ingest_poll(db, samples, gaps=gaps, failure_ts=now))
     timing.mark('ingest')
     if d_enabled:
         try:
@@ -363,14 +382,11 @@ def _poll(path, timing):
             record_gap(db, 'D', now, 'sampling_failed')
     timing.mark('D')
     cutoff = (datetime.now(timezone.utc) - RETENTION).isoformat(timespec='seconds').replace('+00:00', 'Z')
-    expired = 0
+    # Recheck the exact export boundary, including partial or late D imports.
     with db:
-        for table, column in (('intervals', 'ts'), ('gaps', 'ts'), ('log_cursors', 'updated_ts')):
-            # Empty DELETEs start a write transaction even when nothing expires.
-            if db.execute(f'select 1 from {table} where {column} < ? limit 1', (cutoff,)).fetchone():
-                count = db.execute(f'delete from {table} where {column} < ?', (cutoff,)).rowcount
-                if table != 'log_cursors':
-                    expired += count
+        expired += _expire(db, 'intervals', 'ts', cutoff)
+        expired += _expire(db, 'gaps', 'ts', cutoff)
+        _expire(db, 'log_cursors', 'updated_ts', cutoff)
     timing.mark('retention')
     history = ()
     # A failed optional observer must not block profile counter publication.

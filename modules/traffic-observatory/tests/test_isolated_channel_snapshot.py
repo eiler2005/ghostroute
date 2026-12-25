@@ -364,6 +364,102 @@ class SnapshotTests(unittest.TestCase):
                                  ['sampling_failed' if enabled else 'inactive'])
 
 
+    def test_poll_expires_events_with_counters_and_keeps_cursors_until_d(self):
+        fixed = module.datetime(2026, 3, 16, 8, tzinfo=module.timezone.utc)
+        old, edge, now = '2026-03-08T07:59:59Z', '2026-03-08T08:00:00Z', '2026-03-16T08:00:00Z'
+        for late in (False, True):
+            with self.subTest(late=late), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config = root / 'profiles'
+                config.touch()
+                path = root / 'store.db'
+                db = module.open_store(path)
+                with db:
+                    db.execute("insert into status values ('D', 1)")
+                    for ts in (old, edge):
+                        db.execute('insert into intervals values (?, ?, ?)', (ts, ts, json.dumps({'ts': ts})))
+                    if late:
+                        db.execute("insert into gaps values ('Amn', ?, 'inactive')", (old,))
+                        db.execute("insert into status values ('Amn', 0)")
+                        db.execute("insert into log_cursors values ('live', 77, ?)", (old,))
+                        db.execute("insert into log_cursors values ('gone', 88, ?)", (old,))
+                trace = []
+                db.set_trace_callback(trace.append)
+
+                def import_d(store, *_):
+                    self.assertFalse(store.in_transaction)
+                    self.assertEqual(trace.count('COMMIT'), 1)
+                    self.assertEqual(store.execute('select ts from intervals').fetchall(), [(edge,)])
+                    if late:
+                        self.assertEqual(store.execute("select offset from log_cursors where file_id='live'").fetchone(), (77,))
+                        with store:
+                            store.execute("update log_cursors set updated_ts=? where file_id='live'", (now,))
+                            store.execute("insert into intervals values ('late', ?, '{}')", (old,))
+                            store.execute("insert into gaps values ('D', ?, 'late')", (old,))
+                    return True
+
+                def fixture_path(name):
+                    if name == '/opt/etc/ghostroute-observability/channel-d-profiles.json':
+                        return config
+                    return root / 'absent' if name == '/var/run/amneziawg/gr-amn.sock' else Path(name)
+
+                sample = dict(channel='anyT', instance_id='fixture', ts=now,
+                              stats={'user>>>lab-client>>>traffic>>>uplink': 123})
+                with (
+                    patch.object(module, 'datetime', wraps=module.datetime) as clock,
+                    patch.object(module, 'STATE', root),
+                    patch.object(module, 'CHANNELS', {'anyT': ()}),
+                    patch.object(module, 'Path', side_effect=fixture_path),
+                    patch.object(module, 'open_store', return_value=db),
+                    patch.object(module, 'channel_d_logging_enabled', return_value=True),
+                    patch.object(module, 'collect_d', side_effect=import_d),
+                    patch.object(module, 'collect', return_value=sample),
+                    patch('channel_transport.poll', return_value=[]),
+                ):
+                    clock.now.return_value = fixed
+                    self.assertEqual(module._poll(path, module.PollTiming()), 0)
+                self.assertEqual(trace.count('COMMIT'), 3 if late else 1)
+                reopened = sqlite3.connect(path)
+                try:
+                    self.assertEqual(reopened.execute('select ts from intervals').fetchall(), [(edge,)])
+                    self.assertEqual(reopened.execute('select count(*) from gaps where ts < ?', (edge,)).fetchone(), (0,))
+                    self.assertEqual(reopened.execute("select count(*) from gaps where channel='Amn'").fetchone(),
+                                     (0 if late else 1,))
+                    self.assertEqual(reopened.execute('select file_id, offset from log_cursors').fetchall(),
+                                     [('live', 77)] if late else [])
+                    self.assertEqual(json.loads(reopened.execute('select sample from state').fetchone()[0]), sample)
+                finally:
+                    reopened.close()
+                output = (root / 'isolated-channel-deltas.jsonl').read_text()
+                self.assertIn(edge, output)
+                self.assertNotIn(old, output)
+
+    def test_expiry_failure_preserves_counters_and_counter_failure_rolls_back_expiry(self):
+        for table, action, saved in [('intervals', 'delete', 1), ('state', 'insert', 0)]:
+            with self.subTest(table=table), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root / 'store.db'
+                db = module.open_store(path)
+                with db:
+                    db.execute("insert into intervals values ('old', '2000-01-01T00:00:00Z', '{}')")
+                    db.execute(f"create trigger fail before {action} on {table} begin select raise(abort, 'fixture'); end")
+                sample = dict(channel='anyT', instance_id='fixture', ts='2026-03-16T08:00:00Z',
+                              stats={'user>>>lab-client>>>traffic>>>uplink': 123})
+                try:
+                    with (
+                        patch.object(module, 'open_store', return_value=db),
+                        patch.object(module, 'CHANNELS', {'anyT': ()}),
+                        patch.object(module, 'Path', return_value=root / 'absent'),
+                        patch.object(module, 'collect', return_value=sample),
+                        self.assertRaisesRegex(sqlite3.IntegrityError, 'fixture'),
+                    ):
+                        module._poll(path, module.PollTiming())
+                    self.assertFalse(db.in_transaction)
+                    self.assertEqual(db.execute('select count(*) from state').fetchone(), (saved,))
+                    self.assertEqual(db.execute('select sample_id from intervals').fetchall(), [('old',)])
+                finally:
+                    db.close()
+
     def test_d_discovery_error_and_legacy_spool_preserve_other_channels(self):
         for error in (OSError('unreadable'), ValueError('bad config'), None):
             with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:

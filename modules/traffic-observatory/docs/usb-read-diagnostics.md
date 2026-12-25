@@ -109,8 +109,15 @@ one commit for three new gaps and zero on the unchanged repeat. The previous
 path used four and one respectively, including an empty retention transaction.
 Counter samples and their availability changes share one transaction. Channel D
 commits each log with its cursor and records availability with the last log.
-Retention checks for expired rows before issuing deletes. These counts describe
-transactions, not physical writes. Quiet exports still compare all retained
+The candidate deletes expired intervals in the counter transaction.
+`interval_expiry` measures this first pass. The commit is timed under
+`ingest`. A fixture with counters and expiring intervals now needs one
+commit instead of two. Gap history and file cursors remain available for
+deduplication and log resumption. After D, `retention` checks all three
+tables again at the actual export boundary, including late imports.
+A failed first delete rolls back before the counter checkpoint. A repeat
+failure stops publication. The trace measures SQLite commits. Use device
+counters for physical writes. Quiet exports still compare all retained
 events against JSONL to detect corruption or an interrupted publication.
 
 # Учёт мобильных клиентов и диагностика изолированного сборщика
@@ -228,7 +235,13 @@ SQLite обновляет существующую строку канала н�
 без изменений. Раньше было четыре и одна соответственно, включая пустую
 транзакцию очистки. Показания счётчиков и изменения доступности фиксируются
 вместе. Для канала D каждый журнал фиксируется вместе с позицией чтения,
-а статус доступности записывается с последним журналом. Перед удалением
-сборщик проверяет наличие устаревших строк. Число транзакций отличается
-от числа физических записей. Даже без новых событий сборщик сверяет всю
+а статус доступности записывается с последним журналом. В новой версии
+удаление старых интервалов входит в транзакцию счётчиков. Время первого
+прохода видно в `interval_expiry`, время фиксации входит в `ingest`.
+В тесте со счётчиками и истёкшими интервалами остаётся одна фиксация вместо
+двух. История разрывов и позиции чтения доступны до обработки D. После неё
+`retention` повторно проверяет все три таблицы на момент выгрузки, включая
+запоздавшие события. При ошибке первого удаления сборщик отменяет его до
+записи счётчиков. Повторная ошибка останавливает публикацию. Физические
+записи измеряйте по устройству. Даже без новых событий сборщик сверяет всю
 сохранённую историю с JSONL, чтобы выявить повреждение или прерванную выгрузку.
