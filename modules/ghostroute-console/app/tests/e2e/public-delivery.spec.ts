@@ -35,6 +35,14 @@ test('public mobile channel design survives unavailable external CSS', async ({ 
   await page.goto('/m');
   await expect(page.locator('.mobile-card .detail-row').first()).toHaveCSS('display','grid');
   await expect(page.locator('.network-traffic .network-columns')).toHaveCSS('display','grid');
+  await page.goto('/m/traffic');
+  const named = page.getByRole('region', { name: /^Traffic with a verified name · / });
+  if (await named.count()) {
+    const bar = named.locator('div[aria-hidden]');
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveCSS('display','flex');
+    await expect(named.locator('dt [data-group]')).toHaveCount(4);
+  }
   await page.goto('/m/channels');
   await expect(page.locator('.channel-filters')).toHaveCSS('display','grid');
   await expect(page.locator('.channel-filters select').first()).toHaveCSS('background-color','rgb(34, 38, 43)');

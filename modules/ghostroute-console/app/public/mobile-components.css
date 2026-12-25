@@ -348,3 +348,14 @@ body:has(.mobile-shell){background:#101214}
 .mobile-shell [data-intelligence-breakdown] dl > div {padding:5px 0;border:0;border-bottom:1px solid var(--stroke);border-radius:0}
 .mobile-shell [data-intelligence-breakdown] :is(dd,[data-intelligence-directions]) {margin:0;font-size:13px;font-variant-numeric:tabular-nums}
 .mobile-shell [data-intelligence-breakdown] :is(li > span,[data-intelligence-directions]) {display:block;color:var(--dim);font-size:13px}
+.mobile-shell [aria-labelledby="named-traffic-title"] > div[aria-hidden] {
+  display:flex;height:8px;margin:10px 0;border-radius:4px;overflow:hidden
+}
+.mobile-shell [aria-labelledby="named-traffic-title"] dl > div {flex-wrap:nowrap;gap:8px}
+.mobile-shell [aria-labelledby="named-traffic-title"] dt {display:flex;align-items:center;gap:7px;min-width:0}
+.mobile-shell [aria-labelledby="named-traffic-title"] dt [data-group] {flex:0 0 9px;height:9px;border-radius:2px}
+.mobile-shell [aria-labelledby="named-traffic-title"] dd {white-space:nowrap}
+.mobile-shell [aria-labelledby="named-traffic-title"] [data-group="apps"] {background:var(--mint)}
+.mobile-shell [aria-labelledby="named-traffic-title"] [data-group="shared"] {background:var(--purple)}
+.mobile-shell [aria-labelledby="named-traffic-title"] [data-group="background"] {background:var(--amber)}
+.mobile-shell [aria-labelledby="named-traffic-title"] [data-group="other"] {background:#8394ab}

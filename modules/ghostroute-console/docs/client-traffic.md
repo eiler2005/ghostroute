@@ -206,6 +206,13 @@ confirmed destination bytes as its denominator and requires 80%.
 Also report application bytes as a share of all sampled bytes. Type
 estimates and DNS queries alone never increase confirmed coverage.
 
+On **Traffic** and **Mobile → Traffic**, the **Traffic with a verified name**
+bar divides these named bytes into catalog apps, shared infrastructure and
+CDNs, background and system services, and other named traffic. Each byte
+appears once. A large shared segment can explain a low application share
+even when domain coverage is high. The mobile bar and legend use the
+proxy's inline styles and remain readable without JavaScript or external CSS.
+
 When a connection start is available, the router can retain an answer
 for that client and stream. The VPS checks the timestamp, address and
 stream identity before accepting the name. Old samples may lack this

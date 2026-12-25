@@ -13,6 +13,34 @@ const mobileRedirects: Record<string, string> = {
   "/settings": "/m/settings",
 };
 
+test.describe("Traffic Intelligence through the mobile proxy", () => {
+  test.use({ javaScriptEnabled: false, baseURL: "http://127.0.0.1:3218" });
+
+  test("keeps all four named traffic segments on first paint", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "Mobile first paint");
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.route("**/_next/static/**/*.css", route => route.abort());
+    await page.goto("/m/traffic");
+    await expect(page.locator("style[data-ghostroute-mobile-critical]")).toHaveCount(1);
+    const named = page.getByRole("region", { name: "Traffic with a verified name · 600 B" });
+    const bar = named.locator("div[aria-hidden]");
+    await expect(bar).toHaveCSS("display", "flex");
+    const parts = await bar.locator("[data-group]").evaluateAll(elements => elements.map(el => ({
+      share: el.getBoundingClientRect().width / el.parentElement!.getBoundingClientRect().width,
+      color: getComputedStyle(el).backgroundColor,
+    })));
+    expect(parts).toHaveLength(4);
+    expect(new Set(parts.map(part => part.color)).size).toBe(4);
+    for (const [i, share] of [0.75, 0.15, 0.075, 0.025].entries()) {
+      expect(parts[i].share).toBeCloseTo(share, 2);
+      expect(parts[i].color).not.toBe("rgba(0, 0, 0, 0)");
+      await expect(named.locator("dt [data-group]").nth(i)).toBeVisible();
+      await expect(named.locator("dt [data-group]").nth(i)).toHaveCSS("background-color", parts[i].color);
+    }
+    expect(await named.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  });
+});
+
 test.describe("Traffic Intelligence", () => {
   test("shows network UDP estimates in Russian", async ({ page, isMobile }) => {
     await page.addInitScript(() => Object.defineProperty(navigator, "language", { value: "ru-RU" }));

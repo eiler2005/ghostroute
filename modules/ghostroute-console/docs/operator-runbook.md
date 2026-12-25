@@ -51,6 +51,11 @@ does not render extra rows hidden below the fixed-height workbench.
 For a UI release, follow [Console UI release and Git rollback](#console-ui-release-and-git-rollback).
 The container and the proxy load separate copies of the shared CSS. Verify the
 public first paint even when the local app already looks correct.
+For the named traffic bar on `/m/traffic`, run the seeded smoke test through
+the local buffer proxy with external CSS blocked. Verify segment widths and
+legend colors at a narrow viewport. The public delivery test checks the bar
+when the current report contains the breakdown. A missing report cannot
+verify that presentation.
 
 ## Internet and local network review
 
