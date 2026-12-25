@@ -1,4 +1,6 @@
+import errno
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -245,6 +247,36 @@ class SnapshotTests(unittest.TestCase):
                 module.export(db, state, observations)
             replace.assert_called_once()
             self.assertEqual(len(db.selects), 2)
+
+    def test_failed_sync_then_read_only_cleanup_keeps_first_error_and_replays_database(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            target = state / 'isolated-channel-deltas.jsonl'
+            db = self._store()
+            db.execute('insert into intervals values (?, ?, ?)', ('a', 't1', '{"sample_id":"a"}'))
+            db.commit()
+            module.export(db, state)
+            db.execute('insert into intervals values (?, ?, ?)', ('b', 't2', '{"sample_id":"b"}'))
+            db.commit()
+            error = OSError(errno.EIO, 'failed sync')
+            cleanup = OSError(errno.EROFS, 'sensitive cleanup path')
+            with patch.object(module.os, 'fsync', side_effect=error), \
+                    patch.object(module.os, 'unlink', side_effect=cleanup), \
+                    patch.object(module.sys, 'stderr', new_callable=io.StringIO) as warning, \
+                    self.assertRaises(OSError) as exc:
+                module.export(db, state, changed=True)
+            self.assertIs(exc.exception, error)
+            self.assertIn(str(errno.EROFS), warning.getvalue())
+            self.assertNotIn('sensitive', warning.getvalue())
+            self.assertEqual(target.read_bytes(), b'{"sample_id":"a"}\n')
+            orphan, = state.glob('.isolated-channel-*')
+            # A leftover is not a trusted input, even if it looks complete.
+            orphan.write_bytes(b'{"sample_id":"untrusted"}\n')
+            module.export(db, state)
+            self.assertEqual(target.read_bytes(), b'{"sample_id":"a"}\n{"sample_id":"b"}\n')
+            self.assertTrue(orphan.exists())
+            with patch.object(module.os, 'fsync', side_effect=AssertionError):
+                module.export(db, state)
 
     def test_export_failure_before_replace_keeps_old_file_and_retries(self):
         with tempfile.TemporaryDirectory() as temporary:

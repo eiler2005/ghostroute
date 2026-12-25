@@ -251,11 +251,20 @@ def export(db, state_dir, observations=(), *, changed=False, timing=None):
         if timing is not None:
             timing.mark('export_sync')
         os.replace(temporary, target)
-        if timing is not None:
-            timing.mark('export_replace')
-    finally:
-        if os.path.exists(temporary):
+    except BaseException:
+        # A read-only remount can make cleanup fail after the original I/O error.
+        try:
             os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup:
+            try:
+                print(f'Isolated export cleanup failed (errno {cleanup.errno})', file=sys.stderr)
+            except OSError:
+                pass  # stderr can be on the same volume.
+        raise
+    if timing is not None:
+        timing.mark('export_replace')
 
 
 def channel_d_logging_enabled():

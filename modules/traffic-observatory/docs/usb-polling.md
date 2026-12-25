@@ -37,6 +37,20 @@ Keep that option off for readers that only understand intervals and gaps.
 3. Interval and gap retention is eight days. SQLite reuses allocated pages.
    File size alone cannot tell you how many bytes reached the device.
 
+The sampler takes a nonblocking lock on its own state. SQLite commits and
+the JSONL sync can still wait on the same device as other services. An
+export of a changed history writes the full retained window. Compare read
+and write deltas, time waiting for I/O and publication timestamps across a
+poll and a quiet window. The device counters include all users of the disk.
+
+If sync or replacement fails and a read-only remount prevents cleanup,
+the original error remains visible. A leftover `.isolated-channel-*` file
+is evidence of an unfinished publication. Its timestamp alone cannot
+identify the cause. Never promote it or concatenate it with the live export.
+After recovery compare sample IDs and payloads against committed SQLite
+rows. The next poll rebuilds a stale export from the database. Keep tests
+off a suspect volume and follow the [offline recovery procedure](../../recovery-verification/docs/usb-replacement.md#active-filesystem-errors).
+
 An unchanged timestamp on a quiet export is expected. Check poll times,
 channel availability and gaps. Compare SQLite and JSONL between polls under
 the sampler lock. Preserve the active database, log cursors and export.
