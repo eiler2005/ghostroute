@@ -859,6 +859,10 @@ Traffic и observability:
 ingress clients были активны, какие сайты/приложения популярны и не появились
 ли ошибки маршрутизации. Подробно:
 [modules/traffic-observatory/docs/traffic-observability.md](modules/traffic-observatory/docs/traffic-observability.md).
+Суточный отчёт оператора пропускает целиком строки с ошибками UTF-8 или
+нулевым байтом и выводит в stderr только их количество. Счётчики событий
+в таком отчёте неполные. Проверьте ошибки накопителя перед оценкой следующего
+интервала. Журналы на роутере и объёмы в `traffic-facts` остаются без изменений.
 Интерпретация трафика вынесена отдельно: `traffic_facts` хранит байты,
 DNS/route evidence и accounting status, а Traffic Intelligence пишет labels,
 объяснения и dry-run decision candidates для Console `/intelligence`. Этот слой

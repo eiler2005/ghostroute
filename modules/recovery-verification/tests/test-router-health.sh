@@ -74,6 +74,34 @@ assert_kv "$TRAFFIC_OUT" "TRAFFIC_MOBILE_DIRECT" "12  (28.6%)"
 assert_contains "${MODULE_DIR}/fixtures/router-health/traffic-report-sample.txt" "=== TOP BY TAILSCALE PEERS ==="
 assert_contains "${MODULE_DIR}/fixtures/router-health/traffic-report-sample.txt" "=== MOBILE HOME REALITY ==="
 
+# Run the local daily log pipeline against mocked SSH output, including the
+# channel-specific grep steps. Never load a live router profile here.
+(
+  report="$PROJECT_ROOT/modules/traffic-observatory/bin/traffic-report"
+  sed -n '/^filter_log_rows() {$/,/^}$/p; /^router_ssh .*LOG="\/opt\/var\/log\/sing-box.log"/,/^router_ssh .*DIR="\/opt\/var\/log\/router_configuration\/dns-forensics"/p' \
+    "$report" > "$TMPDIR/read-logs.sh"
+  CHANNEL_COMBINED_LOG="$TMPDIR/combined"
+  MOBILE_LOG="$TMPDIR/mobile"
+  CHANNEL_B_RELAY_LOG="$TMPDIR/relay"
+  CHANNEL_C_LOG="$TMPDIR/c"
+  CHANNEL_B_HOME_LOG="$TMPDIR/home"
+  DNS_FORENSICS_TODAY="$TMPDIR/dns"
+  router_ssh() { cat "$TMPDIR/stream"; }
+  printf 'inbound/vless[reality-in] тест\noutbound/direct[direct-out] tail' > "$TMPDIR/valid"
+  printf 'inbound/vless[reality-in] тест\nbad\377row\nprivate\000log\noutbound/direct[direct-out] tail' > "$TMPDIR/stream"
+  . "$TMPDIR/read-logs.sh" 2>"$TMPDIR/log-errors"
+  for log in "$CHANNEL_COMBINED_LOG" "$CHANNEL_B_HOME_LOG" "$DNS_FORENSICS_TODAY"; do
+    cmp "$TMPDIR/valid" "$log"
+  done
+  assert_contains "$MOBILE_LOG" "тест"
+  assert_contains "$MOBILE_LOG" "tail"
+  test "$(grep -cx 'traffic-report: skipped 2 malformed log rows' "$TMPDIR/log-errors")" = 3
+  test "$(wc -l < "$TMPDIR/log-errors")" -eq 3
+  cp "$TMPDIR/valid" "$TMPDIR/stream"
+  . "$TMPDIR/read-logs.sh" 2>"$TMPDIR/log-errors"
+  test ! -s "$TMPDIR/log-errors"
+)
+
 # 3. Markdown renderer contract:
 #    ensure the final sanitised report still exposes the sections relied on by humans and LLMs.
 router_render_health_markdown \

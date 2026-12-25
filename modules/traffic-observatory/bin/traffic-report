@@ -633,12 +633,31 @@ else
 fi
 router_ssh "STATE_DIR=\$( [ -x /opt/bin/opkg ] && printf /opt/var/log/router_configuration || printf /jffs/addons/router_configuration/traffic ); [ -f \"\$STATE_DIR/mobile-reality-counters.tsv\" ] && cat \"\$STATE_DIR/mobile-reality-counters.tsv\" || true" > "$MOBILE_BYTES_HISTORY"
 router_ssh '[ -x /jffs/scripts/mobile-reality-counters-snapshot ] && /jffs/scripts/mobile-reality-counters-snapshot 2>/dev/null || true' > "$MOBILE_BYTES_CURRENT"
-router_ssh 'TODAY="$(date +%Y-%m-%d)"; LOG="/opt/var/log/sing-box.log"; [ -f "$LOG" ] && grep " $TODAY " "$LOG" | grep -E "inbound/vless\\[reality-in\\]|inbound/socks\\[channel-b-relay-socks\\]|inbound/(http\\[channel-c-shadowrocket-http-in\\]|naive\\[channel-c-naive-in\\])|outbound/(vless\\[(reality-out|sensitive-out)\\]|direct\\[direct-out\\])" || true' > "$CHANNEL_COMBINED_LOG"
+
+# Filter on the report host, before locale-sensitive grep/awk and Ruby.
+# Dropping a whole damaged row prevents joining fragments into a new event.
+filter_log_rows() {
+  ruby -e '
+    STDIN.binmode
+    STDOUT.binmode
+    skipped = 0
+    STDIN.each_line do |row|
+      if row.include?("\0") || !row.force_encoding("UTF-8").valid_encoding?
+        skipped += 1
+      else
+        STDOUT.write(row)
+      end
+    end
+    warn "traffic-report: skipped #{skipped} malformed log rows" if skipped > 0
+  '
+}
+
+router_ssh 'TODAY="$(date +%Y-%m-%d)"; LOG="/opt/var/log/sing-box.log"; [ -f "$LOG" ] && grep " $TODAY " "$LOG" | grep -E "inbound/vless\\[reality-in\\]|inbound/socks\\[channel-b-relay-socks\\]|inbound/(http\\[channel-c-shadowrocket-http-in\\]|naive\\[channel-c-naive-in\\])|outbound/(vless\\[(reality-out|sensitive-out)\\]|direct\\[direct-out\\])" || true' | filter_log_rows > "$CHANNEL_COMBINED_LOG"
 grep -E "inbound/vless\\[reality-in\\]|outbound/(vless\\[(reality-out|sensitive-out)\\]|direct\\[direct-out\\])" "$CHANNEL_COMBINED_LOG" > "$MOBILE_LOG" || true
 grep -E "inbound/socks\\[channel-b-relay-socks\\]|outbound/(vless\\[(reality-out|sensitive-out)\\]|direct\\[direct-out\\])" "$CHANNEL_COMBINED_LOG" > "$CHANNEL_B_RELAY_LOG" || true
 grep -E "inbound/(http\\[channel-c-shadowrocket-http-in\\]|naive\\[channel-c-naive-in\\])|outbound/(vless\\[(reality-out|sensitive-out)\\]|direct\\[direct-out\\])" "$CHANNEL_COMBINED_LOG" > "$CHANNEL_C_LOG" || true
-router_ssh 'TODAY="$(date +%Y/%m/%d)"; LOG="/opt/var/log/xray-channel-b-home.log"; [ -f "$LOG" ] && grep "^$TODAY " "$LOG" || true' > "$CHANNEL_B_HOME_LOG"
-router_ssh 'TODAY="$(date +%Y-%m-%d)"; DIR="/opt/var/log/router_configuration/dns-forensics"; [ -d "$DIR" ] || DIR="/jffs/addons/router_configuration/dns-forensics"; cat "$DIR"/${TODAY}T*.tsv 2>/dev/null || true' > "$DNS_FORENSICS_TODAY"
+router_ssh 'TODAY="$(date +%Y/%m/%d)"; LOG="/opt/var/log/xray-channel-b-home.log"; [ -f "$LOG" ] && grep "^$TODAY " "$LOG" || true' | filter_log_rows > "$CHANNEL_B_HOME_LOG"
+router_ssh 'TODAY="$(date +%Y-%m-%d)"; DIR="/opt/var/log/router_configuration/dns-forensics"; [ -d "$DIR" ] || DIR="/jffs/addons/router_configuration/dns-forensics"; cat "$DIR"/${TODAY}T*.tsv 2>/dev/null || true' | filter_log_rows > "$DNS_FORENSICS_TODAY"
 
 iface_current() {
   local iface="$1"
