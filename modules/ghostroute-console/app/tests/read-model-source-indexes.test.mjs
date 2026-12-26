@@ -48,6 +48,41 @@ test("read model source limits use timestamp indexes without sorting retained hi
   }
 });
 
+test("one catalog read serves the log and indexed DNS range including legacy offsets", t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  isolatedDataDir(t);
+  ensureConsoleSchema(db);
+  const now = "2026-03-16T08:30:00.000Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(now) });
+  const add = db.prepare(`insert into normalized_dns(snapshot_id,collected_at,event_ts_utc,event_ts,domain,count,raw_json)
+    values(1,?,?,?,'query.invalid',1,'{}')`);
+  add.run(now, "2026-03-16T08:10:00.000Z", "");
+  add.run(now, "2026-03-16T11:10:00+03:00", "");
+  add.run(now, "", "2026-03-16T08:10:00Z");
+  add.run(now, "", "2026-02-15T08:10:00Z");
+  for (const kind of ["blocked", "managed"]) db.prepare(`insert into normalized_catalog(
+    snapshot_id,collected_at,domain,entry_type,raw_json) values(1,?,'query.invalid',?,'{}')`).run(now, kind);
+  const prepare = db.prepare.bind(db);
+  let catalogReads = 0, versionReads = 0;
+  const plans = [];
+  db.prepare = sql => {
+    if (/from normalized_catalog order by/.test(sql)) catalogReads++;
+    if (/from snapshots order by id/.test(sql)) versionReads++;
+    if (/as aggregate_time from normalized_dns/.test(sql)) {
+      plans.push(...prepare("explain query plan " + sql).all(now, now, now, now).map(row => row.detail));
+    }
+    return prepare(sql);
+  };
+  rebuildObservabilityReadModels(db);
+  assert.equal(catalogReads, 1);
+  assert.equal(versionReads, 1);
+  assert.equal(plans.filter(line => line.includes("idx_normalized_dns_utc")).length, 2, plans.join("\n"));
+  assert.equal(db.prepare("select count(*) from dns_query_log where catalog_status='managed'").pluck().get(), 4);
+  assert.deepEqual(db.prepare("select catalog_status, query_count from dns_log_5min").all(),
+    [{ catalog_status: "managed", query_count: 3 }]);
+});
+
 test("upgrading the writer retains a single fact identity index and bounds expiry reads", t => {
   const db = new Database(":memory:");
   t.after(() => db.close());

@@ -3,7 +3,7 @@ import { supersededCounters } from "./counter-ownership.mjs";
 import { recordDailyCounterVolumes, retainedVolumeRows } from "./daily-counter-volume.mjs";
 import { explicitAccessChannel } from "./channels.mjs";
 import { recordNetworkBoundary } from "./network-boundary.mjs";
-import { trafficRetentionPolicy } from "./traffic-retention.mjs";
+import { DNS_RANGE_TIME, trafficRetentionPolicy } from "./traffic-retention.mjs";
 import { previousDayFlows } from "./previous-day.mjs";
 import crypto from "node:crypto";
 import { classifyDestination } from "../classification.mjs";
@@ -830,11 +830,12 @@ function flowFactsFromNormalized(db, startUtc, endUtc) {
       row = { ...row, route: 'Unknown', via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: row.bytes };
     }
     const aggregateTime = parseSourceTimestamp(row.aggregate_time);
-    const trafficClass = text(row.traffic_class || flowTrafficClass({ ...raw, ...row }), "client");
-    const split = signedByteSplit({ ...raw, ...row }, row.route, number(row.bytes));
+    const source = { ...raw, ...row };
+    const trafficClass = text(row.traffic_class || flowTrafficClass(source), "client");
+    const split = signedByteSplit(source, row.route, number(row.bytes));
     const eligibility = trafficAggregateEligibility(row, raw, split);
     if (!eligibility.eligible) return null;
-    const destination = resolvedTrafficDestination({ ...raw, ...row });
+    const destination = resolvedTrafficDestination(source);
     const clientKey = text(raw.client_key || row.device_key || raw.device_key || raw.profile || raw.client || row.client || row.client_ip || "Unknown client");
     const resolved = resolveOperatorClient({
       ...row,
@@ -1178,7 +1179,7 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
   `);
   const totalBuckets = new Map();
   const detailBuckets = new Map();
-  const routerTotals = db.prepare(`
+  const routerTotals = facts.length ? [] : db.prepare(`
     select *
       from router_traffic_rollups
      where kind = 'total'
@@ -1332,11 +1333,21 @@ function rebuildTrafficAggregates(db, facts, now, dirtyStartUtc, dirtyEndUtc = n
 }
 
 function* dnsRowsForAggregateRange(db, dirtyStartUtc, dirtyEndUtc) {
-  const rowsFrom = table => db.prepare(`
-    select rowid, *, ${DNS_TIME} as aggregate_time from ${table}
-     where ${DNS_TIME} >= ? and ${DNS_TIME} < ?
-     order by rowid asc
-  `).iterate(dirtyStartUtc, dirtyEndUtc);
+  // Keep the original insertion order without sorting wide JSON rows.
+  // Parse offsets and legacy fields only in the noncanonical index range.
+  function rowsFrom(table) {
+    if (table === "normalized_dns") return db.prepare(`
+      select rowid, *, ${DNS_TIME} as aggregate_time from normalized_dns where rowid in (
+        select rowid from normalized_dns where ${DNS_RANGE_TIME} >= ? and ${DNS_RANGE_TIME} < ?
+        union all
+        select rowid from normalized_dns where ${DNS_RANGE_TIME} = '' and ${DNS_TIME} >= ? and ${DNS_TIME} < ?
+      ) order by rowid asc
+    `).iterate(dirtyStartUtc, dirtyEndUtc, dirtyStartUtc, dirtyEndUtc);
+    return db.prepare(`
+      select rowid, *, ${DNS_TIME} as aggregate_time from dns_query_log
+       where ${DNS_TIME} >= ? and ${DNS_TIME} < ? order by rowid asc
+    `).iterate(dirtyStartUtc, dirtyEndUtc);
+  }
   // Only deduplicate repeated window reports, never independent queries.
   const seen = new Set();
   for (const table of ["normalized_dns", "dns_query_log"]) {
@@ -1356,7 +1367,7 @@ function* dnsRowsForAggregateRange(db, dirtyStartUtc, dirtyEndUtc) {
   }
 }
 
-function rebuildDnsAggregates(db, now, dirtyStartUtc, dirtyEndUtc = now) {
+function rebuildDnsAggregates(db, now, dirtyStartUtc, dirtyEndUtc = now, catalogMatch = buildCatalogMatcher(db)) {
   const dirty5Start = bucketStartUtc(dirtyStartUtc, "5min");
   const dirtyHourStart = bucketStartUtc(dirtyStartUtc, "hour");
   const dirtyHourEnd = bucketRangeEndUtc(dirtyEndUtc, "hour");
@@ -1371,8 +1382,6 @@ function rebuildDnsAggregates(db, now, dirtyStartUtc, dirtyEndUtc = now) {
   db.prepare("delete from dns_log_daily where day_start_utc >= ? and day_start_utc < ?").run(dirtyDayStart, dirtyDayEnd);
   db.prepare("delete from dns_log_weekly where week_start_utc >= ? and week_start_utc < ?").run(dirtyWeekStart, dirtyWeekEnd);
   db.prepare("delete from dns_log_monthly where month_start_utc >= ? and month_start_utc < ?").run(dirtyMonthStart, dirtyMonthEnd);
-  const catalogRows = db.prepare("select rowid, * from normalized_catalog order by collected_at desc, rowid desc").iterate();
-  const catalogMatch = buildCatalogMatcher(catalogRows);
   const rows = dnsRowsForAggregateRange(db, dirty5Start, dirtyEndUtc);
   const registry = loadDeviceAttributions();
   const networkHints = buildInventoryNetworkHints(db, registry);
@@ -1385,7 +1394,7 @@ function rebuildDnsAggregates(db, now, dirtyStartUtc, dirtyEndUtc = now) {
     const raw = parseJson(row.raw_json, {});
     const clientIp = text(row.client_ip || row.ip || raw.client_ip || raw.ip || "");
     const rawClient = text(row.client || "");
-    const rawDeviceKey = text(row.device_key || identityKey(row));
+    const rawDeviceKey = text(row.device_key || identityKey(row, row.raw_json ? raw : undefined));
     const resolved = resolveOperatorClient({
       ...row,
       raw,
@@ -1451,7 +1460,7 @@ function rollupDnsLayer(db, period, startUtc, endUtc, now) {
     select * from ${meta.sourceTable}
      where ${meta.sourceTime} >= ?
        and ${meta.sourceTime} < ?
-  `).all(startUtc, endUtc);
+  `).iterate(startUtc, endUtc);
   const grouped = new Map();
   for (const row of rows) {
     const windowStart = bucketStartUtc(row[meta.sourceTime], meta.granularity);
@@ -2306,14 +2315,16 @@ function rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, previou
   const from = bucketStartUtc(dirtyStart, "5min");
   const facts = flowFactsFromNormalized(db, from, computedAt);
   const { inputs, reused } = planBucketReplay(facts, previous?.v1);
+  const verified = {};
   if (reused.size) {
     const actual = bucketOutputs(db, from, computedAt);
     for (const start of reused) {
       if (!actual[start] || actual[start] !== previous.outputs?.[start]) reused.delete(start);
+      else verified[start] = actual[start];
     }
   }
   rebuildTrafficAggregates(db, facts, computedAt, dirtyStart, computedAt, sourceVersion, reused);
-  const outputs = bucketOutputs(db, from, computedAt);
+  const outputs = bucketOutputs(db, from, computedAt, verified);
   const metrics = { factCount: facts.length, inputBuckets: Object.keys(inputs).length, reusedBuckets: reused.size };
   writeAggregateState(db, "client_traffic_inputs", "all", computedAt, sourceVersion, "ok", {
     v1: inputs, outputs, v3_day_start_utc: v3Day, ...metrics,
@@ -2321,9 +2332,10 @@ function rebuildWindowTraffic(db, dirtyStart, computedAt, sourceVersion, previou
   return metrics;
 }
 
-export function rebuildPreparedWindows(db, computedAt = new Date().toISOString(), { incremental = true } = {}) {
-  if (!db.inTransaction) return db.transaction(() => rebuildPreparedWindows(db, computedAt, { incremental }))();
-  const sourceVersion = compactSourceVersion(readModelSourceVersion(db));
+export function rebuildPreparedWindows(db, computedAt = new Date().toISOString(), options = {}) {
+  if (!db.inTransaction) return db.transaction(() => rebuildPreparedWindows(db, computedAt, options))();
+  const { incremental = true, catalogMatch } = options;
+  const sourceVersion = compactSourceVersion(options.sourceVersion ?? readModelSourceVersion(db));
   const rollingStart = aggregateDirtyStart(db, computedAt);
   // A v3 day can revise a route or recover a name before the rolling DNS
   // horizon. Do not widen DNS retention or erase retained history after a gap.
@@ -2370,7 +2382,7 @@ export function rebuildPreparedWindows(db, computedAt = new Date().toISOString()
     and status='pending' and built_until_utc <= ?`).run(computedAt);
   const dnsStart = bucketStartUtc(rollingStart, "5min");
   const dnsEnd = parseSourceTimestamp(computedAt);
-  rebuildDnsAggregates(db, computedAt, dnsStart, dnsEnd);
+  rebuildDnsAggregates(db, computedAt, dnsStart, dnsEnd, catalogMatch);
   writeAggregateLayerStates(db, { model: "client_traffic_5min", table: "client_traffic_5min", timeColumn: "bucket_start_utc", mskKeyColumn: "bucket_msk_key", startUtc: bucketStartUtc(dirtyStart, "5min"), endUtc: computedAt, sourceVersion, detail: { dirty_start_utc: dirtyStart, fact_count: factCount } });
   writeAggregateLayerStates(db, { model: "client_traffic_hourly", table: "client_traffic_hourly", timeColumn: "hour_start_utc", mskKeyColumn: "hour_msk_key", startUtc: bucketStartUtc(dirtyStart, "hour"), endUtc: bucketRangeEndUtc(computedAt, "hour"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "hour") } });
   writeAggregateLayerStates(db, { model: "client_traffic_daily", table: "client_traffic_daily", timeColumn: "day_start_utc", mskKeyColumn: "day_msk_key", startUtc: bucketStartUtc(dirtyStart, "day"), endUtc: bucketRangeEndUtc(computedAt, "day"), sourceVersion, detail: { dirty_start_utc: bucketStartUtc(dirtyStart, "day") } });
@@ -2498,7 +2510,8 @@ function matchDomainSuffix(lookup) {
   };
 }
 
-function buildCatalogMatcher(catalogRows) {
+function buildCatalogMatcher(db) {
+  const catalogRows = db.prepare("select domain, entry_type from normalized_catalog order by collected_at desc, rowid desc").iterate();
   const exact = new Map();
   for (const row of catalogRows) {
     const key = domainKey(row.domain);
@@ -2507,8 +2520,7 @@ function buildCatalogMatcher(catalogRows) {
   return matchDomainSuffix(key => exact.get(key));
 }
 
-function identityKey(row) {
-  const raw = parseJson(row.raw_json || row.evidence_json, {});
+function identityKey(row, raw = parseJson(row.raw_json || row.evidence_json, {})) {
   return text(
     raw.device_key ||
       raw.client_key ||

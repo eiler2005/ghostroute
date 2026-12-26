@@ -745,10 +745,11 @@ older than a day. Cold non-traffic sources keep their latest payloads. Settings,
 audit entries, applied decisions and reviewed candidates are outside the
 traffic cleanup.
 
-On the first full pass and every 14 days after a successful pass, the writer
-runs a WAL truncating checkpoint and reclaims up to 4,096 free pages on
-incremental-vacuum databases. A busy reader defers completion until the next
-full pass. The single success timestamp is stored in `traffic_maintenance`.
+Once per Moscow day, the first available full writer from 04:15 inclusive
+until 05:30 exclusive tries a truncating WAL checkpoint. A busy reader
+defers the attempt to the next full pass in a maintenance window. On success
+the writer reclaims up to 4,096 free pages on incremental-vacuum databases
+and records the pass in `traffic_maintenance` in the same transaction.
 Collectors enable incremental vacuum when they create an empty file. Existing
 databases in SQLite's `NONE` mode reuse free pages internally. Changing that
 mode requires a separately planned offline rewrite. The normal collector

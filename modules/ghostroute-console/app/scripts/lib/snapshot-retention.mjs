@@ -17,15 +17,20 @@ export function pruneSnapshotPayloads(db, now = new Date().toISOString()) {
   const latest = latestSnapshots(db, now);
   const cutoff = new Date(Date.parse(now) - SNAPSHOT_ARCHIVE_HOURS * 3600000).toISOString();
   const summaryCutoff = trafficRetentionPolicy().compact ? new Date(Date.parse(now) - 86400000).toISOString() : "";
+  // Read only the stored byte length. Advance past each stripped batch,
+  // including when old snapshots arrived out of chronological order.
+  const keep = latest.map(row => row.id);
   const update = db.prepare(`update snapshots set payload_json='' where id in (
-    select id from snapshots where payload_json!='' and collected_at < ?
+    select id from snapshots where id > ? and collected_at < ?
       and (type!='traffic_summary' or collected_at < ?)
-      and id not in (${latest.map(() => "?").join(",") || "-1"}) limit 10)`);
-  let total = 0, changed;
+      and id not in (${keep.map(() => "?").join(",") || "-1"})
+      and octet_length(payload_json) > 0 order by id limit 10) returning id`).pluck();
+  let total = 0, after = 0, changed;
   do {
-    changed = update.run(cutoff, summaryCutoff, ...latest.map(row => row.id)).changes;
-    total += changed;
-  } while (changed);
+    changed = update.all(after, cutoff, summaryCutoff, ...keep);
+    total += changed.length;
+    if (changed.length) after = Math.max(...changed);
+  } while (changed.length === 10);
   return total;
 }
 

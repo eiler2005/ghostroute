@@ -1,6 +1,11 @@
+import { toMskKey } from './time/window.mjs';
+
 export const MAX_TRAFFIC_RETENTION_DAYS = 90;
 export const TRAFFIC_SNAPSHOT_TYPES = ['traffic', 'traffic_summary', 'traffic_facts', 'traffic_evidence', 'router_rollups', 'dns', 'live'];
 const DAY_MS = 86400000;
+// Canonical UTC values sort directly. Keep legacy and offset timestamps
+// together for the original per-row fallback rules in expiry and aggregation.
+export const DNS_RANGE_TIME = "case when event_ts_utc glob '????-??-??T??:??:??.???Z' then event_ts_utc else '' end";
 
 export function trafficRetentionDays(value, fallback, minimum = 1) {
   const parsed = Number(value ?? fallback);
@@ -36,17 +41,24 @@ export function configureTrafficStorage(db) {
 // Called only by the full writer, after pruning and outside any transaction.
 export function maintainTrafficStorage(db, now = new Date().toISOString()) {
   if (!trafficRetentionPolicy().compact) return null;
+  if (!Number.isFinite(Date.parse(now))) throw new Error('Invalid traffic maintenance time');
+  const slot = toMskKey(now, '5min');
+  const clock = slot.slice(11);
+  if (clock < '04:15' || clock >= '05:30') return null;
   db.exec('create table if not exists traffic_maintenance (id integer primary key check(id=1), completed_at text not null)');
   const last = db.prepare('select completed_at from traffic_maintenance where id=1').pluck().get();
-  if (last && Date.parse(now) - Date.parse(last) < 14 * DAY_MS) return null;
+  if (last && toMskKey(last) >= slot.slice(0, 10)) return null;
   const incremental = db.pragma('auto_vacuum', { simple: true }) === 2;
   const timeout = db.pragma('busy_timeout', { simple: true });
   try {
     // A long reader must not delay the short collectors waiting on this writer.
     db.pragma('busy_timeout = 100');
-    if (incremental) db.pragma('incremental_vacuum(4096)');
     const [{ busy }] = db.pragma('wal_checkpoint(TRUNCATE)');
-    if (!busy) db.prepare('insert or replace into traffic_maintenance values(1, ?)').run(now);
+    // A pinned reader must not spend the page budget on every retry.
+    if (!busy) db.transaction(() => {
+      if (incremental) db.pragma('incremental_vacuum(4096)');
+      db.prepare('insert or replace into traffic_maintenance values(1, ?)').run(now);
+    })();
     return { busy: Boolean(busy), incremental, freePages: db.pragma('freelist_count', { simple: true }) };
   } finally {
     db.pragma(`busy_timeout = ${timeout}`);
@@ -103,7 +115,12 @@ export function pruneTrafficHistory(db, now, { aggregatesOnly = false } = {}) {
       // Today's report can replay an older observation after a collector gap.
       const time = compact && ['normalized_flows', 'normalized_dns'].includes(table)
         ? "coalesce(nullif(event_ts_utc, ''), collected_at)" : column;
-      deleted[table] = db.prepare(`delete from ${table} where ${time} < ?`).run(raw ? before(rawDays) : cutoff).changes;
+      const limit = raw ? before(rawDays) : cutoff;
+      if (compact && table === 'normalized_dns') {
+        deleted[table] = db.prepare(`delete from normalized_dns where ${DNS_RANGE_TIME} < ? and ${time} < ?`).run(limit, limit).changes;
+      } else {
+        deleted[table] = db.prepare(`delete from ${table} where ${time} < ?`).run(limit).changes;
+      }
     }
     deleted.decision_candidates = db.prepare("delete from decision_candidates where applied=0 and status='pending' and updated_at_utc < ?").run(cutoff).changes;
     const trafficTypes = TRAFFIC_SNAPSHOT_TYPES.map(() => '?').join(',');
@@ -127,8 +144,10 @@ export function pruneTrafficHistory(db, now, { aggregatesOnly = false } = {}) {
       if (compact && (table.endsWith('_by_lane') || table === 'client_route_evidence_defects')) {
         const keepBudget = table === 'client_traffic_by_lane'
           ? " and not (bucket_granularity='day' and traffic_lane='all' and bucket_start_utc>=?)" : '';
-        deleted[table] = db.prepare(`delete from ${table} where
-          (bucket_granularity='5min' and bucket_start_utc < ?) or (bucket_start_utc < ? ${keepBudget})`)
+        // fineDays is capped by maxDays. Bound both branches by one UTC
+        // range so the planner can skip the entire active fine layer.
+        deleted[table] = db.prepare(`delete from ${table} where bucket_start_utc < ?
+          and (bucket_granularity='5min' or (bucket_start_utc < ? ${keepBudget}))`)
           .run(before(fineDays), cutoff, ...(keepBudget ? [before(dailyDays)] : [])).changes;
         continue;
       }

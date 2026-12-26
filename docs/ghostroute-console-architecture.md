@@ -525,8 +525,9 @@ Operational pruning keeps `normalized_flows`, `normalized_dns`, `events`,
 The [VPS retention profile](maintenance-and-retention.md) keeps up to
 14 days of history, with only daily client totals for monthly budgeting
 retained for up to 31 days. Normalized details expire within two days.
-The full writer records successful fortnightly SQLite maintenance in
-`traffic_maintenance`.
+The full writer records successful nightly SQLite maintenance in
+`traffic_maintenance`. Only the checkpoint and incremental page reclamation
+wait for the 04:15–05:30 Moscow window. Logical expiration runs every pass.
 
 Runtime switches:
 

@@ -35,6 +35,22 @@ test("six-hour raw archive keeps latest source payloads and normalized/aggregate
   } finally { db.close(); }
 });
 
+test("payload cleanup advances through multiple batches without skipping late or same-time snapshots", t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  ensureConsoleSchema(db);
+  const now = "2026-11-20T12:00:00.000Z";
+  const add = db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values('health',?,'fixture','',?)");
+  add.run(now, "{}");
+  for (let i = 0; i < 23; ++i) {
+    add.run("2026-11-20T05:00:00.000Z", "");
+    add.run(i % 2 ? "2026-11-20T05:00:00.000Z" : "2026-11-19T05:00:00.000Z", '{"value":"тест"}');
+  }
+  assert.equal(pruneSnapshotPayloads(db, now), 23);
+  assert.equal(pruneSnapshotPayloads(db, now), 0);
+  assert.deepEqual(db.prepare("select collected_at from snapshots where payload_json != ''").pluck().all(), [now]);
+});
+
 test("file archive prunes old JSON duplicates but retains boundary files and cold sources", () => {
   const db = new Database(":memory:");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snapshot-retention-"));

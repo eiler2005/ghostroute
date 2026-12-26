@@ -9,11 +9,29 @@ not require changes to router routing, DNS, channels or issued client profiles.
 Compose sets `GHOSTROUTE_TRAFFIC_RETENTION_DAYS=14`. The full collector
 prunes expired records on every pass. Light and live polls clean only their
 own sources. If collection stops, global cleanup resumes with the next
-full run. On the first full pass and every 14 days after a successful pass,
-the writer also attempts incremental vacuum where supported and a truncating
-WAL checkpoint under the existing lock. A busy checkpoint defers completion
-until the next full run. The [maintenance table](../modules/ghostroute-console/docs/database-schema.md#versioning)
-records the last success in `traffic_maintenance.completed_at`.
+full run. File rotation, payload expiry and row limits stay active throughout
+the day. The full writer checks aggregate limits again after rebuilding the
+windows because a new rollup can recreate an expired calendar bucket.
+
+The same writer starts physical maintenance only from 04:15 inclusive to
+05:30 exclusive Moscow time. Once per local date it attempts a truncating
+WAL checkpoint under the existing lock. It temporarily sets the busy timeout
+to 100 ms. That limits waiting for locks, not the total work. A busy reader
+leaves the page budget and success marker untouched. After a successful
+checkpoint the writer commits incremental page reclamation where supported
+and the [success marker](../modules/ghostroute-console/docs/database-schema.md#versioning)
+`traffic_maintenance.completed_at` together. This commit can start a new WAL.
+After a failure, a later full pass in the window can retry. A missed window
+waits until the next night. Check the last successful date and collector logs
+before investigating long reads or missed polls. No extra cron job is needed.
+
+The writer builds UTC indexes for DNS, destinations and lane detail on its
+first schema check. Allow disk space and time for this one-time step. A full
+pass reads the catalog and snapshot version once. It verifies both stored
+five-minute projections before reusing a bucket and hashes only rewritten
+buckets again. For rollback, restore the previous collector image and its
+schedule. The earlier writer can use the same schema and maintenance marker.
+Keep the indexes and data in place.
 
 | Data | Maximum age in the deployed profile |
 |---|---|
@@ -45,7 +63,7 @@ the WAL larger. Track database, WAL and snapshot sizes independently with
 `npm run report:db-size` and filesystem usage checks. The time windows
 bound history, while event volume determines actual disk use.
 
-Deleting rows makes SQLite pages reusable; it does not necessarily reduce the
+Deleting rows makes SQLite pages reusable. It does not necessarily reduce the
 database file immediately. Do not delete a live `-wal` or `-shm` file to reclaim
 space. Inspect file size and free pages first. Physical compaction requires a
 separate maintenance window and adequate temporary disk space. Normally preserve
@@ -109,6 +127,33 @@ Avoid a full database rewrite during a low-space alert.
 обычный шестичасовой срок. Содержимое тяжёлых снимков в SQLite хранится
 шесть часов. Последний снимок трафика при сбое источника сохраняется до суток.
 Сроки для деталей, сводок и месячного бюджета остаются прежними.
+При каждом полном проходе сборщик удаляет просроченные данные и повторно
+проверяет агрегаты после пересчёта календарных периодов. Подробные данные
+хранятся до двух суток, пятиминутные сводки трафика до трёх суток, а DNS
+до суток. Часовые и более крупные сводки хранятся до 14 суток. Суточные
+итоги для бюджета остаются до 31 суток без детализации после 14 суток.
+
+Время начала физического обслуживания ограничено окном с 04:15 включительно
+до 05:30 по Москве. Сборщик под той же блокировкой выполняет контрольную
+точку WAL с усечением. Временный предел ожидания блокировок в 100 мс
+не ограничивает продолжительность всей операции. Если чтение мешает усечению,
+сборщик оставляет прежнюю отметку и повторяет попытку в следующем полном
+проходе в пределах окна. После успешной контрольной точки сборщик за одну
+транзакцию освобождает до 4096 страниц в режиме `auto_vacuum=2` и записывает
+`traffic_maintenance.completed_at`. Эта транзакция может открыть новый WAL.
+Успешное обслуживание выполняется раз за московские сутки. При ошибке
+возможна повторная попытка в том же окне. При пропуске окна сборщик ждёт
+следующей ночи. Проверьте дату последнего успеха и журнал сборщика, затем
+проверьте длительные чтения и пропуски опросов. Отдельная задача cron не нужна.
+
+При первой проверке схемы сборщик создаёт индексы UTC для DNS, назначений
+и детализации трафика. Учтите время и место для этой операции. За полный
+проход сборщик один раз читает каталог и версию снимков. Перед повторным
+использованием пятиминутного интервала он сверяет обе сохранённые проекции.
+Повторная проверка нужна только для перезаписанных интервалов. Для отката
+верните предыдущий образ сборщика и его расписание. Сохраните базу, индексы
+и совместимую отметку об обслуживании.
+
 SQLite может повторно использовать освободившиеся страницы внутри файла.
 При нехватке места проверяйте архив, WAL и свободные страницы отдельно.
 Для полной перезаписи базы нужен запас места и отдельное окно обслуживания.

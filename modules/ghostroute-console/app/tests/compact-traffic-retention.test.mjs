@@ -12,6 +12,8 @@ import { assertTrafficVolumeContract } from '../scripts/lib/traffic-volume-contr
 import { budgetHistory } from '../src/lib/server/budget-history.mjs';
 
 const now = '2026-10-31T12:00:00.000Z';
+const night = '2026-10-31T01:15:00.000Z';
+const nextNight = '2026-11-01T02:29:59.999Z';
 const ago = days => new Date(Date.parse(now) - days * 86400000).toISOString();
 
 function fixture(t, legacy = false) {
@@ -129,7 +131,7 @@ test('after two weeks offline a full pass preserves billing totals and evicts re
   pruneOperationalTables(db, now);
   rebuildPreparedWindows(db, now);
   pruneTrafficHistory(db, now, { aggregatesOnly: true });
-  assert.equal(maintainTrafficStorage(db, now).busy, false);
+  assert.equal(maintainTrafficStorage(db, now), null);
   assert.equal(db.prepare('select sum(bytes) from client_traffic_daily').pluck().get(), 10);
   assert.equal(budgetHistory(db, 'today', 'client', 1, new Date(now)).forecast, null);
   for (const table of ['normalized_dns', 'normalized_flows', 'client_destination_traffic_daily']) {
@@ -156,27 +158,81 @@ test('only current-day traffic JSON and cold non-traffic sources keep a latest p
   assert.equal(db.prepare("select count(*) from snapshots where payload_json != '' and type != 'health' and collected_at < ?").pluck().get(ago(1)), 0);
 });
 
-test('the 14-day storage pass reclaims pages, defers on pinned WAL and persists its success', t => {
+test('indexed DNS cleanup handles fallback timestamps, exact boundaries and out-of-order collection', t => {
+  const { db } = fixture(t);
+  const add = db.prepare(`insert into normalized_dns(snapshot_id,collected_at,event_ts_utc,raw_json)
+    values(?,?,?,'{}')`);
+  add.run(1, ago(1), ago(3));
+  add.run(2, ago(2), ago(2));
+  add.run(3, ago(2), '');
+  add.run(4, ago(3), '');
+  add.run(5, ago(1), ago(3).replace('.000Z', '+00:00'));
+  add.run(6, ago(3), ago(1));
+  const prepare = db.prepare.bind(db);
+  const plans = [];
+  db.prepare = sql => {
+    if (/delete from normalized_dns|delete from client_destination_by_lane|delete from dns_log_hourly/.test(sql)) {
+      plans.push(prepare('explain query plan ' + sql).all(...Array(sql.match(/< \?/g).length).fill(now))
+        .map(row => row.detail).join(' '));
+    }
+    return prepare(sql);
+  };
+  pruneOperationalTables(db, now);
+  assert.deepEqual(db.prepare('select snapshot_id from normalized_dns order by 1').pluck().all(), [2, 3]);
+  for (const index of ['idx_normalized_dns_utc', 'idx_cdl_utc', 'idx_dlh_utc']) {
+    assert.ok(plans.some(plan => plan.includes('SEARCH') && plan.includes(index)), plans.join('\n'));
+  }
+});
+
+test('nightly maintenance uses the Moscow window, persists across restart and defers on pinned WAL', t => {
   const { db, file } = fixture(t);
+  assert.equal(maintainTrafficStorage(db, '2026-10-31T01:14:59.999Z'), null);
+  assert.equal(maintainTrafficStorage(db, '2026-10-31T02:30:00.000Z'), null);
+  assert.equal(db.prepare("select 1 from sqlite_schema where name='traffic_maintenance'").get(), undefined);
   assert.equal(db.pragma('journal_size_limit', { simple: true }), 64 * 1024 * 1024);
   assert.equal(db.pragma('auto_vacuum', { simple: true }), 2);
   db.exec('create table scratch(value blob); insert into scratch values(zeroblob(524288)); delete from scratch');
   const free = db.pragma('freelist_count', { simple: true });
-  const result = maintainTrafficStorage(db, now);
+  const result = maintainTrafficStorage(db, night);
   assert.ok(result.freePages < free);
   assert.equal(result.busy, false);
-  assert.equal(maintainTrafficStorage(db, ago(-13.999)), null);
+  const reopened = new Database(file);
+  try {
+    assert.equal(maintainTrafficStorage(reopened, '2026-10-31T05:10:00+03:00'), null);
+  } finally { reopened.close(); }
+  const completed = db.prepare('select completed_at from traffic_maintenance').pluck();
   const reader = new Database(file, { readonly: true });
+  db.pragma('busy_timeout = 725');
   const timeout = db.pragma('busy_timeout', { simple: true });
   try {
     reader.exec('begin; select * from traffic_maintenance');
-    db.exec("insert into scratch values('wait')");
-    assert.equal(maintainTrafficStorage(db, ago(-14)).busy, true);
+    db.exec('insert into scratch values(zeroblob(524288)); delete from scratch');
+    const pinned = db.pragma('freelist_count', { simple: true });
+    assert.equal(maintainTrafficStorage(db, nextNight).busy, true);
+    assert.equal(db.pragma('freelist_count', { simple: true }), pinned);
+    assert.equal(completed.get(), night);
     assert.equal(db.pragma('busy_timeout', { simple: true }), timeout);
   } finally { reader.close(); }
-  assert.equal(maintainTrafficStorage(db, ago(-14)).busy, false);
-  assert.equal(maintainTrafficStorage(db, ago(-14)), null);
+  assert.equal(maintainTrafficStorage(db, nextNight).busy, false);
+  assert.equal(completed.get(), nextNight);
+  assert.equal(maintainTrafficStorage(db, nextNight), null);
+  assert.equal(maintainTrafficStorage(db, night), null);
   assert.equal(db.pragma('integrity_check', { simple: true }), 'ok');
+});
+
+test('a failed completion marker rolls back reclamation and a missed window waits until the next night', t => {
+  const { db } = fixture(t);
+  db.exec(`create table traffic_maintenance (id integer primary key, completed_at text not null);
+    create trigger reject_success before insert on traffic_maintenance begin select raise(abort,'fixture'); end;
+    create table scratch(value blob); insert into scratch values(zeroblob(524288)); delete from scratch`);
+  const free = db.pragma('freelist_count', { simple: true });
+  assert.throws(() => maintainTrafficStorage(db, night), /fixture/);
+  assert.equal(db.pragma('busy_timeout', { simple: true }), 10000);
+  assert.equal(db.pragma('freelist_count', { simple: true }), free);
+  db.exec('drop trigger reject_success');
+  assert.equal(maintainTrafficStorage(db, now), null);
+  assert.equal(db.prepare('select completed_at from traffic_maintenance').get(), undefined);
+  assert.equal(maintainTrafficStorage(db, nextNight).busy, false);
 });
 
 test('existing storage stays reusable without a full VACUUM and verify:aggregates succeeds after maintenance', t => {
@@ -188,7 +244,7 @@ test('existing storage stays reusable without a full VACUUM and verify:aggregate
   pruneOperationalTables(db, current);
   rebuildPreparedWindows(db, current);
   pruneTrafficHistory(db, current, { aggregatesOnly: true });
-  assert.equal(maintainTrafficStorage(db, current).incremental, false);
+  assert.equal(maintainTrafficStorage(db, night).incremental, false);
   assert.equal(db.prepare('select value from existing').pluck().get(), 'preserve');
   const result = spawnSync(process.execPath, [path.resolve(import.meta.dirname, '../scripts/verify-aggregates.mjs')], {
     env: process.env, encoding: 'utf8', timeout: 10000,

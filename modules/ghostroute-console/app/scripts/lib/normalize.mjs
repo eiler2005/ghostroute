@@ -1,7 +1,7 @@
 import { NETWORK_BOUNDARY_TABLE } from "../../src/lib/network-boundary.mjs";
 import { VISIBLE_FLOW_INDEX } from "../../src/lib/flow-session-sql.mjs";
 import { LIVE_CLASS_INDEXES } from "../../src/lib/live-events.mjs";
-import { trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./traffic-retention.mjs";
+import { DNS_RANGE_TIME, trafficRetentionDays, trafficRetentionPolicy, pruneTrafficHistory } from "./traffic-retention.mjs";
 import { pruneSnapshotPayloads } from "./snapshot-retention.mjs";
 import { APP_EVIDENCE_TABLES } from "../../src/lib/app-evidence.mjs";
 import { loadDeviceAttributions, observedDeviceRow } from "../../src/lib/device-attribution.mjs";
@@ -1341,7 +1341,18 @@ export function ensureConsoleSchema(db) {
     create index if not exists idx_normalized_flows_aggregate_time on normalized_flows(${FLOW_TIME});
     create index if not exists idx_flow_sessions_aggregate_time on flow_sessions(${SESSION_TIME});
     create index if not exists idx_normalized_dns_recent on normalized_dns(collected_at);
+    create index if not exists idx_normalized_dns_utc on normalized_dns(${DNS_RANGE_TIME});
+    create index if not exists idx_normalized_catalog_recent on normalized_catalog(collected_at);
     create index if not exists idx_normalized_devices_recent on normalized_devices(collected_at);
+    -- Five-minute primary keys already lead with UTC. Larger layers use Moscow
+    -- labels in their keys, while retention and partial rebuilds use UTC ranges.
+    create index if not exists idx_cdth_utc on client_destination_traffic_hourly(hour_start_utc);
+    create index if not exists idx_cdtd_utc on client_destination_traffic_daily(day_start_utc);
+    create index if not exists idx_dlh_utc on dns_log_hourly(hour_start_utc);
+    create index if not exists idx_dld_utc on dns_log_daily(day_start_utc);
+    create index if not exists idx_ctl_utc on client_traffic_by_lane(bucket_start_utc, bucket_granularity);
+    create index if not exists idx_cdl_utc on client_destination_by_lane(bucket_start_utc, bucket_granularity);
+    create index if not exists idx_cred_utc on client_route_evidence_defects(bucket_start_utc, bucket_granularity);
     create index if not exists idx_ct5_msk on client_traffic_5min(bucket_msk_key desc);
     create index if not exists idx_ct5_class_msk on client_traffic_5min(traffic_class, bucket_msk_key desc);
     create index if not exists idx_ct5_client_msk on client_traffic_5min(client_key, bucket_msk_key desc);
@@ -1872,14 +1883,9 @@ function riskForFlow(row) {
   return { risk: "low", reason: "route matches available evidence" };
 }
 
-function durationSeconds(row) {
-  const raw = parseJson(row.raw_json || row.evidence_json, {});
+function durationSeconds(row, raw) {
   const value = number(raw.duration_seconds || raw.duration || row.duration_seconds);
   return Math.max(0, Math.round(value));
-}
-
-function durationConfidence(row) {
-  return durationSeconds(row) > 0 ? confidence(row.duration_confidence || "exact", "estimated") : "unknown";
 }
 
 function queryStatusForDns(match, row) {
@@ -2145,8 +2151,7 @@ export function rebuildObservabilityReadModels(db) {
     db.prepare("delete from alarm_events").run();
     db.prepare("delete from console_page_summaries").run();
 
-    const catalogRows = db.prepare("select rowid, * from normalized_catalog order by collected_at desc, rowid desc").iterate();
-    const catalogMatch = buildCatalogMatcher(catalogRows);
+    const catalogMatch = buildCatalogMatcher(db);
       const flowInsert = db.prepare(`
         insert into flow_sessions(id, snapshot_id, collected_at, first_seen, last_seen,
           event_ts_utc, observed_at_utc, display_ts_utc, time_precision, client, client_ip,
@@ -2170,11 +2175,13 @@ export function rebuildObservabilityReadModels(db) {
         timePrecision: text(row.time_precision || (row.event_ts_utc ? "event_ms" : "collector_ms")),
       };
       const risk = riskForFlow(row);
-      const key = identityKey(row);
-      const destination = resolvedTrafficDestination({ ...raw, ...row });
-      const dnsQname = resolvedDnsQname({ ...raw, ...row });
-      const rawSplit = signedByteSplit({ ...raw, ...row }, row.route, number(row.bytes));
-      const trafficClass = text(row.traffic_class || flowTrafficClass({ ...raw, ...row }), "client");
+      const key = identityKey(row, raw);
+      const source = { ...raw, ...row };
+      const destination = resolvedTrafficDestination(source);
+      const dnsQname = resolvedDnsQname(source);
+      const rawSplit = signedByteSplit(source, row.route, number(row.bytes));
+      const trafficClass = text(row.traffic_class || flowTrafficClass(source), "client");
+      const duration = durationSeconds(row, raw);
       flowInsert.run(
         `flow:${row.rowid}`,
         row.snapshot_id,
@@ -2218,8 +2225,8 @@ export function rebuildObservabilityReadModels(db) {
         text(row.accounting_status || "ok"),
         number(row.bytes),
         number(row.connections),
-        durationSeconds(row),
-        durationConfidence(row),
+        duration,
+        duration > 0 ? confidence(row.duration_confidence || "exact", "estimated") : "unknown",
         risk.risk,
         risk.reason,
         confidence(row.confidence),
@@ -2237,6 +2244,7 @@ export function rebuildObservabilityReadModels(db) {
     const dnsInsert = dnsLogInsert(db);
     const dnsRows = recentModelRows(db, "normalized_dns", dnsLimit);
     for (const row of dnsRows) {
+      const raw = parseJson(row.raw_json, {});
       const match = catalogMatchFor(row.domain, catalogMatch);
       const status = queryStatusForDns(match, row);
       const timing = {
@@ -2255,8 +2263,8 @@ export function rebuildObservabilityReadModels(db) {
         timing.displayTsUtc,
         timing.timePrecision,
         text(row.client),
-        text(row.client_ip || parseJson(row.raw_json, {}).client_ip || parseJson(row.raw_json, {}).ip),
-        identityKey(row),
+        text(row.client_ip || raw.client_ip || raw.ip),
+        identityKey(row, raw),
         text(row.domain),
         text(row.qtype),
         text(row.answer_ip),
@@ -2266,7 +2274,7 @@ export function rebuildObservabilityReadModels(db) {
         number(row.count || 1),
         riskForDns(match, row),
         confidence(row.confidence, "dns-interest"),
-        json({ ...parseJson(row.raw_json, {}), catalog_match: match?.domain || "" })
+        json({ ...raw, catalog_match: match?.domain || "" })
       );
       dnsCount += 1;
     }
@@ -2322,7 +2330,7 @@ export function rebuildObservabilityReadModels(db) {
       now
     );
 
-    rebuildPreparedWindows(db, now);
+    rebuildPreparedWindows(db, now, { catalogMatch, sourceVersion });
     summaryCount = writePageSummaries(db, now, sourceVersion);
   })();
 

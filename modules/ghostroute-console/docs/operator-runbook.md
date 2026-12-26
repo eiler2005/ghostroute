@@ -294,7 +294,10 @@ Daily client totals and their matching `all` rows last up to 31 days.
 The Budget chart uses retained hourly history, while its forecast uses
 completed daily totals. Check the full
 collector's maintenance result and `traffic_maintenance.completed_at` after
-deployment. A busy checkpoint retries on the next full run. Full local
+the first [nightly window](../../../docs/maintenance-and-retention.md#console-traffic-policy)
+following deployment. A busy checkpoint retries on the next full run inside
+04:15–05:30 Moscow time. If an entire window is missed, inspect collector
+cadence and long read transactions. Expiration continues during the day. Full local
 SQLite safety backups are disabled unless explicitly enabled with
 `GHOSTROUTE_DB_BACKUP_MODE=local_daily`. In disabled mode, retention removes
 existing local full DB copies instead of preserving one large same-disk file.

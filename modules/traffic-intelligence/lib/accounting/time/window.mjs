@@ -42,11 +42,17 @@ function dateFrom(value) {
   return Number.isNaN(date.getTime()) ? new Date() : date;
 }
 
+// A single poll can supply thousands of rows with the same timestamp.
+// Cache only exact instants, never a wall-clock label or a timezone offset.
+const recentParts = new Map();
 function mskDateParts(value = new Date()) {
   const date = dateFrom(value);
+  const instant = date.getTime();
+  const cached = recentParts.get(instant);
+  if (cached) return cached;
   const parts = mskFormatter.formatToParts(date);
   const pick = (type) => parts.find((part) => part.type === type)?.value || "";
-  return {
+  const result = {
     year: number(pick("year")),
     month: number(pick("month")),
     day: number(pick("day")),
@@ -54,6 +60,9 @@ function mskDateParts(value = new Date()) {
     minute: number(pick("minute")),
     second: number(pick("second")),
   };
+  if (recentParts.size >= 4096) recentParts.clear();
+  recentParts.set(instant, result);
+  return result;
 }
 
 function utcFromMskParts(parts) {

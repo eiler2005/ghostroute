@@ -23,8 +23,10 @@ down-migration path. Use a consistent backup for historical recovery because
 the raw archive expires before the aggregate history.
 
 The compact full collector separately creates `traffic_maintenance` on its
-first maintenance pass. Its only row has `id = 1` and the timestamp
-`completed_at` of the last successful checkpoint. A busy checkpoint leaves
+first maintenance attempt between 04:15 inclusive and 05:30 exclusive,
+Moscow time. Its only row has `id = 1` and the timestamp `completed_at`
+of the last successful nightly pass. The writer commits this marker together
+with page reclamation after a successful checkpoint. A busy checkpoint leaves
 the timestamp unchanged. A server-only or legacy database can have the same
 schema version without this table.
 
