@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { NETWORKS } from "../network-catalog.mjs";
 import { canonicalDeviceKey } from "./device-attribution.mjs";
+export { loadReleaseQuality } from "./release-view.mjs";
 
 const MAX_FILE_BYTES = 64 * 1024;
 const RECENT_MEASUREMENT_MS = 10 * 60_000;

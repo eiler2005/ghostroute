@@ -44,7 +44,8 @@ function fixture({ named = 4_500_000, firstSlot = 0 } = {}) {
     }
   }
   return { schema_version: 3, generated_at: iso(now), source: { source_report: "traffic-evidence" },
-    traffic_facts, dns_links, traffic_evidence: { schema_version: 1, flow_samples, dns_queries },
+    traffic_facts, dns_links, traffic_evidence: { schema_version: 1, flow_samples, dns_queries, collector_metrics: { revision: "c011ec7" },
+      flow_poll_counts: flow_samples.filter((_, n) => n % 2 === 0).slice(-9).map(({ ts }) => ({ ts, facts: 2 })) },
     collector_metrics: { source_row_counts: { traffic_facts: traffic_facts.length,
       flow_samples: flow_samples.length, dns_queries: 0, dns_links: 0 } } };
 }
@@ -96,6 +97,21 @@ test("release JSON and text use the same fail-closed verdict at a rounding bound
   assert.equal(short.status, 1);
   assert.match(short.stdout, /Polls — 2 \/ 9/);
   assert.match(short.stdout, /Reasons — missing polls or irregular spacing/);
+});
+
+test("the release command needs nine real receipts even with passing coverage", () => {
+  const data = fixture();
+  data.traffic_evidence.flow_poll_counts[0].facts++;
+  const invalid = run(data, "--check");
+  assert.equal(invalid.status, 1);
+  assert.equal(JSON.parse(invalid.stdout).quality.integrity, "invalid");
+  delete data.traffic_evidence.flow_poll_counts;
+  const legacy = run(data, "--check", "--summary", "ru");
+  assert.equal(legacy.status, 1);
+  assert.match(legacy.stdout, /нет подтверждений опросов/);
+  const old = fixture();
+  delete old.traffic_evidence.collector_metrics;
+  assert.equal(JSON.parse(run(old, "--check").stdout).quality.overall, "unavailable");
 });
 
 test("summary works in simple, one-hour and cold-start modes", () => {

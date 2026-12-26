@@ -53,6 +53,12 @@ case "${1:-}" in
     python3 modules/traffic-intelligence/tests/test_network_catalog.py
     node --test modules/traffic-intelligence/tests/*.test.mjs
     ;;
+  --release-quality)
+    echo '[traffic/release-quality] Integrity, release gates, history, alerts and CLI'
+    cd "$ROOT"
+    node --test modules/traffic-intelligence/tests/release-quality*.test.mjs \
+      modules/traffic-intelligence/tests/{previous-day,traffic-watch,traffic-snapshot,catalog-gaps}.test.mjs
+    ;;
   --coverage)
     "$0" --intelligence
     echo '[traffic/coverage] Cross-module evidence, catalog and release thresholds'
@@ -121,9 +127,10 @@ case "${1:-}" in
   --all)
     "$0" --collection
     "$0" --usb
+    "$0" --release-quality
     "$0" --coverage
     "$0" --data
     "$0" --gui
     ;;
-  *) echo 'Usage: tests/run-traffic.sh --accounting|--tcp-shadow|--dns|--native-dns|--collection|--intelligence|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
+  *) echo 'Usage: tests/run-traffic.sh --accounting|--tcp-shadow|--dns|--native-dns|--collection|--intelligence|--release-quality|--coverage|--code-coverage|--lab|--quality|--data|--gui|--usb|--all' >&2; exit 2 ;;
 esac

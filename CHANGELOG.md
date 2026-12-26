@@ -8,6 +8,11 @@ by date under **Unreleased** as they land on `master`.
 ## [Unreleased]
 
 ### Added
+- [Release Quality](docs/release-quality.md) reports integrity, name and
+  application coverage separately in Console and the CLI. Verified slots
+  feed weighted history and local drop warnings. Catalog gap reports now
+  identify partial observation. Application totals include devices and
+  destinations beyond the displayed page.
 - Hermes outer Caddy supports additional app-owned **exact-SNI web routes**
   (`caddy_l4_extra_web_routes`). `13-hermes-app-web-route.yml` derives the
   Career Copilot gateway route from `/opt/career-copilot/.env` (`CC_PUBLIC_HOST`,

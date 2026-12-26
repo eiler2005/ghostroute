@@ -270,13 +270,15 @@ test("catalog and cold live use the seeded SQLite read models", async t => {
   db.prepare = sql => {
     const statement = prepare(sql);
     queries.push(sql);
-    const all = statement.all.bind(statement);
-    statement.all = (...args) => {
-      if (sql.includes("from client_destination_by_lane")) {
-        plans.push(prepare("explain query plan " + sql).all(...args).map(row => row.detail).join(" "));
+    if (sql.includes("from client_destination_by_lane")) {
+      for (const method of ["all", "iterate"]) {
+        const execute = statement[method].bind(statement);
+        statement[method] = (...args) => {
+          plans.push(prepare("explain query plan " + sql).all(...args).map(row => row.detail).join(" "));
+          return execute(...args);
+        };
       }
-      return all(...args);
-    };
+    }
     return statement;
   };
   const started = performance.now();

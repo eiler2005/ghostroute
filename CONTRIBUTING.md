@@ -17,6 +17,14 @@ Read these first; the rest of this file assumes the rules they document.
   recovery boundaries.
 - [`docs/operational-modules.md`](docs/operational-modules.md) — module map.
 
+## Traffic Intelligence changes
+
+Follow the [release checklist](docs/traffic-intelligence-production-plan.md#publication-checklist)
+and the [quality criteria](docs/release-quality.md). Include tests, a short
+operator explanation, bilingual technical and architecture updates, release
+notes, verification and rollback in the change. Review application catalog
+revisions separately with the operator before deployment.
+
 ## Development setup
 
 This repo is operated from a control machine (macOS/Linux) and targets an ASUS

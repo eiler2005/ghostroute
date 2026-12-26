@@ -1,13 +1,11 @@
 import { explicitAccessChannel } from "../channels.mjs";
 import { trafficMeasurement } from "../traffic-measurement.mjs";
-import { appByteQuality } from "../traffic-ranking.mjs";
 import { localIpContext, withLocalIpContext } from "../ip-context.mjs";
 import { channelHealthRows } from "../channel-health.mjs";
 import { createSynchronousVersionScope } from "../version-scope.mjs";
 import { sqliteContentVersion } from "../sqlite-content-version.mjs";
 import { channelAppEvidence, channelClientsFromSegments, channelTrafficFromSegments, channelTrafficHistory } from "../channel-traffic.mjs";
 import { execFileSync } from "node:child_process";
-import { isIP } from "node:net";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import type { ConsoleFilters, ConsoleModel, SnapshotRecord } from "./types";
@@ -61,26 +59,14 @@ import {
   moscowDateKey,
   reconcileTrafficRows,
   snapshotMatchesPeriod,
-  isPrimaryTrafficDestinationLabel,
   trafficPresentationBytes,
-  trafficDisplayDestination,
 } from "../traffic-window.mjs";
-import { classifyAppFamily, isObservedClientApp } from "../app-family.mjs";
-import { addAppEvidence, splitAppEvidence } from "../app-evidence.mjs";
-import { normalizeRoutingPolicySnapshot } from "../routing-policy-snapshot.mjs";
 import {
-  attributionEligibility,
-  decorateAttributionEligibility,
-  isAggregateResidualLabel,
-  isAttributableSiteRow,
-  isDomainLikeLabel,
-  isInternalGhostRouteRow,
-  isIpOnlyAttributionLabel,
-  isRawSourceCounter,
-  isServiceEvidenceRow,
-  isUsefulCoarseAttribution,
-} from "../attribution-eligibility.mjs";
-import { buildDashboardAnalyticsFromRows, dashboardDestinationName, readDashboardSnapshot, rankAppFamilyEvidence } from "../dashboard-analytics.mjs";
+  aggregateClientDnsEvidenceRows, appFamilySummary, clientSiteEvidence, dashboardSiteAnalytics, groupDestinationLanes,
+  isDomainLikeValue, isPseudoDestinationValue, measuredDestinations, normalizedRouteValue,
+} from "../site-evidence.mjs";
+import { normalizeRoutingPolicySnapshot } from "../routing-policy-snapshot.mjs";
+import { buildDashboardAnalyticsFromRows, readDashboardSnapshot } from "../dashboard-analytics.mjs";
 import { normalizeChannelLabel } from "../channel-labels.mjs";
 import { bucketStartUtc, mskWindowBounds, rollingMskDayStart, newestSourceTimestamp, toMskKey } from "../time/window.mjs";
 import { budgetHistory } from "./budget-history.mjs";
@@ -880,14 +866,6 @@ function operatorDnsRow(row: Record<string, any>): Record<string, any> | null {
     matched_by: resolved.matched_by || row.matched_by,
     client_attributed: true,
   };
-}
-
-function normalizedRouteValue(value: unknown) {
-  const route = String(value || "").trim().toLowerCase();
-  if (route === "vps") return "VPS";
-  if (route === "direct") return "Direct";
-  if (route === "mixed") return "Mixed";
-  return "Unknown";
 }
 
 function dnsRouteValue(value: unknown) {
@@ -1938,24 +1916,6 @@ function flowSelect() {
     traffic_class, via_vps_bytes, direct_bytes, unknown_bytes, route_verification, route_status, dns_link_id, dns_link_confidence, dns_status, dns_ts_source, accounting_status, raw_json`;
 }
 
-function isDomainLikeValue(value: unknown) {
-  const text = String(value || "").trim();
-  return Boolean(text)
-    && text.includes(".")
-    && !/^(\d{1,3}\.){3}\d{1,3}$/.test(text)
-    && !/^[0-9a-f:.]+$/i.test(text)
-    && !text.includes(" ");
-}
-
-function isPseudoDestinationValue(value: unknown) {
-  const text = String(value || "").trim().toLowerCase();
-  if (!text) return true;
-  return ["n/a", "not observed", "unknown", "unknown destination", "client", "home reality ingress"].includes(text)
-    || text.endsWith(" ingress")
-    || text.includes(" ingress ")
-    || text.includes(" relay");
-}
-
 let flowDnsFallbackCacheKey = "";
 const flowDnsFallbackCache = new Map<string, Record<string, any> | null>();
 
@@ -2773,114 +2733,6 @@ function dnsLayerMeta(layer: "weekly" | "daily" | "hourly" | "5min") {
   return { table: "dns_log_5min", timeColumn: "bucket_start_utc" };
 }
 
-function dnsEvidenceLatest(row: Record<string, any>) {
-  return String(row.latest || row.event_ts || row.display_ts_utc || row.event_ts_utc || row.observed_at_utc || row.collected_at || row.updated_at_utc || "");
-}
-
-function dnsEvidenceCount(row: Record<string, any>) {
-  const parsed = Number(row.count || row.query_count || row.total || row.rows || 0);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-}
-
-function normalizeAppEvidenceSource(app: Record<string, any>, row: Record<string, any>) {
-  if (app.app_source !== "app_family_catalog") return app;
-  return {
-    ...app,
-    app_source: row.dns_link_confidence || row.dns_status === "linked" ? "dns_linked" : "dns_exact",
-  };
-}
-
-function withAppFamily(row: Record<string, any>): Record<string, any> {
-  if (row.app_evidence) return { ...row, ...row.app_evidence };
-  const domain = String(row.domain || row.dns_qname || row.destination || row.destination_key || row.destination_label || "").trim();
-  const app = normalizeAppEvidenceSource(classifyAppFamily({
-    ...row,
-    domain,
-    dns_qname: domain || row.dns_qname,
-    destination: domain || row.destination,
-  }), row);
-  const trafficClass = row.traffic_class || trafficClassFor({
-    ...row,
-    domain,
-    dns_qname: domain || row.dns_qname,
-    destination: domain || row.destination,
-    confidence: row.confidence || "dns-interest",
-  });
-  return { ...row, ...app, traffic_class: trafficClass, trafficClass };
-}
-
-function aggregateClientDnsEvidenceRows(rows: Array<Record<string, any>>, limit = 200) {
-  const grouped = new Map<string, Record<string, any>>();
-  for (const row of rows || []) {
-    const domain = String(row.domain || row.qname || row.dns_qname || row.query || row.destination || "").trim();
-    if (!domain || domain === "n/a") continue;
-    const key = domain.toLowerCase();
-    const latest = dnsEvidenceLatest(row);
-    const current = grouped.get(key) || {
-      domain,
-      dns_qname: domain,
-      client_key: row.client_key || "",
-      client_label: row.client_label || row.client || "",
-      client: row.client || row.client_label || "",
-      client_ip: row.client_ip || "",
-      device_key: row.device_key || "",
-      count: 0,
-      latest,
-      routes: new Set<string>(),
-      catalogStatuses: new Set<string>(),
-      confidences: new Set<string>(),
-      trafficClasses: new Set<string>(),
-      rows: [] as Array<Record<string, any>>,
-    };
-    current.count += dnsEvidenceCount(row);
-    current.rows.push(row);
-    if (!current.client_key && row.client_key) current.client_key = row.client_key;
-    if (!current.client_label && (row.client_label || row.client)) current.client_label = row.client_label || row.client;
-    if (!current.client && (row.client || row.client_label)) current.client = row.client || row.client_label;
-    if (!current.client_ip && row.client_ip) current.client_ip = row.client_ip;
-    if (!current.device_key && row.device_key) current.device_key = row.device_key;
-    if (latest && (!current.latest || Date.parse(latest) > Date.parse(current.latest))) current.latest = latest;
-    if (row.route) current.routes.add(dnsRouteValue(row.route));
-    if (row.catalog_status) current.catalogStatuses.add(String(row.catalog_status));
-    if (row.confidence) current.confidences.add(String(row.confidence));
-    const trafficClass = row.traffic_class || trafficClassFor({
-      ...row,
-      domain,
-      dns_qname: domain,
-      destination: domain,
-      confidence: row.confidence || "dns-interest",
-    });
-    if (trafficClass) current.trafficClasses.add(String(trafficClass));
-    grouped.set(key, current);
-  }
-  return Array.from(grouped.values())
-    .sort((a, b) => Number(b.count || 0) - Number(a.count || 0) || Date.parse(b.latest || "") - Date.parse(a.latest || "") || String(a.domain).localeCompare(String(b.domain)))
-    .slice(0, Math.max(1, Number(limit || 200)))
-    .map((row) => {
-      const routes = Array.from(row.routes || []);
-      const catalogStatuses = Array.from(row.catalogStatuses || []);
-      const confidences = Array.from(row.confidences || []);
-      const trafficClasses = Array.from(row.trafficClasses || []);
-      return withAppFamily({
-        domain: row.domain,
-        dns_qname: row.domain,
-        client_key: row.client_key,
-        client_label: row.client_label,
-        client: row.client,
-        client_ip: row.client_ip,
-        device_key: row.device_key,
-        count: row.count,
-        latest: row.latest,
-        event_ts: row.latest,
-        route: routes.length === 1 ? routes[0] : routes.length > 1 ? "Mixed" : "Unknown",
-        catalog_status: catalogStatuses.length === 1 ? catalogStatuses[0] : catalogStatuses.length > 1 ? "mixed" : "unknown",
-        confidence: confidences.includes("exact") ? "exact" : confidences[0] || "dns-interest",
-        traffic_class: trafficClasses.length === 1 ? trafficClasses[0] : trafficClasses.length > 1 ? "mixed" : "client",
-        rows: row.rows,
-      });
-    });
-}
-
 function preparedDnsLayerAvailable(period = "today") {
   if (!USE_PREPARED_WINDOWS) return false;
   return windowAggregateSegmentsForSelector(period).some((segment) => {
@@ -3040,166 +2892,17 @@ export function listClientDnsEvidence(client: Record<string, any> | string, peri
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
   const key = laneClientKeyCandidates(target).join("|");
   const limit = Math.max(1, Number(options.limit || 200));
-  return cacheGet(`client-dns-evidence:${dbContentVersion()}:${period}:${key}:${limit}`, () => {
-    const readOptions = { limit: Math.max(limit * 4, 200) };
-    const prepared = preparedClientDnsRows(target, period, readOptions);
-    if (prepared.rows.length > 0) return prepared.rows.slice(0, limit);
-    return aggregateClientDnsEvidenceRows(clientDnsRows(target, period, readOptions), limit);
-  });
+  return cacheGet(`client-dns-evidence:${dbContentVersion()}:${period}:${key}:${limit}`, () => readClientDnsEvidence(target, period, limit));
 }
 
+function readClientDnsEvidence(target: Record<string, any>, period: string, limit: number) {
+  const readOptions = { limit: Math.max(limit * 4, 200) };
+  const prepared = preparedClientDnsRows(target, period, readOptions);
+  if (prepared.rows.length > 0) return prepared.rows.slice(0, limit);
+  return aggregateClientDnsEvidenceRows(clientDnsRows(target, period, readOptions), limit);
+}
 export function listClientDnsDomains(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
   return listClientDnsEvidence(client, period, options);
-}
-
-function normalizedSiteKey(value: unknown) {
-  return String(value || "").trim().toLowerCase();
-}
-
-function siteEvidenceBytes(row: Record<string, any>) {
-  return Number(row.effective_bytes || row.bytes || row.total_bytes || 0);
-}
-
-function isIpOnlyDestinationValue(value: unknown) {
-  const text = String(value || "").trim().toLowerCase();
-  return !text
-    || text === "ip-only destination"
-    || text.includes("ip-only destination")
-    || text.includes("ip only")
-    || /^(\d{1,3}\.){3}\d{1,3}$/.test(text)
-    || /^[0-9a-f:.]+$/i.test(text);
-}
-
-function coarseSiteLabel(row: Record<string, any>) {
-  if (!isUsefulCoarseAttribution(row)) return "";
-  const provider = String(row.provider || "").trim();
-  const category = String(row.category || row.dns_category || "").trim();
-  const unusable = new Set(["unknown", "unknown_provider", "unknown_domain", "unclassified", "ip-only", "ip only", "unknown ip", "unknown ip only"]);
-  if (provider && !unusable.has(provider.toLowerCase())) return provider;
-  if (category && !unusable.has(category.toLowerCase().replace(/[_.-]+/g, " "))) return category.replace(/[_.-]+/g, " ");
-  return "";
-}
-
-function byteSiteLabel(row: Record<string, any>) {
-  if (isInternalGhostRouteRow(row)) return "";
-  for (const value of [row.domain, row.dns_qname, row.sni, row.destination_key, row.destination_label, row.destination]) {
-    if (isDomainLikeValue(value)) return String(value).trim().toLowerCase();
-  }
-  if (!isIpOnlyDestinationValue(row.destination_key) && !isIpOnlyDestinationValue(row.destination_label || row.destination)) {
-    const label = String(row.destination_label || row.destination_key || row.destination || "").trim();
-    if (label && !isPseudoDestinationValue(label) && !isAggregateResidualLabel(label) && !isIpOnlyAttributionLabel(label)) return label;
-  }
-  return coarseSiteLabel(row);
-}
-
-function clientFacingDnsEvidenceRows(rows: Array<Record<string, any>>, includeService = false) {
-  return rows.filter((row) => {
-    const domain = String(row.domain || row.dns_qname || "").trim();
-    if (!domain || !isDomainLikeValue(domain)) return false;
-    if (includeService) return true;
-    const trafficClass = row.traffic_class || trafficClassFor({
-      ...row,
-      domain,
-      dns_qname: domain,
-      destination: domain,
-      confidence: row.confidence || "dns-interest",
-    });
-    return trafficClass !== "service_background";
-  });
-}
-
-function makeSiteEvidenceRow(base: Record<string, any>): Record<string, any> {
-  const domain = String(base.domain || base.dns_qname || "").trim().toLowerCase();
-  const label = String(base.url_label || domain || base.label || base.destinationLabel || base.destination || "Other / uncategorized").trim();
-  const app = withAppFamily({
-    ...base,
-    domain,
-    dns_qname: base.connection_host ? "" : domain || base.dns_qname,
-    destination: domain || label,
-    category: base.category || base.dns_category,
-    provider: base.provider,
-  });
-  const effective = Number(base.effective_bytes || base.bytes || base.total_bytes || 0);
-  const factual = Number(base.factual_bytes || 0);
-  const inferred = Number(base.inferred_bytes || 0);
-  return decorateAttributionEligibility({
-    ...base,
-    ...app,
-    domain,
-    url_label: label,
-    label,
-    destination: label,
-    destinationLabel: label,
-    effective_bytes: effective,
-    bytes: effective,
-    total_bytes: effective,
-    factual_bytes: factual,
-    inferred_bytes: inferred,
-    dns_queries: Number(base.dns_queries || base.count || 0),
-    latest: base.latest || base.last_seen_utc || base.collected_at || "",
-    attribution_source: base.attribution_source || (factual > 0 ? "byte_exact" : inferred > 0 ? "dns_inferred" : "aggregate_residual"),
-    byte_confidence: base.byte_confidence || (factual > 0 && inferred <= 0 ? "factual" : inferred > 0 ? "estimated" : "residual"),
-  });
-}
-
-function mergeSiteEvidenceRows(rows: Array<Record<string, any>>, limit = 200) {
-  const grouped = new Map<string, Record<string, any>>();
-  for (const row of rows) {
-    const label = String(row.domain || row.url_label || row.label || row.destination || "").trim();
-    if (!label) continue;
-    const key = JSON.stringify([normalizedSiteKey(label), row.app_evidence?.app_source, row.app_evidence?.app_family]);
-    const current = grouped.get(key) || {
-      ...row,
-      effective_bytes: 0,
-      bytes: 0,
-      total_bytes: 0,
-      factual_bytes: 0,
-      inferred_bytes: 0,
-      via_vps_bytes: 0,
-      direct_bytes: 0,
-      unknown_bytes: 0,
-      dns_queries: 0,
-      flows: 0,
-      routes: new Set<string>(),
-      attributionSources: new Set<string>(),
-      confidences: new Set<string>(),
-    };
-    const effective = siteEvidenceBytes(row);
-    current.effective_bytes += effective;
-    current.bytes += effective;
-    current.total_bytes += effective;
-    current.factual_bytes += Number(row.factual_bytes || 0);
-    current.inferred_bytes += Number(row.inferred_bytes || 0);
-    current.via_vps_bytes += Number(row.via_vps_bytes || 0);
-    current.direct_bytes += Number(row.direct_bytes || 0);
-    current.unknown_bytes += Number(row.unknown_bytes || Math.max(0, effective - Number(row.via_vps_bytes || 0) - Number(row.direct_bytes || 0)));
-    // Every matching lane references the same device/domain DNS total.
-    current.dns_queries = Math.max(current.dns_queries, Number(row.dns_queries || row.count || 0));
-    current.flows += Number(row.flows || row.connections || 0);
-    if (row.route) current.routes.add(String(row.route));
-    if (row.attribution_source) current.attributionSources.add(String(row.attribution_source));
-    if (row.byte_confidence || row.confidence) current.confidences.add(String(row.byte_confidence || row.confidence));
-    if (String(row.latest || row.last_seen_utc || row.collected_at || "") > String(current.latest || "")) current.latest = row.latest || row.last_seen_utc || row.collected_at || "";
-    grouped.set(key, current);
-  }
-  return Array.from(grouped.values())
-    .sort((a, b) => Number(b.effective_bytes || 0) - Number(a.effective_bytes || 0) || Number(b.dns_queries || 0) - Number(a.dns_queries || 0) || Date.parse(b.latest || "") - Date.parse(a.latest || ""))
-    .slice(0, Math.max(1, Number(limit || 200)))
-    .map((row, idx) => {
-      const routes = Array.from(row.routes || []);
-      const attributionSources = Array.from(row.attributionSources || []);
-      const confidences = Array.from(row.confidences || []);
-      return {
-        ...row,
-        rank: idx + 1,
-        route: routes.length === 1 ? routes[0] : routes.length > 1 ? "Mixed" : row.route || "Unknown",
-        attribution_source: attributionSources.includes("byte_exact") ? "byte_exact" : attributionSources[0] || row.attribution_source || "dns_inferred",
-        byte_confidence: confidences.includes("factual") ? "factual" : confidences.includes("estimated") ? "estimated" : confidences[0] || row.byte_confidence || "estimated",
-        routes: undefined,
-        attributionSources: undefined,
-        confidences: undefined,
-      };
-    });
 }
 
 function inferredRouteSplit(totalBytes: number, source: Record<string, any>) {
@@ -3315,27 +3018,21 @@ export function measuredClientDestinations(clientKey: string, filters: ConsoleFi
   const scope = appLaneFilters(filters);
   const key = JSON.stringify([clientKey, period, scope]);
   return cacheGet(`measured-client-destinations:${dbContentVersion()}:${key}`, () => {
-    let sampledBytes = 0;
-    const rows: Array<Record<string, any>> = [];
-    for (const row of clientDestinationLaneRows(clientKey, period, "all", scope, true)) {
-      if (!["observed", "exact"].includes(row.confidence) || !Number.isSafeInteger(row.bytes) || row.bytes <= 0 ||
-          isInternalGhostRouteRow(row) || isRawSourceCounter(row)) continue;
-      const destination = String(row.destination_key || "").trim();
-      const ip = isIP(destination);
-      if (!ip && !isDomainLikeLabel(destination)) continue;
-      sampledBytes += row.bytes;
-      const consensus = row.app_source === "dns_consensus";
-      if (ip && !consensus) continue;
-      rows.push(withAppFamily({ ...row, domain: consensus ? "" : destination, factual_bytes: row.bytes }));
-    }
-    return { rows, sampledBytes, filtered: scope.length > 0 };
+    const lanes = clientDestinationLaneRows(clientKey, period, "all", scope, true);
+    return { ...measuredDestinations(lanes), filtered: scope.length > 0 };
   });
 }
 
-export function listClientSiteEvidence(client: Record<string, any> | string, period = "today", options: {
+type ClientSiteOptions = {
   limit?: number; includeService?: boolean; filters?: ConsoleFilters; allSites?: boolean; includeDnsQueries?: boolean;
-} = {}) {
+};
+
+export function listClientSiteEvidence(client: Record<string, any> | string, period = "today", options: ClientSiteOptions = {}) {
   const target = typeof client === "string" ? { label: client, client_key: client } : client || {};
+  return readClientSites(target, period, options, true);
+}
+
+function readClientSites(target: Record<string, any>, period: string, options: ClientSiteOptions, cache: boolean) {
   // The prepared identity owns its counters even if a different device
   // happens to share a label or an alias.
   const exactKey = Boolean(target.client_key && target.id);
@@ -3346,93 +3043,52 @@ export function listClientSiteEvidence(client: Record<string, any> | string, per
   const selectedBytes = observedByteValue(target) || (target.total_bytes == null ? null : 0);
   const includeDnsQueries = options.includeDnsQueries !== false;
   const key = JSON.stringify([period, keys, exactKey, limit, !!options.allSites, includeService, includeDnsQueries, scope, selectedBytes]);
-  return cacheGet(`client-site-evidence:${dbContentVersion()}:${key}`, () => {
+  const read = () => {
     const byteRows = clientDestinationLaneRows(keys, period, "all", scope, exactKey);
-    // Full-domain aggregation does not require unbounded DNS lookups.
+    // DNS interest is bounded independently of measured destinations.
     const dnsLimit = options.allSites ? 2000 : Math.max(limit * 4, 200);
-    const dnsRows = includeDnsQueries
-      ? clientFacingDnsEvidenceRows(listClientDnsEvidence(target, period, { limit: dnsLimit }), includeService)
-      : [];
-    const byDomainDns = new Map(dnsRows.map((row) => [normalizedSiteKey(row.domain), row]));
-    const byteEvidenceRows = byteRows
-      .map((row) => {
-        const label = row.app_source === "dns_consensus" ? row.destination_key : byteSiteLabel(row);
-        if (!label) return null;
-        const source = row.app_evidence?.app_source || (isDomainLikeValue(label)
-          ? "byte_exact"
-          : row.provider ? "provider_hint" : row.category || row.dns_category ? "category_hint" : "");
-        if (!source) return null;
-        const homeRealityEstimated = String(row.channel || "").includes("Home Reality") && String(row.confidence || "").toLowerCase() === "estimated";
-        const dns = homeRealityEstimated || row.app_evidence ? undefined : byDomainDns.get(normalizedSiteKey(label));
-        const bytes = Number(row.bytes || row.total_bytes || 0);
-        return makeSiteEvidenceRow({
-          ...row,
-          domain: isDomainLikeValue(label) ? label : "",
-          url_label: label,
-          effective_bytes: bytes,
-          factual_bytes: homeRealityEstimated ? 0 : bytes,
-          inferred_bytes: homeRealityEstimated ? bytes : 0,
-          dns_queries: Number(dns?.count || 0),
-          latest: row.last_seen_utc || dns?.latest || "",
-          attribution_source: source,
-          byte_confidence: homeRealityEstimated ? "estimated" : source === "byte_exact" || row.app_evidence ? "factual" : "estimated",
-        });
-      })
-      .filter((row) => row && (isAttributableSiteRow(row, { includeService }) ||
-        (row.app_source === "dns_consensus" && !row.excluded_from_app_attribution)))
-      .filter(Boolean) as Array<Record<string, any>>;
+    const queries = includeDnsQueries ? readClientDnsEvidence(target, period, dnsLimit) : [];
     // A whole-device counter cannot tell us how much belongs to one lane or class.
     const targetBytes = scope.length ? 0 : selectedBytes ?? observedByteValue(clientWindowTrafficSummary(target, period));
-    // Group every destination of a selected device before ranking its applications.
-    // DNS queries are interest evidence, never weights for transferred bytes.
-    const evidence: Array<Record<string, any>> = mergeSiteEvidenceRows(byteEvidenceRows, options.allSites ? Infinity : limit);
-    const observed = evidence.reduce((sum, row) => sum + siteEvidenceBytes(row), 0);
-    const residual = Math.max(0, targetBytes - observed);
-    if (residual > 0) evidence.push(makeSiteEvidenceRow({
-      url_label: "Other / uncategorized", effective_bytes: residual,
-      factual_bytes: 0, inferred_bytes: 0, dns_queries: 0,
-      via_vps_bytes: 0, direct_bytes: 0, unknown_bytes: residual,
-      attribution_source: "aggregate_residual", byte_confidence: "residual",
-      confidence: "unknown",
-    }));
-    return evidence.sort((a, b) => siteEvidenceBytes(b) - siteEvidenceBytes(a))
-      .map((row, idx) => ({ ...row, rank: idx + 1,
-        accounting_conflict: observed > targetBytes && targetBytes > 0 }));
-  });
+    return clientSiteEvidence(byteRows, queries, { includeService, targetBytes, limit: options.allSites ? Infinity : limit });
+  };
+  return cache ? cacheGet(`client-site-evidence:${dbContentVersion()}:${key}`, read) : read();
 }
 
-function siteEvidenceRowsForFilters(filters: ConsoleFilters = {}, options: { limit?: number; perClientLimit?: number; includeService?: boolean; searchDevices?: boolean } = {}) {
+// Keep a single device's evidence in memory. Multi-client summaries must not
+// fill the derived cache with every site's detail and DNS history.
+function* siteEvidenceRowsForFilters(filters: ConsoleFilters, options: {
+  includeService?: boolean; searchDevices?: boolean; perClientLimit?: number;
+} = {}) {
   const period = filters.period || "today";
-  const limit = Math.max(1, Number(options.limit || 5000));
-  const perClientLimit = Math.max(10, Number(options.perClientLimit || 80));
   const includeService = Boolean(options.includeService) || filters.trafficClass === "service_background";
-  const clients = clientInventoryRows({ ...filters, client: "all", trafficClass: "all" })
-    .filter((row) => observedByteValue(row) > 0 && (!options.searchDevices || clientSearch(row, filters.search)))
-    .slice(0, 250);
-  const rows: Array<Record<string, any>> = [];
-  for (const client of clients) {
-    rows.push(...listClientSiteEvidence(client, period, { limit: perClientLimit, includeService, filters }));
-    if (rows.length >= limit * 2) break;
-  }
   const search = options.searchDevices ? "" : filters.search?.trim().toLowerCase() || "";
-  return rows
-    .filter((row) => {
-      if (!search) return true;
-      return [row.domain, row.url_label, row.label, row.destination, row.app_family, row.app_category, row.provider, row.category]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(search);
-    })
-    .slice(0, limit);
+  const clients = clientInventoryRows({ ...filters, client: "all", trafficClass: "all" });
+  for (const client of clients) {
+    if (observedByteValue(client) <= 0 || (options.searchDevices && !clientSearch(client, filters.search))) continue;
+    const sites = readClientSites(client, period, { allSites: true, includeService, filters }, false);
+    let count = 0;
+    for (const row of sites) {
+      if (search && ![row.domain, row.url_label, row.label, row.destination, row.app_family, row.app_category, row.provider, row.category]
+        .filter(Boolean).join(" ").toLowerCase().includes(search)) continue;
+      yield row;
+      if (options.perClientLimit && ++count >= options.perClientLimit) break;
+    }
+  }
 }
 
 export function listSiteEvidenceRows(filters: ConsoleFilters = {}, options: { limit?: number; perClientLimit?: number; includeService?: boolean } = {}) {
   return cacheGet(`site-evidence-rows:${dbContentVersion()}:${filtersKey(filters)}:${options.limit || 0}:${options.perClientLimit || 0}:${Boolean(options.includeService)}`, () => {
-    return siteEvidenceRowsForFilters(filters, options);
+    const limit = Math.max(1, Number(options.limit || 5000));
+    const perClientLimit = Math.max(10, Number(options.perClientLimit || 80));
+    const rows: Array<Record<string, any>> = [];
+    for (const row of siteEvidenceRowsForFilters(filters, { ...options, perClientLimit })) {
+      rows.push(row);
+      if (rows.length >= limit) break;
+    }
+    return rows;
   });
 }
-
 function mapAlarmReadModelRow(row: any) {
   return {
     id: row.id,
@@ -3828,144 +3484,6 @@ export function buildLightweightShellModel(filters: ConsoleFilters = {}, overrid
   return { ...model, ...definedOverrides(overrides) };
 }
 
-const dashboardNonDestinations = new Set([
-  "client",
-  "no site evidence",
-  "encrypted ingress traffic",
-  "n/a",
-  "unknown",
-  "unknown ip",
-  "unknown ip only",
-  "ip only",
-  "ip-only destination",
-  "unknown destination",
-  "traffic without site attribution",
-  "other / uncategorized",
-]);
-
-function dashboardRouteSplit(row: Record<string, any>) {
-  const bytes = siteEvidenceBytes(row);
-  const viaVps = Number(row.via_vps_bytes || row.viaVpsBytes || (row.route === "VPS" ? bytes : 0) || 0);
-  const direct = Number(row.direct_bytes || row.directBytes || (row.route === "Direct" ? bytes : 0) || 0);
-  const unknown = Math.max(0, bytes - viaVps - direct);
-  return { viaVps, direct, unknown };
-}
-
-function dashboardRouteFromRoutes(routes: Set<string>) {
-  const clean = Array.from(routes).filter(Boolean);
-  if (clean.length === 0) return "Unknown";
-  if (clean.length === 1) return clean[0];
-  return "Mixed";
-}
-
-function dashboardDestinationSection(row: Record<string, any>) {
-  const trafficClass = String(row.trafficClass || row.traffic_class || "").trim();
-  const lane = String(row.traffic_lane || row.lane || "").trim();
-  if (lane === "service_system" || trafficClass === "service_background") return "service";
-  return "client";
-}
-
-function dashboardIsServiceEvidenceRow(row: Record<string, any>) {
-  const eligibility = attributionEligibility(row);
-  if (eligibility.serviceOnly) return true;
-  return dashboardDestinationSection(row) === "service"
-    || row.traffic_role === "service_system"
-    || row.app_category === "service_system"
-    || row.app_family === "Service / system";
-}
-
-function dashboardDomainForRow(row: Record<string, any>) {
-  for (const candidate of [row.dns_qname, row.sni, row.domain, row.destination, row.raw?.dns_qname, row.raw?.sni, row.raw?.domain]) {
-    if (isDomainLikeValue(candidate)) return String(candidate).trim();
-  }
-  return "";
-}
-
-function hasDashboardEvidenceDestination(row: Record<string, any>) {
-  if (row.accounting_bucket || row.raw?.accounting_bucket) return false;
-  if (!isAttributableSiteRow(row, { includeService: true })) return false;
-  const label = trafficDisplayDestination(row).trim();
-  if (dashboardNonDestinations.has(label.toLowerCase())) return false;
-  return isPrimaryTrafficDestinationLabel(label);
-}
-
-function dashboardDestinationDetail(row: Record<string, any>) {
-  const domains = row.domains instanceof Set ? Array.from(row.domains) : [];
-  const domain = domains.length ? String(domains[0]).trim() : "";
-  return domain || String(row.destinationLabel || row.label || "").trim();
-}
-
-function groupDashboardEvidenceDestinations(rows: Array<Record<string, any>>, limit = 10) {
-  const grouped = new Map<string, Record<string, any>>();
-  for (const row of rows) {
-    const bytes = siteEvidenceBytes(row);
-    if (bytes <= 0 || !hasDashboardEvidenceDestination(row)) continue;
-    const label = trafficDisplayDestination(row).trim();
-    const section = dashboardDestinationSection(row);
-    const key = `${section}|${label.toLowerCase()}`;
-    const current = grouped.get(key) || {
-      ...row,
-      destinationLabel: label,
-      label,
-      section,
-      bytes: 0,
-      total_bytes: 0,
-      via_vps_bytes: 0,
-      direct_bytes: 0,
-      unknown_bytes: 0,
-      viaVpsBytes: 0,
-      directBytes: 0,
-      unknownBytes: 0,
-      connections: 0,
-      clients: new Set<string>(),
-      routes: new Set<string>(),
-      domains: new Set<string>(),
-    };
-    const split = dashboardRouteSplit(row);
-    current.bytes += bytes;
-    current.total_bytes += bytes;
-    current.via_vps_bytes += split.viaVps;
-    current.direct_bytes += split.direct;
-    current.unknown_bytes += split.unknown;
-    current.viaVpsBytes += split.viaVps;
-    current.directBytes += split.direct;
-    current.unknownBytes += split.unknown;
-    current.connections += Number(row.connections || row.flows || 0);
-    if (row.client_key || row.client_label || row.client) current.clients.add(String(row.client_key || row.client_label || row.client));
-    if (row.route) current.routes.add(String(row.route));
-    const domain = dashboardDomainForRow(row);
-    if (domain) current.domains.add(domain);
-    grouped.set(key, current);
-  }
-  return Array.from(grouped.values())
-    .sort((a, b) => Number(b.bytes || 0) - Number(a.bytes || 0) || Number(b.connections || 0) - Number(a.connections || 0))
-    .slice(0, limit)
-    .map((row, idx) => ({
-      ...row,
-      rank: idx + 1,
-      route: dashboardRouteFromRoutes(row.routes || new Set()),
-      detail: [
-        dashboardDestinationDetail(row),
-        row.clients?.size ? `${row.clients.size} client${row.clients.size === 1 ? "" : "s"}` : "",
-        row.connections ? `${row.connections} sessions` : "",
-      ].filter(Boolean).join(" · "),
-    }));
-}
-
-function dashboardEvidenceAnalytics(filters: ConsoleFilters = {}) {
-  const siteRows = siteEvidenceRowsForFilters(
-    { ...filters, trafficClass: "all", client: "all" },
-    { limit: 5000, perClientLimit: 120, includeService: true }
-  ).filter((row) => siteEvidenceBytes(row) > 0);
-  const clientRows = siteRows.filter((row) => !dashboardIsServiceEvidenceRow(row));
-  const serviceRows = siteRows.filter(dashboardIsServiceEvidenceRow);
-  return {
-    topDestinations: groupDashboardEvidenceDestinations(clientRows.filter(dashboardDestinationName), 10),
-    topAppFamilies: rankAppFamilyEvidence(clientRows, 10),
-    serviceBackgroundTraffic: groupDashboardEvidenceDestinations(serviceRows, 10),
-  };
-}
-
 function mergeDashboardAnalyticsWithEvidence(
   base: Record<string, any> = {},
   filters: ConsoleFilters = {},
@@ -3985,7 +3503,9 @@ function mergeDashboardAnalyticsWithEvidence(
       serviceBackgroundTraffic: normalizedBase.serviceBackgroundTraffic,
     };
   }
-  const evidence = dashboardEvidenceAnalytics(filters);
+  const evidence = dashboardSiteAnalytics(siteEvidenceRowsForFilters(
+    { ...filters, trafficClass: "all", client: "all" }, { includeService: true }
+  ));
   return {
     ...normalizedBase,
     topDestinations: evidence.topDestinations.length ? evidence.topDestinations : normalizedBase.topDestinations,
@@ -5455,261 +4975,51 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
   const keys = uniqueNonEmpty(Array.isArray(clientKeys) ? clientKeys : [clientKeys]);
   if (keys.length === 0) return [];
   const db = getDb();
-  const grouped = new Map<string, Record<string, any>>();
   const clientMatch = clientMatchPredicate(exactKey ? ["client_key"] : ["client_key", "client_label"], keys);
   const conditions = trafficLane && trafficLane !== "all" ? [...scope, ["traffic_lane", trafficLane]] : scope;
   const laneSql = conditions.map(([column]) => `and ${column} = ?`).join(" ");
-  for (const segment of windowAggregateSegmentsForSelector(period)) {
-    const granularity = laneGranularity(segment.layer);
-    // Seek by the indexed Moscow bucket. The UTC predicates trim the last partial bucket.
-    const params = [
-      granularity, toMskKey(segment.start, granularity), toMskKey(segment.end, granularity),
-      segment.start, segment.end,
-      ...clientMatch.params, ...conditions.map(([, value]) => value),
-    ];
-    const rows = db.prepare(`
-      select max(client_label) as client_label,
-             max(channel) as channel,
-             destination_key,
-             max(destination_label) as destination_label,
-             route,
-             confidence,
-             traffic_class,
-             traffic_lane,
-             dns_category,
-             decision_hint,
-             max(category) as category,
-             max(provider) as provider,
-             max(enrichment_status) as enrichment_status,
-             json_group_array(json(app_evidence_json)) filter (where app_evidence_json <> '') as app_groups,
-             sum(bytes) as bytes,
-             sum(via_vps_bytes) as via_vps_bytes,
-             sum(direct_bytes) as direct_bytes,
-             sum(unknown_bytes) as unknown_bytes,
-             sum(flows) as flows,
-             max(last_seen_utc) as last_seen_utc
-        from client_destination_by_lane
-       where bucket_granularity = ?
-         and bucket_key between ? and ?
-         and bucket_start_utc >= ?
-         and bucket_start_utc < ?
-         and ${clientMatch.sql}
-         ${laneSql}
-       group by destination_key, route, confidence, traffic_class, traffic_lane, dns_category, decision_hint
-    `).all(...params) as Array<Record<string, any>>;
-    for (const row of rows) {
-      const key = [row.destination_key, row.route, row.confidence, row.traffic_class, row.traffic_lane, row.dns_category, row.decision_hint].join("|");
-      const current = grouped.get(key) || {
-        client_key: keys[0],
-        client_label: row.client_label || keys[0],
-        channel: row.channel || "",
-        destination: row.destination_label || row.destination_key,
-        destination_key: row.destination_key,
-        destination_label: row.destination_label || row.destination_key,
-        route: row.route || "Unknown",
-        confidence: row.confidence || "unknown",
-        traffic_class: row.traffic_class || "unclassified",
-        traffic_lane: row.traffic_lane || "unknown_review",
-        dns_category: row.dns_category || "unknown_domain",
-        decision_hint: row.decision_hint || "monitor",
-        category: row.category || "unknown",
-        provider: row.provider || "",
-        enrichment_status: row.enrichment_status || "missing",
-        bytes: 0,
-        total_bytes: 0,
-        via_vps_bytes: 0,
-        direct_bytes: 0,
-        unknown_bytes: 0,
-        flows: 0,
-        last_seen_utc: row.last_seen_utc || "",
-      };
-      addAppEvidence(current, row);
-      current.bytes += Number(row.bytes || 0);
-      current.total_bytes += Number(row.bytes || 0);
-      current.via_vps_bytes += Number(row.via_vps_bytes || 0);
-      current.direct_bytes += Number(row.direct_bytes || 0);
-      current.unknown_bytes += Number(row.unknown_bytes || 0);
-      current.flows += Number(row.flows || 0);
-      if (String(row.last_seen_utc || "") > String(current.last_seen_utc || "")) current.last_seen_utc = row.last_seen_utc;
-      grouped.set(key, current);
+  function* readSegments() {
+    for (const segment of windowAggregateSegmentsForSelector(period)) {
+      const granularity = laneGranularity(segment.layer);
+      // Seek by the indexed Moscow bucket. The UTC predicates trim the last partial bucket.
+      const params = [
+        granularity, toMskKey(segment.start, granularity), toMskKey(segment.end, granularity),
+        segment.start, segment.end,
+        ...clientMatch.params, ...conditions.map(([, value]) => value),
+      ];
+      yield* db.prepare(`
+        select max(client_label) as client_label,
+               max(channel) as channel,
+               destination_key,
+               max(destination_label) as destination_label,
+               route,
+               confidence,
+               traffic_class,
+               traffic_lane,
+               dns_category,
+               decision_hint,
+               max(category) as category,
+               max(provider) as provider,
+               max(enrichment_status) as enrichment_status,
+               json_group_array(json(app_evidence_json)) filter (where app_evidence_json <> '') as app_groups,
+               sum(bytes) as bytes,
+               sum(via_vps_bytes) as via_vps_bytes,
+               sum(direct_bytes) as direct_bytes,
+               sum(unknown_bytes) as unknown_bytes,
+               sum(flows) as flows,
+               max(last_seen_utc) as last_seen_utc
+          from client_destination_by_lane
+         where bucket_granularity = ?
+           and bucket_key between ? and ?
+           and bucket_start_utc >= ?
+           and bucket_start_utc < ?
+           and ${clientMatch.sql}
+           ${laneSql}
+         group by destination_key, route, confidence, traffic_class, traffic_lane, dns_category, decision_hint
+      `).iterate(...params);
     }
   }
-  return Array.from(grouped.values()).flatMap(splitAppEvidence).sort((a, b) => Number(b.bytes || 0) - Number(a.bytes || 0));
-}
-
-function appSourceRank(value: unknown) {
-  const source = String(value || "");
-  if (source === "app_family_catalog") return 5;
-  if (source === "dns_exact" || source === "dns_linked") return 4;
-  if (source === "provider_hint") return 3;
-  if (source === "category_hint") return 2;
-  if (source === "ip_only") return 1;
-  if (source === "aggregate_residual") return 1;
-  return 0;
-}
-
-function groupAppFamilyRows(rows: Array<Record<string, any>>, dnsRows: Array<Record<string, any>> = []) {
-  const grouped = new Map<string, Record<string, any>>();
-  for (const row of rows) {
-    const rowBytes = Number(row.bytes || row.total_bytes || 0);
-    if (rowBytes <= 0) continue;
-    const domain = row.dns_qname || row.domain || row.sni || (isDomainLikeValue(row.destination_key) ? row.destination_key : "");
-    const app = normalizeAppEvidenceSource(classifyAppFamily({
-      ...row,
-      domain,
-      dns_qname: domain || row.dns_qname,
-      sni: row.sni,
-      destination: row.destination_label || row.destination_key || row.destination,
-      category: row.category || row.dns_category,
-      provider: row.provider,
-      dns_category: row.dns_category,
-      traffic_lane: row.traffic_lane,
-      traffic_class: row.traffic_class,
-    }), row);
-    const key = app.app_family || "Other / uncategorized";
-    const current = grouped.get(key) || {
-      ...app,
-      app_family: key,
-      bytes: 0,
-      total_bytes: 0,
-      via_vps_bytes: 0,
-      direct_bytes: 0,
-      unknown_bytes: 0,
-      flows: 0,
-      clients: new Set<string>(),
-      routes: new Set<string>(),
-      sample_domains: new Set<string>(),
-      dns_queries: 0,
-      confidence: "estimated",
-      app_source: app.app_source || "none",
-      app_confidence: app.app_confidence || "unknown",
-      matched_pattern: app.matched_pattern || "",
-      provider: row.provider || "",
-      category: row.category || row.dns_category || "",
-    };
-    if (appSourceRank(app.app_source) > appSourceRank(current.app_source)) {
-      current.app_source = app.app_source || current.app_source;
-      current.app_confidence = app.app_confidence || current.app_confidence;
-      current.matched_pattern = app.matched_pattern || current.matched_pattern;
-      current.app_category = app.app_category || current.app_category;
-      current.traffic_role = app.traffic_role || current.traffic_role;
-    }
-    current.bytes += rowBytes;
-    current.total_bytes += rowBytes;
-    current.via_vps_bytes += Number(row.via_vps_bytes || 0);
-    current.direct_bytes += Number(row.direct_bytes || 0);
-    current.unknown_bytes += Number(row.unknown_bytes || Math.max(0, rowBytes - Number(row.via_vps_bytes || 0) - Number(row.direct_bytes || 0)));
-    current.flows += Number(row.flows || row.connections || 0);
-    if (row.client_key || row.client_label || row.client) current.clients.add(String(row.client_key || row.client_label || row.client));
-    if (row.route) current.routes.add(String(row.route));
-    const sample = trafficDisplayDestination(row);
-    if (sample && sample !== "not observed") current.sample_domains.add(sample);
-    if (!current.provider && row.provider) current.provider = row.provider;
-    if (!current.category && (row.category || row.dns_category)) current.category = row.category || row.dns_category;
-    if (row.confidence === "exact") current.confidence = "exact";
-    grouped.set(key, current);
-  }
-  for (const row of dnsRows) {
-    const app = normalizeAppEvidenceSource(classifyAppFamily(row), row);
-    const key = app.app_family || "Other / uncategorized";
-    const current = grouped.get(key);
-    if (!current) continue;
-    current.dns_queries += Number(row.count || 0);
-    if (row.domain) current.sample_domains.add(String(row.domain));
-    if (appSourceRank(app.app_source) > appSourceRank(current.app_source)) {
-      current.app_source = app.app_source || current.app_source;
-      current.app_confidence = app.app_confidence || current.app_confidence;
-      current.matched_pattern = app.matched_pattern || current.matched_pattern;
-    }
-    grouped.set(key, current);
-  }
-  return Array.from(grouped.values())
-    .sort((a, b) => Number(b.bytes || 0) - Number(a.bytes || 0) || Number(b.dns_queries || 0) - Number(a.dns_queries || 0))
-    .map((row, idx) => ({
-      ...row,
-      rank: idx + 1,
-      client_count: row.clients?.size || 0,
-      route: row.routes?.size === 1 ? Array.from(row.routes)[0] : row.routes?.size > 1 ? "Mixed" : "Unknown",
-      sample_domains: Array.from(row.sample_domains || []).slice(0, 6),
-    }));
-}
-
-function groupAppFamilyRowsFromSiteEvidence(siteRows: Array<Record<string, any>>) {
-  const grouped = new Map<string, Record<string, any>>();
-  for (const row of siteRows) {
-    const bytes = siteEvidenceBytes(row);
-    if (bytes <= 0) continue;
-    const app = withAppFamily(row);
-    const residual = row.attribution_source === "aggregate_residual";
-    // Keep ineligible evidence in the denominator, separate from a named
-    // family even when its vendor matches a confirmed row in the same window.
-    const matched = !residual && !isServiceEvidenceRow(row) && isObservedClientApp(row.domain, app);
-    const family = matched ? app.app_family : "Other / uncategorized";
-    const key = residual ? `${family}:residual` : family;
-    const current = grouped.get(key) || {
-      ...app,
-      app_family: family,
-      label: family,
-      destinationLabel: family,
-      app_category: matched ? app.app_category : "uncategorized",
-      traffic_role: matched ? app.traffic_role : "unknown",
-      bytes: 0,
-      total_bytes: 0,
-      effective_bytes: 0,
-      factual_bytes: 0,
-      inferred_bytes: 0,
-      residual_bytes: 0,
-      via_vps_bytes: 0,
-      direct_bytes: 0,
-      unknown_bytes: 0,
-      flows: 0,
-      dns_queries: 0,
-      clients: new Set<string>(),
-      routes: new Set<string>(),
-      sample_domains: new Set<string>(),
-      attributionSources: new Set<string>(),
-      confidence: "estimated",
-      app_source: row.attribution_source || app.app_source || "dns_inferred",
-      app_confidence: matched ? app.app_confidence : "unknown",
-      matched_pattern: matched ? app.matched_pattern : "",
-      provider: row.provider || "",
-      category: row.category || row.dns_category || "",
-    };
-    current.bytes += bytes;
-    current.total_bytes += bytes;
-    current.effective_bytes += bytes;
-    current.factual_bytes += Number(row.factual_bytes || 0);
-    current.inferred_bytes += Number(row.inferred_bytes || 0);
-    if (residual) current.residual_bytes += bytes;
-    current.via_vps_bytes += Number(row.via_vps_bytes || 0);
-    current.direct_bytes += Number(row.direct_bytes || 0);
-    current.unknown_bytes += Number(row.unknown_bytes || Math.max(0, bytes - Number(row.via_vps_bytes || 0) - Number(row.direct_bytes || 0)));
-    current.flows += Number(row.flows || row.connections || 0);
-    current.dns_queries += Number(row.dns_queries || row.count || 0);
-    if (row.client_key || row.client_label || row.client) current.clients.add(String(row.client_key || row.client_label || row.client));
-    if (row.route) current.routes.add(String(row.route));
-    if (!residual && row.app_source !== "dns_consensus" && (row.domain || row.url_label || row.label)) current.sample_domains.add(String(row.domain || row.url_label || row.label));
-    if (matched && row.app_evidence && row.app_confidence === "medium") current.app_confidence = "medium";
-    if (row.attribution_source) current.attributionSources.add(String(row.attribution_source));
-    if (!current.provider && row.provider) current.provider = row.provider;
-    if (!current.category && (row.category || row.dns_category)) current.category = row.category || row.dns_category;
-    grouped.set(key, current);
-  }
-  return Array.from(grouped.values())
-    .sort((a, b) => Number(b.effective_bytes || b.bytes || 0) - Number(a.effective_bytes || a.bytes || 0) || Number(b.dns_queries || 0) - Number(a.dns_queries || 0))
-    .map((row, idx) => ({
-      ...row,
-      rank: idx + 1,
-      label: row.app_family,
-      destinationLabel: row.app_family,
-      client_count: row.clients?.size || 0,
-      route: row.routes?.size === 1 ? Array.from(row.routes)[0] : row.routes?.size > 1 ? "Mixed" : "Unknown",
-      sample_domains: Array.from(row.sample_domains || []).slice(0, 6),
-      app_source: Array.from(row.attributionSources || [])[0] || row.app_source,
-      app_confidence: Number(row.residual_bytes || 0) > 0 ? "unknown" : row.app_confidence,
-      byte_confidence: appByteQuality(row),
-      confidence: appByteQuality(row),
-    }));
+  return groupDestinationLanes(keys[0], readSegments());
 }
 
 export function listClientAppFamilies(client: Record<string, any> | string, period = "today", options: { limit?: number } = {}) {
@@ -5718,97 +5028,33 @@ export function listClientAppFamilies(client: Record<string, any> | string, peri
   return listAppFamilyRows({ clientTarget: target, filters: { period }, pageSize: limit, maxPageSize: limit }).rows;
 }
 
-function appFamilySourceRows(filters: ConsoleFilters = {}, clientTarget?: Record<string, any>) {
-  const period = filters.period || "today";
-  const target = clientTarget || (filters.client && filters.client !== "all" ? { label: filters.client, client_key: filters.client } : null);
-  const clientKeys = target ? uniqueNonEmpty([resolveLaneClientKey(target, "client_destination_by_lane"), ...laneClientKeyCandidates(target)]) : [];
-  const rows: Array<Record<string, any>> = [];
-  const db = getDb();
-  for (const segment of windowAggregateSegmentsForSelector(period)) {
-    const granularity = laneGranularity(segment.layer);
-    const where = [
-      "bucket_granularity = ?",
-      "bucket_start_utc >= ?",
-      "bucket_start_utc < ?",
-      "bytes > 0",
-    ];
-    const params: Array<any> = [granularity, segment.start, segment.end];
-    if (clientKeys.length > 0) {
-      const clientMatch = clientMatchPredicate(["client_key", "client_label"], clientKeys);
-      if (clientMatch.sql) {
-        where.push(clientMatch.sql);
-        params.push(...clientMatch.params);
-      }
-    }
-    if (filters.route && filters.route !== "all") {
-      where.push("route = ?");
-      params.push(filters.route);
-    }
-    if (filters.trafficClass && filters.trafficClass !== "all") {
-      where.push("traffic_class = ?");
-      params.push(filters.trafficClass);
-    }
-    const search = filters.search?.trim();
-    if (search) {
-      const needle = `%${search.toLowerCase()}%`;
-      where.push("(lower(client_label) like ? or lower(destination_key) like ? or lower(destination_label) like ?)");
-      params.push(needle, needle, needle);
-    }
-    rows.push(...db.prepare(`
-      select client_key,
-             max(client_label) as client_label,
-             destination_key,
-             max(destination_label) as destination_label,
-             route,
-             confidence,
-             traffic_class,
-             traffic_lane,
-             dns_category,
-             max(category) as category,
-             max(provider) as provider,
-             sum(bytes) as bytes,
-             sum(via_vps_bytes) as via_vps_bytes,
-             sum(direct_bytes) as direct_bytes,
-             sum(unknown_bytes) as unknown_bytes,
-             sum(flows) as flows
-        from client_destination_by_lane
-       where ${where.map((item) => `(${item})`).join(" and ")}
-       group by client_key, destination_key, route, confidence, traffic_class, traffic_lane, dns_category
-       order by bytes desc
-       limit 5000
-    `).all(...params) as Array<Record<string, any>>);
-  }
-  return rows;
-}
-
 export function listAppFamilyRows(args: PageArgs = {}) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, args.maxPageSize || 100);
   const filters = args.filters || {};
-  return cacheGet(`app-family-rows:${dbContentVersion()}:${pageArgsKey(args)}`, () => {
+  const key = pageArgsKey({ filters, clientTarget: args.clientTarget });
+  const result = cacheGet(`app-family-rows:${dbContentVersion()}:${key}`, () => {
     const target = args.clientTarget || (filters.client && filters.client !== "all" ? { label: filters.client, client_key: filters.client } : null);
-    const allRows: Array<Record<string, any>> = target
-      ? groupAppFamilyRowsFromSiteEvidence(listClientSiteEvidence(target, filters.period || "today", {
+    const sites = target
+      ? readClientSites(target, filters.period || "today", {
         filters, allSites: true, includeService: filters.trafficClass === "service_background",
-      }))
-      : groupAppFamilyRowsFromSiteEvidence(siteEvidenceRowsForFilters(filters, { limit: 5000, perClientLimit: 120, searchDevices: true }));
-    const total = allRows.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const effectivePage = Math.min(page, totalPages);
-    const offset = (effectivePage - 1) * pageSize;
-    return {
-      rows: allRows.slice(offset, offset + pageSize).map((row, idx) => ({ ...row, rank: offset + idx + 1 })),
-      totalBytes: allRows.reduce((sum, row) => sum + Number(row.bytes ?? row.total_bytes ?? 0), 0),
-      namedBytes: allRows.reduce((sum, row) => row.residual_bytes || ["Other / uncategorized", "Unknown"].includes(row.app_family)
-        ? sum : sum + Number(row.bytes ?? row.total_bytes ?? 0), 0),
-      total,
-      page: effectivePage,
-      pageSize,
-      totalPages,
-    };
+      }, false)
+      : siteEvidenceRowsForFilters(filters, { searchDevices: true });
+    return appFamilySummary(sites);
   });
+  const total = result.rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const effectivePage = Math.min(page, totalPages);
+  const offset = (effectivePage - 1) * pageSize;
+  return {
+    ...result,
+    rows: result.rows.slice(offset, offset + pageSize),
+    total,
+    page: effectivePage,
+    pageSize,
+    totalPages,
+  };
 }
-
 function routeEvidenceDefectRows(period = "today", options: { clientKey?: string; evidence?: string } = {}) {
   const db = getDb();
   const grouped = new Map<string, Record<string, any>>();

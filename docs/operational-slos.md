@@ -15,6 +15,13 @@ persistent sample series and denominator exist. Real-client acceptance remains
 separate from listener and router-side probe status; see
 [privacy assurance](privacy-assurance.md#evidence-levels).
 
+## Traffic release quality
+
+Require all nine primary receipts, H/F ≥ 45% and A/H ≥ 80% in an eligible
+fresh window. The [release guide](release-quality.md) distinguishes delayed
+data, availability and drops against a same-time median. Delayed evidence
+alone does not establish a service outage. See [критерии](release-quality-ru.md).
+
 ## Availability
 
 ### A1. Channel A Reality listener is reachable

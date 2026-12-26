@@ -7,7 +7,9 @@ import {
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { checkTrafficQuality } from "../lib/traffic-quality.mjs";
-import { trafficDetails } from "../lib/traffic-details.mjs";
+import { lateReleasePolls, trafficDetails } from "../lib/traffic-details.mjs";
+import { assessRelease } from "../lib/release-quality/criteria.mjs";
+import { releaseVersions } from "../lib/release-quality/versions.mjs";
 import { readMediaCatalog, readNetworkCatalog } from "../lib/network-catalog.mjs";
 import { udpServices } from "../lib/udp-services.mjs";
 
@@ -181,7 +183,10 @@ function snapshot() {
   const latest = readLatest(output);
   if (latest === generatedAt) return 0;
   if (latest && latest > generatedAt) return 2;
-  const { intelligence, clients } = details.finish(result.coverage, facts.traffic_evidence.observer_intervals, generatedAt);
+  const { intelligence, clients, polls } = details.finish(result.coverage, facts.traffic_evidence.observer_intervals, generatedAt);
+  intelligence.release = assessRelease(result, polls, facts.traffic_evidence.flow_poll_counts,
+    releaseVersions(facts.traffic_evidence.collector_metrics?.revision));
+  if (facts.previous_day) intelligence.release.late = lateReleasePolls(facts);
   intelligence.udpServices = media;
   // Reader checks the stamp against latest.json. A partial pair cannot identify a client.
   const detail = { generatedAt, clients };

@@ -36,11 +36,17 @@ const CONFIDENCE = [
   ["low", ["low", "низкая"]], ["unknown", ["unknown", "неизвестна"]],
 ];
 const STATUS = new Map([
+  ["unavailable", ["evidence unavailable", "нет данных подтверждения"]],
   ["pass", ["requirements met", "требования выполнены"]],
   ["below_minimum", ["below minimum", "ниже минимума"]],
   ["insufficient", ["insufficient observations", "недостаточно наблюдений"]],
 ]);
 const REASONS = new Map([
+  ["missing_receipts", ["missing sampler receipts", "нет подтверждений опросов"]],
+  ["unknown_revision", ["unknown reader version", "неизвестная версия сборщика"]],
+  ["receipt_mismatch", ["inconsistent sampler receipts", "расхождение подтверждений опросов"]],
+  ["duplicate_poll", ["duplicate poll", "повтор опроса"]],
+  ["invalid_totals", ["inconsistent totals", "суммы расходятся"]],
   ["poll_gap", ["missing polls or irregular spacing", "пропущены опросы или нарушен интервал"]],
   ["stale_or_future", ["sample times outside the allowed window", "время наблюдений вне допустимого окна"]],
   ["poll_limit", ["sample limit reached", "достигнут лимит строк в опросе"]],

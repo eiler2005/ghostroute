@@ -33,3 +33,4 @@ Long implementation details stay in module docs and runbooks.
 - `0010-channel-a-selected-full-vps.md`
 - `0011-whitelist-mode-posture.md`
 - [0012 — Separate post-quantum transport and identity](0012-separate-post-quantum-transport-and-identity.md)
+- [0013 — Separate release quality from collection and display](0013-release-quality.md)

@@ -5,6 +5,27 @@ VPS, and for rolling back when something goes wrong. It complements
 [`ansible/README.md`](../ansible/README.md) (control-plane mechanics) and
 [`SECURITY.md`](../SECURITY.md) §Recovery Boundaries (target times).
 
+## Traffic Intelligence release and rollback
+
+Follow the [release plan](traffic-intelligence-production-plan.md) and
+[separate quality gates](release-quality.md). Install the compatible VPS
+reader and accounting library before the sampler. Activate the isolated
+worker with its versioned activation script. Verify the active revision,
+then require nine new polls before accepting it. Health alone only measures
+availability. Inspect the UI and CLI against the same generation. Keep the
+previous release available. A catalog change requires separate manual approval.
+
+For rollback, wait for the compatible sampler to finish any interrupted
+publication. Check that the writer is idle, no pending batch remains and
+no orphaned lock or clock file is left in the staging area. Older samplers
+cannot recover the new clock files. Keep the compatible reader until the
+producer is restored. Preserve the private history and verify a fresh pair.
+
+При откате дождитесь восстановления прерванной записи совместимым сборщиком.
+Проверьте отсутствие активной записи, незавершённых пакетов и старых блокировок
+с файлами времени. Первым возвращайте прежний источник данных. Проверяйте
+[допуск](release-quality-ru.md) по новой паре снимков и версии запущенного кода.
+
 ## Cold emergency controller boundary
 
 Before replacing router configuration, inspect

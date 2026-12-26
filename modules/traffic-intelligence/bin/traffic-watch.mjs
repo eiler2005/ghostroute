@@ -6,6 +6,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatTrafficTypeSummary } from "../lib/traffic-type-summary.mjs";
+import { qualityView, updateHistory } from "../lib/release-quality/history.mjs";
 
 const WORKER = fileURLToPath(new URL("./traffic-snapshot.mjs", import.meta.url));
 const READY = /^traffic_(?:facts|evidence)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.json$/;
@@ -28,7 +29,7 @@ function utc(value) {
   return Number.isFinite(date.getTime()) && date.toISOString() === value ? value : null;
 }
 
-function readJson(path) {
+function readJson(path, limit = 1024 * 1024) {
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -38,7 +39,7 @@ function readJson(path) {
   }
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > 1024 * 1024) throw new Error();
+    if (!info.isFile() || info.nlink !== 1 || info.size > limit) throw new Error();
     return JSON.parse(readFileSync(fd, "utf8"));
   } finally {
     closeSync(fd);
@@ -101,18 +102,53 @@ function retainHistory(out, reports, now) {
   }
 }
 
+// One writer owns both files. After an interrupted publication, replaying
+// the same generation rebuilds the view without adding its bytes again.
+let published;
+function publishQuality(out, report, now, failure, active) {
+  if (report?.intelligence?.release?.qualitySchemaVersion !== 1) return;
+  if (active && active.release !== report.intelligence.release.versions.release) return;
+  const path = join(out, "release-history.json"), view = join(out, "release-quality.json");
+  if (published?.path === path && published.stamp === report.generatedAt &&
+      lstatSync(view, { throwIfNoEntry: false })?.isFile()) return;
+  const previous = readJson(path, 2 * 1024 * 1024);
+  const state = updateHistory(previous, report, now, active?.since);
+  if (state !== previous && failure && utc(failure.at) && Object.hasOwn(FAILURE, failure.failure)) {
+    state.events.unshift({ time: Date.parse(failure.at), kind: failure.failure });
+    state.events = state.events.sort((a, b) => a.time - b.time).slice(-672);
+  }
+  const model = qualityView(state, report, now);
+  if (Buffer.byteLength(JSON.stringify(state)) >= 2 * 1024 * 1024 ||
+      Buffer.byteLength(JSON.stringify(model)) >= 512 * 1024) throw new Error();
+  if (state !== previous) writePrivate(path, state);
+  writePrivate(view, model);
+  published = { path, stamp: report.generatedAt };
+}
+
 function runSnapshot(snapshots, out) {
   return spawnSync(process.execPath, ["--max-old-space-size=640", WORKER, snapshots, out], {
     stdio: "ignore", timeout: 45_000, killSignal: "SIGKILL",
   });
 }
 
-export function watchTrafficOnce(snapshots, out, { now = Date.now(), run = runSnapshot } = {}) {
+export function watchTrafficOnce(snapshots, out, { now = Date.now(), run = runSnapshot,
+  revision = process.env.TRAFFIC_ANALYZER_REVISION } = {}) {
   mkdirSync(out, { recursive: true, mode: 0o700 });
   const statePath = join(out, "watch-state.json");
   let state, version, failure;
   try {
     state = readJson(statePath);
+    let active;
+    if (revision) {
+      if (!/^[0-9a-f]{7,40}$/.test(revision)) throw new Error();
+      const path = join(out, "release-active.json");
+      active = readJson(path);
+      if (active?.release !== revision || !Number.isSafeInteger(active.since)) {
+        active = { release: revision, since: now };
+        writePrivate(path, active);
+        published = undefined;
+      }
+    }
     version = inputVersion(snapshots);
     let previous;
     try { previous = latestReport(out); } catch { /* The worker can replace a damaged report. */ }
@@ -122,7 +158,9 @@ export function watchTrafficOnce(snapshots, out, { now = Date.now(), run = runSn
     }
     const result = run(snapshots, out);
     if (result.status === 0 || result.status === 2) {
-      retainHistory(out, [previous, latestReport(out)], now);
+      const current = latestReport(out);
+      retainHistory(out, [previous, current], now);
+      if (result.status === 0) publishQuality(out, current, now, state, active);
       if (result.status === 0 && state) rmSync(statePath, { force: true });
       return;
     }

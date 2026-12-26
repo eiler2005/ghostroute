@@ -254,6 +254,9 @@ For `deploy.sh`, `./verify.sh` and health reports, the shared helper uses `ROUTE
 
 ## GhostRoute Console
 
+[Release Quality](docs/release-quality.md) explains the independent traffic
+checks and local warnings in Console and the CLI. See the [release plan](docs/traffic-intelligence-production-plan.md).
+
 ![Collector, SQLite, server selectors and Console views](docs/assets/diagrams/ghostroute-console-en.png)
 
 The [desktop and mobile dashboards](modules/ghostroute-console/README.md#console-preview)

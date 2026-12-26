@@ -4,6 +4,10 @@
 
 ## Русский
 
+Раздел [Качество релиза](release-quality-ru.md) использует отдельные
+подтверждения опросов и показывает историю в Console и CLI. Данные в
+карточке Traffic Intelligence остаются диагностическими.
+
 Откройте **Traffic Intelligence** на странице `/traffic` или `/m/traffic`.
 Карточка относится ко всей LAN и последним девяти опросам текущего дня.
 Фильтры страницы и выбранный клиент её не меняют. Сбор, передача
@@ -244,6 +248,10 @@ Console показывает результат. Метка **Prepared** ука�
 замера в карточке. Не очищайте данные Console для отката.
 
 ## English
+
+[Release Quality](release-quality.md) uses separate sampler receipts for
+history in Console and the CLI. The Traffic Intelligence card remains a
+diagnostic view.
 
 Open **Traffic Intelligence** on `/traffic` or `/m/traffic`. The card covers
 the whole LAN over the latest nine polls of the current day. Page filters

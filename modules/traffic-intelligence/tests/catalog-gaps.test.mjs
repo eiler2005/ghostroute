@@ -47,14 +47,15 @@ test("only verified single names qualify and duplicate samples contribute zero",
   put("g", "cdn.cloudfront.net", 10);
   put("h", "fake.invalid", 20, { dns_status: "shared" });
   put("i", "fake.invalid", 100, { bytes_up: 1 });
-  put("j", "fake.invalid", 100);
-  put("k", "fake.invalid", 100);
+  put("j", "fake.invalid", 100, {}, end - 600);
+  put("k", "fake.invalid", 100, {}, end - 600);
   const duplicate = db.prepare("select evidence_json from traffic_facts where fact_id='j'").get();
   const fact = JSON.parse(duplicate.evidence_json);
   fact.fact_id = "k";
   db.prepare("update traffic_facts set evidence_json=? where fact_id='k'").run(JSON.stringify(fact));
   const result = catalogGaps(db, end);
   assert.equal(result.excludedRows, 3);
+  assert.equal(result.slotCoverage.observedSlots, 2);
   assert.equal(result.allBytes, 100);
   assert.equal(result.identifiedBytes, 80);
   assert.equal(result.matchedBytes, 30);
@@ -62,6 +63,30 @@ test("only verified single names qualify and duplicate samples contribute zero",
   assert.equal(result.providerBytes, 10);
   assert.equal(result.ambiguousBytes, 20);
   assert.deepEqual(result.top, [{ name: "example.invalid", bytes: 30, identifiedPct: 37.5, allPct: 30 }]);
+});
+
+test("the 72-hour request distinguishes retained slots from missing or excluded evidence", t => {
+  const { db, put } = fixture(t);
+  const cutoff = end - 48 * 3600;
+  const empty = { status: "partial", slotSeconds: 300, expectedSlots: 864, observedSlots: 0,
+    missingSlots: 864, firstSampleAt: null, lastSampleAt: null };
+  assert.deepEqual(catalogGaps(db, end).slotCoverage, empty);
+  put("bad", "example.invalid", 10, { bytes_up: 1 }, cutoff - 1);
+  for (let time = cutoff; time < end; time += 300) put(String(time), "example.invalid", 10, {}, time);
+  put("last", "example.invalid", 5, {}, end - 0.5);
+  put("outside", "example.invalid", 10, {}, end);
+  const result = catalogGaps(db, end);
+  assert.equal(result.excludedRows, 1);
+  assert.deepEqual(result.slotCoverage, { ...empty, observedSlots: 576, missingSlots: 288,
+    firstSampleAt: iso(cutoff), lastSampleAt: iso(end - 0.5) });
+  for (let time = end - 259200; time < cutoff; time += 300) put(String(time), "example.invalid", 10, {}, time);
+  assert.equal(catalogGaps(db, end).slotCoverage.status, "partial");
+  db.exec("delete from traffic_facts where fact_id='bad'");
+  assert.deepEqual(catalogGaps(db, end).slotCoverage, { ...empty, status: "all_slots_observed",
+    observedSlots: 864, missingSlots: 0, firstSampleAt: iso(end - 259200), lastSampleAt: iso(end - 0.5) });
+  db.prepare("delete from traffic_facts where fact_id=?").run(String(cutoff));
+  assert.deepEqual(catalogGaps(db, end).slotCoverage, { ...empty, observedSlots: 863, missingSlots: 1,
+    firstSampleAt: iso(end - 259200), lastSampleAt: iso(end - 0.5) });
 });
 
 test("the private review and public numeric breakdown agree without publishing names", t => {

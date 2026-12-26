@@ -4,6 +4,9 @@ import { parseArgs } from "node:util";
 import { meetingRanges, trafficCoverage } from "../lib/traffic-coverage.mjs";
 import { checkTrafficQuality, observedInterval, observedLabHour } from "../lib/traffic-quality.mjs";
 import { formatTrafficTypeSummary } from "../lib/traffic-type-summary.mjs";
+import { trafficDetails } from "../lib/traffic-details.mjs";
+import { assessRelease } from "../lib/release-quality/criteria.mjs";
+import { releaseVersions } from "../lib/release-quality/versions.mjs";
 
 const sampled = value => typeof value === "string" && value.endsWith("Z") ? Date.parse(value) : NaN;
 
@@ -110,7 +113,16 @@ try {
     });
   } else {
     if (values.check && (values.since || file)) throw new Error("Cannot filter a release check");
-    const result = values.check ? checkTrafficQuality(report) : trafficCoverage(report, {since, ranges});
+    const details = values.check && trafficDetails(null);
+    const result = values.check ? checkTrafficQuality(report, Date.now(), details) : trafficCoverage(report, {since, ranges});
+    if (values.check && result.coverage) {
+      const { polls } = details.finish(result.coverage);
+      // This command qualifies input in the checkout, independently of VPS activation.
+      const { collector } = releaseVersions(report.traffic_evidence.collector_metrics?.revision);
+      const { quality, reasons } = assessRelease(result, polls, report.traffic_evidence.flow_poll_counts,
+        { release: "local", collector });
+      Object.assign(result, { quality, reasons, status: quality.overall });
+    }
     print(result);
     if (values.check && result.status !== "pass") process.exitCode = 1;
   }

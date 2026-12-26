@@ -518,6 +518,10 @@ Channel M is service-only direct-out and does not use the managed DNS split.
 
 ### Observability, Console And Traffic Intelligence
 
+[ADR 0013](adr/0013-release-quality.md) shows the separate accounting and
+release-quality paths. [Схема и критерии проверки](release-quality-ru.md)
+разделяют полноту данных, распознавание имён и приложений.
+
 GhostRoute Console is an observability/review surface, not part of the router
 data plane. It reads module-owned JSON facts, stores snapshots and normalized
 evidence in SQLite, and renders route/traffic/client/live/intelligence views

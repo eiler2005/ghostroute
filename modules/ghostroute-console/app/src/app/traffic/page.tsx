@@ -4,9 +4,10 @@ import { ConsoleShell } from "@/components/ConsoleShell";
 import { EmptyState, Pagination, bytes, measuredTrafficBytes, ChannelBadge, ConfidenceBadge, RouteBadge, timeWithMillis } from "@/components/Widgets";
 import { FlowDetailPanel } from "@/components/RouteExplanation";
 import { TrafficIntelligenceCard } from "@/components/TrafficIntelligenceCard";
+import { ReleaseQualityCard } from "@/components/ReleaseQualityCard";
 import { buildRouteEvidenceForRow, buildRouteEvidenceSet } from "@/lib/server/evidence";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
-import { getTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
+import { getReleaseQualityModel, getTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
 import { buildPagedEvidenceContext, listFlowSessions } from "@/lib/server/selectors/traffic";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { boundedPageSize, isMobileRequest } from "@/lib/server/mobile";
@@ -277,6 +278,7 @@ export default async function TrafficPage({ searchParams }: { searchParams?: Sea
         </section>
       </div>
 
+      <ReleaseQualityCard {...await getReleaseQualityModel()} />
       {rows.length === 0 ? (
         <section className="card">
           <EmptyState title="No traffic rows" detail="No today's traffic rows match the current filters." />

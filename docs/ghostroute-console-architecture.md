@@ -11,6 +11,11 @@ second source of truth for router runtime state.
 
 Console v2 shares a server-side data model between the
 [desktop and mobile interfaces](../modules/ghostroute-console/README.md#console-preview).
+The desktop and mobile traffic pages read the same [release view](release-quality.md)
+as the CLI. The [worker and accounting paths](adr/0013-release-quality.md)
+share evidence. Application totals use all eligible devices and sites before
+pagination. The server streams one device at a time through the library.
+
 The collector calls the [Traffic Intelligence accounting library](../modules/traffic-intelligence/lib/accounting/)
 to validate traffic facts and retain verified DNS matches for identical
 samples. SQLite stores device volume separately from destination detail.

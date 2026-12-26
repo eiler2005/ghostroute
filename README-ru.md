@@ -239,6 +239,9 @@ Mac, ASUS и оба VPS используют Tailscale 1.106.4. На тунне�
 
 ## GhostRoute Console
 
+[Качество релиза](docs/release-quality-ru.md) описывает независимые проверки
+трафика и предупреждения в Console и CLI. См. [план выпуска](docs/traffic-intelligence-production-plan-ru.md).
+
 ![Как сборщик, SQLite и серверная выборка передают данные консоли](docs/assets/diagrams/ghostroute-console-ru.png)
 
 [На компьютере и телефоне](modules/ghostroute-console/README.md#console-preview)

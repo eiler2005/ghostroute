@@ -9,6 +9,15 @@
     files:
       - bin/traffic-snapshot.mjs
       - bin/traffic-watch.mjs
+      - bin/release-quality.mjs
+      - lib/accounting/release-view.mjs
+      - lib/accounting/previous-day.mjs
+      - lib/accounting/time/window.mjs
+      - lib/release-quality/criteria.mjs
+      - lib/release-quality/history.mjs
+      - lib/release-quality/comparison.mjs
+      - lib/release-quality/regression.mjs
+      - lib/release-quality/versions.mjs
       - lib/app-family.mjs
       - lib/classification.mjs
       - lib/traffic-coverage.mjs
@@ -58,7 +67,7 @@
         owner: root
         group: root
         mode: "0755"
-      loop: [bin, lib, vps]
+      loop: [bin, lib, lib/accounting, lib/accounting/time, lib/release-quality, vps]
 
     - name: Install only reviewed analyzer files
       ansible.builtin.copy:
