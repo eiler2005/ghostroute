@@ -262,6 +262,12 @@ describe activity and cannot be added to byte totals.
 
 ## Verification
 
+Run the profile activity scenario in the seeded desktop, mobile and
+iPhone projects. With 1,234 connections on one app, both the app and its
+domain must fit inside the card without horizontal scrolling. Repeat with
+an active profile on the public mobile URL, where the proxy inlines CSS.
+Check the **Clients** page separately from **Flows** when timing navigation.
+
 Run the following groups from `modules/ghostroute-console/app` using the
 repository Node version and local test data.
 

@@ -633,8 +633,7 @@ function seed(db) {
     values (?, ?, ?, ?, ?, ?, ?, 'connection_event', 1, 'observed', 'not_measured',
       'connection_event_only', 'proxy_connection_event', 'observed')`);
   for (const [id, key, channel, domain] of [
-    ["one", "fixture-profile-C", "Channel C", "meet.google.com"],
-    ["two", "fixture-profile-C", "Channel C", "meet.google.com"],
+    ...Array.from({ length: 1234 }, (_, n) => [String(n), "fixture-profile-C", "Channel C", "meet.google.com"]),
     ["three", "fixture-profile-C", "Channel C", "192.0.2.10"],
     ["other", "fixture-profile-anyT", "Channel anyT", "separate.example.invalid"],
   ]) {

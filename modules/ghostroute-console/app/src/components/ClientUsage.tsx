@@ -57,7 +57,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
     .filter(value => value && value !== "all");
   const viewTotal = events ? (activity?.showDomains ? activity?.namedConnections : activity?.appConnections)
     : measured.showDomains ? measured.domainBytes : measured.appBytes;
-  const count = (n: number) => n.toLocaleString("en-US") + (n === 1 ? " connection" : " connections");
+  const count = (n: number) => <>{n.toLocaleString("en-US")}{" "}<small>{n === 1 ? "connection" : "connections"}</small></>;
   const counter = client.total_bytes == null ? "Not measured" : bytes(client.total_bytes);
   return (
     <section className="card client-usage" id="client-usage" aria-label="Client usage">
@@ -72,7 +72,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
         {events ? "Show measured flows" : "Show profile connections"}
       </a>}
       <div className="usage-measurements" role="group" aria-label="Traffic measurements">
-        <div><small>{events ? "Profile counter" : "Device counter"}</small><strong>{counter}</strong></div>
+        <div><small>{measured.profileOnly ? "Profile counter" : "Device counter"}</small><strong>{counter}</strong></div>
         {events ? activity && <>
           <div><small>Observed connections</small><strong>{activity.connections.toLocaleString("en-US")}</strong></div>
           <div><small>With a domain</small><strong>{activity.namedConnections.toLocaleString("en-US")}</strong></div>

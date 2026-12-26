@@ -475,10 +475,13 @@ test("profile activity uses recorded connections and isolates applications per c
   const card = page.getByRole("region", { name: "Client usage" });
   await expect(card).toContainText("Not measured");
   await expect(card).toContainText("Observed connections");
-  await expect(card).toContainText("2 connections");
+  await expect(card).toContainText("1,234 connections");
   await expect(card).not.toContainText("0 B");
+  const fits = () => card.evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+  expect(await fits()).toBe(true);
   await card.getByRole("link", { name: /Google Meet/ }).click();
   await expect(card).toContainText("meet.google.com");
+  expect(await fits()).toBe(true);
   await expect(card).not.toContainText("separate.example.invalid");
   await expect(card).not.toContainText("192.0.2.");
   await page.goto(path + "?client=fixture-profile-anyT");
