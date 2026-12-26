@@ -1,10 +1,21 @@
 # DNS & Catalog Intelligence Module Overview
 
+[All modules / Все модули](../README.md) · [System map](../../docs/architecture.md#system-map) · [Карта системы](../../docs/architecture.md#карта-системы)
+
 ## Purpose
 
 DNS & Catalog Intelligence observes DNS lookup evidence, discovers candidate
 domains, reviews managed catalogs and keeps manual rules separate from
 auto-discovered entries.
+
+The routing catalog affects [destination policy](../routing-core/README.md).
+The [application catalog](../traffic-intelligence/README.md#private-catalog-review)
+labels verified names in reports. Each has a separate review process.
+
+Чтобы изменить путь соединения, проверьте [правила доменов](docs/domain-management.md).
+Если трафик идёт верно, но сервис не распознан, начните с
+[проверки имени и приложения](../../docs/traffic-publication.md#пример-расчёта).
+Изменять маршрут для исправления подписи в Console не требуется.
 
 ## Features
 

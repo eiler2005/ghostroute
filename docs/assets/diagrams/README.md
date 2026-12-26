@@ -1,9 +1,112 @@
 # Architecture diagram assets
 
-Architecture images are embedded in Markdown as PNG files, following the existing
-GhostRoute architecture maps in this directory. Current topology diagrams have
-editable, self-contained HTML sources with inline SVG. The raster cover is a
-conceptual illustration; routing details come from the SVG sources and runbooks.
+The [routing and lifecycle maps](#platform-diagrams) use editable HTML and
+inline SVG. The conceptual illustrations below use GPT Image. Each PNG has a
+text equivalent in the linked documentation. Follow the module contract and
+runbook when a schematic omits an operational detail.
+
+## System overview and traffic diagrams
+
+| Read the figure / Смысл схемы | English | Русский | Text and editable diagrams / Описание |
+|---|---|---|---|
+| Connection vs observation · Путь соединения и статистики | [PNG](ghostroute-overview-en.png) | [PNG](ghostroute-overview-ru.png) | [System map](../../architecture.md#system-map) · [Карта системы](../../architecture.md#карта-системы) |
+| Recent data vs historical totals · Два цикла публикации | [PNG](traffic-publication.png) | [PNG](traffic-publication-ru.png) | [Two clocks](../../traffic-publication.md#two-clocks) · [Два независимых цикла](../../traffic-publication.md#два-независимых-цикла) |
+| Attribution · Распознавание | [PNG](traffic-attribution.png) | [PNG](traffic-attribution-ru.png) | [Worked example](../../traffic-publication.md#worked-example) · [Пример расчёта](../../traffic-publication.md#пример-расчёта) |
+
+The two overview figures and the two Russian traffic figures were made with
+the built-in GPT Image tool. For each translation, use the matching English
+PNG above as the source. When changing a boundary, update the text and
+Mermaid or plain-text diagram first. Check each label and arrow against those
+sources in both languages before replacing a figure. Keep all examples synthetic.
+
+### GPT Image prompts · Запросы для GPT Image
+
+<details>
+<summary>ghostroute-overview-en.png</summary>
+
+```text
+Use case: infographic-diagram. Create a premium, landscape 3:2 software documentation figure
+for the top of a GitHub README. A meticulously typeset architectural map of GhostRoute. White
+paper, generous margins. Crisp modern enterprise vector line illustration. Navy #0b172a heavy
+sans-serif type, very pale blue #f8fbff surfaces, delicate rounded frames. Small coherent
+fine-line icons above large functional labels, white space, precise alignments. No decoration
+outside the figure. Single large navy wordmark at upper left "GhostRoute". Divide the page
+into two clean independent horizontal bands with large headings. EXACT diagram content:
+Top band heading "Network traffic". Show laptop and phone together, labelled "Devices",
+pointing right to ONE Wi-Fi router with antennas labelled "Home router". From this router two
+blue paths flow to ONE globe at far right labelled "Internet". The upper path is a direct long
+arrow to the globe, labelled "Direct". The lower path passes through one small server rack
+labelled "VPS egress" then turns up to that same globe. Only these connections. Blue solid
+thin orthogonal arrows pointing in direction of packet travel.
+Bottom band heading "Traffic analysis". A teal dashed arrow connects a little data ledger icon
+labelled "Router observations" to a processing icon labelled "Traffic Intelligence", then a
+teal dashed arrow to a dashboard monitor labelled "Console". Use small, quiet, unmistakable
+teal accents. The bottom band must be independent, no connections across bands. Keep all 3
+nodes horizontally aligned.
+ALL labels must be typeset exactly once, large, readable, accurate. Use ONLY the quoted text,
+no other writing, no numbers, no URLs, no subtitles, no watermark, no gradients, no
+photographic objects, no large shadows. The destination globe and dashboard are different
+elements. No vertically overlapping connectors. Professional technical manual quality.
+```
+
+</details>
+
+<details>
+<summary>ghostroute-overview-ru.png</summary>
+
+```text
+Use case: text-localization. Localize this GhostRoute architecture diagram into Russian.
+Preserve the same white 3:2 landscape canvas, two pale blue panels, wordmark, icons, line
+weights, spacing, solid blue arrow paths and dashed teal arrow paths exactly. Leave
+"GhostRoute", "Traffic Intelligence" and "Console" in Latin characters as in the original.
+Replace only the following English phrases with the specified cleanly typeset Cyrillic.
+"Network traffic" becomes "Маршрутизация". "Devices" becomes "Устройства". "Home router"
+becomes "Домашний роутер". "Internet" becomes "Интернет". "Direct" becomes "Напрямую". "VPS
+egress" becomes "Через VPS". "Traffic analysis" becomes "Анализ трафика". "Router
+observations" becomes "Данные роутера". Fit each text label below the correct icon without
+touching its neighbors. No new arrows, numbers, labels, decorations or explanatory text.
+```
+
+</details>
+
+<details>
+<summary>traffic-publication-ru.png</summary>
+
+```text
+Use case: text-localization. Produce the Russian localization of this exact technical
+illustration. Preserve its white field, landscape aspect ratio, clean navy typography, router
+on the left, single VPS outline, two horizontal paths with the green top row and blue lower
+row, right-hand Console, and placement of the maintenance window. Keep "Traffic Intelligence",
+"VPS", "SQLite" and "Console" in Latin type. Replace "Router RAM" with "RAM роутера" and
+"Flows + DNS" with "Потоки и DNS". Replace "5 min" by "5 мин", "Verified intervals" by
+"Проверка интервалов", "Release Quality" by "Качество релиза", "7 / 90 days" by "7 / 90 дней",
+"Full reader" by "Полный сбор", "Client totals" by "Итоги по клиентам". Use exactly
+"04:15–05:30 МСК" and "Обслуживание" at the bottom. Keep the two lines strictly separate, both
+point RIGHT toward the single Console. Fit a two-line label if needed. No extra text, no new
+elements or arrows.
+```
+
+</details>
+
+<details>
+<summary>traffic-attribution-ru.png</summary>
+
+```text
+Use case: text-localization. Create a Russian localization of the provided extra wide
+technical figure. Preserve overall composition and aspect ratio, white background, very dark
+navy bold geometric type, pale blue cells, exactly four horizontal rows, icons, teal
+right-pointing arrows, and the large Latin title "Traffic Intelligence". Replace all other
+text, using only the exact strings below. Each row has a heading alongside an icon followed by
+three boxes with exactly two arrows between the boxes. Allow clean line breaks. Row 1 heading
+"Домены" and boxes "Потоки и DNS" then "Проверка имени" then "Байты с именем". Row 2 heading
+"Приложения" and boxes "Проверенные имена" then "Одобренный каталог" then "Приложения · CDN ·
+Прочее". Row 3 heading "Клиенты" and boxes "Все записи" then "Группы и суммы" then "Сортировка
+и страницы". Row 4 heading "Выпуск" and boxes "Тесты" then "Активация" then "Проверка или
+откат". Clean Cyrillic typesetting without spelling errors. Keep all labels fully inside their
+cells. No other changes, no watermark, no numbering.
+```
+
+</details>
 
 ## Platform diagrams
 

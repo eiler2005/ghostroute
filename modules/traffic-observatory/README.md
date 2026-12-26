@@ -1,5 +1,16 @@
 # Traffic Observatory Module Overview
 
+[All modules / Все модули](../README.md) · [System map](../../docs/architecture.md#system-map) · [Карта системы](../../docs/architecture.md#карта-системы)
+
+The router records counters and bounded observations without changing
+forwarding. [Evidence](bin/traffic-evidence) feeds [facts v3](bin/traffic-facts).
+[Traffic Intelligence](../traffic-intelligence/README.md) consumes those
+results. Use [traffic-report](bin/traffic-report) for human inspection only.
+
+Роутер снимает показания. Объём по счётчикам и подробности соединений могут
+описывать одни и те же байты. [Как VPS читает наблюдения](../../docs/traffic-publication.md#ru)
+· [Что означают цифры в Console](../../docs/traffic-types.md#измерения-на-dashboard).
+
 [Guarded DNS observation](docs/guarded-dns.md) ·
 [Дополнительный сбор DNS](docs/guarded-dns.md#дополнительный-сбор-dns)
 
@@ -100,11 +111,13 @@ maintenance job uses the last completed LAN sample without sampling again.
 Neither the readers nor the samplers fall back to disk for these histories.
 The [LAN detail window](#lan-detail-in-ram) uses separate limits on every batch.
 
-Console pulls the windows through fixed read-only commands. In combined mode
-`traffic-facts --json --with-evidence` derives both snapshots from one read of
-the source set. The default Console schedule waits 15 minutes after each full
-pass, day and night. A reboot or sustained collection outage can lose unimported
-detail. Volume accounting still uses the independent counters.
+The [five-minute VPS reader](../../docs/traffic-publication.md#two-clocks)
+pulls LAN and DNS observations through fixed read-only commands. Separately,
+the full Console collector can use `traffic-facts --json --with-evidence` to
+derive both snapshots from one read of the source set. A successful full
+pass counts toward the [default 15-minute interval](../ghostroute-console/docs/operator-runbook.md#collection-cadence).
+A reboot or sustained collection outage can lose unimported detail.
+Volume accounting still uses the independent counters.
 The polling interval is independent of byte-counter ownership and the Console
 ingestion interval. Before shortening it, measure successful (not locked or
 load-skipped) sampler runs: elapsed time, child CPU time, available memory and

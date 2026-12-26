@@ -1,10 +1,17 @@
 # Routing Core Module Overview
 
+[All modules / Все модули](../README.md) · [System map](../../docs/architecture.md#system-map) · [Карта системы](../../docs/architecture.md#карта-системы)
+
 ## Purpose
 
-Routing Core owns the production data plane: dnsmasq/ipset classification,
-Merlin firewall hooks, sing-box REDIRECT, home Reality ingress, managed Reality
-egress to the VPS and direct-out fallback for non-managed traffic.
+Routing Core owns router policy and forwarding. For the default split it uses
+dnsmasq and ipset classification, Merlin firewall hooks and sing-box to
+select managed or direct egress. [Ingress channels](../../docs/channels.md)
+and [destination policy](../../docs/routing-policy-principles.md) are separate choices.
+
+Здесь выбирается маршрут. [Наблюдения](../traffic-observatory/README.md)
+помогают проверить решение. Присвоение имени приложения в аналитике
+сохраняет действующие правила и выбранный выход.
 
 ## Features
 

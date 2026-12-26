@@ -15,6 +15,19 @@ local runbooks or historical planning notes.
 
 ## Start Here
 
+[English README](../README.md) · [Русский README](../README-ru.md) · [Modules / Модули](../modules/README.md) · [Diagrams / Схемы](assets/diagrams/README.md#system-overview-and-traffic-diagrams)
+
+| Question | English | Русский |
+|---|---|---|
+| Where do connections and reports go? | [System map](architecture.md#system-map) | [Карта системы](architecture.md#карта-системы) |
+| What does Console measure? | [Measurement scope](traffic-types.md#dashboard-measurements) | [Смысл показателей](traffic-types.md#измерения-на-dashboard) |
+| When do totals change? | [Publication](traffic-publication.md#two-clocks) | [Два цикла публикации](traffic-publication.md#ru) |
+| Why do percentages differ? | [Worked example](traffic-publication.md#worked-example) | [Пример расчёта](traffic-publication.md#пример-расчёта) |
+| Can a change ship? | [Release Quality](release-quality.md) | [Качество релиза](release-quality-ru.md) |
+| How long do results last? | [Storage and maintenance](architecture.md#where-state-lives) | [Хранение и сверка](architecture.md#где-лежат-данные-о-трафике) |
+
+### Platform and access
+
 - [operational-modules.md](operational-modules.md) - canonical module map and ownership table.
 - [architecture.md](architecture.md) - high-level GhostRoute architecture.
 - [router-runtime-map.md](router-runtime-map.md) - sanitized map of what is installed on the ASUS Merlin router, with diagrams and runtime guardrails.
@@ -40,8 +53,11 @@ local runbooks or historical planning notes.
 
 - [modules/routing-core/docs/](../modules/routing-core/docs/) - routing data plane, Channel A and Reality flow.
 - [modules/ghostroute-health-monitor/docs/](../modules/ghostroute-health-monitor/docs/) - health monitor implementation and runbook.
-- [modules/traffic-observatory/docs/](../modules/traffic-observatory/docs/) - traffic reporting and LLM handoff.
-- [modules/ghostroute-console/docs/](../modules/ghostroute-console/docs/) - Console read-only GUI, monitoring semantics, operator runbook, database schema and API contracts.
+- [Traffic Observatory](../modules/traffic-observatory/README.md) — router counters, RAM observations and the v3 fact contract.
+- [Traffic Intelligence](../modules/traffic-intelligence/README.md) — VPS accounting, publication, attribution and release quality.
+- [GhostRoute Console](../modules/ghostroute-console/README.md) — reports, SQLite, server queries and desktop/mobile views.
+- [GhostRoute Guard for Mac](../modules/mac-privacy-guard/README.md) — optional browser policy and diagnostics.
+- [Shared](../modules/shared/README.md) — internal module helpers.
 - [modules/dns-catalog-intelligence/docs/](../modules/dns-catalog-intelligence/docs/) - domain discovery and catalog curation.
 - [modules/performance-diagnostics/docs/](../modules/performance-diagnostics/docs/) - performance troubleshooting.
 - [modules/reality-sni-rotation/docs/](../modules/reality-sni-rotation/docs/) - Reality SNI validation and rotation.

@@ -1,10 +1,19 @@
 # GhostRoute Health Monitor Module Overview
 
+[All modules / Все модули](../README.md) · [System map](../../docs/architecture.md#system-map) · [Карта системы](../../docs/architecture.md#карта-системы)
+
 ## Purpose
 
 GhostRoute Health Monitor is the read-only reliability module for the router +
 VPS setup. It writes local sentinels, `status.json`, Markdown summaries, daily
 digests and disk-based alert ledgers without changing production routing state.
+
+A healthy service can publish incomplete measurements. For matching traffic
+intervals and attribution, check [Release Quality](../../docs/release-quality.md).
+
+При предупреждении о недоступности начните с [проверки служб](docs/stealth-monitor-runbook.md).
+Если службы доступны, но в отчёте пропущены интервалы, проверьте
+[качество данных](../../docs/release-quality-ru.md).
 
 ## Features
 

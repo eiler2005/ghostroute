@@ -1,7 +1,21 @@
 # Traffic Intelligence
 
-[Release Quality](../../docs/release-quality.md) · [Качество релиза](../../docs/release-quality-ru.md)
-· [Architecture / Архитектура](../../docs/adr/0013-release-quality.md).
+[All modules / Все модули](../README.md) · [System map](../../docs/architecture.md#system-map) · [Карта системы](../../docs/architecture.md#карта-системы)
+
+Traffic Intelligence owns the arithmetic behind traffic reports. It consumes
+[observations and facts](../traffic-observatory/README.md), prepares results
+on the VPS and supplies [Console](../ghostroute-console/README.md) and the CLI.
+
+| Component | Input → output | Исполнение |
+|---|---|---|
+| [Reader](vps/fresh-pair.py) · [timer](vps/ghostroute-traffic-feed.timer) | Router RAM → matching facts and evidence | VPS забирает наблюдения каждые пять минут через ограниченный канал |
+| [Watcher](bin/traffic-watch.mjs) | Verified pairs → recent evidence, types and release quality | Изолированный процесс проверяет пару без сетевого доступа |
+| [Accounting](lib/accounting/) | Counters and facts → client totals, attribution and history | Библиотека работает внутри сборщика. Только сборщик записывает итоги в SQLite |
+| [Quality](bin/release-quality.mjs) · [catalog review](bin/catalog-gaps.mjs) | Private results → checks and proposals | Отчёты и предложения. Для изменения каталога требуется отдельное решение оператора |
+
+[Publication](../../docs/traffic-publication.md) · [Два цикла и пример расчёта](../../docs/traffic-publication.md#ru) · [Release Quality](../../docs/release-quality.md) · [Качество релиза](../../docs/release-quality-ru.md) · [ADR 0013](../../docs/adr/0013-release-quality.md)
+
+## Reading the results · Как читать результаты
 
 The worker publishes `release-quality.json` for the CLI and the two traffic
 pages. Its private slot history stays on the VPS. Run
@@ -20,10 +34,12 @@ retention can make this review partial. Keep the requested window explicit.
 [Traffic Intelligence on the VPS](../../docs/traffic-types.md#english) ·
 [Архитектура и эксплуатация](../../docs/traffic-types.md#русский)
 
-The isolated worker in `vps/` reads [five-minute LAN snapshot pairs](../../docs/traffic-publication.md).
-На VPS [пятиминутная публикация](../../docs/traffic-publication.md#ru) выполняется независимо от пересчёта SQLite.
-It publishes diagnostic aggregates for the desktop and mobile traffic views.
-The same calculations are available from the offline CLI.
+Desktop, mobile and the offline CLI can read recent results while the
+collector is still recalculating SQLite history. Compare the same period
+and device set.
+
+Свежие наблюдения доступны на компьютере, телефоне и в CLI даже во время
+пересчёта истории. Перед сравнением проверьте период и состав устройств.
 
 The private worker status also includes [UDP service estimates](../../docs/traffic-types.md#udp-service-estimates-on-the-vps).
 The [tests](tests/udp-services.test.mjs) cover conflicting stream evidence,

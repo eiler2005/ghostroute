@@ -1,6 +1,11 @@
 # Быстрый старт
 
-Пошаговая настройка текущей production-схемы GhostRoute.
+Это руководство по первоначальной установке. Сначала сверьте
+[карту системы](architecture.md#карта-системы), [каналы](channels.md) и
+[границы развёртывания](../ansible/README.md). Для обновления одного
+модуля используйте [его инструкцию](../modules/README.md).
+Шаги 5–8 изменяют инфраструктуру или создают приватные профили.
+Существующие профили сохраняйте при обновлении.
 
 ## 1. Что должно быть готово
 
@@ -10,8 +15,9 @@
 - SSH включен: `Administration -> System -> Enable SSH -> LAN only`.
 - JFFS custom scripts включены.
 - Entware установлен на USB.
-- Старый WireGuard client `wgc1` настроен и подключен, если нужны remote `wgs1` клиенты через резервный канал.
-- WireGuard VPN Server на роутере (`wgs1`) включен, если используются удаленные iPhone/MacBook через роутер.
+- Для удалённых клиентов выберите [домашний вход](channels.md).
+  Старые `wgs1` и `wgc1` в штатном режиме выключены. Они сохранены только
+  для [ручного восстановления](adr/0004-deprecated-wireguard-cold-fallback.md).
 
 ### VPS
 
@@ -103,10 +109,11 @@ clients:
 ./tests/run-fast.sh
 ```
 
-Для изменений Console/UI добавь маленький Playwright smoke:
+Для изменения интерфейса Console проверьте его на локальной тестовой базе.
+Условия запуска и приёмки описаны в [руководстве по тестам](../modules/ghostroute-console/docs/testing.md).
 
 ```bash
-./tests/run-smoke.sh
+(cd modules/ghostroute-console/app && npm run test:e2e:gui)
 ```
 
 Полный локальный compatibility-набор:
@@ -218,60 +225,45 @@ cd ..
 ./modules/ghostroute-health-monitor/bin/router-health-report
 ```
 
-Expected current routing state:
+Штатная схема для домашней сети без индивидуальных исключений
 
 ```text
 br0 TCP     -> STEALTH_DOMAINS / VPN_STATIC_NETS -> nat REDIRECT :<lan-redirect-port> -> sing-box -> Reality
 br0 UDP/443 -> STEALTH_DOMAINS / VPN_STATIC_NETS -> DROP -> TCP fallback
-OUTPUT      -> main routing by default; explicit proxy only for diagnostics
-wgs1        -> VPN_DOMAINS / VPN_STATIC_NETS    -> 0x1000 -> table wgc1 -> wgc1
+OUTPUT      -> main routing by default, explicit proxy only for diagnostics
+wgs1 / wgc1 -> disabled, cold fallback only
 ```
 
-Manual router checks:
+Проверка настроек роутера
 
 ```sh
-netstat -nlp 2>/dev/null | grep ':<lan-redirect-port> '
-iptables -t nat -S PREROUTING | grep <lan-redirect-port>
-iptables -S FORWARD | grep 'dport 443'
-iptables -t mangle -S PREROUTING | grep RC_VPN_ROUTE
-ip rule show | grep -E '0x1000|0x2000'
-ip route show table wgc1
-grep '@wgc1' /jffs/configs/dnsmasq.conf.add
-```
-
-`grep '@wgc1'` должен быть пустым для active dnsmasq config; такие upstreams
-относятся только к legacy/cold-fallback состоянию.
-
----
-
-## 10. First Functional Checks
-
-Warm ipsets:
-
-```sh
-nslookup youtube.com 127.0.0.1
-nslookup ifconfig.me 127.0.0.1
-```
-
-Check LAN path:
-
-```sh
+iptables -t nat -S PREROUTING | grep REDIRECT
+iptables -S FORWARD
 ipset list STEALTH_DOMAINS | awk '/^Number of entries:/ {print $4}'
-iptables -t nat -vnL PREROUTING | grep 'redir ports <lan-redirect-port>'
-tail -100 /opt/var/log/sing-box.log | grep redirect-in
 ```
 
-Check remote `wgs1` path:
-
-```sh
-wg show wgs1 latest-handshakes
-ipset list VPN_DOMAINS | awk '/^Number of entries:/ {print $4}'
-ip route get <resolved-ip> mark 0x1000
-```
+Сверьте правила с [матрицей маршрутов](architecture.md#routing-matrix).
+В штатной конфигурации нет DNS-записей с выходом через старый WireGuard.
+Отдельно проверьте домашний вход с реального клиента.
 
 ---
 
-## 11. What To Read Next
+## 10. Проверка соединений и наблюдений
+
+С домашнего устройства проверьте обычное направление и одно из управляемого
+каталога. Сопоставьте фактический выход с [политикой маршрутов](routing-policy-principles.md).
+Повторите проверку с удалённого клиента через его настроенный канал.
+Проверьте [DNS](dns-policy.md) и [доступность приложения](privacy-assurance.md).
+
+Если установлена Console, дождитесь [первой сверенной публикации](traffic-publication.md#ru).
+Успешное соединение с интернетом и полнота наблюдений проверяются отдельно.
+
+---
+
+## 11. Дополнительные материалы
+
+- [Модули и их задачи](../modules/README.md)
+- [Данные трафика и публикация](traffic-publication.md#ru)
 
 - [architecture.md](architecture.md)
 - [modules/routing-core/docs/channel-routing-operations.md](../modules/routing-core/docs/channel-routing-operations.md)

@@ -1,29 +1,43 @@
 # GhostRoute
 
-### Reality-маршрутизация на ASUS Merlin: домашний ingress для мобильных клиентов и управляемый Reality egress
+### Домашняя маршрутизация и анализ трафика на ASUS Merlin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/eiler2005/ghostroute/actions/workflows/ci.yml/badge.svg)](https://github.com/eiler2005/ghostroute/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Router-ASUS%20Asuswrt--Merlin-blue)](https://github.com/RMerl/asuswrt-merlin.ng)
-[![Routing](https://img.shields.io/badge/Routing-VLESS%2BReality-5B5FC7)]()
-[![Status](https://img.shields.io/badge/Status-Active-brightgreen)]()
+![Routing](https://img.shields.io/badge/Routing-VLESS%2BReality-5B5FC7)
+![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 
-> Домашние устройства работают как обычно. Роутер сам решает, какой канал нужен каждому направлению.
+**[English version](README.md)**
 
-**[English version ->](README.md)**
+GhostRoute работает на роутере ASUS с Asuswrt-Merlin. Домашним устройствам
+не нужны отдельные приложения. Обычный трафик идёт напрямую, выбранные
+направления — через VPS. Удалённые клиенты могут подключаться через дом.
+На VPS работает аналитика для веб-консоли на компьютере и телефоне.
 
-![GhostRoute: домашний вход и управляемая маршрутизация](docs/assets/diagrams/ghostroute-cover.png)
+[Быстрый старт](#быстрый-старт) · [Архитектура](docs/architecture.md#карта-системы) · [Модули](modules/README.md) · [Экраны Console](modules/ghostroute-console/README.md#console-preview) · [Справочник](docs/README.md)
 
-Политика документации: English README — developer-facing ground truth; русская
-версия — operator-facing summary. Если EN и RU расходятся, источник истины —
-EN. Расширенные технические разделы (Quick Start, ADR index, Demo, полная
-таблица каналов) намеренно живут только в EN, чтобы не дублировать дрейф.
+![Устройства выходят в интернет напрямую или через VPS. Отдельно показан путь наблюдений от роутера через Traffic Intelligence в Console.](docs/assets/diagrams/ghostroute-overview-ru.png)
 
-Карта того, что установлено на ASUS Merlin router, с runtime-файлами,
-watchdog'ами и схемами каналов:
-[`docs/router-runtime-map.md`](docs/router-runtime-map.md).
-[Версии ПО и правила обновления](docs/runtime-inventory.md) отдельно учитывают
-проверенные runtime-версии, зависимости репозитория и цели будущего деплоя.
+**Сплошные линии** показывают путь соединения. Выход выбирает
+[Routing Core](modules/routing-core/README.md). **Пунктир** показывает путь данных
+для отчётов. VPS забирает наблюдения с роутера, [Traffic Intelligence](modules/traffic-intelligence/README.md)
+готовит результаты, [Console](modules/ghostroute-console/README.md) их отображает.
+Компьютер оператора можно выключить.
+
+| Задача | С чего начать |
+|---|---|
+| Разобраться, куда идёт соединение | [Каналы](docs/channels.md) → [Правила маршрутизации](docs/routing-policy-principles.md) |
+| Понять цифры в Console | [Какие байты учитываются](docs/traffic-types.md#измерения-на-dashboard) → [Когда меняются итоги](docs/traffic-publication.md#ru) |
+| Проверить пропуски в данных | [Качество релиза](docs/release-quality-ru.md) → [Расписание сборщика](modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) |
+| Изменить один компонент | [Модули и команды](docs/operational-modules.md) → [Тесты](docs/testing.md) → [Развёртывание](ansible/README.md) |
+
+<details>
+<summary>Версии ПО, совместимость и административный доступ</summary>
+
+[Карта роутера](docs/router-runtime-map.md) показывает установленные службы,
+файлы, проверки и схемы каналов. [Версии ПО и правила обновления](docs/runtime-inventory.md)
+разделяют установленные версии, зависимости репозитория и цели обновлений.
 Для входа с Mac через Tailscale и восстановления по LAN или через бастион
 см. [инструкцию по SSH](docs/router-management-access.md). Порядок проверки
 событий входа и ротации описан в [регламенте аудита VPS](https://github.com/eiler2005/praefectus-ai/blob/main/docs/runbooks/security-audit.md).
@@ -35,39 +49,37 @@ watchdog'ами и схемами каналов:
 состояние роутера, активные пробы и подтверждение с реального клиента.
 [Замена внешнего выхода](modules/routing-core/docs/managed-egress-profile-rotation.md)
 поддерживает TCP или gRPC с Reality с сохранением пользовательских QR и профилей.
-Смежная карта VPS-стороны для Channel M, GhostRoute Console и routing/app
-поверхностей:
-[`praefectus-ai/docs/vps-runtime-map.md`](https://github.com/eiler2005/praefectus-ai/blob/main/docs/vps-runtime-map.md).
+[Карта VPS](https://github.com/eiler2005/praefectus-ai/blob/main/docs/vps-runtime-map.md) описывает канал M, Console и сетевые службы.
 
-## Инженерные highlights
+[Английская версия](README.md) служит техническим справочником. Здесь основной
+акцент на эксплуатации.
+</details>
 
-Что демонстрирует проект (с пруфами в репо):
+## Как устроен проект
 
-- **Архитектура** — module-native платформа с независимыми владельцами модулей,
-  у каждого свой runtime, доки и тесты. См.
-  [`docs/operational-modules.md`](docs/operational-modules.md) и
-  [`docs/adr/`](docs/adr/).
-- **Тестирование** — слоистая пирамида (static -> mock/fixture -> smoke ->
-  Playwright e2e), CI на каждый push/PR
-  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); подробности —
-  [`docs/testing.md`](docs/testing.md).
-- **Безопасность** — секреты вне git (Vault), `secret-scan` gate в CI,
-  **role-only** тулинг: печатает только мнемо-роли, резолвит endpoint-ы из Vault
-  локально и маскирует IP/host/user в операторских сводках. Сырые отчёты
-  остаются приватными; доступ оператора и Console разделён ключами и
-  ограничителем команд. См. [`SECURITY.md`](SECURITY.md).
-- **Product thinking** — явная модель каналов, измеримые SLO
-  ([`docs/operational-slos.md`](docs/operational-slos.md)), продуманный
-  egress-failover; постановка задачи — [`docs/prd.md`](docs/prd.md).
-- **Operability & DX** — read-only health-мониторы, recovery-verification,
-  детерминированные `deploy.sh`/`verify.sh`, ADR-дисциплина, bilingual-доки.
+- **Архитектура.** [Схема системы](docs/architecture.md#карта-системы) показывает
+  путь соединения и путь статистики. [Справочник](docs/operational-modules.md)
+  связывает модули с командами и тестами. [Журнал решений](docs/adr/) объясняет
+  выбор архитектуры.
+- **Тестирование.** [Автоматические проверки](.github/workflows/ci.yml)
+  охватывают контракты данных, тестовые наборы и интерфейс.
+  [Как запустить нужные тесты](docs/testing.md).
+- **Безопасность.** Секреты хранятся вне Git. У оператора и Console разные
+  ключи доступа к роутеру. Команды Console ограничены, исходные отчёты остаются
+  приватными. [Правила безопасности](SECURITY.md).
+- **Эксплуатация.** [Цели проекта](docs/prd.md) и [показатели надёжности](docs/operational-slos.md)
+  помогают оценивать изменения. Для проверки и восстановления есть
+  [отдельный модуль](modules/recovery-verification/README.md).
 
 ## Обслуживание и очистка
 
-[Обслуживание и очистка](docs/maintenance-and-retention.md): что можно удалять
-на VPS, какие данные и образы сохранять для отката. Console хранит историю
+[Карта хранения](docs/architecture.md#где-лежат-данные-о-трафике) объясняет,
+какие данные остаются в RAM, на USB и на VPS. [Правила очистки](docs/maintenance-and-retention.md)
+описывают, что можно удалить и что сохранить для отката. Console хранит историю
 трафика до 14 дней. Для месячного бюджета до 31 дня остаются суточные итоги
 по клиентам без адресов назначения. Сырые данные удаляются раньше.
+Для [качества релиза](docs/release-quality-ru.md) действуют свои сроки. Подробные
+данные хранятся семь дней, суточные сводки позволяют сравнить 14, 30 и 90 дней.
 
 [Постквантовая миграция](docs/post-quantum-migration.md) описывает проверку
 REALITY, сертификатов и поэтапное обновление управленческой сети.
@@ -250,9 +262,10 @@ Mac, ASUS и оба VPS используют Tailscale 1.106.4. На тунне�
 его байты могут остаться без категории. Доли приложений считаются от объёма
 измеренных потоков, включая потоки без имени. [Подробнее о расчёте](modules/ghostroute-console/docs/data-pyramid.md#accounting-and-attribution-boundaries).
 
-По умолчанию полный сбор запускается через 15 минут после завершения
-предыдущего. Дождитесь окончания обработки и обновите страницу. Если
-сумма не меняется, [проверьте время расчёта](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change).
+[Свежие наблюдения](docs/traffic-publication.md#ru) поступают независимо от
+пересчёта истории. По умолчанию время успешного полного сбора входит в интервал
+15 минут. Между запусками остаётся минимум три минуты. Если сумма не меняется,
+[проверьте время расчёта](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change).
 До 01:00 МСК почасовой график показывает одну точку. Её значение может
 расти при каждом пересчёте.
 
@@ -379,11 +392,11 @@ Dropbear работает из прошивки, а постоянные пра�
 монтирование исчезнет. [Проверки и возврат в штатный режим](modules/recovery-verification/docs/usb-replacement.md#emergency-dns-mode-until-usb-replacement).
 
 В обоих режимах раз в пять минут роутер запускает [сбор данных о LAN, DNS и маршрутах](modules/traffic-observatory/README.md).
-Результаты хранятся в ограниченных буферах оперативной памяти. Console забирает
-их при полном сборе. По умолчанию после каждого полного сбора Console ждёт
-15 минут, прежде чем поставить следующий в очередь. Перезагрузка роутера
-стирает ещё не переданную детализацию. Объём трафика измеряют отдельные
-счётчики устройств. Каждая служба по-прежнему ведёт собственные журналы.
+Результаты хранятся в ограниченных буферах оперативной памяти. VPS читает их
+для [свежих наблюдений и пересчёта истории](docs/traffic-publication.md#ru).
+При перезагрузке теряются ещё не переданные подробности соединений.
+Объём трафика измеряют отдельные счётчики устройств. Каждая служба
+по-прежнему ведёт собственные журналы.
 При ошибках EXT4 запланируйте [проверку отключённого накопителя](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors).
 Даже если новые ошибки перестали появляться, целостность раздела нужно проверить.
 
@@ -408,74 +421,63 @@ Dropbear работает из прошивки, а постоянные пра�
 
 ## Операционные модули
 
-GhostRoute устроен как небольшая операционная платформа вокруг routing core, а
-не просто набор firewall-скриптов:
+У каждого модуля есть описание кода и проверок. Если известен только симптом,
+начните со [справочника модулей](modules/README.md).
 
-- **GhostRoute Guard для Mac** — нативное SwiftUI-приложение и popup с автоматической
-  проверкой и обязательным proxy для чувствительного каталога обычного Chrome,
-  обычной сетью Mac для остальных сайтов, отдельной опцией внешнего PAC и дополнительным защищённым
-  профилем Chrome через проверенный proxy-шлюз и журналом
-  решений шлюза и событий блокировщика обычного Chrome в памяти. Из приложения
-  доступны управление Chrome-агентом, явная HTTP-диагностика одной вкладки и
-  временный просмотр ответа; справка встроена в приложение и расширение.
+- **GhostRoute Guard для Mac** — приложение и расширение Chrome.
+  Для выбранных доменов Guard проверяет доступность прокси. Остальные
+  сайты открываются через обычную сеть Mac. Доступны отдельный защищённый
+  профиль, журнал в памяти и диагностика одной вкладки.
   См. [модуль и установку](modules/mac-privacy-guard/README.md).
   [Руководство пользователя](modules/mac-privacy-guard/docs/user-guide.md) ·
   [Тесты и приёмка](modules/mac-privacy-guard/tests/README.md).
   [Визуальное руководство: маршруты Chrome, компоненты и состояния](docs/assets/diagrams/ghostroute-guard-ru.html).
-- **Routing Core** — production data plane: классификация через dnsmasq/ipset,
-  sing-box REDIRECT, selected full-VPS TPROXY и home Reality ingress, managed
-  Reality egress на VPS, direct-out fallback для non-selected non-managed
-  traffic и WireGuard cold fallback.
-- **Модуль мониторинга работоспособности GhostRoute** — read-only контроль
-  схемы router + VPS. Он формирует локальные `STATUS_OK` / `STATUS_FAIL`,
-  `status.json`, Markdown-сводки, daily digest и alert-журналы на диске
-  роутера, не меняя production routing state.
-- **Traffic Observatory** — отчеты по WAN, LAN/Wi-Fi, Home Reality QR-клиентам,
-  популярным назначениям и возможным ошибкам split-routing. По умолчанию
-  вывод безопасно редактирует имена устройств, но локально может показывать
-  понятные алиасы.
-- **GhostRoute Console** — read-only web-консоль над подготовленными
-  evidence-снимками: route, traffic, client, health, live и catalog. Полные
-  desktop-страницы плюс компактные mobile `/m`-страницы; консоль читает
-  готовые модели, а не управляет роутером/VPS. См.
-  [modules/ghostroute-console/README.md](modules/ghostroute-console/README.md).
-- **Routing Policy Principles** — компактный contract: endpoint policy, channel
-  ingress, router managed split и VPS/home egress. См.
-  [docs/routing-policy-principles.md](docs/routing-policy-principles.md).
-- **DNS Policy** — channel proof guidance: главное — отсутствие DNS leak в
-  мобильного оператора; resolver geography через BrowserLeaks — вторичный
-  consistency-сигнал. См. [docs/dns-policy.md](docs/dns-policy.md).
-- **DNS & Catalog Intelligence** — наблюдение за DNS lookup, discovery доменов
-  и обслуживание managed-каталогов. Модуль помогает понять, какие домены
-  использует конкретный сервис, разделяет ручные и auto-discovered правила и
-  наполняет `STEALTH_DOMAINS` / `VPN_STATIC_NETS` без VPN-приложений на
-  домашних устройствах.
-- **Performance Diagnostics Toolkit** — диагностика latency, retransmits,
-  TCP tuning, MSS clamp, keepalive и симптомов LTE/Home Reality, чтобы
-  проблемы быстродействия разбирать отдельно от корректности маршрутизации.
-- **SNI Rotation Guide for Reality** — operational guide для проверки, ротации
-  и документирования Reality cover SNI: совместимость, regional reachability и
-  rollback-сценарии.
-- **Client Profile Factory** — локальная генерация и очистка QR/VLESS-профилей
-  из Ansible Vault: отдельные flows для router identity, home-mobile клиентов,
-  emergency-профилей и будущих Channel B/C artifacts. Сгенерированные
-  credentials остаются вне git.
-- **Secrets Management** — Ansible Vault templates, правила хранения локальных
-  секретов, изоляция generated artifacts и repo-specific `secret-scan`, который
-  ловит реальные URI, UUID, ключи, публичные endpoints и production literals до
-  push.
-- **Recovery & Verification Toolkit** — `verify.sh`, Ansible verification,
-  incident runbooks и явные cold-fallback скрипты для контролируемого ручного
-  восстановления, если Reality, VPS, DNS или routing invariants ушли в drift.
+- **[Routing Core](modules/routing-core/README.md)** — классификация через dnsmasq и ipset, перенаправление
+  соединений в sing-box, домашний вход Reality и выбор между прямым выходом
+  и VPS. Для отдельных клиентов есть режим полного выхода через VPS.
+- **[GhostRoute Health Monitor](modules/ghostroute-health-monitor/README.md)** — проверка доступности роутера и VPS,
+  локальные отчёты, предупреждения и оценка риска изменений перед выпуском.
+- **[Traffic Observatory](modules/traffic-observatory/README.md)** — счётчики WAN и клиентов, данные о соединениях,
+  DNS и маршрутах. Отчёты по умолчанию скрывают имена устройств.
+- **Traffic Intelligence** — [аналитика на VPS](modules/traffic-intelligence/README.md)
+  рассчитывает объёмы по клиентам, определяет домены и приложения, проверяет
+  [полноту и качество данных](docs/release-quality-ru.md). Каждое изменение
+  каталога приложений требует отдельного решения оператора.
+- **GhostRoute Console** — [сборщик и интерфейс](modules/ghostroute-console/README.md)
+  ведут очередь импорта, сохраняют историю в SQLite и показывают готовые
+  данные на компьютере и телефоне. [Архитектура Console](docs/ghostroute-console-architecture.md).
+- **Принципы маршрутизации** — [политика клиента, выбор входа и выхода](docs/routing-policy-principles.md).
+- **Политика DNS** — [как проверить путь DNS-запроса](docs/dns-policy.md).
+  География резолвера служит вспомогательным признаком.
+- **[DNS & Catalog Intelligence](modules/dns-catalog-intelligence/README.md)** — наблюдение за DNS, поиск доменов
+  и проверка каталога маршрутизации. Ручные и автоматически обнаруженные
+  записи хранятся отдельно.
+- **[Performance Diagnostics Toolkit](modules/performance-diagnostics/README.md)** — диагностика задержек, повторных
+  передач и проблем с пропускной способностью.
+- **[SNI Rotation Guide for Reality](modules/reality-sni-rotation/README.md)** — проверка совместимости, смена SNI
+  и порядок возврата к предыдущим настройкам.
+- **[Client Profile Factory](modules/client-profile-factory/README.md)** — локальная подготовка профилей и QR из Ansible
+  Vault. Приватные файлы остаются вне Git.
+- **[Secrets Management](modules/secrets-management/README.md)** — шаблоны Vault и проверка репозитория на случайную
+  публикацию ключей и других секретов.
+- **[Recovery & Verification Toolkit](modules/recovery-verification/README.md)** — проверка состояния через `verify.sh`
+  и Ansible, инструкции по восстановлению и ручному переходу на резерв.
+- **Shared** — [общие функции](modules/shared/README.md) для нескольких модулей.
 
-Вместе эти модули делают репозиторий auditable: routing, health, traffic,
-performance и recovery описаны как отдельные операционные поверхности с
-read-only диагностикой и явными ручными шагами восстановления. Полная карта
-модулей: [docs/operational-modules.md](docs/operational-modules.md).
+[Команды, границы ответственности и проверки](docs/operational-modules.md)
+· [Состояние каналов](docs/channels.md).
 
 ---
 
 ## Архитектура в одном срезе
+
+[Карта системы](docs/architecture.md#карта-системы) связывает маршрутизацию,
+аналитику и развёртывание. Ниже подробнее показано, как выбирается выход.
+
+![Домашние входы и три варианта выхода](docs/assets/diagrams/ghostroute-routing-ru.png)
+
+[Редактируемые схемы маршрутов, запуска и восстановления](docs/assets/diagrams/ghostroute-platform-ru.html)
+· [English](docs/assets/diagrams/ghostroute-platform-en.html).
 
 ```text
                          Control machine
@@ -539,7 +541,9 @@ Operational layer:
   Routing Core        -> dnsmasq/ipset/sing-box/Reality split
   Runtime Supervisor  -> reboot recovery, watchdog crons, firewall stabilization
   Health Monitor      -> STATUS_OK/FAIL, summaries, local alerts
-  Traffic Observatory -> WAN/LAN/Home Reality usage and routing checks
+  Traffic Observatory  -> счётчики, наблюдения и traffic-facts v3
+  Traffic Intelligence -> итоги на VPS, распознавание и качество релиза
+  GhostRoute Console   -> очередь сбора, история SQLite и интерфейс
   DNS Intelligence    -> lookup evidence, domain discovery, catalog review
   Performance Toolkit -> RTT/retransmit/TCP/MSS diagnostics
   SNI Rotation Guide  -> Reality cover validation, rotation, rollback
@@ -758,13 +762,16 @@ modules/
   routing-core/
   ghostroute-health-monitor/
   traffic-observatory/
+  traffic-intelligence/
   ghostroute-console/
+  mac-privacy-guard/
   dns-catalog-intelligence/
   performance-diagnostics/
   reality-sni-rotation/
   client-profile-factory/
   secrets-management/
   recovery-verification/
+  shared/
 
 scripts/
   README.md                       # reserved for future cross-repo utilities
@@ -866,10 +873,10 @@ ingress clients были активны, какие сайты/приложен�
 нулевым байтом и выводит в stderr только их количество. Счётчики событий
 в таком отчёте неполные. Проверьте ошибки накопителя перед оценкой следующего
 интервала. Журналы на роутере и объёмы в `traffic-facts` остаются без изменений.
-Интерпретация трафика вынесена отдельно: `traffic_facts` хранит байты,
-DNS/route evidence и accounting status, а Traffic Intelligence пишет labels,
-объяснения и dry-run decision candidates для Console `/intelligence`. Этот слой
-не меняет routing, blocking, managed domains или accounting.
+[Traffic Intelligence](modules/traffic-intelligence/README.md) готовит на VPS
+итоги за выбранные периоды. Отдельно модуль формирует метки, объяснения
+и предложения для страницы `/intelligence`. Просмотр этих рекомендаций
+сохраняет исходные объёмы и правила маршрутизации.
 Байты Home Reality профилей входят в trusted pipeline только когда ingress
 counter привязан к профилю (`home_reality_samples` -> `Home Reality ingress`
 или sing-box destination facts). Непрофильные `remote:*` ingress counters
@@ -977,7 +984,9 @@ runtime layout, secret handling, public command structure и monitoring contract
 | [0008](docs/adr/0008-channel-c-live-compatibility-and-native-naive-blocker.md) | Зафиксирована Channel C live compatibility и блокер native Naive. |
 | [0009](docs/adr/0009-managed-dns-dnscrypt-backed-forwarder.md) | Managed DNS остаётся на dnscrypt-backed forwarding; public VPS 443 открыт под Reality, public DNS 53 закрыт. |
 | [0010](docs/adr/0010-channel-a-selected-full-vps.md) | Channel A selected full-VPS override для выбранных домашних Wi-Fi/LAN устройств и Home Reality профилей. |
+| [0011](docs/adr/0011-whitelist-mode-posture.md) | Определить границы режима белого списка. |
 | [0012](docs/adr/0012-separate-post-quantum-transport-and-identity.md) | Разделить гибридный обмен, проверку подлинности и совместимость профилей. |
+| [0013](docs/adr/0013-release-quality.md) | Разделить проверку полноты учёта, доменов и приложений. |
 
 Полный индекс и условия добавления нового ADR: [docs/adr/](docs/adr/).
 

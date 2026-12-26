@@ -78,8 +78,15 @@ available from this contract.
 The Console runner starts one collector at a time in arrival order. A long full
 pass may delay light and live polls. A waiting poll starts its timeout only when
 its child starts. Repeated requests for a running or queued source are logged
-and coalesced. The next interval starts when that source finishes, so an overdue
-poll runs once. Shutdown cancels pending work and signals the active child.
+and coalesced. Light and live jobs wait their full interval after completion.
+For [full collection](operator-runbook.md#collection-cadence), the queue
+counts a successful shorter run toward its interval, leaving at least three
+minutes of rest at the default setting. Failures, skips and runs lasting at
+least the configured interval get a full pause. Missed polls never trigger
+catch-up jobs. The [five-minute reader](../../../docs/traffic-publication.md)
+operates outside this queue.
+
+Shutdown cancels pending work and signals the active child.
 On timeout the runner sends SIGTERM. After a timeout or shutdown signal, the
 child has five seconds to exit before the runner sends SIGKILL. The queue waits
 for the child's close event. The next lock acquirer checks the recorded owner

@@ -1,5 +1,17 @@
 # GhostRoute Console
 
+[All modules / Все модули](../README.md) · [System map](../../docs/architecture.md#system-map) · [Карта системы](../../docs/architecture.md#карта-системы)
+
+Console displays [prepared traffic data](../traffic-intelligence/README.md).
+The collection queue and SQLite writer live here. The Traffic Intelligence
+library owns byte arithmetic, domain and application attribution. The
+[recent feed](../../docs/traffic-publication.md) updates independently.
+
+Интерфейс выбирает период и клиента, показывает готовые итоги и разбивает
+списки на страницы. Правила подсчёта задаёт Traffic Intelligence.
+[Как читать время публикации](../../docs/traffic-publication.md#как-читать-время)
+· [Проверки данных и интерфейса](docs/testing.md).
+
 [Traffic Intelligence stability checks](../../docs/traffic-types.md#stability-checks)
 ([Проверка стабильности](../../docs/traffic-types.md#проверка-стабильности))
 cover the paired snapshots, worker output and coverage card on desktop and mobile.
@@ -21,9 +33,11 @@ across upgrades. Full and light jobs reject older accounting windows.
 Live and DNS jobs check event and source window times before publication.
 
 Scheduled full, light and live jobs run one at a time in arrival order.
-A full run has 35 minutes for collection and publication. The 15-minute
-interval starts after completion. A waiting job starts its own timeout
-when it launches. Check [collector timing and recovery](docs/operator-runbook.md)
+A full run has 35 minutes for collection and publication. A successful
+run shorter than the default 15-minute interval counts toward that interval,
+with at least three minutes of rest. A failure, skip or run lasting the
+interval or longer waits a full interval. A queued job starts its own timeout
+when it launches. Check [collector timing](docs/operator-runbook.md#collection-cadence)
 before starting a manual job. During a rebuild, Flow Explorer continues to
 show the latest published sessions from the current Moscow day.
 
@@ -78,11 +92,11 @@ Alarm acknowledgement metadata stays on the VPS. See
 
 ### Read-only operational workbench for GhostRoute routes, clients and health
 
-[![Status](https://img.shields.io/badge/Status-Active-brightgreen)]()
-[![Mode](https://img.shields.io/badge/Mode-Read--only-2F80ED)]()
-[![Mobile](https://img.shields.io/badge/Mobile-%2Fm%20no--JS%20health-5B5FC7)]()
-[![Tests](https://img.shields.io/badge/Tests-Functional%20%2B%20Performance-18A058)]()
-[![Safety](https://img.shields.io/badge/Safety-No%20runtime%20deploys-F2B84B)]()
+![Status](https://img.shields.io/badge/Status-Active-brightgreen)
+![Mode](https://img.shields.io/badge/Traffic%20views-Read--only-2F80ED)
+![Mobile](https://img.shields.io/badge/Mobile-%2Fm%20no--JS%20health-5B5FC7)
+![Tests](https://img.shields.io/badge/Tests-Functional%20%2B%20Performance-18A058)
+![Safety](https://img.shields.io/badge/Safety-No%20runtime%20deploys-F2B84B)
 
 Documentation policy: English docs are the developer-facing ground truth. The
 Console UI and module docs should describe factual read-only evidence, not imply

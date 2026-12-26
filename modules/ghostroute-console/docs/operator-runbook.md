@@ -218,9 +218,11 @@ measurements and check both conditions before closing a latency issue.
 
 Desktop Dashboard and Mobile Home display the last published traffic window
 at page load. Reload the page to read a newer window. Reloading leaves the
-collector schedule unchanged. With the default interval, a full pass that
-finishes at 10:00 can start its next pass at 10:15. If processing takes three
-minutes, expect new totals around 10:18 or later if another job is running.
+collector schedule unchanged. With the default interval, a successful full
+pass from 10:00 to 10:03 can start its next pass at 10:15. If processing
+again takes three minutes, expect new totals around 10:18 or later if another
+job is running. See [timing examples](../../../docs/traffic-publication.md#reading-the-timestamps)
+and [примеры расписания](../../../docs/traffic-publication.md#как-читать-время).
 
 1. Open **Fresh** and compare **Traffic** and **Summary**. The header uses
    the newest source of any kind at render time. A light or live update can
@@ -243,9 +245,10 @@ before a second point appears.
 Open [Release Quality](../../../docs/release-quality.md) on either traffic
 page. Verify the displayed revision against the activated build and use
 `node bin/release-quality.mjs status` in the worker. A healthy container
-can be waiting for a complete window. The next full job is scheduled after
-the preceding job finishes. Compare job duration plus sleep with observed
-timestamps. [Инструкция на русском](../../../docs/release-quality-ru.md).
+can be waiting for a complete window. Check the [five-minute reader](../../../docs/traffic-publication.md#two-clocks)
+and the time of the last verified poll. A successful full collection alone
+cannot establish that the worker received all nine receipts.
+[Инструкция на русском](../../../docs/release-quality-ru.md).
 
 Run `./tests/run-traffic.sh --quality` from the trusted control checkout.
 Check the machine status and both coverage ratios. A fresh Console header

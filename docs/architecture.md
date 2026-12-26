@@ -1,23 +1,84 @@
 # Архитектура GhostRoute
 
+[System map](#system-map) · [Карта системы](#карта-системы) · [Модули](../modules/README.md) · [Каналы](channels.md) · [Хранение](#где-лежат-данные-о-трафике) · [Сбор и анализ](#observability-console-and-traffic-intelligence) · [Развёртывание](#ansible-deployment-boundaries)
+
+## System map
+
+![The router chooses a direct or managed exit. A separate path carries observations to the VPS and reports to Console.](assets/diagrams/ghostroute-overview-en.png)
+
+Read each row from left to right. Home devices reach the router over LAN
+or Wi-Fi. Remote clients enter through their configured channels. Routing Core uses
+the client policy and destination to choose the exit. A direct connection can
+still appear in a report on the VPS. The VPS retrieves its measurements
+through a restricted, read-only interface.
+
+Two jobs can publish at different times. A five-minute reader supplies recent
+evidence to an isolated analyzer. The serialized collector uses the same
+accounting contract and more sources to build history in SQLite. Both paths
+serve Console without an operator laptop. If analysis stalls, the last
+published report ages while the router keeps its forwarding policy. An
+outage of a VPS that also carries traffic can affect connections using that exit.
+
+[Follow a measurement](traffic-publication.md) · [Find the owning module](../modules/README.md) · [Locate stored data](#where-state-lives) · [Choose a deployment scope](#ansible-deployment-boundaries)
+
+## Карта системы
+
+![Роутер выбирает прямой выход или VPS. Наблюдения поступают в аналитику отдельно от соединений.](assets/diagrams/ghostroute-overview-ru.png)
+
+**Пример.** Ноутбук загружает файл напрямую. Роутер видит соединение и снимает
+показания счётчика. VPS позже забирает эти сведения для отчёта. Поэтому в Console
+на VPS можно видеть прямые соединения, хотя содержимое файла через VPS не шло.
+Для клиента с политикой полного выхода через VPS изменится путь файла.
+Принцип измерения останется тем же.
+
+```text
+Соединение
+  LAN / Wi-Fi ─────────┐
+  удалённый клиент ────┴─► роутер ─► политика клиента и назначения
+        через свой вход                    ├─► домашний выход ─► интернет
+                                           └─► выход через VPS ─► интернет
+
+Наблюдения                         Обработка на VPS
+  роутер ─► счётчики и снимки ─┬─► свежие данные ─► качество ─► CLI и Console
+                               └─► полный сбор ─► SQLite ─► история в Console
+
+Управление
+  оператор ─► проверка и выбор модуля ─► Ansible ─► роутер или VPS
+```
+
+Стрелки наблюдений обозначают движение данных. Запрос начинает VPS через
+[отдельный сервисный ключ](console-router-ssh-access.md). Анализатор читает
+снимки без сетевого доступа. Задержка публикации оставляет в отчёте прежнее
+время измерения. Политику маршрутизации по результатам анализа он не меняет.
+Отказ самого VPS может затронуть и выход в интернет, если этот узел также
+обслуживает выбранный маршрут.
+
+| Где выполняется работа | Кто отвечает | Что можно проверить |
+|---|---|---|
+| Роутер | [Routing Core](../modules/routing-core/README.md) и [Traffic Observatory](../modules/traffic-observatory/README.md) | [Путь пакета](#packet-flow), [показания и границы измерений](traffic-types.md#измерения-на-dashboard) |
+| VPS, сетевой выход | Службы входа и выхода для выбранного канала | [Матрица маршрутов](#routing-matrix), [работоспособность](../modules/ghostroute-health-monitor/README.md) |
+| VPS, аналитика | [Traffic Intelligence](../modules/traffic-intelligence/README.md) | [Время измерения, сверка интервалов и хранение](traffic-publication.md#ru) |
+| VPS, сбор и интерфейс | [Console](../modules/ghostroute-console/README.md) | [Очередь и SQLite](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence), [вывод на компьютере и телефоне](../modules/ghostroute-console/README.md#console-preview) |
+| Компьютер оператора | [Ansible](../ansible/README.md), [профили](../modules/client-profile-factory/README.md) и [восстановление](../modules/recovery-verification/README.md) | Проверки перед изменением и после него. Штатный сбор автономен |
+
+Ниже уровни 0–3 описывают выбор маршрута. Они не задают порядок сбора
+статистики и не соответствуют отдельным контейнерам.
+
 ![GhostRoute: домашние входы и выбор выхода](assets/diagrams/ghostroute-routing-ru.png)
 
-[Редактируемые схемы маршрутов, запуска и recovery-копий](assets/diagrams/ghostroute-platform-ru.html)
+[Редактируемые схемы маршрутов, запуска и восстановления](assets/diagrams/ghostroute-platform-ru.html)
 · [English](assets/diagrams/ghostroute-platform-en.html) ·
 [Инженерный план](routing-assurance-roadmap.md).
 
 ## Коротко
 
-Текущая architecture model — layered routing setup: endpoint/client routing,
-managed channels, home router и VPS egress. Channel A остается основным
-Reality-first router data plane без активного legacy WireGuard. Channel B
-реализован как production home-first lane для selected device-client profiles.
-Channel C — home-first selected-client lane with C1-sing-box Naive as the
-stealth-primary design and C1-Shadowrocket HTTPS CONNECT as a proven
-compatibility path. C1-Shadowrocket is live-proven and persisted. C1-sing-box
-is router-side server-ready but client-blocked on the tested iPhone SFI
-`1.11.4`. Channel M supports applications with regional egress requirements
-through an isolated service policy.
+Канал A обслуживает автоматическую маршрутизацию домашних устройств и
+домашний вход Reality. Для выбранных клиентов есть отдельные входы B и C.
+У канала C проверен вариант C1-Shadowrocket с HTTPS CONNECT. Серверный
+вариант C1-sing-box Naive готов, но его использование ограничено поддержкой
+на стороне клиента. Подробности и версии собраны в [описании канала C](channel-c.md).
+Канал M обслуживает отдельную политику регионального выхода. Старый WireGuard
+сохранён для ручного восстановления и в штатном режиме выключен.
 
 Channel anyT — production-вход AnyTLS/TLS для восьми закреплённых клиентских
 импортов. Он использует отдельный `sing-box-atls`, общий смысл sensitive / managed /
@@ -244,7 +305,35 @@ peer-набора через `sync-peers` меняет только записи
 [ADR о разделении обмена и подписи](adr/0012-separate-post-quantum-transport-and-identity.md)
 · [Результаты и остаточные риски](post-quantum-status.md)
 
+## Where state lives
+
+The normal storage layout assumes a writable USB drive. Two separate SQLite
+databases serve different purposes. A completed VPS import survives a router
+restart. An observation still held only in router RAM can be lost.
+
+| Location | Contents | Lifetime and owner |
+|---|---|---|
+| Router RAM | Bounded flow, DNS and route observations | [Traffic Observatory](../modules/traffic-observatory/README.md#lan-detail-in-ram) rotates the windows. A reboot clears them. |
+| Router USB | Entware, service files and logs, counter history, isolated-channel SQLite, JSONL export and cursors | [Channel intervals and gaps](maintenance-and-retention.md#what-can-be-cleaned) expire after eight days. Services manage their own logs. |
+| VPS, Console SQLite | Imported facts, client history and prepared totals | [Retention by table](maintenance-and-retention.md#console-traffic-policy) ranges from short-lived detail to 14 days of history and 31 days of daily budget totals. |
+| VPS, private quality history | Verified intervals, detailed reports and compact daily counts | [Traffic Intelligence](traffic-publication.md#daily-checks) retains seven days of detail and daily summaries for comparisons up to 90 days. |
+
 ## Управление и хранение состояния
+
+### Где лежат данные о трафике
+
+При штатной работе на USB и VPS находятся две разные базы SQLite. После
+перезагрузки роутера уже принятая история сохраняется на VPS. Потеряться
+могут наблюдения, которые оставались только в оперативной памяти.
+
+| Место | Что хранится | Что важно при обслуживании |
+|---|---|---|
+| RAM роутера | Ограниченные окна потоков, DNS и маршрутов | Перед перезагрузкой проверьте время последнего успешного импорта. |
+| USB роутера | Entware, файлы и журналы служб, история счётчиков, SQLite отдельных каналов | База, JSONL и позиции чтения связаны. [Интервалы и пропуски](maintenance-and-retention.md#what-can-be-cleaned) хранятся восемь дней. У журналов служб свои сроки. |
+| SQLite на VPS | Импортированные факты, история и готовые итоги Console | Подробности удаляются раньше. [Сводки](maintenance-and-retention.md#console-traffic-policy) доступны до 14 дней, суточные итоги для бюджета — до 31 дня. |
+| Отдельная история качества на VPS | Подтверждения опросов, отчёты и суточные суммы | [Подробности за семь дней](traffic-publication.md#ежедневные-проверки) и сравнение по сводкам за 14, 30 и 90 дней. |
+
+### Доступ и резервные копии
 
 Публичный Git хранит код, шаблоны и схемы; Vault, рабочие профили и recovery-архивы
 остаются на control machine в приватных путях. Файловая копия роутера и локальные
@@ -518,9 +607,17 @@ Channel M is service-only direct-out and does not use the managed DNS split.
 
 ### Observability, Console And Traffic Intelligence
 
-[ADR 0013](adr/0013-release-quality.md) shows the separate accounting and
-release-quality paths. [Схема и критерии проверки](release-quality-ru.md)
-разделяют полноту данных, распознавание имён и приложений.
+[Publication and recovery](traffic-publication.md) · [Публикация и восстановление](traffic-publication.md#ru) · [ADR 0013](adr/0013-release-quality.md)
+
+| Path | Inputs and work | Result | If delayed |
+|---|---|---|---|
+| Recent evidence | The [reader](../modules/traffic-intelligence/vps/fresh-pair.py) checks status around each five-minute read of LAN and DNS observations. The [watcher](../modules/traffic-intelligence/bin/traffic-watch.mjs) validates the pair each minute. | Recent evidence, types and [Release Quality](release-quality.md) for Console and CLI | The last valid pair keeps its timestamp. Missing receipts prevent admission. |
+| History | The [collector](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) serializes imports. The [accounting library](../modules/traffic-intelligence/lib/accounting/) reconciles counters, groups facts and prepares windows. | One SQLite writer, client totals and historical detail | The last published window remains visible while the next run completes. |
+| Presentation | The server selects a period and client from prepared results. | Desktop and mobile show the same measurement for equivalent filters. | Compare the observation time with the last completed import before diagnosing the UI. |
+
+[Критерии выпуска](release-quality-ru.md) разделяют полноту данных,
+распознавание имён и приложений. [Пример расчёта](traffic-publication.md#пример-расчёта)
+показывает, почему у трёх показателей покрытия разные значения.
 
 The VPS collector serializes jobs and [measures the stages](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence).
 Traffic Intelligence replaces the hourly summary in one transaction. Each
@@ -534,11 +631,10 @@ Traffic Intelligence обновляет часовую сводку одной �
 обогащения. Время изменения строки может остаться прежним. Для проверки
 свежести нужны время наблюдения и время публикации.
 
-GhostRoute Console is an observability/review surface, not part of the router
-data plane. It reads module-owned JSON facts, stores snapshots and normalized
-evidence in SQLite, and renders route/traffic/client/live/intelligence views
-over that factual data. Console must not become a second source of truth for
-routing state.
+The Console traffic views read prepared data. The server applies filters,
+sorting and pagination. Traffic Intelligence owns byte totals and attribution.
+Settings and audited actions have [separate access rules](ghostroute-console-architecture.md).
+An application label cannot change routing policy.
 
 [Console v2](ghostroute-console-architecture.md#console-v2-presentation) renders
 the same prepared data in 13 desktop and 10 mobile views. URL filters and row
@@ -559,7 +655,10 @@ selectors without a browser. GUI checks compare rendered pages with API
 responses for equivalent queries. Release acceptance also verifies current
 production snapshots, performance and public mobile delivery.
 
-The current traffic accounting architecture is:
+#### Full collection and accounting
+
+The following path traces a full import. The [five-minute feed](traffic-publication.md#two-clocks)
+can publish during this work without writing to SQLite.
 
 ```text
 router, between polls where supported
@@ -937,6 +1036,9 @@ preserved only as the cold fallback documented above.
 | `dnscrypt-watchdog.sh` | router cron guardrail for the dnscrypt listener; restarts only dnscrypt-proxy when `127.0.0.1:<dnscrypt-port>` disappears |
 | `sing-box` on router | `redirect-in :<lan-redirect-port>`, home Reality inbound `:<home-reality-port>`, local SOCKS inbound for dnscrypt/Channel B relay, Channel C1 Naive inbound, C1-Shadowrocket HTTP inbound when enabled, `vps-dns-in` for DNS hijack compatibility, managed split, Reality outbound to active managed egress; its init script rejects zombie pids during post-reboot recovery |
 | VPS host | Caddy :443, existing 3x-ui/Xray Docker container, optional restricted/private DNS resolver support |
+| [Traffic Observatory](../modules/traffic-observatory/README.md) | Router sampling and the v3 fact contract |
+| [Traffic Intelligence](../modules/traffic-intelligence/README.md) | Independent VPS reader and analyzer, plus the accounting library used by the collector |
+| [Console](../modules/ghostroute-console/README.md) | Collection queue, SQLite persistence and desktop/mobile presentation |
 | Channel A | active production `sing-box -> VLESS+Reality+Vision` path |
 | Channel B | production selected-client home-first lane: router XHTTP ingress + local relay -> sing-box Reality upstream |
 | Channel C | home-first selected-client lane: C1-Shadowrocket HTTPS CONNECT compatibility is live-proven; C1-sing-box Naive is server-ready but blocked by tested SFI `1.11.4` |
@@ -970,7 +1072,22 @@ preserved only as the cold fallback documented above.
 
 ## Ansible Deployment Boundaries
 
-Разделение playbooks по каналам:
+Choose the smallest compatible release. The [module map](operational-modules.md)
+identifies owners and tests. The [publication runbook](traffic-publication.md#installation-and-rollback)
+covers version order, verification and rollback.
+
+| Change / Изменение | Delivery boundary / Что обновлять |
+|---|---|
+| Five-minute reader · Сбор свежих наблюдений | [VPS service and timer](../modules/traffic-intelligence/vps/fresh-feed.yml). Verify a new matched pair and the original observation time. |
+| Analyzer · Анализатор | [Isolated worker](../modules/traffic-intelligence/vps/deploy.yml). Confirm history compatibility and compare [CLI and Console](release-quality.md). |
+| Accounting library · Библиотека расчётов | Rebuild the [Console collector](../modules/ghostroute-console/vps/deploy-readonly.yml) that consumes the library. Review other consumers if a shared contract changed. |
+| Presentation · Интерфейс | [Console UI and mobile CSS](../modules/ghostroute-console/docs/operator-runbook.md#console-ui-release-and-git-rollback) from one revision. Verify both browser layouts. |
+| Router policy · Маршрутизация | Use the channel owner below and [its verification rules](../ansible/README.md). Preserve unrelated channels and issued profiles. |
+
+Выбирайте границы выпуска по месту исполнения кода. Если изменился формат
+данных, проверьте совместимость всех читателей и порядок отката до обновления.
+Для изменения каталога приложений требуется отдельное решение оператора.
+Обычная публикация аналитики не требует установки нового сборщика на роутер.
 
 | Playbook | Scope | Ownership boundary |
 |---|---|---|

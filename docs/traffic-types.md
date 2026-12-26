@@ -130,9 +130,10 @@ QUIC не устанавливает приложение, сайт или ви�
 2. Сборщик Console на VPS получает данные через существующий ограниченный
    канал. При полном обновлении он сохраняет два снимка с одной отметкой
    времени, `traffic-facts` v3 и исходный `traffic-evidence`. Опрос роутера
-   и обновление карточки могут происходить в разное время. При стандартной
-   настройке следующий полный цикл стартует через 15 минут после окончания
-   предыдущего. К интервалу добавляется время обработки.
+   и обновление карточки могут происходить в разное время. Время успешного
+   полного сбора входит в штатный интервал 15 минут. Минимальная пауза
+   составляет три минуты. После ошибки, пропуска или работы не менее
+   15 минут действует полная пауза. [Примеры расписания](traffic-publication.md#как-читать-время).
    При совместном сборе Console сначала заканчивает независимые проверки
    и последним запрашивает трафик. Так пара меньше времени ждёт записи.
    Порядок публикации сохраняется. Для приёмки от последнего измерения
@@ -365,10 +366,10 @@ cannot identify an application, a site or the content.
    process, USB journal, schedule or routing change is required.
 2. The Console collector on the VPS retrieves observations over the existing
    restricted channel. A full update publishes paired `traffic-facts` v3 and
-   `traffic-evidence` snapshots with the same timestamp. The publication
-   cadence can differ from the router sampling interval. By default the next
-   full cycle starts 15 minutes after the previous run finishes. Processing
-   time adds to the interval.
+   `traffic-evidence` snapshots with the same timestamp. A successful full
+   run counts toward the default 15-minute interval with at least three
+   minutes of rest. A failure, skip or run lasting at least the interval
+   gets the full pause. See [timing examples](traffic-publication.md#reading-the-timestamps).
    With combined collection enabled, Console runs independent checks first
    and requests traffic last to shorten the wait before storage. Snapshot
    publication order stays the same. Acceptance requires a measurement no

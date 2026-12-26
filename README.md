@@ -1,17 +1,39 @@
 # GhostRoute
 
-### Router-level Reality routing for ASUS Merlin: home ingress for mobile clients, Reality egress to VPS
+### Home routing and traffic analysis for ASUS Merlin
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/eiler2005/ghostroute/actions/workflows/ci.yml/badge.svg)](https://github.com/eiler2005/ghostroute/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Router-ASUS%20Asuswrt--Merlin-blue)](https://github.com/RMerl/asuswrt-merlin.ng)
-[![Routing](https://img.shields.io/badge/Routing-VLESS%2BReality-5B5FC7)]()
-[![Status](https://img.shields.io/badge/Status-Active-brightgreen)]()
+![Routing](https://img.shields.io/badge/Routing-VLESS%2BReality-5B5FC7)
+![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 
-**[Localized version ->](README-ru.md)**
+**[Русская версия](README-ru.md)**
 
-Documentation policy: English docs are the developer-facing ground truth; the
-Russian README is an operator-facing summary.
+GhostRoute routes home and remote devices through an ASUS router running
+Asuswrt-Merlin. Home devices need no client app. The router sends ordinary
+traffic directly to the internet and selected destinations through a VPS.
+Traffic Intelligence on the VPS prepares reports for Console on desktop and mobile.
+
+[Quick start](#quick-start) · [System map](docs/architecture.md#system-map) · [Modules](modules/README.md) · [Console preview](modules/ghostroute-console/README.md#console-preview) · [Runbooks](docs/README.md)
+
+![Devices reach the internet directly or via VPS egress. Router observations feed Traffic Intelligence and Console separately.](docs/assets/diagrams/ghostroute-overview-en.png)
+
+**Follow the solid lines** for a connection. [Routing Core](modules/routing-core/README.md)
+chooses the exit. **Follow the dashed lines** for measurements. The VPS reads
+observations from the router, [Traffic Intelligence](modules/traffic-intelligence/README.md)
+prepares results and [Console](modules/ghostroute-console/README.md) displays them.
+The operator’s laptop can be offline.
+
+| I want to… | Start here |
+|---|---|
+| Trace a connection | [Channels](docs/channels.md) → [Routing rules](docs/routing-policy-principles.md) |
+| Understand a number in Console | [Which bytes count](docs/traffic-types.md#dashboard-measurements) → [When totals change](docs/traffic-publication.md#two-clocks) |
+| Investigate missing data | [Release Quality](docs/release-quality.md) → [Collector checks](modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) |
+| Change one component | [Owners and commands](docs/operational-modules.md) → [Tests](docs/testing.md) → [Deployment](ansible/README.md) |
+
+<details>
+<summary>Software versions, compatibility and administrative access</summary>
 
 [Software versions and upgrade gates](docs/runtime-inventory.md) track reviewed
 dependencies, qualified runtimes and deployment targets separately.
@@ -23,21 +45,18 @@ For Mac SSH over Tailscale and recovery over LAN or a bastion, see the
 [router access guide](docs/router-management-access.md). The archive and
 rotation checks are in the [VPS audit runbook](https://github.com/eiler2005/praefectus-ai/blob/main/docs/runbooks/security-audit.md).
 
+English is the technical reference. The Russian README focuses on operations.
+</details>
+
 ---
 
 ## TL;DR
 
-GhostRoute is a single-operator routing platform for an ASUS Merlin edge
-router. It keeps home LAN devices app-free, gives selected remote clients a
-home-first entrypoint, and keeps routing policy on the router. It also
-supports isolated policies for applications that require egress in a
-designated region. By default only managed destinations use the active Reality
-egress; selected home Wi-Fi/LAN devices and selected Channel A Home Reality
-profiles can opt into full-VPS mode where all internet-bound traffic uses
-`reality-out`. The active egress is normally the owned VPS, or an explicit
-reserve backend during incidents. The repo is intentionally module-native:
-routing, health, traffic, catalog, client profiles, secrets and recovery all
-have separate ownership and tests.
+Remote clients can enter through the home router. Their ingress channel and
+the exit for a particular destination are separate choices. The default split
+sends only managed destinations through the active Reality egress. Selected
+LAN devices and Channel A Home Reality profiles can opt into full-VPS mode.
+Those clients use `reality-out` for all internet-bound traffic.
 
 An opt-in [cold emergency controller](modules/routing-core/docs/emergency-egress.md)
 checks `backup_reality` every five minutes and can select `backup_reality_emergency`
@@ -51,12 +70,8 @@ egress before the general managed rules. The LAN managed guard protects already
 classified IPv4 TCP and UDP/443 during REDIRECT recovery; atomic ipset snapshots
 preserve the last valid saved classification. Channel M keeps its separate regional service policy.
 
-![GhostRoute: home-first networking](docs/assets/diagrams/ghostroute-cover.png)
-
-![GhostRoute: home ingress and three explicit exit roles](docs/assets/diagrams/ghostroute-routing-en.png)
-
-[Editable routing, lifecycle and recovery diagrams](docs/assets/diagrams/ghostroute-platform-en.html)
-· [Русские схемы](docs/assets/diagrams/ghostroute-platform-ru.html).
+<details>
+<summary>Router files, recovery checks and related runtime maps</summary>
 
 For an operator map of what is installed on the ASUS Merlin router, including
 runtime files, services, cron watchdogs and channel diagrams, see
@@ -70,17 +85,14 @@ proof of hybrid key exchange, certificate trust and staged management upgrades.
 For the companion VPS-side runtime map used by Channel M, GhostRoute Console
 and the routing/app surfaces, see
 [`praefectus-ai/docs/vps-runtime-map.md`](https://github.com/eiler2005/praefectus-ai/blob/main/docs/vps-runtime-map.md).
+</details>
 
 ## Engineering Highlights
 
-What this project demonstrates, with proof in-repo:
-
-- **Architecture** — a module-native platform: independently-owned modules
-  (routing, health, traffic accounting + intelligence, DNS catalog, client
-  profiles, secrets, recovery) each with their own runtime, docs and tests. See
-  the ownership table in
-  [`docs/operational-modules.md`](docs/operational-modules.md) and the decisions
-  in [`docs/adr/`](docs/adr/).
+- **Architecture** — [module boundaries](modules/README.md) identify who owns
+  each result. The [system map](docs/architecture.md#system-map) follows a
+  connection and its measurements. [Decision records](docs/adr/) explain why
+  these boundaries exist.
 - **Testing** — a layered pyramid (static contract checks -> mock/fixture
   integration -> Console smoke -> Playwright e2e), CI-gated on every push/PR via
   [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Health tooling is
@@ -106,10 +118,14 @@ What this project demonstrates, with proof in-repo:
 
 ## Maintenance and retention
 
+[Where state lives](docs/architecture.md#where-state-lives) distinguishes
+router RAM, the USB database, Console SQLite and private quality reports.
 See [maintenance and retention](docs/maintenance-and-retention.md) for safe VPS
 cleanup and protected rollback and client assets. Console keeps up to 14 days
 of traffic history. Only daily client totals for monthly budgeting remain for
 up to 31 days. Raw diagnostics expire sooner.
+[Release Quality](docs/release-quality.md) keeps seven days of detailed evidence
+and compact daily summaries for 14, 30 and 90-day comparisons.
 
 ## Channel Status
 
@@ -264,10 +280,11 @@ show the same daily destinations. Device counters measure traffic volume.
 An app can account for only a fraction of that volume when a connection
 has no verified name. See [how the totals and rankings are calculated](modules/ghostroute-console/docs/data-pyramid.md#accounting-and-attribution-boundaries).
 
-The full collector waits 15 minutes after each run by default. Allow time
-for the next run to finish, then reload the page to see the new totals.
-[Check when traffic was calculated](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
-if the number stays the same.
+The [five-minute feed](docs/traffic-publication.md#two-clocks) can show a new
+observation while client history is still being calculated. The full collector
+counts a successful run toward its default 15-minute interval. It leaves at
+least three minutes between runs. Check [the time of the last calculation](modules/ghostroute-console/docs/operator-runbook.md#when-dashboard-totals-change)
+before comparing totals.
 
 If Console stalls at home, [check the public address from the VPS](modules/ghostroute-console/docs/operator-runbook.md#browser-loading-diagnostics)
 and test the application there separately. If both pass, stop retrying from
@@ -400,8 +417,8 @@ reboot. [Checks and return to normal storage](modules/recovery-verification/docs
 
 In both modes the router runs [LAN, DNS and route samplers](modules/traffic-observatory/README.md)
 every five minutes. The samples live in bounded RAM windows. Service logs
-retain their own storage and rotation policies. Console imports the windows
-on its full collection cycle, with a default 15-minute wait between passes.
+retain their own storage and rotation policies. The VPS reads the samples for
+[recent observations and historical totals](docs/traffic-publication.md#two-clocks).
 Rebooting discards unimported detail. Independent device counters provide
 volume totals. If EXT4 reports errors, follow the
 [offline storage checks](modules/recovery-verification/docs/usb-replacement.md#active-filesystem-errors)
@@ -425,8 +442,8 @@ from the [offline tests](tests/README.md#traffic-layer-gates).
 
 ## Operational Modules
 
-GhostRoute is organized as a small operational platform around the routing
-core, not just a set of firewall scripts:
+Each section links to the module that owns the code and tests.
+Use the [module directory](modules/README.md) to start with a symptom.
 
 - **GhostRoute Guard for Mac** — native SwiftUI and popup controls with automatic
   qualified proxy routing for ordinary Chrome's sensitive catalog, the Mac network
@@ -440,28 +457,28 @@ core, not just a set of firewall scripts:
   [User guide](modules/mac-privacy-guard/docs/user-guide.md) ·
   [Tests and acceptance](modules/mac-privacy-guard/tests/README.md).
   [Visual guide: Chrome routing, components and access states](docs/assets/diagrams/ghostroute-guard-en.html).
-- **Routing Core** — the production data plane: dnsmasq/ipset classification,
+- **[Routing Core](modules/routing-core/README.md)** — the production data plane for dnsmasq/ipset classification,
   sing-box REDIRECT, selected full-VPS TPROXY, home Reality ingress, managed
   Reality egress to VPS, direct-out fallback for non-selected non-managed
   traffic, and WireGuard cold fallback.
-- **GhostRoute Health Monitor** — a read-only reliability module for the
+- **[GhostRoute Health Monitor](modules/ghostroute-health-monitor/README.md)** — a read-only reliability module for the
   router + VPS setup. It produces local `STATUS_OK` / `STATUS_FAIL` sentinels,
   `status.json`, Markdown summaries, daily digests and disk-based alert
   ledgers without changing production routing state. It also owns the live
   deploy gate and `deploy-risk` path classifier used to decide when the full
   A/B/C + DNS + VPS canary is required for a change set.
-- **Traffic Observatory** — usage and routing reports for WAN, LAN/Wi-Fi,
+- **[Traffic Observatory](modules/traffic-observatory/README.md)** — usage and routing reports for WAN, LAN/Wi-Fi,
   Home Reality QR clients, popular destinations and split-routing mistakes.
   It is designed for day-to-day inspection and safe LLM handoff with redacted
   device labels by default.
-- **GhostRoute Console** — a read-only web Console over prepared route, traffic,
-  client, health, live and catalog evidence. It renders full desktop
-  workbenches plus compact mobile `/m` triage pages, while remaining a
-  read-model consumer rather than a router/VPS runtime owner. See
-  [modules/ghostroute-console/README.md](modules/ghostroute-console/README.md)
-  and
-  [docs/ghostroute-console-architecture.md](docs/ghostroute-console-architecture.md).
-- **DNS & Catalog Intelligence** — DNS lookup observation, domain discovery
+- **Traffic Intelligence** — [VPS analysis](modules/traffic-intelligence/README.md)
+  prepares client totals and identifies domains and applications.
+  [Release Quality](docs/release-quality.md) checks data integrity and
+  coverage independently. A catalog change requires explicit review.
+- **GhostRoute Console** — [the collector and web app](modules/ghostroute-console/README.md)
+  serialize imports, retain SQLite history and serve prepared data to desktop
+  and mobile views. See [the publication paths](docs/ghostroute-console-architecture.md).
+- **[DNS & Catalog Intelligence](modules/dns-catalog-intelligence/README.md)** — DNS lookup observation, domain discovery
   and managed-catalog maintenance. It helps identify which domains a service
   uses, keeps manual and auto-discovered rules separated, and feeds
   `STEALTH_DOMAINS` / `VPN_STATIC_NETS` without requiring VPN apps on home
@@ -469,31 +486,29 @@ core, not just a set of firewall scripts:
 - **Routing Policy Principles** — the compact contract for endpoint policy,
   channel ingress, router managed split and VPS/home egress decisions. See
   [docs/routing-policy-principles.md](docs/routing-policy-principles.md).
-- **DNS Policy** — channel proof guidance for DNS leak vs resolver fingerprint:
-  the primary goal is no DNS leakage to the mobile operator; resolver geography
+- **DNS Policy** — channel proof guidance for DNS leaks and resolver fingerprints.
+  The primary goal is no DNS leakage to the mobile operator. Resolver geography
   shown by BrowserLeaks is a secondary consistency signal. See
   [docs/dns-policy.md](docs/dns-policy.md).
-- **Performance Diagnostics Toolkit** — checks and documentation for latency,
+- **[Performance Diagnostics Toolkit](modules/performance-diagnostics/README.md)** — checks and documentation for latency,
   retransmits, TCP tuning, MSS clamp, keepalive behavior and LTE/Home Reality
   performance symptoms, so speed issues can be diagnosed separately from
   routing correctness.
-- **SNI Rotation Guide for Reality** - operational guidance for validating,
+- **[SNI Rotation Guide for Reality](modules/reality-sni-rotation/README.md)** - operational guidance for validating,
   rotating and documenting Reality cover SNI choices, including client behavior,
   regional reachability and rollback considerations.
-- **Client Profile Factory** — local generation and cleanup of QR/VLESS
+- **[Client Profile Factory](modules/client-profile-factory/README.md)** — local generation and cleanup of QR/VLESS
   profiles from Ansible Vault, including separate router, home-mobile,
   emergency, Channel B and Channel C artifact flows. Generated credentials stay
   outside git.
-- **Secrets Management** — Ansible Vault templates, local secret storage rules,
+- **[Secrets Management](modules/secrets-management/README.md)** — Ansible Vault templates, local secret storage rules,
   generated-artifact isolation and a repo-specific `secret-scan` for catching
   real URIs, UUIDs, keys, public endpoints and production literals before push.
-- **Recovery & Verification Toolkit** — `verify.sh`, Ansible verification,
+- **[Recovery & Verification Toolkit](modules/recovery-verification/README.md)** — `verify.sh`, Ansible verification,
   incident runbooks and explicit cold-fallback scripts for controlled manual
   recovery when Reality, VPS, DNS or routing invariants drift.
+- **Shared** — [internal helpers](modules/shared/README.md) used by several modules.
 
-Together these modules make the repo auditable: routing, health, traffic,
-performance and recovery procedures are documented as separate operational
-surfaces with clear read-only diagnostics and explicit manual recovery steps.
 See the full module map in
 [docs/operational-modules.md](docs/operational-modules.md).
 For a compact channel handoff, see [docs/channels.md](docs/channels.md).
@@ -501,6 +516,14 @@ For a compact channel handoff, see [docs/channels.md](docs/channels.md).
 ---
 
 ## Architecture At A Glance
+
+The [system map](docs/architecture.md#system-map) covers routing, analysis
+and deployment. The following views zoom in on ingress and exit selection.
+
+![Home ingress and three explicit exit roles](docs/assets/diagrams/ghostroute-routing-en.png)
+
+[Editable routing, lifecycle and recovery diagrams](docs/assets/diagrams/ghostroute-platform-en.html)
+· [Русские схемы](docs/assets/diagrams/ghostroute-platform-ru.html).
 
 ```mermaid
 flowchart LR
@@ -583,7 +606,9 @@ Operational layer:
   Routing Core        -> dnsmasq/ipset/sing-box/Reality split
   Runtime Supervisor  -> reboot recovery, watchdog crons, firewall stabilization
   Health Monitor      -> STATUS_OK/FAIL, summaries, local alerts
-  Traffic Observatory -> WAN/LAN/Home Reality usage and routing checks
+  Traffic Observatory -> counters, observations and traffic-facts v3
+  Traffic Intelligence -> VPS totals, attribution and release quality
+  GhostRoute Console  -> serialized imports, SQLite history and views
   DNS Intelligence    -> lookup evidence, domain discovery, catalog review
   Performance Toolkit -> RTT/retransmit/TCP/MSS diagnostics
   SNI Rotation Guide  -> Reality cover validation, rotation, rollback
@@ -805,13 +830,16 @@ modules/
   routing-core/
   ghostroute-health-monitor/
   traffic-observatory/
+  traffic-intelligence/
   ghostroute-console/
+  mac-privacy-guard/
   dns-catalog-intelligence/
   performance-diagnostics/
   reality-sni-rotation/
   client-profile-factory/
   secrets-management/
   recovery-verification/
+  shared/
 
 scripts/
   README.md                       # reserved for future cross-repo utilities
@@ -944,11 +972,10 @@ The daily operator report skips complete log rows containing invalid UTF-8
 or a NUL and prints only a count to stderr. Treat affected event counts as
 partial. Check storage errors before trusting the next interval. No router log
 is rewritten and this filter does not change `traffic-facts` byte totals.
-Traffic interpretation is a separate local layer: `traffic_facts` keeps bytes,
-DNS/route evidence and accounting status, while Traffic Intelligence writes
-labels, explanations and dry-run decision candidates for the Console
-`/intelligence` review surface. It does not change routing, blocking, managed
-domains or accounting.
+[Traffic Intelligence](modules/traffic-intelligence/README.md) prepares the
+accounting windows on the VPS. Its advisory path adds labels, explanations
+and proposed actions to the `/intelligence` review page. Reviewing a label
+leaves measured bytes and routing rules intact.
 Home Reality profile bytes enter the trusted pipeline only when the ingress
 counter is profile-labelled (`home_reality_samples` -> `Home Reality ingress`
 or sing-box destination facts). Unprofiled `remote:*` ingress counters are kept
@@ -1131,7 +1158,9 @@ contracts.
 | [0008](docs/adr/0008-channel-c-live-compatibility-and-native-naive-blocker.md) | Record Channel C live compatibility and native Naive blocker. |
 | [0009](docs/adr/0009-managed-dns-dnscrypt-backed-forwarder.md) | Keep managed DNS on dnscrypt-backed forwarding; public VPS 443 open for Reality, public DNS 53 closed. |
 | [0010](docs/adr/0010-channel-a-selected-full-vps.md) | Add Channel A selected full-VPS override for selected home Wi-Fi/LAN devices and Home Reality profiles. |
+| [0011](docs/adr/0011-whitelist-mode-posture.md) | Define the scope of whitelist mode. |
 | [0012](docs/adr/0012-separate-post-quantum-transport-and-identity.md) | Separate hybrid key exchange, identity verification and profile compatibility. |
+| [0013](docs/adr/0013-release-quality.md) | Distinguish accounting integrity, domain coverage and application attribution. |
 
 See [docs/adr/](docs/adr/) for the full index and when to add a new record.
 

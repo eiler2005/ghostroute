@@ -1,11 +1,17 @@
 # GhostRoute Console Architecture
 
-GhostRoute Console is a factual read-only observability surface inside the
-`router_configuration` repository. It consumes module-owned JSON reports and
-router log-tail evidence; it is not a routing engine and must not become a
-second source of truth for router runtime state.
+GhostRoute Console presents measurements on desktop and mobile. Its VPS
+collector persists evidence and runs the [Traffic Intelligence accounting
+library](../modules/traffic-intelligence/lib/accounting/). The traffic
+views read the results. Settings and audited actions have separate controls.
+[Routing Core](../modules/routing-core/README.md) owns router policy.
 
 ## Architecture At A Glance
+
+[System map](architecture.md#system-map) · [Карта системы](architecture.md#карта-системы) · [Two publication cycles](traffic-publication.md) · [Два цикла публикации](traffic-publication.md#ru)
+
+The diagram follows stored history. Recent evidence and quality can advance
+while the next historical window is still being prepared.
 
 ![Collector reports flow through SQLite and shared selectors to both interfaces and the JSON API](assets/diagrams/ghostroute-console-en.png)
 
@@ -55,6 +61,10 @@ Layer 0 source modules
   Router log-tail evidence
     -> live-events-report --json --since <cursor> --limit N
     -> sing-box / dnsmasq / domain-activity event rows
+
+Independent recent measurements on the VPS
+  timer -> bounded LAN and DNS read -> matched facts and evidence
+        -> isolated watcher -> recent results and release quality -> UI and CLI
 
 Layer 1 collectors, serialized by a shared queue and writer lock
   ghostroute-console collect-once
@@ -292,14 +302,17 @@ fine categories, action hints and human explanations. They must not alter fact
 bytes, route verification, DNS confidence, managed-domain policy, filter rules
 or router/VPS state.
 
-The [VPS worker](traffic-types.md#collection-and-release) runs without network
-access or router credentials. It reads snapshots through a read-only mount
-and writes diagnostics to a separate directory. With combined collection,
-Console runs the independent checks first, then requests evidence and facts
-together. A failed health report can leave a recorded error alongside a valid
-traffic pair. Check the full run and the traffic publication separately.
-An incomplete pair waits for its counterpart. If processing fails, the worker
-keeps the previous result and records the error in `watch-state.json`.
+The [five-minute reader](traffic-publication.md#two-clocks) publishes a pair
+independently of the full queue. The [VPS worker](traffic-types.md#collection-and-release)
+runs without network access or router credentials. It reads snapshots through
+a read-only mount and writes diagnostics to a separate directory. An incomplete
+pair waits for its counterpart. If processing fails, the worker keeps the
+previous result and records the error in `watch-state.json`.
+
+During combined full collection, Console runs independent checks first, then
+requests evidence and facts together. A failed health report can leave a
+recorded error alongside a valid traffic pair. Check the full run and the
+recent publication separately.
 The card shows a rolling window across the LAN. It does not change client
 totals or the accounting tables. See the [stability checks](traffic-types.md#stability-checks).
 
@@ -538,10 +551,14 @@ Runtime switches:
   events and avoids noisy SSH failures.
 - `GHOSTROUTE_COMBINED_TRAFFIC=1` selects a single traffic report call.
 
-The default full collector waits 15 minutes after each run. Light summaries
-wait five minutes during the day and 30 minutes overnight. Live waits ten
-minutes during the day and 30 minutes overnight. Night runs from 23:00 to
-06:00 Moscow time. The shared queue can extend these intervals.
+The default full interval is 15 minutes. A successful shorter job counts
+toward that interval, leaving at least three minutes of rest. A failed,
+skipped or longer job, including one lasting exactly the interval, gets a
+full pause. [Examples](traffic-publication.md#reading-the-timestamps) cover
+each outcome. Light summaries wait five minutes after completion during
+the day and 30 minutes overnight. Live waits ten minutes during the day and
+30 minutes overnight. Night runs from 23:00 to 06:00 Moscow time. The shared
+queue can extend these intervals.
 
 ## Deployment And Access
 
