@@ -34,8 +34,8 @@ export function createCollectorQueue(run, log = console.log) {
         return jobs.get(source);
       }
       if (jobs.size) log(`[collector] ${source} ${reason} queued`);
-      const next = tail.then(async () => {
-        if (!stopped) await run(source, reason);
+      const next = tail.then(() => {
+        if (!stopped) return run(source, reason);
       }).finally(() => jobs.delete(source));
       jobs.set(source, next);
       // The next source must run even after a failure in its predecessor.

@@ -23,6 +23,24 @@ test("full collection counts successful work toward the interval and leaves reco
   }
 });
 
+test("the scheduler receives each queued run's own result, including a coalesced full pass", async () => {
+  const light = { ok: true, elapsedMs: 1200 };
+  const full = { ok: true, elapsedMs: 877639 };
+  const skipped = { ok: false, elapsedMs: 30 };
+  const queue = createCollectorQueue(async (source, reason) =>
+    source === "light" ? light : reason === "startup" ? full : skipped, () => {});
+  const first = queue.enqueue("light", "startup");
+  const pending = queue.enqueue("full", "startup");
+  const joined = queue.enqueue("full", "periodic");
+  assert.equal(pending, joined);
+  assert.equal(nextCollectorDelay("full", 900000, await pending), 180000);
+  assert.equal(await first, light);
+  assert.equal(await joined, full);
+  const next = await queue.enqueue("full", "periodic");
+  assert.equal(next, skipped);
+  assert.equal(nextCollectorDelay("full", 900000, next), 900000);
+});
+
 test("collector stage timing preserves results and never logs exceptions or payloads", () => {
   const logs = [];
   const log = line => logs.push(line);

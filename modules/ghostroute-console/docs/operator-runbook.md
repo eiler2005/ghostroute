@@ -145,6 +145,16 @@ the default, with a one-minute floor). A failure, skip or overrun waits a
 full interval. A busy queue can delay the next launch. Missed ticks never
 start catch-up jobs. Night runs from 23:00 to 06:00 Moscow time.
 
+Check consecutive full completion and scheduling lines together. The queue
+returns the completed job's own status and duration, including when another
+caller joined that job. For a successful fourteen-minute run on a fifteen-minute
+interval, the next delay should be 180 seconds.
+
+Сверяйте соседние строки завершения полного сбора и назначения следующего.
+Очередь передаёт результат и длительность именно этой задачи, в том числе
+при повторном запросе. После успешного сбора за 14 минут при интервале
+15 минут следующая пауза должна составить 180 секунд.
+
 Полный сбор учитывает время успешной работы в интервале. При штатном
 расписании между полными опросами остаётся минимум три минуты отдыха.
 После ошибки, пропуска или превышения интервала сохраняется полная пауза.

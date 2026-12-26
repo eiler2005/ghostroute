@@ -7,6 +7,10 @@ by date under **Unreleased** as they land on `master`.
 
 ## [Unreleased]
 
+### Fixed
+- The collector queue now returns the completed job's result to the scheduler.
+  Successful full runs no longer incur an extra full interval of idle time.
+
 ### Added
 - The full collector reports stage durations and counts successful work
   toward its interval. Hourly traffic updates commit atomically. Replaying
