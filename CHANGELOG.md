@@ -12,6 +12,14 @@ by date under **Unreleased** as they land on `master`.
   Successful full runs no longer incur an extra full interval of idle time.
 
 ### Added
+- [Traffic Intelligence](docs/traffic-publication.md) publishes LAN quality
+  from a separate five-minute VPS reader. The full collector verifies the
+  Moscow day boundary and schedules SQLite maintenance off peak. Indexed
+  expiry and read model updates keep rolling retention independent of that window.
+- Release views include application coverage over all measured bytes,
+  processing time and version comparisons. The private catalog report
+  separates transports and shows sensitivity to the largest identifiable
+  connection. Behavioral UDP observations never raise confirmed coverage.
 - The full collector reports stage durations and counts successful work
   toward its interval. Hourly traffic updates commit atomically. Replaying
   unchanged route evidence preserves existing rows across all five layers.

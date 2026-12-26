@@ -1,0 +1,9 @@
+[Unit]
+Description=Read completed LAN polls once per five-minute interval
+
+[Timer]
+OnCalendar=*-*-* *:02/5:00 UTC
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

@@ -11,7 +11,8 @@ flowchart LR
   R[Router · 5 min] -->|bounded evidence and receipts| C[VPS collector]
   C -->|TI accounting| S[(Console SQLite)]
   S -->|TI grouping before pagination| G[Console]
-  C -->|v3 facts + evidence| W[Isolated TI worker]
+  R -->|flows, receipts and DNS| F[Five-minute VPS reader]
+  F -->|v3 facts + evidence| W[Isolated TI worker]
   W --> I[Integrity]
   W --> N[Name proof · H/F]
   N --> A[Application catalog · A/H]
@@ -24,7 +25,7 @@ flowchart LR
   V --> L[CLI]
 ```
 
-The existing watcher owns immutable detailed archives, a bounded slot ledger and compact daily counts in its private output directory. It publishes by rename. Readers check generation, activation, schema and freshness. A crash between publications leaves a recoverable generation. A different worker revision cannot inherit the prior pass. No new mount, service, network permission, SQLite writer or USB log is needed.
+The existing watcher owns immutable detailed archives, a bounded slot ledger and compact daily counts in its private output directory. It publishes by rename. Readers check generation, activation, schema and freshness. A crash between publications leaves a recoverable generation. A different worker revision cannot inherit the prior pass. A [VPS timer](../traffic-publication.md) reads the existing RAM evidence independently of the full rebuild. The isolated worker mounts that private input read-only. It retains no network access, SQLite writer or USB log.
 
 The worker derives the release from its deployed revision. The underlying reader bundle, name proof, application mapping, classifier and policy have separate fingerprints. Record the router sampler revision separately during qualification. A shared destination or app hint cannot change verified domain bytes. Listing limits apply after application grouping. Version comparisons on different traffic are descriptive. A catalog change requires a paired replay and explicit manual approval.
 
@@ -32,6 +33,6 @@ The worker derives the release from its deployed revision. The underlying reader
 
 Единственную запись в SQLite выполняет сборщик на VPS. Библиотека Traffic Intelligence отвечает за учёт и группировку до ограничения строк интерфейса. Независимый процесс проверяет пары снимков и получает целостность, долю подтверждённых имён и долю приложений. Console и CLI читают одну подготовленную сводку. Изменения маршрутов и автоматическая выкладка исключены.
 
-Штатный процесс хранит историю в своём закрытом каталоге. Публикация через переименование и проверка версии защищают от смешивания отчётов. После сбоя можно повторно сформировать представление без повторного учёта байтов. Для новой версии нужны собственные опросы. Дополнительная служба, запись на USB и прямой доступ анализатора к SQLite не нужны.
+Штатный процесс хранит историю в своём закрытом каталоге. Публикация через переименование и проверка версии защищают от смешивания отчётов. После сбоя можно повторно сформировать представление без повторного учёта байтов. Для новой версии нужны собственные опросы. [Таймер на VPS](../traffic-publication.md#ru) получает готовые данные из RAM независимо от полного пересчёта. Анализатор читает отдельный каталог без доступа к сети, записи на USB и подключения к SQLite.
 
 Версия анализатора определяется по развёрнутой ревизии. Отдельно записываются отпечатки кода получателя данных на VPS, проверки имени, каталога приложений, классификатора и правил оценки. Версию скрипта роутера сверяют отдельно при приёмке. Сравнение разных периодов описывает различия нагрузки. Влияние нового каталога проверяют на одних и тех же фактах, после чего оператор отдельно согласует обновление.

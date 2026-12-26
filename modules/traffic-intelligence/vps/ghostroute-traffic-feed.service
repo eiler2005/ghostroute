@@ -1,0 +1,27 @@
+[Unit]
+Description=Publish verified LAN quality inputs from the existing read-only reader
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ghostroute_readonly
+UMask=0077
+ExecStart=/usr/bin/python3 -IBS /opt/ghostroute-traffic-intelligence/feed/@REVISION@/fresh-pair.py
+WorkingDirectory=/opt/ghostroute-console/repo
+TimeoutStartSec=150
+CPUQuota=50%
+MemoryMax=768M
+MemorySwapMax=0
+LimitCORE=0
+LimitFSIZE=384M
+TasksMax=24
+Nice=5
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/ghostroute-traffic-feed
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -41,7 +41,7 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --mount "type=bind,src=$PWD/bin,dst=/analysis/bin,readonly" \
     --mount "type=bind,src=$PWD/lib,dst=/analysis/lib,readonly" \
     --mount type=bind,src=/var/lib/ghostroute-network-catalog,dst=/catalog,readonly \
-    --mount type=bind,src=/opt/ghostroute-console/data/snapshots,dst=/snapshots,readonly \
+    --mount type=bind,src=/var/lib/ghostroute-traffic-feed,dst=/snapshots,readonly \
     --tmpfs /out:rw,noexec,nosuid,nodev,size=2m,uid=10000,gid=10000,mode=0700 \
     --env "TRAFFIC_ANALYZER_REVISION=$stamp" --workdir /analysis --entrypoint node "$tag" --max-old-space-size=640 \
     bin/traffic-snapshot.mjs /snapshots /out

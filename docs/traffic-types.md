@@ -139,7 +139,8 @@ QUIC не устанавливает приложение, сайт или ви�
    до проверки должно пройти не более десяти минут. Длительная обработка
    на VPS всё ещё может привести к статусу `insufficient`.
 3. Раз в минуту отдельный контейнер Traffic Intelligence на VPS проверяет
-   наличие новой пары. Он работает без сети и без ключей роутера. Снимки
+   наличие новой пары [пятиминутного цикла](traffic-publication.md#ru),
+   независимого от полного сбора. Он работает без сети и без ключей роутера. Снимки
    доступны только для чтения. Процесс проверяет источник, период,
    идентификаторы и суммы байтов. Обе оценки используют одни и те же дельты
    потоков. Счётчики устройств и WAN в них не суммируются.
@@ -374,7 +375,8 @@ cannot identify an application, a site or the content.
    more than ten minutes old at validation time. Slow VPS processing can
    still produce an `insufficient` result.
 3. Once a minute an isolated Traffic Intelligence container checks for a
-   new pair. It has read-only snapshot access, no network and no router
+   new pair from the independent [five-minute publisher](traffic-publication.md).
+   It has read-only snapshot access, no network and no router
    credentials. It validates sources, intervals, identifiers and counters.
    Both measures use the same flow deltas. Device and WAN totals stay separate.
 4. The Console card reads the prepared aggregate. An incomplete pair waits.
@@ -466,7 +468,8 @@ coverage, check how much of the volume came from large unnamed flows first.
 
 ### Operations
 
-Use a tested, committed checkout with the existing combined Console
+Check the [feed and rollback requirements](traffic-publication.md#installation-and-rollback)
+before switching consumers. Use a tested, committed checkout with the existing combined Console
 collector. From the repository root run the offline suite before installing
 the analyzer. Deploy the Console card separately with the
 [UI release procedure](../modules/ghostroute-console/docs/operator-runbook.md).

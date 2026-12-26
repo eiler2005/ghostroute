@@ -1,0 +1,101 @@
+# Traffic Intelligence · publication and recovery
+
+[Русский](#ru) · [Plan](traffic-intelligence-production-plan.md) · [Criteria](release-quality.md) · [ADR](adr/0013-release-quality.md)
+
+![Independent publication and serialized accounting on the VPS](assets/diagrams/traffic-publication.png)
+
+## Two clocks
+
+The router already publishes bounded RAM observations. Every five minutes, one minute after the nominal poll, a short-lived VPS service reads the LAN batch, DNS evidence and sampler status through the existing restricted account. It checks status before and after the read. The trusted `traffic-facts --json today --with-evidence` parser uses this private input, the same origin cutoff and the same midnight handoff. The reader retains nine whole poll groups plus the preceding hour in the first hour of the Moscow day. The full RAM source files still cross the management link. Filtering on the VPS saves parsing and storage. Monitor this transfer separately from user activity.
+
+The [timer](../modules/traffic-intelligence/vps/ghostroute-traffic-feed.timer) starts at minutes 02, 07, …, 57. The [publisher](../modules/traffic-intelligence/vps/fresh-pair.py) checks matching windows, sample counts and time. It keeps two pairs in a dedicated directory and never refreshes an old measurement by changing its timestamp. A damaged or changing batch leaves the previous good result available with its original age. The read-only, network-isolated watcher checks every minute. It validates **all nine** receipts for admission and publishes quality, types and recent client evidence. Capture, processing and displayed observation time are distinct. A timer tick cannot guarantee freshness when data is missing.
+
+The full collector reads additional sources, owns SQLite writes and updates historical totals independently. A later client total on a completed accounting window can differ from a rolling LAN window. Compare timestamps, directions and populations before comparing percentages. WAN counters, application bytes and observed LAN bytes can overlap.
+
+```mermaid
+flowchart LR
+  R[Router RAM] -->|bounded inputs| F[Five-minute VPS reader]
+  R --> C[Full collection]
+  F --> V{Stable pair}
+  V -->|yes| W[Isolated watcher]
+  V -->|no| K[Keep prior timestamp]
+  W --> Q[Latest + private quality history]
+  Q --> UI[Console]
+  Q --> CLI
+  C --> D[(SQLite)]
+  D --> T[TI client totals]
+  T --> UI
+  USB[Existing router storage] -. no new flow journal .- R
+```
+
+## Evidence and comparisons
+
+![Domain proof, application mapping, grouping and release flow](assets/diagrams/traffic-attribution.png)
+
+```mermaid
+flowchart TD
+  F[All eligible flow deltas] --> D{Verified DNS or stream proof}
+  D -->|yes| H[Named bytes]
+  D -->|no| U[Unidentified bytes]
+  H --> A{Approved catalog}
+  A --> P[Application]
+  A --> B[Shared infrastructure / background / gap]
+  F --> E[Independent type estimates]
+  F --> G[Group by client and application]
+  G --> S[Calculate totals before sorting]
+  S --> Page[Page for Console]
+  H --> Q[Release Quality]
+  P --> Q
+  Q --> Alerts[In-app warnings and CLI]
+```
+
+A name can describe infrastructure shared by many applications. A sustained two-way UDP stream is consistent with several activities. Neither observation proves a specific app. Review [the private 72-hour report](../modules/traffic-intelligence/README.md#private-catalog-review) for recurrence, TCP/UDP, unassignable stream bytes and the largest identifiable transfer. `maxGainPoints` is an upper bound if every remaining catalog gap could be mapped correctly. Removing a transfer also removes its named and application bytes from denominators and numerators. Missing raw hours stay missing. Do not retain additional raw data to raise coverage. Compare candidates on identical inputs and obtain separate approval for **every** catalog change.
+
+## Daily checks
+
+- The watcher records verified five-minute intervals for seven days. The detailed archive keeps the first result of each quarter hour, up to 672 files. Compact daily counts serve 14, 30 and 90 days. Never sum overlapping reports.
+- From 01:40 until 04:00 MSK, after a full run releases both locks, [the verifier](../modules/traffic-intelligence/lib/accounting/midnight-proof.mjs) compares six polls before midnight and twelve after against indexed, read-only SQLite. Require matching timestamps, rows and both directions with 30 seconds of scheduling tolerance. Check `dayMsk` and `status` in the private `traffic-midnight.json`. A partial result retries on the next full run in that window. Missing history produces no file. The check needs no operator computer.
+- Rolling expiry remains part of each full pass. In compact mode the first eligible pass from 04:15 until 05:30 MSK attempts a WAL checkpoint and, for compatible databases, incremental reclamation. A busy reader defers completion. No forced database rewrite. See [retention](maintenance-and-retention.md).
+
+## Installation and rollback
+
+```mermaid
+flowchart LR
+  Tests[Offline and seeded browser tests] --> Match[Pin reader digests]
+  Match --> Feed[Publish one private pair]
+  Feed --> Timer[Enable timer]
+  Timer --> TI[Verify and activate TI]
+  TI --> GUI[Scoped Console build]
+  GUI --> Check[Verify live parity, performance and browsers]
+  Check -->|failed| Restore[Restore compatible modules]
+  Restore --> Verify[Verify a newer pair and preserved history]
+```
+
+Use the [module playbook](traffic-types.md#operations) on the trusted checkout. Verify `systemctl status ghostroute-traffic-feed.timer`, `systemctl show ghostroute-traffic-feed.service -p Result` and the [CLI](release-quality.md). The publisher is limited to 0.5 CPU, 768 MiB, no swap and 150 seconds. The analyzer retains its own 0.5 CPU, 1,152 MiB, no swap, 384 MiB pair and 45-second processing bounds. Confirm new stamps during a full rebuild, compare common slots and monitor the first index build, free disk and subsequent steady-state runs.
+
+Restore the scoped UI and previous compatible analyzer independently. Confirm the previous analyzer can read the preserved history. A legacy reader with a 2 MiB limit cannot load larger state. Use a compatible recovery build in that case. Stop the new timer only after its consumer has been rolled back. Wait for a **newer** full pair before accepting recovery. Never truncate history or reset SQLite to make an older build start.
+
+<a id="ru"></a>
+## Публикация и восстановление
+
+[План](traffic-intelligence-production-plan-ru.md) · [Критерии](release-quality-ru.md) · [Решение](adr/0013-release-quality.md)
+
+На первой схеме показаны два независимых цикла на VPS. На второй — подтверждение имени, применение утверждённого каталога, группировка всех данных клиента перед сортировкой и проверка выпуска. Редактируемые схемы Mermaid выше соответствуют общему коду обеих локализаций.
+
+**Пятиминутный цикл.** В минуты 02, 07, …, 57 [таймер](../modules/traffic-intelligence/vps/ghostroute-traffic-feed.timer) запускает на VPS [чтение](../modules/traffic-intelligence/vps/fresh-pair.py) готовых потоков и DNS из RAM роутера через штатную ограниченную учётную запись. Статус до и после чтения должен совпасть. Файлы из RAM передаются целиком. Отдельно следите за объёмом служебной передачи. На VPS остаются девять целых групп, а в первый час московских суток также последний час предыдущего дня. Штатный `traffic-facts --json today --with-evidence` применяет ту же границу начала учёта. Публикация требует совпадения времени, границ и числа записей последнего опроса. Хранятся две пары.
+
+Раз в минуту изолированный анализатор без доступа к сети проверяет новую пару. Для допуска нужны подтверждения **всех девяти** опросов. При сбое видны предыдущие данные с исходным временем. Проверяйте возраст наблюдения отдельно от времени обработки. Таймер не гарантирует свежих измерений при пропуске опроса.
+
+**Полный цикл.** Один процесс обновляет SQLite, клиентские итоги и историю с дополнительными источниками. Сопоставляйте одинаковые интервалы, направления и состав клиентов. WAN, наблюдения LAN и байты приложений могут пересекаться. Общая CDN и длительный двусторонний UDP допускают несколько объяснений. Поведенческие оценки не увеличивают подтверждённое покрытие.
+
+**Каталог.** [Закрытый отчёт за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review) показывает повторяемость, TCP и UDP, байты без признаков отдельного потока и результат без крупнейшей идентифицируемой передачи. В пересчёте исключаются её байты из числителей и знаменателей. `maxGainPoints` — предельный прирост в процентных пунктах при безошибочной разметке всех пробелов. Пропущенные часы не восстанавливаются оценками. Срок хранения исходных данных остаётся прежним. Кандидаты сравниваются на одних фактах. Для каждого изменения каталога требуется отдельное решение оператора.
+
+**Хранение и сверка.** Пятиминутные наблюдения хранятся семь дней. Архив сохраняет первый подробный отчёт каждой четверти часа, до 672 файлов. Для 14, 30 и 90 дней используются суточные суммы. Пересекающиеся окна не суммируются.
+
+С 01:40 до 04:00 МСК после полного сбора и освобождения обеих блокировок [проверка](../modules/traffic-intelligence/lib/accounting/midnight-proof.mjs) сверяет шесть опросов до полуночи и двенадцать после с SQLite только для чтения. Должны совпасть время, число строк и байты по направлениям. Допуск расписания составляет 30 секунд. Проверяйте `dayMsk` и `status` в закрытом `traffic-midnight.json`. При неполном результате следующий полный цикл повторяет сверку в этом окне. Без истории анализатора файл не создаётся. Компьютер оператора для этого не нужен.
+
+Каждый полный проход удаляет истёкшие копии. В компактном режиме с 04:15 до 05:30 МСК выполняется контрольная точка WAL и, при поддержке базой, постепенное освобождение страниц. Занятый читатель откладывает обслуживание. Принудительной перезаписи базы нет. См. [правила хранения](maintenance-and-retention.md).
+
+**Выкладка и возврат.** После локальных тестов и проверок интерфейса используйте [модульную установку](traffic-types.md#operations). Проверьте контрольные суммы штатного обработчика, первую пару, `systemctl status ghostroute-traffic-feed.timer`, `systemctl show ghostroute-traffic-feed.service -p Result` и [CLI](release-quality-ru.md). Лимиты чтения на VPS — 0,5 ядра, 768 МиБ, 150 секунд. Анализатору доступны 0,5 ядра, 1 152 МиБ, 384 МиБ на пару и 45 секунд на обработку. Оба процесса работают без swap. Проверьте новые публикации во время полного пересчёта, общие интервалы, место при первом создании индексов и последующие циклы.
+
+При сбое верните совместимые версии интерфейса и анализатора независимо. Для истории свыше 2 МиБ старому обработчику нужна совместимая сборка восстановления. Останавливайте таймер только после возврата потребителя. Дождитесь более свежей полной пары. Сохраните историю и базу.

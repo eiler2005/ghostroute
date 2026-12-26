@@ -32,7 +32,7 @@ services:
       - ../lib:/analysis/lib:ro
       - /var/lib/ghostroute-network-catalog:/catalog:ro
       - type: bind
-        source: /opt/ghostroute-console/data/snapshots
+        source: /var/lib/ghostroute-traffic-feed
         target: /snapshots
         read_only: true
         bind:

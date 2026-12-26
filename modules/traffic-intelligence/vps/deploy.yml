@@ -38,17 +38,20 @@
         set -eu
         git ls-files --error-unmatch -- {{ files | join(' ') }} >/dev/null
         git diff --quiet HEAD -- {{ files | join(' ') }}
+        git ls-files --error-unmatch -- vps/fresh-pair.py vps/fresh-feed.yml vps/ghostroute-traffic-feed.{service,timer} >/dev/null
+        git diff --quiet HEAD -- vps/fresh-pair.py vps/fresh-feed.yml vps/ghostroute-traffic-feed.*
         git rev-parse --verify HEAD
       args:
+        executable: /bin/bash
         chdir: "{{ source }}"
       register: revision
       changed_when: false
 
-    - name: Require existing combined Console snapshots and a healthy collector
+    - name: Require the dedicated reader and a healthy full collector
       ansible.builtin.shell: |
         set -eu
-        test -d /opt/ghostroute-console/data/snapshots
-        test ! -L /opt/ghostroute-console/data/snapshots
+        test -r /opt/ghostroute-console/router.env
+        test ! -L /var/lib/ghostroute-traffic-feed
         test ! -L /opt/ghostroute-console/data/traffic-types
         test ! -L {{ base }}
         docker inspect ghostroute-console | python3 -c '
@@ -129,6 +132,9 @@
         name: ghostroute-network-catalog.service
         daemon_reload: true
         state: restarted
+
+    - name: Configure the five-minute read-only quality feed
+      ansible.builtin.import_tasks: fresh-feed.yml
 
     - name: Check an isolated sample and start only the analyzer
       ansible.builtin.command:

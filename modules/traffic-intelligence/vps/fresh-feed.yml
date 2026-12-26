@@ -1,0 +1,59 @@
+---
+- name: Match the restricted reader to the tested checkout
+  ansible.builtin.shell: |
+    set -eu
+    cd /opt/ghostroute-console/repo
+    echo "{{ lookup('file', source + '/../' + item, rstrip=False) | hash('sha256') }}  modules/{{ item }}" | sha256sum --check --status
+  changed_when: false
+  loop:
+    - traffic-observatory/bin/traffic-evidence
+    - traffic-observatory/bin/traffic-facts
+    - traffic-observatory/lib/traffic_origin.rb
+    - traffic-observatory/lib/traffic_measurements.rb
+    - traffic-observatory/lib/lan-flow-read.sh
+    - shared/lib/router-health-common.sh
+
+- name: Create the versioned feed program directory
+  ansible.builtin.file:
+    path: "{{ base }}/feed/{{ revision.stdout }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep input readable only by the collector and analyzer group
+  ansible.builtin.file:
+    path: /var/lib/ghostroute-traffic-feed
+    state: directory
+    owner: ghostroute_readonly
+    group: "10000"
+    mode: "02750"
+
+- name: Install the five-minute publisher
+  ansible.builtin.copy:
+    src: "{{ source }}/vps/fresh-pair.py"
+    dest: "{{ base }}/feed/{{ revision.stdout }}/fresh-pair.py"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the restricted reader units
+  ansible.builtin.copy:
+    content: "{{ lookup('file', source + '/vps/ghostroute-traffic-feed.' + item, rstrip=False) | replace('@REVISION@', revision.stdout) }}"
+    dest: "/etc/systemd/system/ghostroute-traffic-feed.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+
+- name: Verify the first generation before switching the analyzer
+  ansible.builtin.systemd_service:
+    name: ghostroute-traffic-feed.service
+    daemon_reload: true
+    state: started
+
+- name: Keep publication independent of Console collection
+  ansible.builtin.systemd_service:
+    name: ghostroute-traffic-feed.timer
+    state: started
+    enabled: true
