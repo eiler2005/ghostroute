@@ -1,16 +1,25 @@
 type QualityStatus = "pass" | "below_minimum" | "insufficient" | "invalid" | "unavailable";
 type Coverage = { domains: number | null; applications: number | null };
+type Rates = { appTotal?: number | null; unknownShare?: number | null; infrastructureShare?: number | null };
+type Activity = { completeness: number | null; collectorShare: number | null; processingMs: number | null;
+  errors: number; regressions: number };
+type Component = "collector" | "nameEvidence" | "applicationCatalog" | "classifier" | "qualityPolicy";
 export type ReleaseQualityModel = {
   generatedAt: string;
-  events: { time: number; kind: "activation" | "invalid" | "snapshot" | "timeout" | "worker" | "io" |
+  events: { time: number; kind: "activation" | "catalog" | "invalid" | "snapshot" | "timeout" | "worker" | "io" |
     "normal" | "provisional" | "confirmed" | "recovering" | "recovered" | "insufficient";
-    release?: string; field?: keyof Coverage }[];
+    release?: string; field?: keyof Coverage; activatedAt?: number; changed?: Component[]; rollback?: string;
+    status?: QualityStatus; confidence?: "insufficient" | "unavailable" | "observed" }[];
   freshness: "fresh" | "delayed" | "stale" | "failed";
   failure: "snapshot" | "timeout" | "worker" | "io" | null;
   versions: Record<"release" | "collector" | "nameEvidence" | "applicationCatalog" | "classifier" | "qualityPolicy", string>;
   quality: Record<"integrity" | "overall" | keyof Coverage, QualityStatus>;
   reasons: string[];
-  current: Coverage & { appTotal: number | null; udpShare: number | null };
+  appTotalStatus: QualityStatus;
+  current: Coverage & Rates & { appTotal: number | null; udpShare: number | null; typedShare?: number | null };
+  activity: Activity | null;
+  alerts: { field: "processing" | "integrity" | "collector" | "freshness";
+    severity: "warning" | "critical"; firstSeen: number; lastSeen: number }[];
   polls: number;
   trend: Record<keyof Coverage, {
     state: "normal" | "provisional" | "confirmed" | "recovering" | "recovered" | "insufficient";
@@ -18,8 +27,13 @@ export type ReleaseQualityModel = {
     baseline: number | null;
     drop: number | null;
     shifted: boolean;
+    direction?: "improving" | "stable" | "declining" | "regression" | "unknown";
+    firstSeen?: number | null;
+    lastSeen?: number | null;
   }>;
-  periods: (Coverage & { days: number; polls: number; points: (Coverage & { at: string; release: string })[] })[];
+  periods: (Coverage & Rates & { days: number; polls: number; expected?: number; completeness?: number | null;
+    points: (Coverage & Rates & { at: string; release: string })[]; activity: (Activity & { at: string })[] })[];
+  releases: (Coverage & Rates & { release: string; polls: number; flowBytes?: number })[];
   comparison: (Coverage & { before: string; after: string }) | null;
 };
 

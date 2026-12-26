@@ -26,6 +26,7 @@ const share = (part, total) => total ? 100 * part / total : null;
 export function ratios(row) {
   return { domains: share(row.namedBytes, row.flowBytes), applications: share(row.appBytes, row.namedBytes),
     appTotal: share(row.appBytes, row.flowBytes), udpShare: share(row.udpBytes, row.flowBytes),
+    unknownShare: share(row.flowBytes - row.namedBytes, row.flowBytes),
     infrastructureShare: share(row.providerBytes, row.flowBytes) };
 }
 
@@ -60,6 +61,10 @@ export function assessRelease(result, rows, receipts, versions) {
       h !== result.coverage.destinations.identifiedBytes || a !== result.coverage.applications.identifiedCatalogBytes) {
     reject("invalid_totals");
   }
+  const types = result.coverage.trafficTypes;
+  if (types != null && (![types.typedBytes, types.tentativeBytes, types.unknownBytes]
+    .every(value => Number.isSafeInteger(value) && value >= 0) ||
+    types.typedBytes + types.tentativeBytes + types.unknownBytes !== f)) reject("invalid_totals");
   if (polls.length !== 9) reasons.add("poll_gap");
   const integrity = invalid ? "invalid" : reasons.has("missing_receipts") ? "unavailable" :
     [...reasons].some(reason => reason !== "low_volume") ? "insufficient" : "pass";
@@ -72,7 +77,9 @@ export function assessRelease(result, rows, receipts, versions) {
     [domains, applications].includes("insufficient") ? "insufficient" :
     domains === "pass" && applications === "pass" ? "pass" : "below_minimum";
   return { qualitySchemaVersion: 1, versions, quality: { integrity, domains, applications, overall },
-    current: ratios(totals), reasons: [...reasons], polls: invalid ? [] : polls.map(p => ({
+    appTotalStatus: stage(f, 100n * BigInt(a) >= 36n * BigInt(f)),
+    current: { ...ratios(totals), typedShare: types && !invalid ? share(types.typedBytes, f) : null },
+    reasons: [...reasons], polls: invalid ? [] : polls.map(p => ({
       ...p, verified: proof.has(p.time) && p.facts !== 1200 && p.facts < 2400,
     })) };
 }

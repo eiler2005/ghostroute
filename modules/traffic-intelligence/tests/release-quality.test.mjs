@@ -58,6 +58,21 @@ test("all three release gates are independent at exact byte boundaries", () => {
   assert.equal(empty.quality.overall, "unavailable");
 });
 
+test("application share of all bytes and type conservation use their own denominators", () => {
+  const x = fixture();
+  const types = { typedBytes: 27_000_000, tentativeBytes: 3_000_000, unknownBytes: 60_000_000 };
+  x.report.coverage.trafficTypes = types;
+  assert.equal(x.assess().current.typedShare, 30);
+  assert.equal(x.assess().appTotalStatus, "pass");
+  assert.equal(fixture(now, { a: 3_599_999 }).assess().appTotalStatus, "below_minimum");
+  assert.equal(fixture(now, { count: 0 }).assess().current.appTotal, null);
+  assert.equal(fixture().assess().current.typedShare, null);
+  types.unknownBytes++;
+  assert.equal(x.assess().quality.overall, "invalid");
+  types.unknownBytes = -1;
+  assert.equal(x.assess().quality.integrity, "invalid");
+});
+
 test("receipt identity, conservation, duplicates and ceilings cannot turn into a pass", () => {
   for (const change of [
     x => x.receipts.push(x.receipts[0]),
@@ -116,6 +131,8 @@ test("overlapping publications own slots once, preserve revision boundaries and 
   assert.equal(view.periods[1].points.length, 2);
   assert.equal(view.quality.overall, "insufficient");
   assert.deepEqual(view.reasons, ["warming_up"]);
+  assert.equal(view.events.at(-1).confidence, "insufficient");
+  assert.equal(view.events.at(-1).status, "insufficient");
   assert.deepEqual(view.comparison, { before: "aaaaaaa", after: "bbbbbbb", domains: 55, applications: -30 });
   assert.throws(() => qualityView(first, report, end), /Mismatched/);
   const corrected = append(second, end, { h: 8_000_000 });
@@ -125,6 +142,26 @@ test("overlapping publications own slots once, preserve revision boundaries and 
   const changed = { ...revisionB, collector: "deadbee" };
   const other = fixture(end, { version: changed }).report;
   assert.equal(qualityView(updateHistory(second, other, end), other, end).comparison, null);
+});
+
+test("private history stores only numeric counters and known versions, and rejects mixed revision comparisons", () => {
+  const x = fixture().report;
+  x.intelligence.release.polls[0].identity = "private-marker";
+  x.intelligence.release.current.name = "private-marker";
+  x.intelligence.release.versions = { ...versions, hidden: "private-marker" };
+  const initial = updateHistory(null, x, now);
+  assert.doesNotMatch(JSON.stringify(initial), /private-marker/);
+  const updated = append(initial, now + 5 * minute, { version: { ...versions, classifier: "eeeeeee" } });
+  const end = now + 55 * minute;
+  const { report } = fixture(end, { version: revisionB });
+  const view = qualityView(updateHistory(updated, report, end), report, end);
+  assert.equal(view.comparison, null);
+  assert.equal(view.events.at(-1).confidence, "unavailable");
+  assert.equal(view.events.at(-1).status, "insufficient");
+  const unknown = fixture(now, { version: { ...versions, qualityPolicy: "private-marker" } }).report;
+  const state = updateHistory(null, unknown, now);
+  assert.equal(qualityView(state, unknown, now).quality.overall, "unavailable");
+  assert.doesNotMatch(JSON.stringify(state), /private-marker/);
 });
 
 test("compact summaries expire on Moscow dates without losing the eighth day or replaying expired slots", () => {
@@ -143,6 +180,78 @@ test("compact summaries expire on Moscow dates without losing the eighth day or 
   assert.throws(() => append({ ...s, qualitySchemaVersion: 0 }, end + minute), /Invalid/);
   s.recent[0].flowBytes--;
   assert.throws(() => append(s, end + minute), /Invalid/);
+});
+
+test("generation diagnostics stay separate from poll bytes, preserve missing readings and mark catalog changes", () => {
+  const first = fixture().report;
+  first.intelligence.collector = { slots: 9, complete: 6, skipped: 2, missing: 1 };
+  const initial = updateHistory(null, first, now, undefined, 1200);
+  assert.equal(updateHistory(initial, first, now, undefined, 0), initial);
+  const end = now + 5 * minute;
+  const second = fixture(end, { version: { ...revisionB, applicationCatalog: "deadbee" } }).report;
+  const next = updateHistory(initial, second, end, end - 1000, 3400);
+  const view = qualityView(next, second, end);
+  assert.equal(view.activity.collectorShare, null);
+  assert.equal(view.activity.processingMs, 3400);
+  assert.equal(view.periods[0].activity.length, 2);
+  assert.equal(view.periods[0].expected, 288);
+  assert.equal(view.periods[0].completeness, 1000 / 288);
+  const [daily] = view.periods[1].activity;
+  assert.equal(daily.collectorShare, 600 / 9);
+  assert.equal(daily.processingMs, 3400);
+  assert.equal(view.periods[0].points.at(-1).unknownShare, 55);
+  assert.equal(view.periods[0].points.at(-1).appTotal, 36);
+  assert.equal(view.events.at(-1).kind, "catalog");
+  assert.deepEqual(view.events.at(-2).changed, ["applicationCatalog"]);
+  assert.equal(view.events.at(-2).rollback, versions.release);
+  assert.equal(view.events.at(-2).activatedAt, end - 1000);
+  assert.equal(view.releases[0].flowBytes, 90_000_000);
+});
+
+test("operational warnings have one lifetime and disappear only with a healthy reading", () => {
+  let state;
+  function observe(offset, duration, skipped) {
+    const time = now + offset * minute;
+    const { report } = fixture(time);
+    report.intelligence.collector = skipped == null ? null : { slots: 9, complete: 9 - skipped, skipped, missing: 0 };
+    state = updateHistory(state, report, time, undefined, duration);
+    return state.alerts;
+  }
+  for (const days of [3, 2, 1]) observe(-1440 * days, 1000, 0);
+  assert.deepEqual(observe(0, 2001, 1).map(a => a.field), ["collector"]);
+  assert.deepEqual(observe(5, 2001, 2).map(a => a.severity), ["warning", "critical"]);
+  assert.equal(state.alerts[1].firstSeen, now);
+  assert.equal(state.alerts[1].lastSeen, now + 5 * minute);
+  assert.equal(observe(10, 45001, null)[0].severity, "critical");
+  assert.equal(state.alerts[1].lastSeen, now + 5 * minute);
+  assert.equal(observe(15, 45000, 0)[0].severity, "warning");
+  assert.deepEqual(observe(20, 1000, 0), []);
+});
+
+test("a full five-minute week and ninety compact dates fit the publication budgets", t => {
+  const full = { ...versions, release: "a".repeat(40), collector: "c".repeat(40) };
+  let state;
+  const load = (time, i) => {
+    const { report } = fixture(time, { version: full, h: 4_510_013, a: 3_654_321 });
+    report.intelligence.collector = { slots: 9, complete: 8, skipped: 0, missing: 1 };
+    state = updateHistory(state, report, time, undefined, 2300 + i);
+    return report;
+  };
+  for (let d = 92; d > 7; d--) load(now - d * day, d);
+  for (let i = 2020; i > 0; i--) load(now - i * 5 * minute, i);
+  const last = load(now, 0);
+  assert.equal(state.recent.length, 2016);
+  assert.equal(state.samples.length, 288);
+  assert.equal(state.dailyOps.length, 90);
+  assert.equal(state.windows.length, 2017); // Include the boundary at exactly seven days for the next median.
+  const view = qualityView(state, last, now);
+  assert.equal(view.periods[0].polls, 288);
+  assert.equal(view.periods[1].completeness, 100);
+  assert.equal(view.periods.at(-1).points.length, 90);
+  const bytes = value => Buffer.byteLength(JSON.stringify(value));
+  t.diagnostic(`history ${bytes(state)} B, view ${bytes(view)} B`);
+  assert.ok(bytes(state) < 6 * 1024 * 1024);
+  assert.ok(bytes(view) < 512 * 1024);
 });
 
 test("a quiet night cannot teach a regression baseline and replays cannot confirm an alert", () => {
@@ -206,7 +315,11 @@ test("a single private writer publishes the same result for CLI and GUI, recover
   }
   assert.match(run("history", "--days", "7").stdout, /H\/F/);
   const args = ["compare", "--before", "aaaaaaa", "--after", "bbbbbbb"];
-  assert.equal(JSON.parse(run(...args, "--json").stdout).domains, 5);
+  const comparison = JSON.parse(run(...args, "--json").stdout);
+  assert.equal(comparison.domains, 5);
+  assert.equal(comparison.confidence, "observed");
+  assert.equal(comparison.samples.length, 2);
+  assert.equal(model.events.at(-1).confidence, "observed");
   assert.match(run(...args, "--lang", "ru").stdout, /Разные выборки/);
   for (const invalid of [["status", "--days", "7"], ["compare"], ["regressions", "--lang", "xx"], ["history", "--days", "8"]]) {
     assert.equal(run(...invalid).status, 2);
@@ -221,6 +334,35 @@ test("a single private writer publishes the same result for CLI and GUI, recover
   rmSync(join(out, "watch-state.json"));
   writeFileSync(join(out, "latest.json"), "{}");
   assert.equal(loadReleaseQuality(dir).freshness, "failed");
+});
+
+test("the public alert list exposes only bounded metadata, follows freshness and closes on recovery", t => {
+  const { dir, path, watch, run } = workspace(t);
+  const time = Date.now() - minute;
+  const report = fixture(time).report;
+  report.intelligence.collector = { slots: 9, complete: 7, skipped: 2, missing: 0 };
+  watch(report, time);
+  assert.deepEqual(loadReleaseQuality(dir, time).alerts, [
+    { field: "collector", severity: "critical", firstSeen: time, lastSeen: time },
+  ]);
+  assert.equal(run("regressions", "--lang", "ru").status, 1);
+  assert.match(run("regressions", "--lang", "ru").stdout, /сборщик · критично/);
+  const late = loadReleaseQuality(dir, time + 11 * minute);
+  assert.equal(late.alerts.at(-1).severity, "warning");
+  const stale = loadReleaseQuality(dir, time + 46 * minute);
+  assert.equal(stale.alerts.at(-1).severity, "critical");
+  assert.equal(stale.appTotalStatus, "unavailable");
+  const raw = JSON.parse(readFileSync(path));
+  raw.alerts[0].private = "private-marker";
+  writeFileSync(path, JSON.stringify(raw));
+  assert.doesNotMatch(JSON.stringify(loadReleaseQuality(dir, time)), /private-marker/);
+  raw.alerts[0].field = "private-marker";
+  writeFileSync(path, JSON.stringify(raw));
+  assert.equal(loadReleaseQuality(dir, time), null);
+  const healthy = fixture(time + 5 * minute).report;
+  healthy.intelligence.collector = { slots: 9, complete: 9, skipped: 0, missing: 0 };
+  watch(healthy, time + 5 * minute);
+  assert.deepEqual(loadReleaseQuality(dir, time + 5 * minute).alerts, []);
 });
 
 test("restarting on an old generation never qualifies the replacement worker", t => {
@@ -248,7 +390,14 @@ test("the public view refuses malformed data, symlinks, open permissions and inj
     m => m.versions.release = "unsafe/data", m => m.quality.integrity = "unavailable",
     m => m.periods.pop(), m => m.trend.domains.state = "unexpected", m => m.periods[1].points = [{}],
     m => m.reasons = ["unsafe data"], m => m.comparison = {}, m => m.events[0].kind = "private",
-    m => m.releases[0].collectors = ["/unsafe"],
+    m => m.releases[0].collectors = ["/unsafe"], m => m.current.typedShare = -1,
+    m => m.activity.processingMs = -1, m => m.periods[0].activity[0].collectorShare = 101,
+    m => m.events[0].changed = ["injected"], m => m.events[0].rollback = "unsafe/data",
+    m => m.events[0].confidence = "certain", m => m.events[0].status = "certain",
+    m => m.current.appTotal = 35, m => m.appTotalStatus = "below_minimum",
+    m => m.releases[0].verified = "private", m => m.versions.release = "example.invalid",
+    m => m.trend.domains.firstSeen = "unsafe", m => m.trend.domains.direction = "unsafe",
+    m => m.periods[0].points[0].infrastructureShare = "unsafe", m => m.appTotalStatus = "unsafe",
   ]) {
     const model = JSON.parse(raw);
     change(model);

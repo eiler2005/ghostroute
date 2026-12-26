@@ -16,6 +16,8 @@ const AGE_LIMIT = 45 * 60_000;
 const RECENT_MEASUREMENT = 10 * 60_000;
 const HISTORY_AGE = 7 * 24 * 60 * 60_000;
 const HISTORY_LIMIT = 672;
+const HISTORY_BYTES = 6 * 1024 * 1024;
+const ARCHIVE_PERIOD = 15 * 60_000;
 const FAILURE = {
   snapshot: ["Snapshot validation or processing failed", "Ошибка проверки или обработки снимка"],
   timeout: ["Snapshot processing timed out", "Превышено время обработки снимка"],
@@ -85,13 +87,20 @@ function inputVersion(snapshots) {
 function retainHistory(out, reports, now) {
   const history = join(out, "history");
   mkdirSync(history, { mode: 0o700, recursive: true });
+  // Keep the first published generation in each quarter hour. The separate
+  // quality history retains all verified five-minute observations.
+  const occupied = new Set(readdirSync(history, { withFileTypes: true })
+    .filter(entry => entry.isFile() && ARCHIVE.test(entry.name))
+    .map(entry => Math.floor(Number(entry.name.match(ARCHIVE)[1]) / ARCHIVE_PERIOD)));
   for (const report of reports) {
     if (!report) continue;
     const timestamp = Date.parse(report.generatedAt);
     const name = `report-${String(timestamp).padStart(13, "0")}.json`;
-    if (!ARCHIVE.test(name) || timestamp <= now - HISTORY_AGE) continue;
+    const bucket = Math.floor(timestamp / ARCHIVE_PERIOD);
+    if (!ARCHIVE.test(name) || timestamp <= now - HISTORY_AGE || occupied.has(bucket)) continue;
     const path = join(history, name);
     if (!lstatSync(path, { throwIfNoEntry: false })) writePrivate(path, report);
+    occupied.add(bucket);
   }
   const entries = readdirSync(history, { withFileTypes: true })
     .filter(entry => entry.isFile() && ARCHIVE.test(entry.name)).map(entry => entry.name).sort().reverse();
@@ -105,20 +114,20 @@ function retainHistory(out, reports, now) {
 // One writer owns both files. After an interrupted publication, replaying
 // the same generation rebuilds the view without adding its bytes again.
 let published;
-function publishQuality(out, report, now, failure, active) {
+function publishQuality(out, report, now, failure, active, processingMs) {
   if (report?.intelligence?.release?.qualitySchemaVersion !== 1) return;
   if (active && active.release !== report.intelligence.release.versions.release) return;
   const path = join(out, "release-history.json"), view = join(out, "release-quality.json");
   if (published?.path === path && published.stamp === report.generatedAt &&
       lstatSync(view, { throwIfNoEntry: false })?.isFile()) return;
-  const previous = readJson(path, 2 * 1024 * 1024);
-  const state = updateHistory(previous, report, now, active?.since);
+  const previous = readJson(path, HISTORY_BYTES);
+  const state = updateHistory(previous, report, now, active?.since, processingMs);
   if (state !== previous && failure && utc(failure.at) && Object.hasOwn(FAILURE, failure.failure)) {
     state.events.unshift({ time: Date.parse(failure.at), kind: failure.failure });
     state.events = state.events.sort((a, b) => a.time - b.time).slice(-672);
   }
   const model = qualityView(state, report, now);
-  if (Buffer.byteLength(JSON.stringify(state)) >= 2 * 1024 * 1024 ||
+  if (Buffer.byteLength(JSON.stringify(state)) >= HISTORY_BYTES ||
       Buffer.byteLength(JSON.stringify(model)) >= 512 * 1024) throw new Error();
   if (state !== previous) writePrivate(path, state);
   writePrivate(view, model);
@@ -156,11 +165,14 @@ export function watchTrafficOnce(snapshots, out, { now = Date.now(), run = runSn
       retainHistory(out, [previous], now);
       return;
     }
+    const started = performance.now();
     const result = run(snapshots, out);
+    const duration = Math.round(performance.now() - started);
     if (result.status === 0 || result.status === 2) {
       const current = latestReport(out);
       retainHistory(out, [previous, current], now);
-      if (result.status === 0) publishQuality(out, current, now, state, active);
+      if (result.status === 0) publishQuality(out, current, now, state, active,
+        previous?.generatedAt === current?.generatedAt ? null : duration);
       if (result.status === 0 && state) rmSync(statePath, { force: true });
       return;
     }

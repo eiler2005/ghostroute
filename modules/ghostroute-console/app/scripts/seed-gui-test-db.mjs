@@ -1124,7 +1124,10 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
 fs.writeFileSync(path.join(trafficTypesDir, "release-quality.json"), JSON.stringify({
   qualitySchemaVersion: 1, generatedAt, observedAt: windowEnd, freshness: "fresh", failure: null,
   events: [
-    { time: Date.parse(observedAt(120)), kind: "activation", release: "fixture-2" },
+    { time: Date.parse(observedAt(120)), kind: "activation", release: "fixture-2",
+      changed: ["applicationCatalog"], rollback: "fixture-1", activatedAt: Date.parse(observedAt(120)),
+      status: "below_minimum", confidence: "observed" },
+    { time: Date.parse(observedAt(115)), kind: "catalog" },
     { time: Date.parse(observedAt(60)), kind: "recovered", field: "domains" },
   ],
   versions: {
@@ -1132,16 +1135,29 @@ fs.writeFileSync(path.join(trafficTypesDir, "release-quality.json"), JSON.string
     applicationCatalog: "catalog-2", classifier: "classifier-1", qualityPolicy: "policy-1",
   },
   quality: { integrity: "pass", domains: "pass", applications: "below_minimum", overall: "below_minimum" },
-  reasons: [], polls: 9, current: { domains: 60, applications: 75, appTotal: 45, udpShare: 16 },
+  reasons: [], polls: 9, appTotalStatus: "pass",
+  current: { domains: 60, applications: 75, appTotal: 45, udpShare: 16, typedShare: 51 },
+  activity: { processingMs: 1200, collectorShare: 100, completeness: 100, errors: 0, regressions: 1 },
+  releases: [
+    { release: "fixture-1", polls: 18, domains: 60, applications: 84, appTotal: 50.4, collectors: ["collector-1"], policies: ["policy-1"] },
+    { release: "fixture-2", polls: 18, domains: 60, applications: 75, appTotal: 45, collectors: ["collector-1"], policies: ["policy-1"] },
+  ],
   trend: {
     domains: { state: "normal", severity: null, baseline: 58, drop: 0, shifted: false },
-    applications: { state: "confirmed", severity: "warning", baseline: 86, drop: 11, shifted: true },
+    applications: { state: "confirmed", severity: "warning", baseline: 86, drop: 11, shifted: true,
+      direction: "regression", firstSeen: Date.parse(observedAt(55)), lastSeen: Date.parse(observedAt(10)) },
   },
   periods: [1, 7, 14, 30, 90].map(days => ({
-    days, polls: 36, domains: 59, applications: 81,
+    days, polls: 36, domains: 59, applications: 81, appTotal: 47.79, expected: days * 288,
+    completeness: 100 * 36 / (days * 288),
+    activity: [1300, 1000, null, 1200].map((processingMs, index) => ({
+      at: observedAt(5 + (3 - index) * (days === 1 ? 5 : 1440)), processingMs, completeness: 100,
+      collectorShare: index === 1 ? null : 100, errors: 0, regressions: 0,
+    })),
     points: [86, 85, 78, 75].map((applications, index) => ({
       at: observedAt(5 + (3 - index) * (days === 1 ? 5 : 1440)), release: index < 2 ? "fixture-1" : "fixture-2",
-      domains: [58, 60, 58, 60][index], applications,
+      domains: [58, 60, 58, 60][index], applications, appTotal: [49.88, 51, 45.24, 45][index],
+      unknownShare: [42, 40, 42, 40][index], infrastructureShare: [5, 6, 8, 10][index],
     })),
   })),
   comparison: { before: "fixture-1", after: "fixture-2", domains: 0, applications: -9 },

@@ -12,6 +12,7 @@ import { measureStage } from "./lib/collector-queue.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { validateSnapshotPayload, withSnapshotContractDefaults } from "./lib/snapshot-contracts.mjs";
 import { runSqliteBackupRetention } from "./lib/sqlite-backups.mjs";
+import { publishMidnightProof } from "../../../traffic-intelligence/lib/accounting/midnight-proof.mjs";
 
 const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const moduleDir = path.resolve(appDir, "..");
@@ -284,3 +285,6 @@ try {
   writerRelease();
   lockRelease();
 }
+
+const midnight = publishMidnightProof(dataDir);
+if (midnight) console.log(`[midnight] ${midnight.status} ${midnight.reason ?? "6+12"}`);

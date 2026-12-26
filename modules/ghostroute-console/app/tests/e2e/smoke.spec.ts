@@ -57,11 +57,18 @@ test.describe("Release Quality", () => {
     await expect(report.getByText("Integrity · Pass", { exact: true })).toBeVisible();
     await expect(report.getByText("fixture-1 → fixture-2")).toBeVisible();
     await expect(report.getByText("Domains 0 pp · Apps -9 pp")).toBeVisible();
+    await report.getByText("Release history", { exact: true }).click();
+    await expect(report.getByText(/Rollback candidate fixture-1/)).toBeVisible();
+    await expect(report.getByText("Last check · Below minimum · Comparable observations")).toBeVisible();
+    await expect(report.getByText("Processing · 1.2 s", { exact: true })).toBeVisible();
     const periods = report.locator(".quality-period");
     await expect(periods.locator("summary b")).toHaveText(["24h", "7d", "14d", "30d", "90d"]);
     for (const period of await periods.all()) {
       await period.locator("summary").click();
-      await expect(period.getByRole("img")).toBeVisible();
+      await expect(period.getByRole("img")).toHaveCount(4);
+      for (const key of ["appTotal", "unknownShare", "infrastructureShare", "completeness", "collectorShare", "processingMs"]) {
+        await expect(period.locator(`path[data-metric=${key}]`)).toHaveCount(1);
+      }
       await expect(period.locator("path[data-metric=applications]")).toHaveAttribute("d", /^M[^M]+M/);
       await period.locator("summary").click();
     }
@@ -89,7 +96,8 @@ test.describe("Release Quality in Russian", () => {
     await expect(report.locator(".quality-checks")).toHaveCSS("display", "grid");
     await expect(report.locator('[data-quality="pass"]').first()).toHaveCSS("color", "rgb(98, 230, 188)");
     await report.getByText("90 дн.", { exact: true }).click();
-    await expect(report.getByRole("img")).toBeVisible();
+    await expect(report.getByRole("img")).toHaveCount(4);
+    await expect(report.getByRole("img", { name: /Обработка/ })).toBeVisible();
     expect(await report.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   });
 });

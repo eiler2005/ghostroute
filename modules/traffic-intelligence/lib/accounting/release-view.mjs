@@ -4,7 +4,7 @@ import { join } from "node:path";
 const metrics = ["domains", "applications"];
 const statuses = ["pass", "below_minimum", "insufficient", "invalid", "unavailable"];
 const states = ["normal", "provisional", "confirmed", "recovering", "recovered", "insufficient"];
-const revision = s => typeof s === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(s);
+const revision = s => typeof s === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(s);
 const iso = s => typeof s === "string" && Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s;
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const pct = n => n === null || (Number.isFinite(n) && n >= 0 && n <= 100);
@@ -16,30 +16,73 @@ const projection = (row, keys) => Object.fromEntries(keys.filter(k => Object.has
 const counters = ["flowBytes", "namedBytes", "appBytes", "uploadBytes", "downloadBytes",
   "tcpBytes", "udpBytes", "backgroundBytes", "providerBytes", "gapBytes"];
 
+const extraRates = ["appTotal", "unknownShare", "infrastructureShare"];
+const directions = ["improving", "stable", "declining", "regression", "unknown"];
+const timestamp = n => count(n) && n <= 8.64e15;
+
+function activity(row) {
+  if (!pct(row.completeness) || !pct(row.collectorShare) || !count(row.errors) || !count(row.regressions) ||
+      !(row.processingMs === null || count(row.processingMs))) throw new Error();
+  return projection(row, ["completeness", "collectorShare", "processingMs", "errors", "regressions"]);
+}
+
 function publicFields(r) {
+  if (r.appTotalStatus !== undefined && !statuses.includes(r.appTotalStatus)) throw new Error();
+  for (const field of metrics) {
+    const t = r.trend[field];
+    if ((t.direction !== undefined && !directions.includes(t.direction)) ||
+        (t.firstSeen != null && !timestamp(t.firstSeen)) || (t.lastSeen != null && !timestamp(t.lastSeen))) throw new Error();
+  }
+  if (![...extraRates, "typedShare"].every(k => r.current[k] === undefined || pct(r.current[k]))) throw new Error();
+  const alerts = (r.alerts ?? []).map(a => {
+    if (!["processing", "integrity", "collector"].includes(a.field) || !["warning", "critical"].includes(a.severity) ||
+        !timestamp(a.firstSeen) || !timestamp(a.lastSeen) || a.firstSeen > a.lastSeen) throw new Error();
+    return projection(a, ["field", "severity", "firstSeen", "lastSeen"]);
+  });
   const events = (r.events ?? []).map(e => {
     if (!count(e.time) || e.time > 8.64e15 || ![...states, "activation", "invalid", "worker", "io", "timeout",
-      "snapshot"].includes(e.kind) || (e.field !== undefined && !metrics.includes(e.field)) ||
+      "snapshot", "catalog"].includes(e.kind) || (e.field !== undefined && !metrics.includes(e.field)) ||
+      (e.changed !== undefined && (!Array.isArray(e.changed) || !e.changed.every(k => identifiers.includes(k)))) ||
+      (e.activatedAt !== undefined && !timestamp(e.activatedAt)) ||
+      (e.status !== undefined && !statuses.includes(e.status)) ||
+      (e.confidence !== undefined && !["insufficient", "unavailable", "observed"].includes(e.confidence)) ||
+      (e.rollback !== undefined && !revision(e.rollback)) ||
       (e.release !== undefined && !revision(e.release))) throw new Error();
-    return projection(e, ["time", "kind", "release", "field"]);
+    return projection(e, ["time", "kind", "release", "field", "changed", "activatedAt", "rollback", "status", "confidence"]);
   });
   const releases = (r.releases ?? []).map(row => {
     if (!revision(row.release) || !row.policies.every(revision) || !row.collectors.every(revision) ||
         !count(row.polls) || !metrics.every(k => pct(row[k]))) throw new Error();
-    return projection(row, ["release", ...metrics, "polls", "policies", "collectors"]);
+    if ((row.flowBytes !== undefined && !count(row.flowBytes)) || (row.appTotal !== undefined && !pct(row.appTotal))) throw new Error();
+    if (["coherent", "verified"].some(k => row[k] !== undefined && typeof row[k] !== "boolean")) throw new Error();
+    return projection(row, ["release", ...metrics, "appTotal", "flowBytes", "polls", "policies", "collectors", "verified", "coherent"]);
   });
   return {
     ...projection(r, ["qualitySchemaVersion", "generatedAt", "observedAt", "polls", "reasons"]),
     versions: projection(r.versions, identifiers),
     quality: projection(r.quality, ["integrity", "overall", ...metrics]),
-    current: projection(r.current, [...metrics, "appTotal", "udpShare"]),
-    trend: Object.fromEntries(metrics.map(k => [k, projection(r.trend[k], ["state", "severity", "baseline", "drop", "shifted"])])),
-    periods: r.periods.map(p => ({
-      ...projection(p, ["days", "polls", ...metrics, ...counters]),
-      points: p.points.map(point => projection(point, ["at", "release", ...metrics])),
-    })),
+    appTotalStatus: r.appTotalStatus ?? "unavailable",
+    current: projection(r.current, [...metrics, ...extraRates, "udpShare", "typedShare"]),
+    activity: r.activity ? activity(r.activity) : null,
+    trend: Object.fromEntries(metrics.map(k => [k, projection(r.trend[k],
+      ["state", "severity", "baseline", "drop", "shifted", "direction", "firstSeen", "lastSeen"])])),
+    periods: r.periods.map(p => {
+      if ((p.expected !== undefined && !count(p.expected)) || (p.completeness !== undefined && !pct(p.completeness)) ||
+          !extraRates.every(k => p[k] === undefined || pct(p[k])) || (p.activity?.length ?? 0) > 365) throw new Error();
+      return {
+        ...projection(p, ["days", "polls", "expected", "completeness", ...metrics, ...extraRates, ...counters]),
+        points: p.points.map(point => {
+          if (!extraRates.every(k => point[k] === undefined || pct(point[k]))) throw new Error();
+          return projection(point, ["at", "release", ...metrics, ...extraRates]);
+        }),
+        activity: (p.activity ?? []).map(row => {
+          if (!iso(row.at)) throw new Error();
+          return { at: row.at, ...activity(row) };
+        }),
+      };
+    }),
     comparison: r.comparison && projection(r.comparison, ["before", "after", ...metrics]),
-    events, releases,
+    events, releases, alerts,
   };
 }
 
@@ -66,7 +109,8 @@ export function readReleaseQuality(base, now = Date.now()) {
         !r.reasons.every(reason => reasons.includes(reason)) || !identifiers.every(k => revision(r.versions[k])) ||
         ![...metrics, "overall", "integrity"].every(k => statuses.includes(r.quality[k])) ||
         (r.quality.overall === "pass" && (r.polls !== 9 || !r.observedAt || r.reasons.length ||
-          r.current.domains < 45 || r.current.applications < 80 || r.versions.release === "unknown" ||
+          r.current.domains < 45 || r.current.applications < 80 || r.current.appTotal < 36 ||
+          (r.appTotalStatus !== undefined && r.appTotalStatus !== "pass") || r.versions.release === "unknown" ||
           r.versions.collector === "unknown" || [...metrics, "integrity"].some(k => r.quality[k] !== "pass"))) ||
         ![...metrics, "appTotal", "udpShare"].every(k => pct(r.current[k])) ||
         !metrics.every(k => states.includes(r.trend[k].state) && [null, "warning", "critical"].includes(r.trend[k].severity) &&
@@ -96,8 +140,14 @@ export function readReleaseQuality(base, now = Date.now()) {
     if (freshness !== "fresh") {
       const status = failure === "snapshot" ? "invalid" : freshness === "delayed" ? "insufficient" : "unavailable";
       r.quality = { integrity: status, domains: status, applications: status, overall: status };
+      r.appTotalStatus = status;
     }
-    return { ...publicFields(r), freshness, failure };
+    const view = publicFields(r);
+    if (freshness === "delayed" || freshness === "stale") {
+      const firstSeen = now - age + 600_000;
+      view.alerts.push({ field: "freshness", severity: freshness === "stale" ? "critical" : "warning", firstSeen, lastSeen: now });
+    }
+    return { ...view, freshness, failure };
   } catch {
     return null;
   }

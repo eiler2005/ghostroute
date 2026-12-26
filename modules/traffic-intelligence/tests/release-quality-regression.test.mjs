@@ -33,10 +33,22 @@ test("confirmed survives a gap and needs two nonoverlapping clean windows to rec
   let r = advanceDrop(advanceDrop(undefined, d1, h, "domains"), d2, h, "domains");
   r = advanceDrop(r, w(d2.end + DAY, { eligible: false, domains: null }), h, "domains");
   assert.deepEqual([r.state, r.severity], ["confirmed", "critical"]);
+  assert.deepEqual([r.direction, r.firstSeen, r.lastSeen], ["regression", d1.end, d2.end]);
   const [g1, g2] = [...seq(d2.end + 2 * DAY, 2, { domains: 78 })];
   r = advanceDrop(r, g1, h, "domains");
   assert.deepEqual([r.state, r.severity], ["recovering", "critical"]);
-  assert.deepEqual(shape(advanceDrop(r, g2, h, "domains")), ["recovered", null, 80, 2, false]);
+  const recovered = advanceDrop(r, g2, h, "domains");
+  assert.deepEqual(shape(recovered), ["recovered", null, 80, 2, false]);
+  assert.deepEqual([recovered.firstSeen, recovered.lastSeen], [d1.end, d2.end]);
+});
+
+test("collector changes block baselines and direction compares the metric with its own median", () => {
+  const prior = hist(T, "domains", 80);
+  const check = changes => advanceDrop(null, w(T, changes), prior, "domains").direction;
+  assert.equal(check({ collector: "different" }), "unknown");
+  assert.equal(check({ domains: 84 }), "improving");
+  assert.equal(check({ domains: 80.5 }), "stable");
+  assert.equal(check({ domains: 78 }), "declining");
 });
 
 test("day boundary matches the same clock time across midnight within fifteen minutes", () => {

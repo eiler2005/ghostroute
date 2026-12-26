@@ -38,7 +38,7 @@ function publish(latest, value) {
   writeFileSync(latest, JSON.stringify(value), { mode: 0o600 });
 }
 
-test("the first check waits for a complete pair and archives each changed report once", t => {
+test("the first check waits for a pair and archives one generation per quarter hour", t => {
   const { snapshots, out, latest, state, history } = fixture(t);
   const seen = [];
   watchTrafficOnce(snapshots, out, { now, run: (...args) => { seen.push(args); return { status: 2 }; } });
@@ -59,7 +59,11 @@ test("the first check waits for a complete pair and archives each changed report
   assert.equal(statSync(archive, { bigint: true }).ino, before.ino);
   const next = report(now, now + 60_000);
   watchTrafficOnce(snapshots, out, { now: now + 60_000, run: () => { publish(latest, next); return { status: 0 }; } });
-  assert.deepEqual(readdirSync(history).sort(), [archived(Date.parse(first.generatedAt)), archived(now)]);
+  assert.deepEqual(readdirSync(history), [archived(Date.parse(first.generatedAt))]);
+  assert.deepEqual(JSON.parse(readFileSync(latest, "utf8")), next);
+  const following = now + 300_000;
+  watchTrafficOnce(snapshots, out, { now: following, run: () => { publish(latest, report(following)); return { status: 0 }; } });
+  assert.deepEqual(readdirSync(history).sort(), [archived(Date.parse(first.generatedAt)), archived(following)]);
 });
 
 test("a failed generation stays blocked across checks and recovers only when ready inputs change", t => {
