@@ -539,6 +539,10 @@ function rebuildRouteEvidenceDefects(db, facts, ranges, updatedAt) {
      order by bucket_start_utc
   `);
   const deleteRow = db.prepare("delete from client_route_evidence_defects where rowid = ?");
+  // Compare persisted values after enrichment and retained-child repairs. Parent
+  // deltas above the row must still see both sides of every unchanged child.
+  const persisted = readRows.columns().map(column => column.name)
+    .filter(field => field !== "rowid" && field !== "updated_at_utc");
   const ipCache = db.prepare(`
     select ip, provider, category_hint, traffic_lane_hint, dns_category_hint
       from ip_enrichment_cache
@@ -630,6 +634,11 @@ function rebuildRouteEvidenceDefects(db, facts, ranges, updatedAt) {
         const first = [retained[0], replacement?.first_seen_utc].filter(Boolean).sort()[0];
         const last = [retained.at(-1), replacement?.last_seen_utc].filter(Boolean).sort().at(-1);
         grouped.set(key, { ...repaired, first_seen_utc: first, last_seen_utc: last });
+      }
+      const current = grouped.get(key);
+      if (current && persisted.every(field => old[field] === current[field])) {
+        grouped.delete(key);
+        continue;
       }
       deleteIds.push(old.rowid);
     }

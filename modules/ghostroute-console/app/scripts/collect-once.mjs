@@ -8,6 +8,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { ensureConsoleSchema, pruneOperationalTables, rebuildHourlyAggregates, rebuildObservabilityReadModels } from "./lib/normalize.mjs";
 import { publishSnapshot } from "./lib/publish-snapshot.mjs";
+import { measureStage } from "./lib/collector-queue.mjs";
 import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collector-lock.mjs";
 import { validateSnapshotPayload, withSnapshotContractDefaults } from "./lib/snapshot-contracts.mjs";
 import { runSqliteBackupRetention } from "./lib/sqlite-backups.mjs";
@@ -183,7 +184,7 @@ for (const job of pollOrder) {
   const combined = combinedTraffic && type === "traffic_facts";
   let received = false;
   try {
-    const stdout = runReadOnlyCommand(command, args, options);
+    const stdout = measureStage(`read_${type}`, () => runReadOnlyCommand(command, args, options));
     received = true;
     const report = JSON.parse(stdout);
     if (combined) {
@@ -224,7 +225,7 @@ const writerRelease = acquireSharedCollectorLock(dataDir, "collector");
 try {
   db = new Database(path.join(dataDir, "ghostroute.db"));
   configureTrafficStorage(db);
-  ensureConsoleSchema(db);
+  measureStage("schema", () => ensureConsoleSchema(db));
 
   const insertError = db.prepare(
     "insert into collector_errors(run_id, type, collected_at, command, message, output_sample) values (?, ?, ?, ?, ?, ?)"
@@ -250,7 +251,7 @@ try {
       continue;
     }
 
-    publishSnapshot(db, entry);
+    measureStage(entry.type, () => publishSnapshot(db, entry));
     // Drop each parsed report as soon as both durable copies are published.
     // The full rebuild reads SQLite and must not pin the entire day's JSON.
     entry.payload = null;
@@ -258,12 +259,13 @@ try {
     console.log(`stored ${entry.type}: ${entry.file}`);
   }
 
-  pruneOperationalTables(db);
-  rebuildObservabilityReadModels(db);
-  rebuildHourlyAggregates(db);
-  pruneTrafficHistory(db, new Date().toISOString(), { aggregatesOnly: trafficRetentionPolicy().compact });
-  applyRetention();
-  const storage = maintainTrafficStorage(db);
+  measureStage("prune_operational", () => pruneOperationalTables(db));
+  measureStage("read_models", () => rebuildObservabilityReadModels(db));
+  measureStage("hourly", () => rebuildHourlyAggregates(db));
+  measureStage("prune_traffic", () =>
+    pruneTrafficHistory(db, new Date().toISOString(), { aggregatesOnly: trafficRetentionPolicy().compact }));
+  measureStage("retention", applyRetention);
+  const storage = measureStage("storage", () => maintainTrafficStorage(db));
   if (storage) console.log(`traffic storage maintenance: ${JSON.stringify(storage)}`);
 
   db.prepare("update collector_runs set finished_at = ?, ok_count = ?, error_count = ? where id = ?").run(

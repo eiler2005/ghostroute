@@ -5,8 +5,34 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createCollectorQueue } from "../scripts/lib/collector-queue.mjs";
+import { createCollectorQueue, nextCollectorDelay, measureStage } from "../scripts/lib/collector-queue.mjs";
 import { acquireCollectorLock } from "../scripts/lib/collector-lock.mjs";
+
+test("full collection counts successful work toward the interval and leaves recovery time", () => {
+  const delay = elapsedMs => nextCollectorDelay("full", 900000, { ok: true, elapsedMs });
+  assert.equal(delay(0), 900000);
+  assert.equal(delay(180000), 720000);
+  assert.equal(delay(831520), 180000);
+  assert.equal(delay(899999), 180000);
+  for (const ms of [900000, 1200000, -1, NaN, Infinity]) assert.equal(delay(ms), 900000);
+  assert.equal(nextCollectorDelay("full", 900000, { ok: false, elapsedMs: 810000 }), 900000);
+  assert.equal(nextCollectorDelay("full", 900000), 900000);
+  assert.equal(nextCollectorDelay("full", 60000, { ok: true, elapsedMs: 30000 }), 60000);
+  for (const kind of ["live", "light"]) {
+    assert.equal(nextCollectorDelay(kind, 300000, { ok: true, elapsedMs: 40000 }), 300000);
+  }
+});
+
+test("collector stage timing preserves results and never logs exceptions or payloads", () => {
+  const logs = [];
+  const log = line => logs.push(line);
+  const data = { value: "private" };
+  assert.equal(measureStage("traffic_facts", () => data, log), data);
+  const failure = new Error("private");
+  assert.throws(() => measureStage("hourly", () => { throw failure; }, log), e => e === failure);
+  assert.match(logs[0], /^\[collection-stage\] traffic_facts ok \d+ms$/);
+  assert.match(logs[1], /^\[collection-stage\] hourly failed \d+ms$/);
+});
 
 test("a long or failed full pass cannot starve quick polls or trigger a catch-up burst", async () => {
   const started = [], logs = [];

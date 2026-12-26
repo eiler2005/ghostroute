@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { superviseCollector } from "./lib/collector-child.mjs";
-import { createCollectorQueue } from "./lib/collector-queue.mjs";
+import { createCollectorQueue, nextCollectorDelay } from "./lib/collector-queue.mjs";
 
 const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const dayIntervalSeconds = Math.max(60, Number(process.env.GHOSTROUTE_COLLECT_DAY_INTERVAL_SECONDS || process.env.GHOSTROUTE_COLLECT_INTERVAL_SECONDS || 900));
@@ -64,6 +64,7 @@ const server = spawn("node", ["server.js"], {
 async function runCollector(source, reason) {
   const { script, timeout } = jobs[source];
   const started = Date.now();
+  const timer = performance.now();
   console.log(`[collector] ${source} ${reason} started at ${new Date(started).toISOString()}`);
   const child = spawn("node", [path.join(appDir, "scripts", script)], {
     cwd: appDir, env: process.env, stdio: "inherit",
@@ -72,7 +73,9 @@ async function runCollector(source, reason) {
   const { code, signal } = await activeChild.closed;
   activeChild = null;
   const outcome = code === 75 ? "skipped: collector busy" : `finished with ${signal || "code " + code}`;
-  console.log(`[collector] ${source} ${reason} ${outcome} after ${Date.now() - started}ms`);
+  const elapsedMs = Math.round(performance.now() - timer);
+  console.log(`[collector] ${source} ${reason} ${outcome} after ${elapsedMs}ms`);
+  return { ok: code === 0 && !signal, elapsedMs };
 }
 
 function schedule(source, delay, reason = "startup") {
@@ -80,13 +83,14 @@ function schedule(source, delay, reason = "startup") {
   console.log(`[collector] next ${source} collect in ${delay / 1000}s`);
   const timer = setTimeout(async () => {
     timers.delete(timer);
+    let run;
     try {
-      await queue.enqueue(source, reason);
+      run = await queue.enqueue(source, reason);
     } catch (error) {
       console.error(`[collector] ${source} failed: ${error.message}`);
     }
-    // No catch-up bursts after a slow full pass or a delayed first run.
-    schedule(source, jobs[source].interval() * 1000, source === "live" ? "poll" : "periodic");
+    const next = nextCollectorDelay(source, jobs[source].interval() * 1000, run);
+    schedule(source, next, source === "live" ? "poll" : "periodic");
   }, delay);
   timers.add(timer);
 }

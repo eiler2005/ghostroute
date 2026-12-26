@@ -138,8 +138,20 @@ Real live tail collection is enabled with `GHOSTROUTE_LIVE_MODE=poll` plus
 snapshots.
 
 The VPS uses a dedicated forced-command key for read-only collection.
-Each interval starts after the preceding job of that kind finishes. A busy
-queue can delay the next launch. Night runs from 23:00 to 06:00 Moscow time.
+Light and live intervals start on completion. A successful full pass counts
+its own running time toward the interval. The queue stays serial and leaves
+at least a fifth of the interval idle between full jobs (three minutes at
+the default, with a one-minute floor). A failure, skip or overrun waits a
+full interval. A busy queue can delay the next launch. Missed ticks never
+start catch-up jobs. Night runs from 23:00 to 06:00 Moscow time.
+
+Полный сбор учитывает время успешной работы в интервале. При штатном
+расписании между полными опросами остаётся минимум три минуты отдыха.
+После ошибки, пропуска или превышения интервала сохраняется полная пауза.
+Задания выполняются по очереди. В журнале `[collection-stage]` видны
+название этапа, результат и длительность в миллисекундах. Сверяйте время
+следующего запуска с возрастом наблюдения. При интервале 15 минут
+десятиминутный допуск может истечь до следующей публикации.
 
 | Job | Day interval | Night interval | Worker timeout |
 | --- | --- | --- | --- |
@@ -161,8 +173,10 @@ Collectors keep per-job locks to avoid duplicate runs and share a SQLite
 writer lock while storing snapshots and rebuilding read models. Stale locks
 are recovered by PID. Startup runs full, light and live collection in sequence.
 The full worker has 35 minutes for collection and publication together.
-The 15-minute interval starts after completion. Allow for both remote report
-latency and local SQLite processing. A visible source row can precede
+Use `[collection-stage]` to separate elapsed milliseconds for report reads,
+snapshot writes, read models, hourly aggregation, retention and storage.
+Compare actual rest with observation age. A fifteen-minute interval cannot
+guarantee a continuously fresh ten-minute release check. A visible source row can precede
 publication of the prepared tables by several minutes. Verify that the
 latest full run has a finish timestamp and the expected source counts.
 For an existing deployment check `GHOSTROUTE_COLLECT_TIMEOUT_SECONDS` in

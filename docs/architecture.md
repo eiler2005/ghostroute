@@ -522,6 +522,18 @@ Channel M is service-only direct-out and does not use the managed DNS split.
 release-quality paths. [Схема и критерии проверки](release-quality-ru.md)
 разделяют полноту данных, распознавание имён и приложений.
 
+The VPS collector serializes jobs and [measures the stages](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence).
+Traffic Intelligence replaces the hourly summary in one transaction. Each
+route evidence layer checks repaired totals and enrichment before skipping
+unchanged rows. The update timestamp records the last change to that row.
+Use publication and observation times to assess freshness.
+
+Сборщик на VPS выполняет задания по очереди и измеряет длительность этапов.
+Traffic Intelligence обновляет часовую сводку одной транзакцией. На всех
+пяти уровнях агрегации повторная запись пропускается после сверки итогов и
+обогащения. Время изменения строки может остаться прежним. Для проверки
+свежести нужны время наблюдения и время публикации.
+
 GhostRoute Console is an observability/review surface, not part of the router
 data plane. It reads module-owned JSON facts, stores snapshots and normalized
 evidence in SQLite, and renders route/traffic/client/live/intelligence views

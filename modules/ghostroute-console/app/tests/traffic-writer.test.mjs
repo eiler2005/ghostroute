@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Database from "better-sqlite3";
 import { ensureConsoleSchema, insertNormalizedSnapshot } from "../scripts/lib/normalize.mjs";
-import { rebuildPreparedWindows } from "../../../traffic-intelligence/lib/accounting/ledger.mjs";
+import { rebuildHourlyAggregates, rebuildPreparedWindows } from "../../../traffic-intelligence/lib/accounting/ledger.mjs";
 import { recordDailyCounterVolumes } from "../../../traffic-intelligence/lib/accounting/daily-counter-volume.mjs";
 
 // Exercise the application-owned writer against the real Traffic Intelligence
@@ -64,6 +64,41 @@ const sample = { fact_id: "one", client_key: "fixture", client_label: "Fixture",
   traffic_class: "client", event_ts_utc: early, evidence_level: "flow_sample", measurement_role: "volume",
   destination: "source.invalid", route: "Unknown", bytes: 42, unknown_bytes: 42, connections: 1 };
 const later = { ...sample, fact_id: "two", event_ts_utc: late, bytes: 15, unknown_bytes: 15 };
+
+test("the hourly rebuild cannot expose a partial replacement after a failed insert", t => {
+  const { db, ingest, publish } = fixture(t);
+  ingest([sample, later]);
+  publish();
+  rebuildHourlyAggregates(db);
+  const read = () => db.prepare("select * from hourly_traffic order by hour_key, route").all();
+  const original = read();
+  assert.equal(original.length, 2);
+  db.exec(`create temp trigger fail_second before insert on hourly_traffic
+    when (select count(*) from hourly_traffic) = 1 begin select raise(abort,'simulated failure'); end`);
+  assert.throws(() => rebuildHourlyAggregates(db), /simulated failure/);
+  assert.deepEqual(read(), original);
+});
+
+test("unchanged route evidence survives replay without writes, corrections still replace it", t => {
+  const { db, ingest, publish } = fixture(t);
+  ingest([sample]);
+  publish();
+  const read = () => db.prepare("select bucket_granularity,bytes,client_label from client_route_evidence_defects order by 1").all();
+  const original = read();
+  assert.equal(original.length, 5);
+  db.exec(`create temp table evidence_writes(v integer);
+    create temp trigger audit_insert after insert on client_route_evidence_defects begin insert into evidence_writes values(1); end;
+    create temp trigger audit_delete after delete on client_route_evidence_defects begin insert into evidence_writes values(-1); end;`);
+  publish("2026-03-16T13:05:00.000Z");
+  assert.deepEqual(read(), original);
+  assert.equal(db.prepare("select count(*) from evidence_writes").pluck().get(), 0);
+  ingest([{ ...sample, bytes: 70, unknown_bytes: 70 }], "2026-03-16T13:06:00.000Z");
+  publish("2026-03-16T13:10:00.000Z");
+  assert.deepEqual(read(), original.map(row => ({ ...row, bytes: 70 })));
+  db.exec("update client_route_evidence_defects set client_label = 'stale'");
+  publish("2026-03-16T13:15:00.000Z");
+  assert.deepEqual(read(), original.map(row => ({ ...row, bytes: 70 })));
+});
 
 const at = minute => new Date(Date.UTC(2026, 2, 16, 11, minute)).toISOString();
 const counter = (id, from, to, bytes) => ({

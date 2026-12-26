@@ -658,6 +658,11 @@ function maybeLogCounterDrift(db, collectedAt, row, split) {
 }
 
 export function rebuildHourlyAggregates(db) {
+  // Keep the last complete generation visible until every route has been written.
+  return db.transaction(() => replaceHourlyAggregates(db))();
+}
+
+function replaceHourlyAggregates(db) {
   db.prepare("delete from hourly_traffic").run();
   const preparedRows = db
     .prepare(

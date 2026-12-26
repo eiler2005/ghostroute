@@ -22,7 +22,7 @@ F excludes WAN counters and diagnostic estimates. H excludes IP hints and consen
 - `pass` meets the applicable criteria. `below_minimum` identifies the stage to investigate.
 - `insufficient` includes quiet periods, warm-up, clipped or irregular polls and delayed measurements. Each of three consecutive groups of three polls needs at least 10 MiB. Poll spacing is five minutes with 30 seconds of tolerance. A hit at 1,200 rows or at least 2,400 rows blocks qualification.
 - `unavailable` means missing proof, unknown revision or an expired source. `invalid` means conflicting evidence. Inspect sample identities, timestamps and byte conservation first.
-- Check **both** generation and observation ages. More than ten minutes prevents a current pass. After 45 minutes the view is stale. Collector delay includes the full run and its subsequent sleep. Inspect the last completion, duration and next start before diagnosing an outage. A failed generation shows the prior report with an explicit failure. A legacy installation has no quality history until the new worker publishes.
+- Check **both** generation and observation ages. More than ten minutes prevents a current pass. After 45 minutes the view is stale. A successful full run counts toward its scheduled interval. Inspect [stage timings and actual rest](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) before diagnosing an outage. A failed generation shows the prior report with an explicit failure. A legacy installation has no quality history until the new worker publishes.
 
 ## History and warnings
 

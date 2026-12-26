@@ -8,6 +8,9 @@ by date under **Unreleased** as they land on `master`.
 ## [Unreleased]
 
 ### Added
+- The full collector reports stage durations and counts successful work
+  toward its interval. Hourly traffic updates commit atomically. Replaying
+  unchanged route evidence preserves existing rows across all five layers.
 - [Release Quality](docs/release-quality.md) reports integrity, name and
   application coverage separately in Console and the CLI. Verified slots
   feed weighted history and local drop warnings. Catalog gap reports now
