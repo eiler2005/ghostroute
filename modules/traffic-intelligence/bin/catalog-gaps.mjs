@@ -49,7 +49,13 @@ function readFact(row, links, time) {
   } catch {
     // Invalid nested DNS evidence cannot supply a name.
   }
-  return { id: fact.sample_id, sampleMs, bytes: fact.bytes, name: name?.toLowerCase(),
+  const birth = Date.parse(sample.connection_start_utc);
+  const key = sample.connections === 1 && /^[a-f0-9]{16}$/.test(sample.stream_key) &&
+      /Z$/.test(sample.connection_start_utc) && birth <= sampleMs &&
+      ["conntrack_event_delta", "conntrack_connection_delta"].includes(sample.source)
+    ? [sample.stream_key, birth, fact.client_ip, fact.destination_ip, sample.remote_port, sample.proto].join("|")
+    : null;
+  return { id: fact.sample_id, sampleMs, bytes: fact.bytes, name: name?.toLowerCase(), proto: sample.proto, key,
     trafficClass: fact.traffic_class, ambiguous: fact.dns_status === "shared" ||
       Boolean(fact.dns_qname || fact.connection_host || fact.dns_link_id || fact.destination_kind === "domain") };
 }
@@ -87,28 +93,62 @@ export function catalogGaps(db, end) {
     }
   }
   const gaps = new Map();
+  const transfers = new Map();
+  let largest;
+  result.withoutStreamIdentityBytes = 0;
+  result.transport = { tcp: { bytes: 0, named: 0, apps: 0 }, udp: { bytes: 0, named: 0, apps: 0 } };
   // Count slots only after duplicate removal. Presence alone cannot prove a complete poll.
   const slots = new Set();
   let first = Infinity, last = -Infinity;
   for (const entry of samples.values()) {
     if (!entry) continue;
-    slots.add(Math.floor((entry.sampleMs - start * 1000) / (slotSeconds * 1000)));
+    const slot = Math.floor((entry.sampleMs - start * 1000) / (slotSeconds * 1000));
+    slots.add(slot);
     first = Math.min(first, entry.sampleMs);
     last = Math.max(last, entry.sampleMs);
     const { name, bytes: amount } = entry;
     result.allBytes += amount;
     if (!Number.isSafeInteger(result.allBytes)) throw new Error();
+    const transport = result.transport[entry.proto];
+    transport.bytes += amount;
+    // Sum verified deltas across polls before ranking. A single large row
+    // need not be the largest transfer. Never export the underlying identity.
+    let transfer;
+    if (entry.key) {
+      transfer = transfers.get(entry.key);
+      if (!transfer) {
+        transfer = { bytes: 0, named: 0, apps: 0, gap: 0 };
+        transfers.set(entry.key, transfer);
+      }
+      transfer.bytes += amount;
+      if (!largest || transfer.bytes > largest.bytes) largest = transfer;
+    } else result.withoutStreamIdentityBytes += amount;
     if (!name) {
       if (entry.ambiguous) result.ambiguousBytes += amount;
       continue;
     }
     result.identifiedBytes += amount;
+    transport.named += amount;
+    if (transfer) transfer.named += amount;
     const app = classifyAppFamily(name);
     const bucket = !service(entry.trafficClass) && isClientAppMatch(name, app)
       ? "matchedBytes" : unmatchedCatalogBucket(name, app, entry.trafficClass);
     result[bucket] += amount;
+    if (bucket === "matchedBytes") {
+      transport.apps += amount;
+      if (transfer) transfer.apps += amount;
+    }
     if (bucket === "gapBytes") {
-      gaps.set(name, (gaps.get(name) || 0) + amount);
+      if (transfer) transfer.gap += amount;
+      let group = gaps.get(name);
+      if (!group) {
+        group = { bytes: 0, tcpBytes: 0, udpBytes: 0, observedSlots: 0, lastSlot: -1 };
+        gaps.set(name, group);
+      }
+      group.bytes += amount;
+      group[entry.proto + "Bytes"] += amount;
+      if (slot !== group.lastSlot) group.observedSlots++;
+      group.lastSlot = slot;
     }
   }
   const expectedSlots = (end - start) / slotSeconds;
@@ -119,11 +159,18 @@ export function catalogGaps(db, end) {
     firstSampleAt: slots.size ? new Date(first).toISOString() : null,
     lastSampleAt: slots.size ? new Date(last).toISOString() : null,
   };
-  const pct = (amount, total) => Math.round(amount / total * 1000000) / 10000;
+  const pct = (amount, total) => total ? Math.round(amount / total * 1000000) / 10000 : null;
+  const impact = (removed = { bytes: 0, named: 0, apps: 0, gap: 0 }) => {
+    const all = result.allBytes - removed.bytes, named = result.identifiedBytes - removed.named;
+    const matched = result.matchedBytes - removed.apps, gap = result.gapBytes - removed.gap;
+    return { all, named, matched, gap, appPct: pct(matched, named), appOfTotalPct: pct(matched, all),
+      maxGainPoints: pct(gap, named) };
+  };
+  result.impact = { observed: impact(), withoutLargestIdentifiable: largest ? impact(largest) : null };
   result.gapDomains = gaps.size;
-  result.top = [...gaps].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 100)
-    .map(([name, amount]) => ({ name, bytes: amount, identifiedPct: pct(amount, result.identifiedBytes),
-      allPct: pct(amount, result.allBytes) }));
+  result.top = [...gaps].sort((a, b) => b[1].bytes - a[1].bytes || a[0].localeCompare(b[0])).slice(0, 100)
+    .map(([name, { bytes, tcpBytes, udpBytes, observedSlots }]) => ({ name, bytes, tcpBytes, udpBytes,
+      observedSlots, identifiedPct: pct(bytes, result.identifiedBytes), allPct: pct(bytes, result.allBytes) }));
   return result;
 }
 

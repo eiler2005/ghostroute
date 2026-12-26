@@ -50,7 +50,7 @@ function streamIndex(samples, factSamples, factIds, sampleIds, since, until, now
     const key = sample?.stream_key;
     if (sample?.proto !== "udp" || typeof key !== "string" || !/^[a-f0-9]{16}$/.test(key)) continue;
     const time = timestamp(sample.ts);
-    if (time >= since && time <= until) streams.set(key, { stamps: new Set() });
+    if (time >= since && time <= until && !streams.has(key)) streams.set(key, { stamps: new Map() });
   }
   for (const sample of samples) {
     const stream = streams.get(sample?.stream_key);
@@ -67,7 +67,7 @@ function streamIndex(samples, factSamples, factIds, sampleIds, since, until, now
     const stamp = timestamp(sample.ts);
     stream.identity ??= identity;
     if (identity !== stream.identity || stream.stamps.has(stamp)) stream.invalid = true;
-    stream.stamps.add(stamp);
+    stream.stamps.set(stamp, row);
   }
   return streams;
 }
@@ -195,6 +195,53 @@ function add(target, row) {
   target.downBytes += row.bytes_down;
 }
 
+// Reuse validated stream membership. Poll overlap is an observation about
+// the sample window, never proof of a particular service or socket lifetime.
+function repeatedBehavior(streams, since, until) {
+  const result = { confidence: "low", streams: 0, ...totals(),
+    twoWayStreams: 0, oneWayStreams: 0, mixedStreams: 0,
+    streamIntervals: 0, dominantIntervalBytes: 0, maxSpanSeconds: 0, peakPollStreams: 0 };
+  const polls = new Map();
+  for (const stream of streams.values()) {
+    if (stream.invalid || stream.named || stream.stamps.size < 2) continue;
+    let first = Infinity, last = -Infinity;
+    const channels = new Set();
+    for (const [stamp, row] of stream.stamps) {
+      if (stamp < since || stamp > until) continue;
+      channels.add(row.channel);
+      first = Math.min(first, stamp);
+      last = Math.max(last, stamp);
+    }
+    if (channels.size !== 1 || last - first < 300_000) continue;
+    const intervals = new Map();
+    let busiest = 0, up = false, down = false, twoWay = true;
+    for (const [stamp, row] of stream.stamps) {
+      if (stamp < first || stamp > last) continue;
+      add(result, row);
+      up ||= row.bytes_up > 0;
+      down ||= row.bytes_down > 0;
+      twoWay &&= row.bytes_up > 0 && row.bytes_down > 0;
+      const interval = Math.floor(stamp / 300_000);
+      const bytes = (intervals.get(interval) || 0) + row.bytes;
+      intervals.set(interval, bytes);
+      busiest = Math.max(busiest, bytes);
+      const key = JSON.stringify([stamp, row.channel, row.client_key, row.client_ip,
+        row.destination_ip, String(row.destination_port)]);
+      const count = (polls.get(key) || 0) + 1;
+      polls.set(key, count);
+      result.peakPollStreams = Math.max(result.peakPollStreams, count);
+    }
+    result.streams++;
+    if (twoWay) result.twoWayStreams++;
+    else if (up !== down) result.oneWayStreams++;
+    else result.mixedStreams++;
+    result.streamIntervals += intervals.size;
+    result.dominantIntervalBytes += busiest;
+    result.maxSpanSeconds = Math.max(result.maxSpanSeconds, (last - first) / 1000);
+  }
+  return result.streams ? result : undefined;
+}
+
 // Estimates are disjoint from named destinations. Unknown includes ambiguous
 // ranges and one-direction intervals with otherwise valid unnamed evidence.
 export function udpServices(report, catalog, { now = Date.now(), since = now - MONTH, until = now } = {}) {
@@ -252,6 +299,7 @@ export function udpServices(report, catalog, { now = Date.now(), since = now - M
     add(byService[service], row);
   }
   if (!Number.isSafeInteger(all.bytes + unknown.bytes)) return unavailable("report_invalid");
+  const behavior = repeatedBehavior(streams, since, until);
   return { diagnosticOnly: true, available: true, status: "ok", confidence: "medium", all, byService, unknown, ambiguous,
-    ...(grouped.samples && { grouped }) };
+    ...(grouped.samples && { grouped }), ...(behavior && { behavior }) };
 }

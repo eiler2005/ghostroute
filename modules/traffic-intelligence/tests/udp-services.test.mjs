@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { udpServices } from "../lib/udp-services.mjs";
+import { trafficCoverage } from "../lib/traffic-coverage.mjs";
 import { formatTrafficTypeSummary } from "../lib/traffic-type-summary.mjs";
 import { readMediaCatalog } from "../lib/network-catalog.mjs";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -39,6 +40,69 @@ function fixture() {
   }
   return { put, report, run: (options = {}) => udpServices(report, catalog, { now, ...options }) };
 }
+
+function transfer(put, host, port, deltas, client_ip = "192.0.2.1") {
+  let stream_key;
+  for (const [age, out_bytes, in_bytes] of deltas) {
+    const { sample } = put(host, port, { sample: {
+      ...(stream_key && { stream_key }), client_ip, ts: iso(now - age),
+      connection_start_utc: iso(now - 900_000), out_bytes, in_bytes, total_bytes: out_bytes + in_bytes,
+    } });
+    stream_key = sample.stream_key;
+  }
+}
+
+test("repeated UDP patterns describe exchange, concurrency and concentration without assigning a service", () => {
+  const { put, run, report } = fixture();
+  // Call-like, streaming, background upload and tunnel-like exchanges.
+  transfer(put, zoom, 8801, [[600_000,40,60], [0,20,30], [300_000,50,50]]);
+  transfer(put, zoom, 8801, [[300_000,0,900], [0,0,100]]);
+  transfer(put, zoom, 8801, [[0,400,0], [300_000,100,0]], "192.0.2.2");
+  transfer(put, zoom, 443, [[300_000,50,0], [0,0,50]]);
+  const before = structuredClone(report);
+  const coverage = trafficCoverage(report);
+  const result = run();
+  assert.deepEqual(result.behavior, {
+    confidence: "low", streams: 4, samples: 9, bytes: 1850, upBytes: 660, downBytes: 1190,
+    twoWayStreams: 1, oneWayStreams: 2, mixedStreams: 1,
+    streamIntervals: 9, dominantIntervalBytes: 1450, maxSpanSeconds: 600, peakPollStreams: 2,
+  });
+  assert.deepEqual(result.all, totals(3, 250, 110, 140));
+  assert.deepEqual(result.unknown, totals(6, 1600, 550, 1050));
+  assert.deepEqual(trafficCoverage(report), coverage);
+  assert.deepEqual(report, before);
+  assert.doesNotMatch(JSON.stringify(result.behavior), /192\.0|sample-|fact-|2026-|zoom|teams/);
+});
+
+test("behavior excludes short spans, clipped windows, conflicting streams, names and grouped peers", () => {
+  const { put, run, report } = fixture();
+  transfer(put, zoom, 8801, [[0,40,60], [299_999,40,60]]);
+  transfer(put, zoom, 8802, [[0,40,60], [300_000,40,60]]);
+  report.traffic_facts.at(-1).bytes++;
+  group(put);
+  witness(put, report);
+  seal(report);
+  assert.equal(run().behavior, undefined);
+  transfer(put, teams, 443, [[600_000,20,20], [599_999,30,30], [0,25,25]]);
+  assert.equal(run({ since: now - 300_000 }).behavior, undefined);
+  assert.equal(run({ until: now - 1 }).behavior, undefined);
+  const result = run().behavior;
+  assert.equal(result.streamIntervals, 2);
+  assert.equal(result.dominantIntervalBytes, 100);
+  assert.equal(result.peakPollStreams, 1);
+});
+
+test("repeated observations respect channel boundaries and never extend the requested interval", () => {
+  const { put, run, report } = fixture();
+  transfer(put, teams, 443, [[600_000,20,20], [300_000,30,30], [0,25,25]]);
+  report.traffic_facts[0].channel = "other";
+  assert.equal(run().behavior, undefined);
+  const clipped = run({ since: now - 300_000 }).behavior;
+  assert.equal(clipped.samples, 2);
+  assert.equal(clipped.bytes, 110);
+  assert.equal(clipped.maxSpanSeconds, 300);
+  assert.equal(clipped.dominantIntervalBytes, 60);
+});
 
 test("media service and port must agree, overlapping ranges stay unknown and one-way intervals stay separate", () => {
   const { put, run } = fixture();

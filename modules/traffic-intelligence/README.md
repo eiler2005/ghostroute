@@ -20,7 +20,8 @@ retention can make this review partial. Keep the requested window explicit.
 [Traffic Intelligence on the VPS](../../docs/traffic-types.md#english) ·
 [Архитектура и эксплуатация](../../docs/traffic-types.md#русский)
 
-The isolated worker in `vps/` reads the existing paired Console snapshots.
+The isolated worker in `vps/` reads [five-minute LAN snapshot pairs](../../docs/traffic-publication.md).
+На VPS [пятиминутная публикация](../../docs/traffic-publication.md#ru) выполняется независимо от пересчёта SQLite.
 It publishes diagnostic aggregates for the desktop and mobile traffic views.
 The same calculations are available from the offline CLI.
 
@@ -399,6 +400,18 @@ five-minute batches. Use a consistent snapshot for reproducible comparisons
 because retention can change between batches. The top 100 ranks individual
 hostnames by volume, with shares of H and F. Never publish this output in
 Console, version control or external lookups. The report never edits rules.
+
+The private ranking splits bytes by TCP and UDP and counts distinct occupied
+five-minute slots per name. The `impact` comparison removes the largest
+identifiable connection across all its observed intervals. Grouped or
+unidentified transfers stay in the totals and have a separate byte count.
+The maximum possible gain assumes that all gaps could be classified correctly.
+
+Закрытый рейтинг показывает TCP, UDP и число отдельных пятиминутных
+интервалов для каждого имени. В сравнении `impact` из повторного расчёта
+исключается крупнейшее идентифицируемое соединение за все его интервалы.
+Байты без индивидуального подтверждения остаются в итогах и видны отдельно.
+Предельный прирост предполагает точную классификацию всех пробелов.
 
 Review editorial and community names against public product pages such as
 [Sports](https://www.sports.ru/), [Habr](https://habr.com/ru/about/) and

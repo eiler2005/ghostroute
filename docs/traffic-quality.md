@@ -171,6 +171,57 @@ IP назначения среди UDP без имени и без успешн�
 каталог исключает публичные серверы STUN Google из зачёта приложений
 по DNS, имени из соединения и совпадению семейства у нескольких имён.
 
+### Repeated unnamed UDP streams
+
+The private VPS snapshot can include `intelligence.udpServices.behavior`
+when the [UDP diagnostic](traffic-types.md#udp-service-estimates-on-the-vps)
+is available. A stream needs a verified start, a stable channel, client and endpoint,
+and two eligible polls at least 300 seconds apart inside the selected window.
+Named streams, conflicts, duplicates and multi-connection groups stay out.
+The field is absent if no stream qualifies.
+
+- `streams`, `samples`, `bytes`, `upBytes` and `downBytes` cover these streams.
+  `twoWayStreams` exchanged bytes both ways in every poll. `oneWayStreams`
+  carried bytes only one way throughout. `mixedStreams` covers the rest.
+- `maxSpanSeconds` is the longest observed gap from first to last sample.
+  `peakPollStreams` counts the most qualifying streams to one endpoint from
+  the same client and channel in a single poll. Neither proves continuous activity or
+  simultaneous open sockets.
+- `streamIntervals` counts nonempty five-minute UTC buckets per stream,
+  summed across streams. `dominantIntervalBytes` adds each stream's busiest
+  bucket once. Divide by `bytes` to see how concentrated the transfers were.
+
+These low-confidence patterns overlap the existing service and unknown totals.
+Do not add them to those totals. They cannot establish a call, streaming,
+background job or VPN and grant no name, app or traffic-type credit.
+
+### Повторные потоки UDP без имени
+
+Закрытая сводка VPS может содержать `intelligence.udpServices.behavior`, если
+доступна [диагностика UDP](traffic-types.md#оценка-udp-сервисов-на-vps).
+Нужны подтверждённое начало потока, постоянные канал, клиент, адрес и порт назначения
+и два подходящих опроса с разницей от 300 секунд внутри выбранного окна.
+Именованные потоки, противоречия, повторы и группы соединений исключены.
+Если подходящих потоков нет, поле отсутствует.
+
+- `streams`, `samples`, `bytes`, `upBytes` и `downBytes` показывают число
+  потоков, измерения, общий объём, отправку и приём. В `twoWayStreams`
+  обмен двусторонний в каждом опросе, в `oneWayStreams` направление одно
+  на всём отрезке. Остальные потоки входят в `mixedStreams`.
+- `maxSpanSeconds` показывает наибольшее время между первым и последним
+  измерениями потока. `peakPollStreams` показывает максимум потоков одного
+  клиента и канала к одному назначению за опрос. Эти показатели не доказывают
+  непрерывность обмена или одновременное открытие соединений.
+- `streamIntervals` суммирует число непустых пятиминутных интервалов UTC
+  каждого потока. `dominantIntervalBytes` суммирует по одному крупнейшему
+  интервалу каждого потока. Разделите эту сумму на `bytes`, чтобы оценить
+  концентрацию нагрузки.
+
+Это оценка с низкой уверенностью. Объём уже входит в оценки сервисов
+или неизвестный трафик. Не прибавляйте его повторно. По этим признакам
+нельзя подтвердить звонок, стриминг, фоновую передачу или VPN. Они не влияют
+на покрытие имён, приложений и типов трафика.
+
 ### Possible P2P video and WebRTC
 
 `possibleP2pVideo` is a low-confidence subset of `stunFanout`. A call,

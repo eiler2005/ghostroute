@@ -15,18 +15,18 @@ function fixture(t) {
   db.exec(`create table traffic_facts(fact_id primary key,event_ts_utc,bytes,evidence_json,collected_at,evidence_level);
     create table traffic_dns_links(id,client_ip,destination_ip,evidence_json)`);
   const insert = db.prepare("insert into traffic_facts values(?,?,?,?,?,?)");
-  function put(id, name, bytes, changes = {}, time = end - 30) {
+  function put(id, name, bytes, changes = {}, time = end - 30, stream = {}) {
     const ts = iso(time);
     const client = "192.0.2.10", ip = "198.51.100.10";
     const sample = { sample_id: id, ts, total_bytes: bytes, out_bytes: 0, in_bytes: bytes,
       status: "ok", source: "conntrack_event_delta", allocation_basis: "observed_delta",
       client_ip: client, remote_ip: ip, proto: "tcp", remote_port: 443, connections: 1,
       connection_start_utc: iso(time - 10), stream_key: "cafe7a66eafb093d",
-      name_source: "flow_host", connection_name: name, name_observed_utc: iso(time - 9) };
+      name_source: "flow_host", connection_name: name, name_observed_utc: iso(time - 9), ...stream };
     const fact = { fact_id: id, sample_id: id, traffic_class: "client", event_ts_utc: ts,
       evidence_level: "flow_sample", accounting_status: "ok", sources: ["traffic-evidence", sample.source],
       allocation_basis: sample.allocation_basis, byte_confidence: "observed", client_key: client, client_ip: client,
-      destination_ip: ip, destination_port: 443, protocol: "tcp", connections: 1,
+      destination_ip: ip, destination_port: 443, protocol: sample.proto, connections: 1,
       bytes, bytes_up: 0, bytes_down: bytes, via_vps_bytes: 0, direct_bytes: bytes, unknown_bytes: 0,
       route: "Direct", evidence_json: JSON.stringify({ sample }), dns_status: "no_match",
       destination_kind: "domain", destination: name, connection_host: name,
@@ -62,7 +62,35 @@ test("only verified single names qualify and duplicate samples contribute zero",
   assert.equal(result.backgroundBytes, 10);
   assert.equal(result.providerBytes, 10);
   assert.equal(result.ambiguousBytes, 20);
-  assert.deepEqual(result.top, [{ name: "example.invalid", bytes: 30, identifiedPct: 37.5, allPct: 30 }]);
+  assert.deepEqual(result.top, [{ name: "example.invalid", bytes: 30, tcpBytes: 30, udpBytes: 0,
+    observedSlots: 2, identifiedPct: 37.5, allPct: 30 }]);
+});
+
+test("private gap sensitivity removes a whole stream and counts occupied slots once", t => {
+  const { db, put } = fixture(t);
+  const stream = { proto: "udp", connection_start_utc: iso(end - 405), name_observed_utc: iso(end - 404) };
+  put("a", "sample.invalid", 40, {}, end - 390, stream);
+  put("b", "sample.invalid", 40, {}, end - 90, stream);
+  put("c", "sample.invalid", 60, {}, end - 30);
+  const result = catalogGaps(db, end);
+  assert.deepEqual(result.top, [{ name: "sample.invalid", bytes: 140, observedSlots: 2, tcpBytes: 60,
+    udpBytes: 80, allPct: 100, identifiedPct: 100 }]);
+  assert.deepEqual(result.transport.udp, { bytes: 80, named: 80, apps: 0 });
+  assert.equal(result.impact.observed.all, 140);
+  assert.equal(result.impact.withoutLargestIdentifiable.all, 60);
+  assert.equal(result.impact.withoutLargestIdentifiable.gap, 60);
+  assert.equal(result.impact.withoutLargestIdentifiable.maxGainPoints, 100);
+  assert.doesNotMatch(JSON.stringify(result), /cafe7a66eafb093d|192\.0\.2/);
+});
+
+test("missing stream identity and empty denominators cannot create estimated gains", t => {
+  const { db, put } = fixture(t);
+  assert.equal(catalogGaps(db, end).impact.observed.appPct, null);
+  put("none", "sample.invalid", 15, {}, end - 10, { stream_key: null });
+  const result = catalogGaps(db, end);
+  assert.equal(result.withoutStreamIdentityBytes, 15);
+  assert.equal(result.impact.withoutLargestIdentifiable, null);
+  assert.equal(result.impact.observed.maxGainPoints, null);
 });
 
 test("the 72-hour request distinguishes retained slots from missing or excluded evidence", t => {
