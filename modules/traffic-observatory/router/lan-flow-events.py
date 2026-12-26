@@ -566,9 +566,9 @@ def v2_transition_veto(now, peers, opt_in):
         return {}, {}
 
 
-def transition_veto(answers, expired, unowned, born):
+def transition_veto(answers, expired, unavailable, born):
     blocked = {(int(ts), name) for ts, name, ttl in expired if ttl <= born - ts <= 600}
-    blocked.update((int(ts), name) for ts, name, _ in unowned)
+    blocked.update((int(ts), name) for ts, name, _ in unavailable)
     if not blocked:
         return answers
     return [(ts, name, 0 if ttl == 601 and any((second, name) in blocked and abs(second - ts) <= 1
@@ -672,18 +672,22 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                 dns.pop(peer, None)
             elif peer in peers:
                 wire.setdefault(peer, []).append(packet)
+    # Keep the original journal lists for peers with partial evidence.
+    # Their matching packet replaces a log row only inside the checkpoint.
+    journal = {peer: dns[peer] for peer in wire if peer in dns} if checkpoint else {}
     for peer, packets in wire.items():
         # Keep actual TTLs separate from the log-only veto below.
         answers = packets.copy()
         covered = {(ts, name) for ts, name, ttl in packets}
-        for ts, name, ttl in dns.get(peer, ()):
+        for answer in dns.get(peer, ()):
+            ts, name, _ = answer
             # Packet and log timestamps may straddle a second boundary.
             # Keep the suppressed text row as an expiry veto only, so even
             # a start just before the wire observation cannot inherit it.
             if any((second, name) in covered and abs(second - ts) <= 1
                    for second in range(int(ts) - 1, int(ts) + 2)):
-                ttl = 0
-            answers.append((ts, name, ttl))
+                answer = (ts, name, 0)
+            answers.append(answer)
         dns[peer] = answers
     host_rows = ([] if opt_in else trial_host_rows(now, starts)) if production else rows(hosts_path, WIRE_LIMIT)
     if production and opt_in:
@@ -701,7 +705,7 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
         # A partial generation says nothing about starts outside its
         # observed span. Keep the independent journal intact there.
         in_window = not checkpoint or checkpoint[0] <= born < checkpoint[1]
-        packets = wire.get(key[:2], ()) if in_window else ()
+        packets = wire.get(key[:2], ())
         if peer not in resolved:
             names = resolved[peer] = {}
             # A later short or zero TTL can invalidate a previously longer
@@ -712,13 +716,14 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
                     confirmed.add(name)
                 if ttl <= born - ts <= 600:
                     revoked[name] = max(revoked.get(name, 0), ts)
-            answers = dns.get(key[:2], ())
-            if not in_window:
-                # Only the packet prefix is ineligible. Keep journal
-                # entries and the vetoes for matching duplicates.
-                answers = answers[len(wire.get(key[:2], ())):]
-            answers = transition_veto(answers, old_wire.get(key[:2], ()),
-                                      old_unowned.get(key[:2], ()), born)
+            if not in_window and packets:
+                # Only the journal can name this start. Veto a duplicate
+                # before its answer or after its TTL, never a live candidate.
+                unavailable = (row for row in packets if not 0 <= born - row[0] < row[2])
+                answers = transition_veto(journal.get(key[:2], ()), (), unavailable, born)
+            else:
+                answers = transition_veto(dns.get(key[:2], ()), old_wire.get(key[:2], ()),
+                                          old_unowned.get(key[:2], ()), born)
             for ts, name, ttl in answers:
                 age = born - ts
                 if not 0 <= age <= 600:

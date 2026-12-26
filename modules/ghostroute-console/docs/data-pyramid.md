@@ -31,6 +31,12 @@ confirmed at 00:36 and normally expires at 00:41. A missing beginning, an
 incomplete batch, a reset inside the interval or a newer local origin leaves
 a gap. Never use a later DNS reply or route log to fill it.
 
+Traffic Intelligence also marks polls from the last Moscow hour when it
+imports a regular daily snapshot. A rebuild that runs after midnight can
+then include them even if the next import skips those timestamps as already
+stored. If the sampler clock runs ahead, the marker stays until the rebuild
+cutoff is strictly later than the poll timestamp.
+
 Install the compatible reader and Traffic Intelligence writer before the
 sampler. Verify the first combined read after midnight against independent
 counts, upload and download bytes per poll. On rollback, restore the sampler
@@ -51,6 +57,12 @@ first. Previously admitted facts keep their identifiers.
 Если начало неизвестно, пакет неполный, интервал пересекает сброс или
 местная граница учёта новее, остаётся пропуск. Новые DNS-ответы и записи
 маршрутов его не заполняют.
+
+При импорте обычного суточного снимка Traffic Intelligence также отмечает
+опросы за последний час московских суток. Пересчёт после полуночи учтёт их,
+даже если следующий импорт пропустит уже сохранённые опросы. Если часы
+сборщика спешат, отметка сохраняется, пока верхняя граница пересчёта
+не станет строго позже времени опроса.
 
 Сначала обновите чтение данных и импорт Traffic Intelligence, затем
 сборщик. После полуночи независимо сверьте по каждому опросу число строк

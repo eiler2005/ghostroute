@@ -102,12 +102,24 @@ both file generations, lease, TTL and observed connection start. The start
 must fall within the captured span, strictly before the checkpoint. A complete
 batch takes precedence. Partial windows stay `skipped`. They cannot pass the
 reader check or supply the comparison trial. Missing proof gives no credit.
+Outside the captured span, only the ordinary journal may supply a DNS name.
+An unexpired duplicate remains a candidate there. A second valid name
+keeps the destination ambiguous. Lease and TTL vetoes still apply.
 
 The next ordinary run retires its previous verified checkpoint. An orphaned
 file blocks new checkpoints. Inspect it only after the reader exits. To
 disable this path alone until reboot, place `dns.partial.disabled` in
 `/tmp/ghostroute-lan-flow`. Remove that flag to resume. Upgrade both readers
 together between polls. Keep the ordinary counters and resolver unchanged.
+
+**Upgrade from `2da5134`.** The unpatched `5d7878b` consumer can drop a
+valid journal candidate after the checkpoint and assign the remaining name.
+Keep the existing guarded scheduler. Between polls, install the corrected
+`lan-flow-events.py` first, then `lan-dns-answers.py` from the tested pair.
+The older consumer ignores partial files. Both versions read full batches.
+For rollback, pause partial handoffs, wait for the active capture to finish
+and restore the two files in reverse order. Check for orphaned checkpoints
+before enabling partial handoffs again.
 
 ## Native observer qualification
 
@@ -156,8 +168,8 @@ refusals and idle slots from quality comparisons and report them separately.
    не запускает сбор имён из TLS и QUIC.
 2. Процесс сверяет запрос, клиента, сервер и ответ, проверяет аренду
    DHCP в начале и конце наблюдения. Срок действия ответа ограничен
-   десятью минутами. В оперативной памяти публикуется только завершённая
-   выборка. Файл блокировки связывает аренды с конкретной версией данных.
+   десятью минутами. Основной файл в оперативной памяти заменяет только
+   полная выборка. Файл блокировки связывает аренды с конкретной версией данных.
    Пакеты не сохраняются. Дополнительного журнала на USB нет.
 3. В первые 30 секунд следующего интервала `lan-flow-events.py` принимает
    пару файлов за последние 20 секунд предыдущего интервала и под общей
@@ -270,6 +282,9 @@ TTL и начало соединения. Оно должно попасть в 
 до контрольной точки. Полная выборка имеет приоритет. Неполное окно
 остаётся в статусе `skipped`. Оно не проходит проверку сборщика и не даёт
 имён в сравнительном пилоте. Недостаточные свидетельства отклоняются.
+Вне этого отрезка имя может дать только штатный журнал DNS. Если запись
+дублирует ещё действующий ответ, она остаётся кандидатом. При двух
+подходящих именах выбор неоднозначен. Проверки аренды и TTL сохраняются.
 
 Следующий штатный запуск убирает свою прошлую проверенную копию. Файл без
 подтверждения блокирует новые копии. Проверяйте его только после остановки
@@ -277,3 +292,13 @@ TTL и начало соединения. Оно должно попасть в 
 `dns.partial.disabled` в `/tmp/ghostroute-lan-flow`. Для возврата удалите
 этот флаг. Обновляйте оба обработчика между опросами. Счётчики и настройки
 системного DNS сохраняются.
+
+**Переход с `2da5134`.** В `5d7878b` без исправления обработчик может
+потерять действующего кандидата из журнала после контрольной точки и
+приписать соединению оставшееся имя. Сохраните действующий планировщик.
+Между опросами установите сначала исправленный `lan-flow-events.py`,
+затем `lan-dns-answers.py` из проверенной пары. Старый обработчик игнорирует
+неполные выборки. Полные выборки читают обе версии. Для отката отключите
+передачу неполных выборок, дождитесь завершения активного сбора и верните
+файлы в обратном порядке. Перед повторным включением проверьте, остались
+ли файлы контрольной точки без подтверждения.

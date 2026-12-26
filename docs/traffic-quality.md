@@ -41,7 +41,7 @@ replays alone cannot approve a release.
 | DNS coverage | D / F, reported independently and flagged below 80% |
 | Destination coverage | H / F ≥ 45%, with a target of 60% |
 | Application coverage | A / H ≥ 80% |
-| End-to-end app coverage | (A + C) / F. Meeting both minima guarantees at least 34.248% end to end |
+| End-to-end app coverage | (A + C) / F. Meeting both minima guarantees at least 36% end to end (45% × 80%) |
 
 The release check reports the destination minimum in `minimumPct` and the
 target in `targetPct`. Between 45% inclusive and 60% exclusive, the first

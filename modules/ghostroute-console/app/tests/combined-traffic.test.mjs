@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { ensureConsoleSchema, normalizeSnapshot, rebuildPreparedWindows } from "../scripts/lib/normalize.mjs";
+import { ensureConsoleSchema, insertNormalizedSnapshot, normalizeSnapshot, pruneOperationalTables, rebuildPreparedWindows } from "../scripts/lib/normalize.mjs";
 import { filterTrafficOrigin } from "../scripts/lib/traffic-origin.mjs";
 import { validateSnapshotPayload } from "../scripts/lib/snapshot-contracts.mjs";
 
@@ -155,12 +155,9 @@ test("combined collection honors explicit limits and hides failed command argume
   ]);
 });
 
-test("a single combined read repairs the last poll across day, week and month without changing today", t => {
+function midnightReport(t, collected) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "console-midnight-"));
-  const db = new Database(":memory:");
-  t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  ensureConsoleSchema(db);
-  const collected = "2026-05-31T21:20:00.000Z";
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const first = "2026-05-31T20:51:00", late = "2026-05-31T20:56:00", fresh = "2026-05-31T21:01:00";
   const line = (ts, up) => [
     ts + "+0000", "192.0.2.9", "198.51.100.10", "443", "tcp", "Direct", up, 10, up + 10, 1,
@@ -183,7 +180,17 @@ test("a single combined read repairs the last poll across day, week and month wi
   });
   assert.equal(run.status, 0, run.stderr);
   const { traffic_evidence, ...payload } = JSON.parse(run.stdout);
+  payload.generated_at = collected;
   validateSnapshotPayload("traffic_facts", payload);
+  return { payload, traffic_evidence, first, late };
+}
+
+test("a single combined read repairs the last poll across day, week and month without changing today", t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  ensureConsoleSchema(db);
+  const collected = "2026-05-31T21:20:00.000Z";
+  const { payload, traffic_evidence, first, late } = midnightReport(t, collected);
   assert.deepEqual(traffic_evidence.flow_samples.map(row => row.total_bytes), [13]);
   assert.deepEqual(payload.traffic_facts.map(row => row.bytes), [13]);
   assert.deepEqual(payload.previous_day.traffic_facts.map(row => row.bytes), [11, 12]);
@@ -215,6 +222,40 @@ test("a single combined read repairs the last poll across day, week and month wi
   normalizeSnapshot(db, 3, "traffic_facts", "2026-05-31T21:48:00.000Z", payload);
   rebuildPreparedWindows(db, "2026-05-31T22:10:00.000Z");
   check();
+});
+
+function checkMidnightRebuild(t, before, finish, firstTotal) {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  ensureConsoleSchema(db);
+  const { payload } = midnightReport(t, before);
+  assert.deepEqual(payload.traffic_facts.map(row => row.bytes), [11, 12]);
+  const next = midnightReport(t, "2026-05-31T21:20:00.000Z").payload;
+  const publish = report => insertNormalizedSnapshot(db, {
+    type: "traffic_facts", collectedAt: report.generated_at, command: "fixture", file: "fixture.json", payload: report,
+  });
+  const id = publish(payload);
+  const totals = () => db.prepare("select sum(bytes) from client_traffic_daily group by day_start_utc order by day_start_utc").pluck().all();
+  pruneOperationalTables(db, finish);
+  rebuildPreparedWindows(db, finish);
+  assert.deepEqual(totals(), [firstTotal]);
+  // The next handoff sees both timestamps already occupied. Neither a new
+  // publication nor a replay can add the bytes a second time.
+  publish(next);
+  rebuildPreparedWindows(db, "2026-05-31T21:21:00.000Z");
+  assert.deepEqual(totals(), [23, 13]);
+  normalizeSnapshot(db, id, "traffic_facts", before, payload);
+  rebuildPreparedWindows(db, "2026-05-31T21:22:00.000Z");
+  assert.deepEqual(totals(), [23, 13]);
+  assert.equal(db.prepare("select count(*) from traffic_facts").pluck().get(), 3);
+}
+
+test("a daily read committed before midnight can finish rebuilding after midnight", t => {
+  checkMidnightRebuild(t, "2026-05-31T20:58:40.000Z", "2026-05-31T21:00:45.000Z", 23);
+});
+
+test("an early rebuild at the last poll timestamp leaves the poll pending across midnight", t => {
+  checkMidnightRebuild(t, "2026-05-31T20:55:50.000Z", "2026-05-31T20:56:00.000Z", 11);
 });
 
 test("combined facts refuse a legacy source before running the report", t => {

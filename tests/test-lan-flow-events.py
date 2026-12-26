@@ -524,6 +524,18 @@ class ProductionDns(unittest.TestCase):
         self.batch.write_text(f"{CLIENT}|{PEER}|443|tcp|10002|open|000000aa|{self.slot-109}\n")
         self.assertEqual(self.names(), [""])
 
+    def test_partial_cannot_turn_a_later_journal_conflict_into_a_single_name(self):
+        self.prefix()
+        self.log_answer("wire.invalid", self.slot - 170)
+        self.log_answer("other.invalid", self.slot - 151)
+        self.batch.write_text("".join(
+            f"{CLIENT}|{PEER}|443|tcp|{10000+i}|open|000000aa|{self.slot-age}\n"
+            for i, age in enumerate((151, 150, 140, 111, 110))))
+        bindings = list(events["bindings"](str(self.batch), str(self.journal),
+                                           str(self.hosts), self.slot))
+        self.assertEqual([row[9] for row in bindings], ["shared"] * 4 + ["dns_answer"])
+        self.assertEqual(bindings[-1][8], "other.invalid")
+
     def test_bad_marker_disabled_or_missing_reader_keeps_the_journal(self):
         self.publish(self.slot - 7)
         self.log_answer("log.invalid", self.born - 4)

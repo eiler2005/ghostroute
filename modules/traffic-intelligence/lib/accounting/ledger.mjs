@@ -2703,10 +2703,14 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
     .map((link) => [text(link.id || link.dns_link_id), link]));
   const prior = previousDayFlows(db, collectedAt, payload);
   const current = payload.traffic_facts || [];
+  // A read committed before midnight can rebuild afterwards. The handoff
+  // will skip those occupied polls, so remember them at first publication.
+  const dayEnd = payload.source?.period === "today" && payload.source.source_report === "traffic-evidence"
+    ? isoPlusMs(mskWindowBounds("today", collectedAt).startUtc, 86400000) : "";
+  const lastHour = dayEnd && isoMinusHours(dayEnd, 1);
+  const pending = new Set();
   const priorLinks = new Map();
   if (prior.length) {
-    const first = prior.reduce((ts, row) => row.event_ts_utc < ts ? row.event_ts_utc : ts, collectedAt);
-    writeAggregateState(db, "client_traffic_midnight", first, collectedAt, String(snapshotId), "pending");
     const links = Array.isArray(payload.previous_day.dns_links) ? payload.previous_day.dns_links : [];
     for (const link of links) if (link?.id) priorLinks.set(link.id, link);
   }
@@ -2716,6 +2720,8 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
     const row = reconcileSampleDns(source, previousDns, resolved.client_key, resolved.channel);
     const timing = timestampContract(row, collectedAt);
     const eventTs = eventTimestamp(row, collectedAt);
+    if (index >= current.length || (lastHour && row.evidence_level === "flow_sample" &&
+        eventTs >= lastHour && eventTs < dayEnd)) pending.add(eventTs);
     const split = signedByteSplit(row, row.route, aggregateTotalBytes(row));
     const key = resolved.client_key;
     const label = resolved.client_label;
@@ -2897,6 +2903,12 @@ function normalizeTrafficFacts(db, snapshotId, type, collectedAt, payload) {
     });
   }
 
+  // The aggregate cutoff is exclusive. A poll ahead of the collector clock
+  // must survive a rebuild ending at or before its timestamp.
+  for (const ts of pending) {
+    const ready = maxIso(collectedAt, isoPlusMs(ts, 1));
+    writeAggregateState(db, "client_traffic_midnight", ts, ready, String(snapshotId), "pending");
+  }
   const gapInsert = db.prepare(`
     insert or replace into traffic_attribution_gaps(gap_id, snapshot_id, collected_at, scope, client_key, client_label, client_ip, channel, route, destination, bytes, via_vps_bytes, direct_bytes, unknown_bytes, reason, allocation_basis, evidence_level, evidence_json)
     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
