@@ -32,6 +32,11 @@ device counter. The warning below makes the differing scopes visible.
 - **Device counter** shows the inventory total for the period. It may
   include estimates. Device hooks can miss locally intercepted traffic or
   traffic on an accelerated forwarding path.
+- **Hourly activity** uses the selected device’s cumulative snapshots. Traffic
+  Intelligence keeps the largest total per timestamp, assigns the first reading
+  to its Moscow hour and then counts positive increases in each counter. A
+  reset becomes the baseline for the next reading. The first hour can include
+  earlier traffic. Do not add these counters to sampled flows.
 - **Sampled flows** sums measured destination rows for the selected client
   and filters. It includes transfers with only an IP address. **Without a
   domain** is the part of this sum with no unique name, including app-only

@@ -1,4 +1,5 @@
 import { explicitAccessChannel } from "../channels.mjs";
+import { clientActivityByHour } from "../client-activity.mjs";
 import { trafficMeasurement } from "../traffic-measurement.mjs";
 import { localIpContext, withLocalIpContext } from "../ip-context.mjs";
 import { channelHealthRows } from "../channel-health.mjs";
@@ -4599,21 +4600,6 @@ function listClientInventoryUncached(args: PageArgs = {}) {
   };
 }
 
-function moscowHourKey(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value.slice(0, 13);
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Moscow",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    hour12: false,
-  }).formatToParts(date);
-  const pick = (type: string) => parts.find((part) => part.type === type)?.value || "";
-  return `${pick("year")}-${pick("month")}-${pick("day")}T${pick("hour")}:00:00+03:00`;
-}
-
 function rowIdentityTokens(row: Record<string, any>) {
   const raw = rawJson(row);
   const evidence = evidenceJson(row);
@@ -5212,52 +5198,14 @@ function listClientActivityUncached(client: Record<string, any> | string, period
     })
     .map((row: any) => ({
       collected_at: row.collected_at,
-      hour_key: moscowHourKey(row.collected_at),
       total_bytes: Number(row.total_bytes || 0),
       via_vps_bytes: Number(row.via_vps_bytes || 0),
       direct_bytes: Number(row.direct_bytes || 0),
       channel: preservedChannel({ ...row, raw: row.raw }),
       route: deviceRoute(row),
       confidence: row.confidence || "unknown",
-    }))
-    .sort((a: any, b: any) => Date.parse(a.collected_at) - Date.parse(b.collected_at));
-  const byCollected = new Map<string, Record<string, any>>();
-  for (const sample of samples) {
-    const current = byCollected.get(sample.collected_at);
-    if (!current || Number(sample.total_bytes || 0) > Number(current.total_bytes || 0)) byCollected.set(sample.collected_at, sample);
-  }
-  const ordered = Array.from(byCollected.values()).sort((a, b) => Date.parse(a.collected_at) - Date.parse(b.collected_at));
-  const byHour = new Map<string, Record<string, any>>();
-  let previous: Record<string, any> | null = null;
-  for (const sample of ordered) {
-    const first = !previous;
-    const deltaTotal = first ? sample.total_bytes : Math.max(0, Number(sample.total_bytes || 0) - Number(previous?.total_bytes || 0));
-    const deltaVps = first ? sample.via_vps_bytes : Math.max(0, Number(sample.via_vps_bytes || 0) - Number(previous?.via_vps_bytes || 0));
-    const deltaDirect = first ? sample.direct_bytes : Math.max(0, Number(sample.direct_bytes || 0) - Number(previous?.direct_bytes || 0));
-    previous = sample;
-    if (deltaTotal <= 0 && deltaVps <= 0 && deltaDirect <= 0) continue;
-    const current = byHour.get(sample.hour_key) || {
-      hour_key: sample.hour_key,
-      bytes: 0,
-      via_vps_bytes: 0,
-      direct_bytes: 0,
-      samples: 0,
-      mode: first ? "snapshot" : "delta",
-      channel: sample.channel,
-      route: sample.route,
-      confidence: sample.confidence,
-      latest_collected_at: sample.collected_at,
-    };
-    current.bytes += deltaTotal;
-    current.via_vps_bytes += deltaVps;
-    current.direct_bytes += deltaDirect;
-    current.samples += 1;
-    current.latest_collected_at = sample.collected_at;
-    current.mode = current.mode === "delta" || !first ? "delta" : "snapshot";
-    current.route = routeFromCounters(current);
-    byHour.set(sample.hour_key, current);
-  }
-  return Array.from(byHour.values()).sort((a, b) => String(a.hour_key).localeCompare(String(b.hour_key)));
+    }));
+  return clientActivityByHour(samples);
 }
 
 function originForLive(row: Record<string, any>) {
