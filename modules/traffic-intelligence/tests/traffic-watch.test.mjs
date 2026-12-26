@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import { trafficStatus, watchTrafficOnce } from "../bin/traffic-watch.mjs";
 
 const command = fileURLToPath(new URL("../bin/traffic-watch.mjs", import.meta.url));
-const formatter = fileURLToPath(new URL("../lib/traffic-type-summary.mjs", import.meta.url));
 const now = Date.parse("2026-03-16T08:42:00.000Z");
 const iso = ms => new Date(ms).toISOString();
 const nameAt = (kind, time = now) => `traffic_${kind}-${iso(time).replace(/[:.]/g, "-")}.json`;
@@ -201,9 +200,8 @@ test("retention removes old and surplus owned regular reports while preserving o
 test("watch runs its sibling immediately under the heap limit and suppresses child output", { timeout: 5000 }, async t => {
   const { root, snapshots, out, latest, history } = fixture(t);
   mkdirSync(join(root, "bin"));
-  mkdirSync(join(root, "lib"));
+  symlinkSync(fileURLToPath(new URL("../lib", import.meta.url)), join(root, "lib"), "dir");
   copyFileSync(command, join(root, "bin/traffic-watch.mjs"));
-  copyFileSync(formatter, join(root, "lib/traffic-type-summary.mjs"));
   const generated = Date.now() - 1000;
   writeFileSync(join(root, "bin/traffic-snapshot.mjs"), `
     import { writeFileSync } from "node:fs";

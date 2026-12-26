@@ -29,7 +29,7 @@ if test ! -f vps/.env; then
     mv vps/.env.new vps/.env
 fi
 compose() {
-    docker compose --env-file vps/.env -f vps/compose.yaml "$@"
+    TRAFFIC_ANALYZER_REVISION="${PWD##*/}" docker compose --env-file vps/.env -f vps/compose.yaml "$@"
 }
 compose config --quiet
 # Verify the runtime and the current snapshot format without touching published output.
@@ -43,7 +43,7 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --mount type=bind,src=/var/lib/ghostroute-network-catalog,dst=/catalog,readonly \
     --mount type=bind,src=/opt/ghostroute-console/data/snapshots,dst=/snapshots,readonly \
     --tmpfs /out:rw,noexec,nosuid,nodev,size=2m,uid=10000,gid=10000,mode=0700 \
-    --workdir /analysis --entrypoint node "$tag" --max-old-space-size=640 \
+    --env "TRAFFIC_ANALYZER_REVISION=$stamp" --workdir /analysis --entrypoint node "$tag" --max-old-space-size=640 \
     bin/traffic-snapshot.mjs /snapshots /out
 
 if compose up -d --no-build --wait --wait-timeout 200 traffic-types; then

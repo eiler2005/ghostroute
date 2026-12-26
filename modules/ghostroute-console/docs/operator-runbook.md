@@ -216,6 +216,13 @@ before a second point appears.
 
 ### Traffic quality before release
 
+Open [Release Quality](../../../docs/release-quality.md) on either traffic
+page. Verify the displayed revision against the activated build and use
+`node bin/release-quality.mjs status` in the worker. A healthy container
+can be waiting for a complete window. The next full job is scheduled after
+the preceding job finishes. Compare job duration plus sleep with observed
+timestamps. [Инструкция на русском](../../../docs/release-quality-ru.md).
+
 Run `./tests/run-traffic.sh --quality` from the trusted control checkout.
 Check the machine status and both coverage ratios. A fresh Console header
 cannot establish that the DNS links are usable. See the

@@ -8,6 +8,8 @@ services:
     working_dir: /analysis
     entrypoint: ["node", "bin/traffic-watch.mjs"]
     command: ["watch", "/snapshots", "/out"]
+    environment:
+      TRAFFIC_ANALYZER_REVISION: ${TRAFFIC_ANALYZER_REVISION:?use the tested analyzer revision}
     restart: unless-stopped
     init: true
     network_mode: none

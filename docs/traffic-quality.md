@@ -429,6 +429,12 @@ certify precision for arbitrary encrypted traffic.
 
 ## Release decision
 
+[Release Quality](release-quality.md) · [Качество релиза](release-quality-ru.md).
+The live command checks the VPS reader fingerprint and the nine sampler
+receipts together with the byte thresholds. For the installed worker, also
+check the activation revision and the first independent window. Always obtain
+manual approval for a catalog update, including when both ratios pass.
+
 Run from a trusted checkout with the Console Node runtime and Ruby.
 
 ```sh
@@ -457,6 +463,7 @@ evidence. The gate never falls back to a previous, busier window.
 | `invalid` | Faulty schema, broken row identity, duplicate sample, missing fact or inconsistent byte totals | Hold and verify the source and importer |
 | `insufficient` | Missing, stale, future, saturated or low-volume window | Hold and inspect sampler status and the next complete window |
 | `below_minimum` | H/F is below 45% or A/H is below 80% | Hold and investigate the failing stage |
+| `unavailable` | Missing sampler receipts or unknown reader revision | Check reader compatibility and the latest complete publication |
 | `pass` | Arithmetic, observation window and both minima passed | Continue with the normal release checks |
 
 Only `pass` returns zero. A reader, network or parsing error also stops

@@ -8,12 +8,14 @@ function canonical(ts) {
   return typeof ts === "string" && Number.isFinite(Date.parse(ts)) && new Date(ts).toISOString() === ts;
 }
 
-function priorProof(row, links, start) {
+function priorProof(row, links, start, group) {
   try {
     const sample = JSON.parse(row.evidence_json)?.sample;
     if (sample?.sample_id !== row.sample_id || !matchesObservedFlowSample(row, sample) ||
         !canonical(sample.interval_start_utc) || sample.interval_start_utc < start ||
         sample.interval_start_utc >= sample.ts) return false;
+    group.intervalStart ??= sample.interval_start_utc;
+    if (group.intervalStart !== sample.interval_start_utc) return false;
     const link = links.get(row.dns_link_id);
     if (row.destination_kind === "ip") {
       return row.destination === sample.remote_ip && !row.dns_qname && !row.connection_host && !row.sni &&
@@ -31,6 +33,18 @@ function priorProof(row, links, start) {
 // Only missing, complete polls can cross midnight. Never rebuild a partial
 // group from two observations with potentially different connection keys.
 export function previousDayFlows(db, collectedAt, payload) {
+  if (!payload.previous_day) return [];
+  const exists = db.prepare("select 1 from traffic_facts where fact_id = ?");
+  return verifiedPreviousDayFlows(collectedAt, payload, (start, day) =>
+    new Set(db.prepare(`select distinct event_ts_utc from traffic_facts
+      where coalesce(nullif(event_ts_utc, ''), collected_at) >= ?
+        and coalesce(nullif(event_ts_utc, ''), collected_at) < ? and evidence_level='flow_sample'`)
+      .all(start, day).map(row => row.event_ts_utc)), id => exists.get(id));
+}
+
+// The isolated worker has no SQLite connection. Its own slot ledger checks
+// occupancy after this same proof and before adding any prior-day bytes.
+export function verifiedPreviousDayFlows(collectedAt, payload, occupiedTimes, hasFact) {
   const prior = payload.previous_day;
   if (!prior || payload.schema_version !== 3 || payload.source?.period !== "today" ||
       payload.source.source_report !== "traffic-evidence" || !canonical(collectedAt) ||
@@ -44,10 +58,7 @@ export function previousDayFlows(db, collectedAt, payload) {
   if (!Array.isArray(prior.dns_links) || prior.dns_links.length > prior.traffic_facts.length) return [];
   const links = new Map(prior.dns_links.map(link => [link?.id, link]));
   if (links.size !== prior.dns_links.length || links.has(undefined) || links.has("")) return [];
-  const occupied = new Set(db.prepare(`select distinct event_ts_utc from traffic_facts
-    where coalesce(nullif(event_ts_utc, ''), collected_at) >= ?
-      and coalesce(nullif(event_ts_utc, ''), collected_at) < ? and evidence_level='flow_sample'`)
-    .all(start, day).map(row => row.event_ts_utc));
+  const occupied = occupiedTimes?.(start, day);
   const groups = new Map();
   for (const receipt of prior.flow_poll_counts) {
     const ts = receipt?.ts;
@@ -57,7 +68,6 @@ export function previousDayFlows(db, collectedAt, payload) {
   }
   const ids = new Set((payload.traffic_facts || []).map(row => row.fact_id));
   const samples = new Set((payload.traffic_facts || []).map(row => row.sample_id));
-  const exists = db.prepare("select 1 from traffic_facts where fact_id = ?");
   for (const row of prior.traffic_facts) {
     const group = groups.get(row?.event_ts_utc);
     if (!group || typeof row.fact_id !== "string" || !row.fact_id || typeof row.sample_id !== "string" ||
@@ -65,13 +75,13 @@ export function previousDayFlows(db, collectedAt, payload) {
     group.supplied++;
     ids.add(row.fact_id);
     samples.add(row.sample_id);
-    if (occupied.has(row.event_ts_utc)) continue;
+    if (occupied?.has(row.event_ts_utc)) continue;
     if (row.evidence_level !== "flow_sample" ||
         row.channel !== "Home Wi-Fi/LAN" || row.measurement_kind !== "flow_sample" ||
         row.measurement_scope || row.accounting_bucket || row.measurement_role !== "volume" ||
         !["ip", "domain"].includes(row.destination_kind) ||
         (row.event_ts && row.event_ts !== row.event_ts_utc) ||
-        !priorProof(row, links, start) || exists.get(row.fact_id)) continue;
+        !priorProof(row, links, start, group) || hasFact?.(row.fact_id)) continue;
     group.rows.push(row);
   }
   return [...groups.values()].flatMap(({ count, supplied, rows }) => supplied === count && rows.length === count ? rows : []);

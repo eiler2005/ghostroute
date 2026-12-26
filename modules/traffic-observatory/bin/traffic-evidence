@@ -301,6 +301,7 @@ if [ -z "${GHOSTROUTE_TRAFFIC_ORIGIN_DIR+x}" ] && [ "$PROJECT_ROOT" = /opt/ghost
 fi
 
 TRAFFIC_EVIDENCE_PERIOD="$PERIOD_ARG" \
+TRAFFIC_EVIDENCE_READER="${BASH_SOURCE[0]}" \
 TRAFFIC_EVIDENCE_STATE_DIR="$STATE_DIR" \
 ruby -rjson -rdigest -rtime -rdate -r"${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic_measurements" \
   -r"${PROJECT_ROOT}/modules/traffic-observatory/lib/traffic_origin" - <<'RUBY'
@@ -869,6 +870,15 @@ if state_dir && !state_dir.empty?
   end
 end
 
+# Identify the actual VPS reader bundle independently of the analyzer image.
+reader_path = File.realpath(ENV.fetch('TRAFFIC_EVIDENCE_READER'))
+reader_files = [reader_path, File.join(File.dirname(reader_path), 'traffic-facts')] +
+  %w[lan-flow-read.sh traffic_measurements.rb traffic_origin.rb].map do |name|
+    File.expand_path("../lib/#{name}", File.dirname(reader_path))
+  end
+reader_revision = if reader_files.all? { |file| File.file?(file) }
+                    Digest::SHA256.hexdigest(reader_files.map { |file| Digest::SHA256.file(file).hexdigest }.join)[0, 12]
+                  end
 output = {
   'schema_version' => 1,
   'generated_at' => generated_at,
@@ -886,6 +896,7 @@ output = {
   'rollups' => {},
   'warnings' => warnings,
   'collector_metrics' => {
+    'revision' => reader_revision,
     'source_row_counts' => {
       'flow_samples' => flow_samples.length,
       'lan_device_route_deltas' => lan_device_route_deltas.length,

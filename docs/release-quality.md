@@ -1,0 +1,48 @@
+# Traffic Intelligence release quality
+
+[Русский](release-quality-ru.md) · [Release plan](traffic-intelligence-production-plan.md) · [ADR 0013](adr/0013-release-quality.md)
+
+![Five-minute router observations feed independent VPS checks and private Console and CLI views](assets/diagrams/traffic-release-quality.png)
+
+## How to read the result
+
+On desktop open **Traffic → Release Quality**. On a phone use **Traffic**. The notice stays visible with history collapsed. Expand **Coverage and history** for component versions, the latest measured percentages and trends. The scope is the whole network, independent of page filters. Browser language selects the Russian or English text.
+
+| Check | Numerator and denominator | Minimum | Interpretation |
+| --- | --- | --- | --- |
+| Integrity | Primary polls with matching receipts, source rows, directions and totals | 9 of 9 | A skipped optional DNS reader can reduce coverage while the primary poll stays valid. |
+| Domains | H confirmed name bytes / F verified sampled flow bytes | 45% | DNS or a verified stream name. The longer term objective is 60%. DNS alone has a separate advisory target of 80%. |
+| Applications | A confirmed client catalog bytes / H | 80% | The longer term objective is 90%. Shared infrastructure, background and gaps account for the remainder of H. |
+| Applications of total | A / F | Derived | At both minima the implied share is at least 36%. At both objectives it is 54%. |
+
+F excludes WAN counters and diagnostic estimates. H excludes IP hints and consensus over ambiguous names. An app estimate cannot supply a missing name. Types and their confidence are separate. A zero denominator is unavailable. Use byte comparisons before rounding. A displayed percentage can round up to a threshold while the check still fails.
+
+**Overall** requires integrity, both independent minima, known worker and reader revisions and a fresh independent window. The [live input check](traffic-quality.md#release-decision) validates the current checkout and sampler proof. The worker adds activation and history checks. Require both before promotion. Every application catalog update also requires explicit manual approval. A pass has no side effects.
+
+- `pass` meets the applicable criteria. `below_minimum` identifies the stage to investigate.
+- `insufficient` includes quiet periods, warm-up, clipped or irregular polls and delayed measurements. Each of three consecutive groups of three polls needs at least 10 MiB. Poll spacing is five minutes with 30 seconds of tolerance. A hit at 1,200 rows or at least 2,400 rows blocks qualification.
+- `unavailable` means missing proof, unknown revision or an expired source. `invalid` means conflicting evidence. Inspect sample identities, timestamps and byte conservation first.
+- Check **both** generation and observation ages. More than ten minutes prevents a current pass. After 45 minutes the view is stale. Collector delay includes the full run and its subsequent sleep. Inspect the last completion, duration and next start before diagnosing an outage. A failed generation shows the prior report with an explicit failure. A legacy installation has no quality history until the new worker publishes.
+
+## History and warnings
+
+The existing VPS watcher checks for a pair every minute. A generation is identified by its UTC timestamp. The sampler timestamp and count prove the five-minute slot. Each slot has a single owner even across releases. A verified correction to the same timestamp and versions can replace it within seven days. The first Moscow hour accepts complete prior-day groups only into empty slots. They cannot qualify the current day. Missing samples stay missing. Low-volume bytes remain visible but low-volume windows cannot teach the baseline.
+
+The 24-hour chart contains individual verified polls. Longer views group by Moscow date and component versions. The detailed archive is bounded by seven days and 672 generations. Older verified totals are folded into compact daily counts through 90 Moscow dates including today. The 7, 14, 30 and 90 day summaries use sums of bytes. Compare the observed poll count with the requested interval. Calendar days can be partial. Retention advances on each new publication. The CLI comparison uses the retained history of each release with matching reader and policy versions. A traffic mix change can move these numbers. Use a paired replay to establish the effect of catalog changes.
+
+For each metric the worker selects the closest eligible window within 15 minutes of the same time on each of the previous seven days. A median needs three distinct days under the same policy. A fall of 10 percentage points raises a warning and 20 raises a critical notice. A second non-overlapping window confirms it. Two independent recovered windows clear it. A shift of at least 20 points in UDP or infrastructure share is marked separately. Check large streams and calls as possible causes. There is no automatic traffic or catalog change. Integrity errors appear immediately. Router resource readings require separate health evidence. An absent USB or memory reading has no implied value.
+
+## Operator commands
+
+Run in the existing worker from its working directory. Use `--dir <private-output-directory>` against a local copy. Select `--lang ru` or `--lang en` for text or `--json` for versioned output.
+
+```sh
+node bin/release-quality.mjs status
+node bin/release-quality.mjs history --days 14 --json
+node bin/release-quality.mjs history --days 30
+node bin/release-quality.mjs history --days 90
+node bin/release-quality.mjs regressions
+node bin/release-quality.mjs compare --before <previous-revision> --after <current-revision>
+```
+
+Replace the revision placeholders with the full reported revisions. Exit 1 indicates an old or failed source, a nonpassing status or an active regression for the corresponding command. Exit 2 indicates unavailable input, incomparable versions or invalid arguments. Exit 0 for history or comparison only confirms a readable current report. Health checks still measure availability independently. See [testing](testing.md), [activation and rollback](deployment-and-rollback.md) and [the data contract](traffic-types.md).

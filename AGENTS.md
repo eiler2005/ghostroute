@@ -291,6 +291,14 @@ hidden assumptions, over-engineering, broad diffs, and weak verification.
   `modules/routing-core/docs/emergency-egress.md`. Issued ingress profiles remain
   protected independently of this router-only backend selection.
 
+- For each Traffic Intelligence change include a regression or acceptance test,
+  user-facing text, technical notes, current English and Russian documentation,
+  architecture and data-flow updates where affected, verification and rollback.
+  Follow [Release Quality](docs/release-quality.md). Keep integrity, domain
+  coverage and application coverage independent. Check complete groups before
+  pagination. Every application catalog activation requires explicit operator
+  approval, including changes bundled with other modules.
+
 ## Where Things Live
 
 - Module-owned commands live in `modules/<module>/bin`.

@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { unmatchedCatalogBucket } from "./app-family.mjs";
+import { emptyBytes } from "./release-quality/criteria.mjs";
+import { verifiedPreviousDayFlows } from "./accounting/previous-day.mjs";
+import { trafficCoverage } from "./traffic-coverage.mjs";
 
 // The caller has already checked each fact against its original sample.
 // Count only those facts, without a second classification or a second window.
@@ -54,12 +57,33 @@ function collectorStatus(events, end) {
   return { slots: 9, complete, skipped, missing: 9 - complete - skipped, reasons };
 }
 
+export function lateReleasePolls(facts) {
+  const rows = verifiedPreviousDayFlows(facts.generated_at, facts);
+  if (!rows.length) return [];
+  const details = trafficDetails(null);
+  const samples = rows.map(row => JSON.parse(row.evidence_json).sample);
+  const coverage = trafficCoverage({ schema_version: 3, traffic_facts: rows,
+    dns_links: facts.previous_day.dns_links, traffic_evidence: { flow_samples: samples, dns_queries: [] } }, { details });
+  return details.finish(coverage).polls.filter(p => p.facts !== 1200 && p.facts < 2400)
+    .map(p => ({ ...p, verified: true, late: true }));
+}
+
 export function trafficDetails(catalog) {
   const overall = group(), groups = new Map(), conflicts = new Set();
   const catalogGaps = { backgroundBytes: 0, providerBytes: 0, gapBytes: 0 };
-  let current, selected;
+  const polls = new Map();
+  let current, selected, poll;
   return {
     observe(row, isSelected) {
+      const time = Date.parse(row.event_ts_utc);
+      if (!polls.has(time)) polls.set(time, { time, facts: 0, ...emptyBytes() });
+      poll = polls.get(time);
+      poll.facts++;
+      poll.flowBytes += row.bytes;
+      poll.uploadBytes += row.bytes_up;
+      poll.downloadBytes += row.bytes_down;
+      if (row.protocol === "tcp") poll.tcpBytes += row.bytes;
+      if (row.protocol === "udp") poll.udpBytes += row.bytes;
       selected = isSelected;
       const key = row.client_key;
       current = undefined;
@@ -82,9 +106,13 @@ export function trafficDetails(catalog) {
       return current;
     },
     identified(row, clientApp, app) {
+      poll.namedBytes += row.bytes;
+      if (clientApp) poll.appBytes += row.bytes;
       if (!clientApp) {
         const host = (row.dns_qname || row.connection_host).toLowerCase();
-        catalogGaps[unmatchedCatalogBucket(host, app, row.traffic_class)] += row.bytes;
+        const bucket = unmatchedCatalogBucket(host, app, row.traffic_class);
+        catalogGaps[bucket] += row.bytes;
+        poll[bucket] += row.bytes;
       }
       for (const cell of [overall, current]) {
         if (!cell) continue;
@@ -140,7 +168,7 @@ export function trafficDetails(catalog) {
       }
       const intelligence = { ...window, ...overall, fullVps: coverage.selectedFullVps, catalogGaps,
         collector: collectorStatus(observations, generatedAt) };
-      return { intelligence, clients };
+      return { intelligence, clients, polls: [...polls.values()] };
     },
   };
 }

@@ -34,7 +34,7 @@ export function rankAppFamilyEvidence(rows, limit = 5) {
     if(app.app_confidence==="medium")current.app_confidence="medium";
     current.viaVpsBytes+=split.viaVpsBytes;current.directBytes+=split.directBytes;current.unknownBytes+=split.unknownBytes;
     current.dns_queries+=number(row.dns_queries||row.query_count);
-    if(isPrimaryTrafficDestinationLabel(label))current.samples.add(label);
+    if(current.samples.size < 3 && isPrimaryTrafficDestinationLabel(label))current.samples.add(label);
     if(row.route)current.routes.add(row.route);
     grouped.set(app.app_family,current);
   }

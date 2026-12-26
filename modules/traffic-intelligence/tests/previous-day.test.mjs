@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { previousDayFlows } from "../lib/accounting/previous-day.mjs";
+import { lateReleasePolls } from "../lib/traffic-details.mjs";
 
 const midnight = "2026-05-31T21:00:00.000Z";
 const collected = "2026-05-31T21:20:00.000Z";
@@ -53,6 +54,19 @@ test("the midnight catch-up accepts a missing, complete poll once, excluding cou
   assert.deepEqual(read(), []);
 });
 
+test("the private release history can recover a verified missing poll without SQLite or current-day bytes", t => {
+  const { payload } = fixture(t);
+  payload.generated_at = collected;
+  const [poll] = lateReleasePolls(payload);
+  assert.equal(poll.time, Date.parse(at));
+  assert.equal(poll.flowBytes, 24);
+  assert.equal(poll.uploadBytes, 4);
+  assert.equal(poll.late, true);
+  assert.equal(poll.verified, true);
+  payload.previous_day.traffic_facts.pop();
+  assert.deepEqual(lateReleasePolls(payload), []);
+});
+
 test("catch-up cannot move a fact across a day, configured origin or import hour", t => {
   const { read, payload } = fixture(t);
   assert.equal(read(midnight).length, 2);
@@ -81,6 +95,7 @@ test("a missing or inconsistent receipt, identity, proof or direction excludes t
     p => p.flow_poll_counts.pop(),
     p => p.flow_poll_counts.push({ ts: at, facts: 1 }),
     p => p.traffic_facts[1].bytes_down++,
+    p => p.traffic_facts[1].evidence_json = p.traffic_facts[1].evidence_json.replace("20:51:", "20:52:"),
     p => p.traffic_facts[1].evidence_json = "{",
     p => p.traffic_facts[1].evidence_level = "counter",
     p => p.traffic_facts[1].destination_kind = "unattributed_counter",

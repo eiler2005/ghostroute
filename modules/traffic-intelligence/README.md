@@ -1,5 +1,22 @@
 # Traffic Intelligence
 
+[Release Quality](../../docs/release-quality.md) · [Качество релиза](../../docs/release-quality-ru.md)
+· [Architecture / Архитектура](../../docs/adr/0013-release-quality.md).
+
+The worker publishes `release-quality.json` for the CLI and the two traffic
+pages. Its private slot history stays on the VPS. Run
+`./tests/run-traffic.sh --release-quality` from the repository root.
+The [catalog review](bin/catalog-gaps.mjs) reports `slotCoverage` for the
+requested 72 hours. Fewer than 864 occupied bins or excluded rows give
+`partial`. Even `all_slots_observed` establishes presence only. Short raw
+retention can make this review partial. Keep the requested window explicit.
+
+Анализатор публикует общую сводку для CLI и обеих страниц трафика.
+В закрытом отчёте каталога `slotCoverage` показывает фактические границы
+и число интервалов за 72 часа. Если есть пропуски или исключённые строки,
+результат помечен `partial`. Наличие наблюдений во всех 864 интервалах
+само по себе не доказывает полноту опросов.
+
 [Traffic Intelligence on the VPS](../../docs/traffic-types.md#english) ·
 [Архитектура и эксплуатация](../../docs/traffic-types.md#русский)
 

@@ -34,6 +34,10 @@ is [configs/runtime-inventory.yml](../configs/runtime-inventory.yml).
 
 ## Operating Rules
 
+Traffic Intelligence owns [release quality](release-quality.md) in the existing
+VPS worker. Its [CLI](../modules/traffic-intelligence/bin/release-quality.mjs)
+and both traffic pages read the same results. [Инструкция оператора](release-quality-ru.md).
+
 Routing Core owns the opt-in [cold emergency egress](../modules/routing-core/docs/emergency-egress.md)
 and `./modules/routing-core/bin/emergency-egress`. It changes only a reviewed
 single-active-profile pair after thirty continuously failed minutes; qualifying

@@ -1,5 +1,13 @@
+import { headers } from "next/headers";
 import { dataDir } from "../paths";
-import { loadClientTrafficIntelligence, loadTrafficTypes } from "../traffic-types.mjs";
+import { loadClientTrafficIntelligence, loadReleaseQuality, loadTrafficTypes } from "../traffic-types.mjs";
+
+export type ReleaseQualityModel = NonNullable<ReturnType<typeof loadReleaseQuality>>;
+
+export async function getReleaseQualityModel(): Promise<{ report: ReleaseQualityModel | null; ru: boolean }> {
+  const ru = /^ru\b/i.test((await headers()).get("accept-language") || "");
+  return { report: loadReleaseQuality(dataDir()), ru };
+}
 
 export function getTrafficIntelligenceModel() {
   return loadTrafficTypes(dataDir());

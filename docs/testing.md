@@ -28,6 +28,7 @@ CI**, without touching a live router or VPS.
 | Router collection | `./tests/run-traffic.sh --collection` | Synthetic observations preserve source times, direction, reset gaps and counter ownership |
 | [Traffic Intelligence](../modules/traffic-intelligence/tests/) | `./tests/run-traffic.sh --intelligence` | Pure data and in-memory SQLite fixtures require only Node. Keep WAN, client volume and destination detail independent |
 | Cross-module traffic | `./tests/run-traffic.sh --coverage` | Runs the module gate and then exercises exported facts and attribution quality |
+| [Release Quality](release-quality.md) | `./tests/run-traffic.sh --release-quality` | Offline receipt checks, revision changes, weighted retention, non-overlapping alerts, CLI and restart recovery |
 | Console integration | `./tests/run-traffic.sh --data` | Prepared data survives persistence and matches the API |
 | Console GUI | `./tests/run-traffic.sh --gui` | Desktop and mobile show the prepared values, dates and empty states |
 

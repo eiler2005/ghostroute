@@ -31,7 +31,7 @@ test("pages use server models, and data modules do not import the renderer", () 
 test("Console traffic adapters only expose the Traffic Intelligence data layer", () => {
   const accounting = path.resolve(app, "../../traffic-intelligence/lib/accounting");
   for (const adapter of [
-    "src/lib/flow-session-sql.mjs",
+    "src/lib/flow-session-sql.mjs", "src/lib/app-evidence.mjs", "src/lib/site-evidence.mjs",
     "src/lib/dashboard-analytics.mjs", "src/lib/client-usage.mjs", "src/lib/network-boundary.mjs",
     "src/lib/server/traffic-types.mjs", "src/lib/traffic-window.mjs", "scripts/lib/client-traffic-lanes.mjs",
     "scripts/lib/traffic-volume-contract.mjs", "scripts/lib/router-rollups.mjs", "src/lib/live-events.mjs",

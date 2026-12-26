@@ -1,9 +1,10 @@
 import { MobileShell } from "@/components/MobileShell";
 import { TrafficIntelligenceCard } from "@/components/TrafficIntelligenceCard";
+import { ReleaseQualityCard } from "@/components/ReleaseQualityCard";
 import { Pagination } from "@/components/Widgets";
 import { listFlowSessions } from "@/lib/server/selectors/traffic";
 import { buildLightweightShellModel } from "@/lib/server/selectors/shell";
-import { getTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
+import { getReleaseQualityModel, getTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { mobilePageSize, MobileFlowList, MobileSection, routeFilterForm, scalar } from "../mobile-ui";
 
@@ -25,6 +26,7 @@ export default async function MobileTrafficPage({ searchParams }: { searchParams
   return (
     <MobileShell active="/m/traffic" model={model} filters={filters} desktopPath="/traffic">
       {routeFilterForm({ action: "/m/traffic", route: filters.route, trafficClass: filters.trafficClass, search: filters.search })}
+      <ReleaseQualityCard {...await getReleaseQualityModel()} />
       <MobileSection title="Flow Explorer" detail={`${trafficPage.total} rows`}>
         <MobileFlowList rows={trafficPage.rows} />
         <Pagination basePath="/m/traffic" page={trafficPage.page} pageSize={trafficPage.pageSize} total={trafficPage.total} totalPages={trafficPage.totalPages} extraParams={filterParams} />

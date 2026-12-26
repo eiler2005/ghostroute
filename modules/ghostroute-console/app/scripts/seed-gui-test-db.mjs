@@ -1121,6 +1121,31 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
     collector: { slots: 9, complete: 9, skipped: 0, missing: 0, reasons: {} },
   },
 }), { mode: 0o600 });
+fs.writeFileSync(path.join(trafficTypesDir, "release-quality.json"), JSON.stringify({
+  qualitySchemaVersion: 1, generatedAt, observedAt: windowEnd, freshness: "fresh", failure: null,
+  events: [
+    { time: Date.parse(observedAt(120)), kind: "activation", release: "fixture-2" },
+    { time: Date.parse(observedAt(60)), kind: "recovered", field: "domains" },
+  ],
+  versions: {
+    release: "fixture-2", collector: "collector-1", nameEvidence: "names-2",
+    applicationCatalog: "catalog-2", classifier: "classifier-1", qualityPolicy: "policy-1",
+  },
+  quality: { integrity: "pass", domains: "pass", applications: "below_minimum", overall: "below_minimum" },
+  reasons: [], polls: 9, current: { domains: 60, applications: 75, appTotal: 45, udpShare: 16 },
+  trend: {
+    domains: { state: "normal", severity: null, baseline: 58, drop: 0, shifted: false },
+    applications: { state: "confirmed", severity: "warning", baseline: 86, drop: 11, shifted: true },
+  },
+  periods: [1, 7, 14, 30, 90].map(days => ({
+    days, polls: 36, domains: 59, applications: 81,
+    points: [86, 85, 78, 75].map((applications, index) => ({
+      at: observedAt(5 + (3 - index) * (days === 1 ? 5 : 1440)), release: index < 2 ? "fixture-1" : "fixture-2",
+      domains: [58, 60, 58, 60][index], applications,
+    })),
+  })),
+  comparison: { before: "fixture-1", after: "fixture-2", domains: 0, applications: -9 },
+}), { mode: 0o600 });
 const fixtureClient = createHash("sha256").update("test-iphone-heavy").digest("hex");
 fs.writeFileSync(path.join(trafficTypesDir, "clients.json"), JSON.stringify({
   generatedAt,
