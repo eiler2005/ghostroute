@@ -16,6 +16,32 @@ const mobileRedirects: Record<string, string> = {
 test.describe("Traffic Intelligence through the mobile proxy", () => {
   test.use({ javaScriptEnabled: false, baseURL: "http://127.0.0.1:3218" });
 
+  test("opens prepared profile apps and domains with only the initial mobile styles", async ({ page, isMobile }) => {
+    test.skip(!isMobile, "Mobile first paint");
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.route("**/*", route => route.request().resourceType() === "stylesheet" ? route.abort() : route.continue());
+    await page.goto("/m/clients?client=fixture-profile-C");
+    await expect(page.locator("style[data-ghostroute-mobile-critical]")).toHaveCount(1);
+    const card = page.getByRole("region", { name: "Client usage" });
+    const metrics = card.getByRole("group", { name: "Traffic measurements" });
+    // One IP-only connection contributes to the profile total alone.
+    await expect(metrics).toContainText(/Observed connections\s*1,235/);
+    await expect(metrics).toContainText(/With a domain\s*1,234/);
+    await expect(metrics).toHaveCSS("display", "grid");
+    await expect(metrics).toHaveCSS("grid-template-columns", /^\d+(?:\.\d+)?px$/);
+    const fits = () => card.evaluate(async el => {
+      await document.fonts.ready;
+      return el.scrollWidth <= el.clientWidth + 1;
+    });
+    await expect.poll(fits).toBe(true);
+    await card.getByRole("link", { name: /Google Meet/ }).click();
+    const domains = card.getByRole("list", { name: "Domains" });
+    await expect(domains.getByRole("listitem")).toHaveCount(1);
+    await expect(domains).toContainText("meet.google.com");
+    await expect(domains).toContainText("1,234 connections");
+    await expect.poll(fits).toBe(true);
+  });
+
   test("keeps all four named traffic segments on first paint", async ({ page, isMobile }) => {
     test.skip(!isMobile, "Mobile first paint");
     await page.setViewportSize({ width: 320, height: 700 });

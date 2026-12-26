@@ -262,11 +262,26 @@ describe activity and cannot be added to byte totals.
 
 ## Verification
 
-Run the profile activity scenario in the seeded desktop, mobile and
-iPhone projects. With 1,234 connections on one app, both the app and its
-domain must fit inside the card without horizontal scrolling. Repeat with
-an active profile on the public mobile URL, where the proxy inlines CSS.
-Check the **Clients** page separately from **Flows** when timing navigation.
+From `modules/ghostroute-console/app`, run the focused client checks on
+the seeded database before reviewing the public mobile URL.
+
+```sh
+node --test ../../traffic-intelligence/tests/profile-activity.test.mjs tests/client-usage.test.mjs
+npm run test:e2e:gui -- --grep 'prepared profile apps|profile activity|client usage'
+```
+
+The mobile proxy test uses a 320 px viewport with JavaScript disabled
+and external CSS blocked. Expect 1,235 observed connections, including
+one to an IP without a hostname. The app and its single domain each
+show 1,234 connections. Both views must fit without horizontal scrolling.
+The desktop project runs the selection and isolation tests and skips
+the mobile proxy case.
+
+After a release, open an active profile on the public mobile URL. Time
+the **Clients** list, the card and the app-to-domain navigation separately
+from **Flows**. The first HTML response for each view should include its
+data. Check the displayed import window before treating missing recent
+connections as a collection gap.
 
 Run the following groups from `modules/ghostroute-console/app` using the
 repository Node version and local test data.

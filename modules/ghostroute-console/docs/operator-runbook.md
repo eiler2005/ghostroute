@@ -777,6 +777,19 @@ global test timeout. The cold live API case explicitly clears derived caches;
 page cases time the first navigation in their browser context. Traces remain in
 the temporary workspace for review until cleanup or the next run.
 
+After a successful run, record the result and check that no container
+still mounts the playbook's `ghostroute_console_perf_work_dir`. Remove
+only that run's verified temporary workspace. Preserve failed traces for
+diagnosis. If the browser image was staged for more than one check, wait
+for the last check and confirm the image is unused before removing it.
+
+For build cleanup, inspect `docker buildx du --verbose`. Match unused
+layers to the Console Dockerfile and check their parent and child layers
+before pruning individual IDs. Keep both active images and their rollback
+targets. Traffic Intelligence can still use a previous Console image.
+Check systemd service paths too. An older release can supply the network
+catalog updater even when no container mounts it.
+
 On a small VPS, the browser and tracing process compete with Console for CPU and
 memory. To measure from an external client, run the same spec on the control
 machine through a loopback-only SSH forward to the live Console listener. Use a
