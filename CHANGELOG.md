@@ -8,6 +8,8 @@ by date under **Unreleased** as they land on `master`.
 ## [Unreleased]
 
 ### Fixed
+- Console snapshot cleanup uses four indexed time ranges and deduplicates
+  expired snapshot IDs in SQLite. Retention and the latest snapshot stay intact.
 - The collector queue now returns the completed job's result to the scheduler.
   Successful full runs no longer incur an extra full interval of idle time.
 

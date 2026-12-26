@@ -111,6 +111,53 @@ test("compact retention rolls duplicate evidence files while keeping the latest,
   assert.equal(db.prepare("select count(*) n from snapshots where payload_json != '{}'").get().n, 6);
 });
 
+test("snapshot expiry uses date ranges for all four sources and keeps the latest and boundary", t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  const env = { GHOSTROUTE_RAW_RETENTION_DAYS: "7", GHOSTROUTE_TRAFFIC_RETENTION_DAYS: "90" };
+  for (const [key, value] of Object.entries(env)) {
+    const saved = process.env[key];
+    t.after(() => { if (saved == null) delete process.env[key]; else process.env[key] = saved; });
+    process.env[key] = value;
+  }
+  ensureConsoleSchema(db);
+  const now = "2026-11-20T12:00:00.000Z";
+  const boundary = "2026-11-13T12:00:00.000Z";
+  const old = "2026-11-13T11:59:59.999Z";
+  const snapshot = db.prepare("insert into snapshots(type,collected_at,source,path,payload_json) values('traffic_facts',?,'test','','{}')");
+  const clients = db.prepare("insert into traffic_clients(snapshot_id,collected_at,client_key) values(?,?,?)");
+  for (let id = 1; id <= 7; id++) {
+    assert.equal(snapshot.run(now).lastInsertRowid, id);
+    clients.run(id, now, "fresh");
+  }
+  const flow = db.prepare("insert into normalized_flows(snapshot_id,snapshot_type,collected_at,raw_json) values(?,?,?,'{}')");
+  flow.run(1, "traffic_facts", old);
+  flow.run(1, "traffic_facts", old);
+  clients.run(1, old, "duplicate");
+  flow.run(5, "other", old);
+  db.prepare("insert into traffic_facts(fact_id,snapshot_id,collected_at) values('f',2,?)").run(old);
+  clients.run(3, old, "old");
+  db.prepare("insert into traffic_dns_links(snapshot_id,collected_at) values(4,?)").run(old);
+  clients.run(6, boundary, "boundary");
+  clients.run(7, old, "latest");
+
+  const plans = new Map();
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => {
+    const match = /select (?:distinct )?snapshot_id\b.*?from (\w+) where.*?snapshot_id != \? and collected_at < \?/is.exec(sql);
+    if (match) plans.set(match[1], prepare("explain query plan " + sql).all(7, boundary));
+    return prepare(sql);
+  };
+  assert.equal(pruneOperationalTables(db, now).superseded_traffic_fact_snapshots, 4);
+  assert.deepEqual(prepare("select id from snapshots order by id").pluck().all(), [5, 6, 7]);
+  assert.deepEqual(prepare("select snapshot_id from traffic_clients where client_key='fresh' order by 1").pluck().all(), [5, 6, 7]);
+  for (const table of ["normalized_flows", "traffic_facts", "traffic_clients", "traffic_dns_links"]) {
+    const detail = plans.get(table)?.map(row => row.detail).join(" ") ?? "";
+    assert.ok(detail.includes("SEARCH " + table) && detail.includes("collected_at<?"), table + " " + detail);
+    assert.doesNotMatch(detail, /SCAN |TEMP B-TREE/);
+  }
+});
+
 test("operational pruning bounds old catalog and health rows while keeping each latest source", () => {
   const db = new Database(":memory:");
   try {

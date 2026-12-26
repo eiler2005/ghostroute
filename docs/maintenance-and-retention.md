@@ -25,6 +25,12 @@ After a failure, a later full pass in the window can retry. A missed window
 waits until the next night. Check the last successful date and collector logs
 before investigating long reads or missed polls. No extra cron job is needed.
 
+For snapshot cleanup, SQLite searches the capture-time indexes of flows,
+facts, clients and DNS links. A temporary primary key collects each expired
+snapshot ID once, even if several sources report it. The newest snapshot
+and timestamps exactly at the cutoff are excluded from this selection.
+The retention test checks the four query plans and the surviving rows.
+
 The writer builds UTC indexes for DNS, destinations and lane detail on its
 first schema check. Allow disk space and time for this one-time step. A full
 pass reads the catalog and snapshot version once. It verifies both stored
@@ -145,6 +151,12 @@ Avoid a full database rewrite during a low-space alert.
 возможна повторная попытка в том же окне. При пропуске окна сборщик ждёт
 следующей ночи. Проверьте дату последнего успеха и журнал сборщика, затем
 проверьте длительные чтения и пропуски опросов. Отдельная задача cron не нужна.
+
+При очистке снимков SQLite ищет старые строки по индексам времени сбора
+в таблицах потоков, фактов, клиентов и связей DNS. Временная таблица хранит
+каждый найденный номер снимка один раз, даже если его вернули несколько
+источников. Последний снимок и строки ровно на границе срока хранения
+исключаются из отбора. Тест проверяет планы четырёх запросов и сохранность строк.
 
 При первой проверке схемы сборщик создаёт индексы UTC для DNS, назначений
 и детализации трафика. Учтите время и место для этой операции. За полный

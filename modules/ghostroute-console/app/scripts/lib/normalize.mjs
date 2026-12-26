@@ -1450,21 +1450,16 @@ export function pruneOperationalTables(db, now = new Date().toISOString()) {
     db.exec("drop table if exists temp.old_traffic_fact_snapshots");
     db.exec("create temp table old_traffic_fact_snapshots(id integer primary key)");
     const latestId = number(latestTrafficFactsSnapshot);
-    const oldSnapshotInsert = db.prepare("insert or ignore into old_traffic_fact_snapshots(id) values (?)");
-    for (const row of db.prepare("select id from snapshots where type = 'traffic_facts' and id != ? and collected_at < ?").all(latestId, rawCutoff)) {
-      oldSnapshotInsert.run(number(row.id));
-    }
-    for (const row of db.prepare("select distinct snapshot_id as id from normalized_flows where snapshot_type = 'traffic_facts' and snapshot_id != ? and collected_at < ?").all(latestId, rawCutoff)) {
-      oldSnapshotInsert.run(number(row.id));
-    }
-    for (const row of db.prepare("select distinct snapshot_id as id from traffic_facts where snapshot_id != ? and collected_at < ?").all(latestId, rawCutoff)) {
-      oldSnapshotInsert.run(number(row.id));
-    }
-    for (const row of db.prepare("select distinct snapshot_id as id from traffic_clients where snapshot_id != ? and collected_at < ?").all(latestId, rawCutoff)) {
-      oldSnapshotInsert.run(number(row.id));
-    }
-    for (const row of db.prepare("select distinct snapshot_id as id from traffic_dns_links where snapshot_id != ? and collected_at < ?").all(latestId, rawCutoff)) {
-      oldSnapshotInsert.run(number(row.id));
+    // Let the temporary primary key remove duplicates. DISTINCT here can scan
+    // the entire snapshot_id index instead of seeking the expired time range.
+    const collect = "insert or ignore into temp.old_traffic_fact_snapshots(id)";
+    db.prepare(`${collect} select id from snapshots
+      where type = 'traffic_facts' and id != ? and collected_at < ?`).run(latestId, rawCutoff);
+    db.prepare(`${collect} select snapshot_id from normalized_flows where
+      snapshot_type = 'traffic_facts' and snapshot_id != ? and collected_at < ?`).run(latestId, rawCutoff);
+    for (const table of ["traffic_facts", "traffic_clients", "traffic_dns_links"]) {
+      db.prepare(`${collect} select snapshot_id from ${table} where
+        snapshot_id != ? and collected_at < ?`).run(latestId, rawCutoff);
     }
     result.traffic_facts += db.prepare("delete from traffic_facts where snapshot_id in (select id from old_traffic_fact_snapshots)").run().changes;
     result.normalized_flows += db.prepare("delete from normalized_flows where snapshot_type = 'traffic_facts' and snapshot_id in (select id from old_traffic_fact_snapshots)").run().changes;
