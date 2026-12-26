@@ -262,19 +262,31 @@ def lease_tokens(batch, stable):
             for ip, mac in stable.items()}
 
 
-def publish(path, events, start, stable, check=None, ready=None):
+def carry_batch(path, marker, events, start, stable, check, *, limit=None):
+    size = os.fstat(marker.fileno()).st_size
+    if not 0 < size <= (limit or HISTORY) * 32 or size % 32:
+        if limit is not None and os.stat(path).st_size:
+            raise ValueError("invalid prefix history")
+        return
+    marker.seek(0)
+    tokens = {marker.read(32) for _ in range(size // 32)}
+    with open(path, opener=private_file) as previous:
+        owners = lease_tokens(previous, stable)
+        carry(previous, events, start, {ip for ip, token in owners.items() if token in tokens}, check,
+              limit=limit)
+
+
+def publish(path, events, start, stable, check=None, ready=None, *, prefix=False):
     # The existing private tmpfs lock stays held by main. A missing, old or
     # interrupted marker can lose history but cannot name a new lease.
     with open(path + ".lock", "a+b", opener=private_file) as marker:
         info = os.fstat(marker.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
             raise ValueError("unsafe DNS lease marker")
-        if stable and os.path.exists(path) and 0 < info.st_size <= HISTORY * 32 and info.st_size % 32 == 0:
-            marker.seek(0)
-            tokens = {marker.read(32) for _ in range(info.st_size // 32)}
-            with open(path, opener=private_file) as previous:
-                owners = lease_tokens(previous, stable)
-                carry(previous, events, start, {ip for ip, token in owners.items() if token in tokens}, check)
+        if prefix:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif stable and os.path.exists(path):
+            carry_batch(path, marker, events, start, stable, check)
         if check is not None and len(events) > HISTORY:
             raise GuardStopped("history_limit")
         staged = path + (".guard.tmp" if check is not None else ".tmp")
@@ -314,7 +326,7 @@ def publish(path, events, start, stable, check=None, ready=None):
         return count
 
 
-def carry(previous, events, start, clients, check=None):
+def carry(previous, events, start, clients, check=None, *, limit=None):
     # Keep expiry information for the full DNS log join window. Otherwise
     # its TTL-less duplicate could revive an already expired answer.
     if not clients:
@@ -322,7 +334,7 @@ def carry(previous, events, start, clients, check=None):
     for index, line in enumerate(iter(lambda: previous.readline(321), "")):
         if check is not None:
             check()
-        if index >= HISTORY or len(line) > 320 or not line.endswith("\n"):
+        if index >= (limit or HISTORY) or len(line) > 320 or not line.endswith("\n"):
             raise ValueError("invalid prior DNS batch")
         stamp, client, remote, name, ttl = line.rstrip("\n").split("|")
         if 0 <= start - int(stamp) <= 600 and client in clients:
@@ -417,6 +429,8 @@ GUARD_STATUS = "lan-dns-guard.status.json"
 GUARD_HISTORY = "lan-dns-guard.history.jsonl"
 CAPTURE_END = 293
 PREFIX_END = 150
+PREFIX_LIMIT = 1024
+NAME_V2 = "/tmp/ghostroute-name-v2"
 IOWAIT_LIMITS = ((10, 20, 12), (35, 15, 8), (60, 10, 7))
 MIB = 1024
 OWNER = 0
@@ -507,6 +521,7 @@ class GuardedDNS:
         self.low_since = None
         self.interrupted = False
         self.batch = None
+        self.prefix_pair = None
         self.row = dict(epoch=epoch, outcome="skipped", reason="", rows=None, handoff=None, min_ram_kib=None,
                         peak_rss_kib=0, max_iowait_pct=0, start_s=None, stop_s=None)
 
@@ -582,6 +597,7 @@ class GuardedDNS:
                 self.iowait_runs[pct] = seconds + elapsed if self.iowait >= pct else 0
             self.last_cpu = now, total, wait
         self.sample_time = now
+        self.prefix_headroom = ram >= self.start_minimum and rss <= 30 * MIB
         previous = self.row["min_ram_kib"]
         self.row["min_ram_kib"] = ram if previous is None else min(previous, ram)
         self.row["peak_rss_kib"] = max(self.row["peak_rss_kib"], rss)
@@ -661,8 +677,8 @@ class GuardedDNS:
         return observe(leases, deadline, self.check, checkpoint=self.checkpoint)
 
     def checkpoint(self, events, leases):
-        # One aggregate before the channel poll at +180 s. A stopped
-        # observation must never provide names to the production join.
+        # Stage a bounded, separate generation while the resource guard is
+        # healthy. No packet processing or publication after a pressure stop.
         self.check(force=True)
         end = int(self.clock.time())
         if not PREFIX_END <= end - self.epoch < PREFIX_END + 10:
@@ -689,6 +705,45 @@ class GuardedDNS:
         self.check(force=True)
         self.row["prefix"] = dict(end_s=end - self.epoch, clients=len(clients),
                                   positive=positive, zero=zero)
+        if (not events or len(events) > PREFIX_LIMIT or not self.prefix_headroom
+                or self.iowait is None or self.iowait >= 10 or os.path.lexists(NAME_V2)
+                or os.path.lexists(FACTS + "/dns.partial.disabled")):
+            return
+        path = STATE + "/lan-dns-prefix.tsv"
+        try:
+            if evidence_signature(path) is not None:
+                return
+            evidence_signature(path + ".lock")
+        except (OSError, GuardStopped):
+            return
+        try:
+            staged = set(events)
+            stable = {ip: mac for ip, mac in leases.items() if current.get(ip) == mac}
+            start = self.epoch + self.row["start_s"]
+            if self.batch:
+                # Retain earlier conflicts and TTL vetoes from the full
+                # generation. Never read or promote an older prefix.
+                prior = STATE + "/lan-dns-answers.tsv"
+                if not self.previous_complete or evidence_signature(prior) != self.batch:
+                    return
+                with open(prior + ".lock", "rb", opener=private_file) as marker:
+                    carry_batch(prior, marker, staged, start, stable, self.check, limit=PREFIX_LIMIT)
+                if len(staged) > PREFIX_LIMIT:
+                    return
+            publish(path, staged, start, stable, self.check, prefix=True)
+            self.prefix_pair = [evidence_signature(path), evidence_signature(path + ".lock")]
+        except (OSError, ValueError):
+            return
+
+    def discard_prefix(self, pair):
+        if not pair:
+            return
+        path = STATE + "/lan-dns-prefix.tsv"
+        try:
+            if pair == [evidence_signature(path), evidence_signature(path + ".lock")]:
+                os.unlink(path)
+        except (OSError, GuardStopped):
+            pass
 
     def dns_counts(self, events, leases, final):
         pass
@@ -707,6 +762,8 @@ class GuardedDNS:
         import json
 
         payload = dict(self.row, outcome=outcome, batch=self.batch, candidate=candidate)
+        if self.row.get("partial"):
+            payload["prefix_pair"] = self.prefix_pair
         self.artifact(GUARD_STATUS, json.dumps(payload, separators=(",", ":")).encode("ascii") + b"\n")
 
     def prepare_commit(self, stage):
@@ -751,6 +808,7 @@ class GuardedDNS:
             if observed not in (None, prior.get("batch"), prior.get("candidate")):
                 raise GuardStopped("output_conflict")
             self.batch = observed
+            self.previous_complete = prior.get("outcome") == "complete" and "planned_mode" not in prior
             self.confirm_facts()
             self.configuration()
             # The stock DNS lock doubles as the lease marker.
@@ -767,6 +825,7 @@ class GuardedDNS:
                         raise GuardStopped("output_conflict")
                     if evidence_signature(path + ".guard.tmp") is not None:
                         os.unlink(path + ".guard.tmp")
+                    self.discard_prefix(prior.get("prefix_pair"))
                     self.status("running")
                     self.row["rows"] = self.capture(path)
                     self.batch = evidence_signature(path)
@@ -779,8 +838,12 @@ class GuardedDNS:
                         self.batch = None
         except GuardStopped as exc:
             self.row["reason"] = str(exc)
+            if self.prefix_pair and str(exc) in ("memory", "iowait"):
+                self.row["partial"] = True
         except (OSError, ValueError, OverflowError, AttributeError, struct.error):
             self.row["reason"] = "observer_error"
+        if not self.row.get("partial"):
+            self.discard_prefix(self.prefix_pair)
         self.finish()
         return 0 if self.row["outcome"] == "complete" else 1
 

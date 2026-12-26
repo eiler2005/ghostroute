@@ -43,6 +43,10 @@ export function filterTrafficOrigin(type, payload, cutoff) {
   if (["traffic_summary", "traffic_evidence", "traffic_facts"].includes(type)) {
     const start = type === "traffic_summary" ? payload.window?.from : payload.window?.start_ts_utc;
     if (!(timestamp(start) >= cutoff)) throw new Error(`${type} predates traffic origin or lacks a start time`);
+    if (type === "traffic_facts" && payload.previous_day && !(timestamp(payload.previous_day.start_ts_utc) >= cutoff)) {
+      const { previous_day, ...today } = payload;
+      return today;
+    }
     return payload;
   }
   if (type === "router_rollups") {

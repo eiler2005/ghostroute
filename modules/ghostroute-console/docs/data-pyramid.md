@@ -15,6 +15,60 @@ traffic-origin cutoff before queuing either snapshot. A malformed pair fails
 both reports without another evidence poll. Standalone collection with the
 flag unset or disabled uses separate report calls.
 
+### Late LAN polls across midnight
+
+In the first Moscow hour, `traffic-facts --json today --with-evidence` can
+include `previous_day` beside the daily v3 fields. It contains a start time,
+complete poll counts, LAN flow facts and their own DNS links. The reader uses
+the same RAM snapshot. It needs no further router command. Daily totals,
+clients, coverage and embedded evidence keep their original time range.
+Standalone daily reports omit the extra block.
+
+The previous hour is a limit. Recovery also needs the sampler's `i1` interval
+and its matching complete-poll count. The current status holds eight prior
+counts. With continuous five-minute polls, a poll at 23:56 can still be
+confirmed at 00:36 and normally expires at 00:41. A missing beginning, an
+incomplete batch, a reset inside the interval or a newer local origin leaves
+a gap. Never use a later DNS reply or route log to fill it.
+
+Traffic Intelligence also marks polls from the last Moscow hour when it
+imports a regular daily snapshot. A rebuild that runs after midnight can
+then include them even if the next import skips those timestamps as already
+stored. If the sampler clock runs ahead, the marker stays until the rebuild
+cutoff is strictly later than the poll timestamp.
+
+Install the compatible reader and Traffic Intelligence writer before the
+sampler. Verify the first combined read after midnight against independent
+counts, upload and download bytes per poll. On rollback, restore the sampler
+first. Previously admitted facts keep their identifiers.
+
+### Поздние опросы LAN на границе суток
+
+В первый час по Москве комбинированная команда может вернуть блок
+`previous_day`. В нём есть начало окна, число строк завершённых опросов,
+факты LAN и их собственные DNS-связи. Данные берутся из того же снимка RAM.
+Состав клиентов, суммы, покрытие и вложенные наблюдения текущих суток остаются
+прежними. Обычная суточная команда этот блок не возвращает.
+
+Предел поиска составляет один час до полуночи. Нужны границы интервала
+`i1` и совпадение числа строк с записью о полном опросе. Сборщик помнит
+восемь предыдущих опросов. При регулярном шаге пять минут опрос 23:56 ещё
+можно подтвердить в 00:36. В 00:41 его квитанция обычно уже вытеснена.
+Если начало неизвестно, пакет неполный, интервал пересекает сброс или
+местная граница учёта новее, остаётся пропуск. Новые DNS-ответы и записи
+маршрутов его не заполняют.
+
+При импорте обычного суточного снимка Traffic Intelligence также отмечает
+опросы за последний час московских суток. Пересчёт после полуночи учтёт их,
+даже если следующий импорт пропустит уже сохранённые опросы. Если часы
+сборщика спешат, отметка сохраняется, пока верхняя граница пересчёта
+не станет строго позже времени опроса.
+
+Сначала обновите чтение данных и импорт Traffic Intelligence, затем
+сборщик. После полуночи независимо сверьте по каждому опросу число строк
+и байты в обоих направлениях. При откате первым верните прежний сборщик.
+Идентификаторы уже принятых фактов сохраняются.
+
 The full, summary and live collectors publish one snapshot at a time. Each
 stages a temporary file outside the JSON fallback selection, then commits the
 snapshot ID and its normalized rows in one SQLite transaction. If staging or

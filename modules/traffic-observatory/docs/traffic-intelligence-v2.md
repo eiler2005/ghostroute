@@ -29,6 +29,17 @@ Traffic Intelligence. Он один раз проверяет факты и ра
 сводки нужен тот же ключ или однозначный адрес из реестра. Повторный импорт
 обновляет сохранённые факты в пределах доступной истории без сброса базы.
 
+В новой версии сборщик добавляет к строкам одного опроса метку
+`i1:<начало или ->:<число строк>`. Начало берётся из предыдущего снимка
+счётчиков. Проверяются inode, идентификатор загрузки и ход системных часов
+по времени работы устройства. Время начала потока учитывается отдельно.
+При обрезке удаляется весь старый опрос. Читатель отклоняет неполный пакет
+и при заданной границе учёта принимает только подтверждённое начало на
+границе или позже. Для старого формата сохраняется пропуск первого пакета.
+Сначала обновите `traffic-evidence` на стороне импорта, затем сборщик.
+Переход со старого снимка может дать один пропуск. При откате сначала
+верните сборщик и дождитесь выхода новых строк из истории в RAM.
+
 * H/F — байты с проверенным именем среди измеренных байтов потоков.
   A/H — байты распознанных по имени приложений среди байтов с именем.
   Совпадение приложения у нескольких кандидатов учитывается отдельно.
@@ -42,6 +53,12 @@ Traffic Intelligence. Он один раз проверяет факты и ра
   формирования снимка. Остановка, отсутствие отчёта и пустой ответ различны.
 
 ### Ночные и пользовательские интервалы
+
+Флаг `selectedUdpComparisonReady` требует байты новых UDP-соединений
+выбранных клиентов в каждом из четырёх оцениваемых блоков ABBA. Для
+`validate-hosts` наблюдатель должен подтвердить имена хотя бы у части
+этих байтов и в сравнении, и в контроле. При отсутствии таких наблюдений
+результат по UDP остаётся неопределённым. Успешная сверка TCP сохраняется.
 
 До сравнения отметьте периоды, когда сетью почти не пользовались (`quiet`),
 и периоды подтверждённого использования (`in-use`). Остальные оставьте
@@ -87,7 +104,7 @@ Traffic Intelligence. Он один раз проверяет факты и ра
    Пропуск, потеря пакетов, рассогласование следующего опроса или обрезка
    делают сравнение диагностическим. При неполном сравнении победителя нет.
 4. После корректного сравнения проверьте выбранный вариант на девяти новых
-   интервалах. Требуются три блока по 10 МиБ или больше, H/F от 42,81% и A/H
+   интервалах. Требуются три блока по 10 МиБ или больше, H/F от 45% и A/H
    от 80%. Ориентир H/F равен 60%. Проверьте также свежесть и действующий
    [контроль качества](../../../docs/traffic-quality.md). Успех проверки
    сам по себе не включает постоянный режим.
@@ -131,6 +148,17 @@ does not identify the current owner. A private summary needs an exact
 key or one unambiguous registered address. Replay updates retained facts
 within the available history without resetting the database.
 
+The new sampler appends `i1:<start or ->:<row count>` to every row of a
+poll. The start comes from the previous counter snapshot after checking
+its inode, boot ID and wall time against uptime. Connection start is a
+separate field. RAM eviction discards whole polls. The reader rejects
+incomplete batches. With an accounting cutoff it accepts tagged batches
+only when the verified start is at or after the cutoff. The legacy format
+still skips the first retained batch. Upgrade the import-side
+`traffic-evidence` reader before the sampler. A legacy baseline can leave
+one transition gap. Roll back the sampler first and keep the new reader
+until all tagged rows have aged out of RAM.
+
 * H/F counts verified name bytes among eligible flow bytes. A/H counts catalog
   applications among named bytes. Shared-address application consensus stays
   separate. Only high and medium confidence count toward type coverage.
@@ -144,6 +172,12 @@ within the available history without resetting the database.
   nine timestamp and outcome pairs through the existing fixed status read.
 
 ### Observation context
+
+`selectedUdpComparisonReady` requires newly opened selected UDP bytes in
+each of the four scored ABBA blocks. For `validate-hosts` the host reader
+must also have confirmed names for some of those bytes during both the
+comparison and the control. Without such evidence the UDP result stays
+inconclusive. TCP reconciliation remains valid independently.
 
 Label a contiguous period before comparing results. Use `quiet` for known
 low usage, `in-use` for confirmed activity and `unconfirmed` otherwise.
@@ -247,7 +281,7 @@ Exclude those two only from ABBA scoring. Compare named shares of newly opened
 connections and selected UDP separately from all flows. Different traffic
 mixes can dominate the result. Missing receipts, observed loss, clipping,
 invalid spacing or a mismatched next-poll count preclude a winner. Validate
-on nine fresh slots with three blocks of at least 10 MiB each, H/F ≥ 42.81% and
+on nine fresh slots with three blocks of at least 10 MiB each, H/F ≥ 45% and
 A/H ≥ 80%. The higher H/F target is 60%. Check the regular [freshness and
 release gates](../../../docs/traffic-quality.md) separately. No automatic
 promotion follows. To roll back, stop the trial, wait for the reader, restore

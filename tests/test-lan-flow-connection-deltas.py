@@ -69,6 +69,8 @@ class SamplerWindow(unittest.TestCase):
         (self.root / 'leases').write_text('0 ignored 192.0.2.10\n')
         self.script = self.root / 'sampler'
         self.script.write_text(SOURCE.replace('/tmp/ghostroute-lan-flow', str(self.ram))
+                               .replace('/proc/sys/kernel/random/boot_id', str(self.root / 'boot'))
+                               .replace('/proc/uptime', str(self.root / 'uptime'))
                                .replace('owner=0', f'owner={self.root.stat().st_uid}')
                                .replace('/var/lib/misc/dnsmasq.leases', str(self.root / 'leases'))
                                .replace('/proc/sys/net/netfilter/nf_conntrack_acct', str(self.root / 'acct'))
@@ -100,7 +102,7 @@ class SamplerWindow(unittest.TestCase):
 
     def totals(self):
         rows = [line.split('|') for line in self.facts.read_text().splitlines()]
-        self.assertTrue(all(len(row) == 20 for row in rows))
+        self.assertTrue(all(len(row) == 21 and row[20].startswith('i1:') for row in rows))
         return [int(row[8]) for row in rows]
 
     def test_busy_intervals_preserve_parallel_groups_up_to_the_bounded_limit(self):
@@ -277,13 +279,13 @@ class SamplerWindow(unittest.TestCase):
 
         handoff(True)
         self.sample(200, IDENTITY='000000aa')
-        self.assertEqual(latest()[20:], [str(born)])
+        self.assertEqual(latest()[20:-1], [str(born)])
         self.assertEqual(latest()[8:10], ['1100', '1'])
         self.assertNotIn('000000aa', self.facts.read_text())
         baseline = self.baseline.read_text()
         handoff()
         self.sample(230, IDENTITY='000000aa')
-        self.assertEqual(latest()[20:], [str(born)])
+        self.assertEqual(latest()[20:-1], [str(born)])
         self.assertEqual(latest()[8:10], ['30', '1'])
         self.assertEqual(len(self.baseline.read_text().splitlines()), 2)
 
@@ -298,7 +300,7 @@ class SamplerWindow(unittest.TestCase):
             self.assertNotIn(f'|{born}|', self.baseline.read_text())
             handoff()
             self.sample(247, IDENTITY='000000ab')
-            self.assertEqual(latest()[20:], [])
+            self.assertEqual(latest()[20:-1], [])
             self.assertEqual(latest()[8], '7')
 
         # An incomplete dump or a missed poll only loses the optional anchor.
@@ -307,7 +309,7 @@ class SamplerWindow(unittest.TestCase):
             if present:
                 handoff()
             self.sample(240, IDENTITY=identity, DUMP_EXIT=code)
-            self.assertEqual(latest()[20:], [])
+            self.assertEqual(latest()[20:-1], [])
             self.assertEqual(latest()[8], '40')
             self.assertNotIn(f'|{born}|', self.baseline.read_text())
         self.baseline.write_text(baseline)
@@ -331,8 +333,12 @@ class SamplerWindow(unittest.TestCase):
 
     def test_row_and_byte_limits_evict_only_complete_old_rows(self):
         self.script.write_text(self.script.read_text().replace('MAX_HISTORY=50000', 'MAX_HISTORY=2'))
-        for size in (1000, 1001, 1003, 1006):
-            self.sample(size)
+        self.stub('date', '''case "$1" in
+            +%s) echo 1800000000 ;;
+            *) echo "2026-01-01T00:0${STEP:-4}:00+0000|1800000000" ;;
+        esac''')
+        for step, size in enumerate((1000, 1001, 1003, 1006)):
+            self.sample(size, STEP=str(step))
         self.assertEqual(self.totals(), [2, 3])
         cap = len(self.facts.read_bytes()) - 1
         self.script.write_text(self.script.read_text().replace('MAX_BYTES=12582912', f'MAX_BYTES={cap}'))

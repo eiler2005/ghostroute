@@ -350,6 +350,8 @@ def lifetime_check(answers, flows, leases, now):
         if i >= 50000 or len(line) > 2048 or not line.endswith("\n"):
             raise ValueError("invalid flow batch")
         row = line.rstrip("\n").split("|")
+        if len(row) == 26 and re.fullmatch(r"i1:([1-9][0-9]{9}|-):[1-9][0-9]{0,3}", row[-1]):
+            row.pop()
         if (len(row) != 25 or row[9] != "1" or not row[20].isdecimal()
                 or any(row[21:24]) or not re.fullmatch("[0-9a-f]{16}", row[24])):
             continue

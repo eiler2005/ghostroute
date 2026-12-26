@@ -99,7 +99,7 @@ publication, retention and freshness. The seeded Console suite checks the
 
 The separate **live release check** is `./tests/run-traffic.sh --quality`.
 It reads current router evidence and requires exact byte accounting and at least
-42.81% destination coverage and 80% catalog coverage among named bytes. It never runs in offline CI. See the [release criteria](../docs/traffic-quality.md)
+45% destination coverage and 80% catalog coverage among named bytes. It never runs in offline CI. See the [release criteria](../docs/traffic-quality.md)
 for denominators, window size, prerequisites and failure handling.
 
 `test-traffic-byte-accounting.py` runs a synthetic sequence through the shell

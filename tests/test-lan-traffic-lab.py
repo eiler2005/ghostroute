@@ -288,13 +288,14 @@ class LabTest(unittest.TestCase):
         def answer(age=700, name="service.example", ttl=900):
             return f"{4000-age}|{CLIENT}|{REMOTE}|{name}|{ttl}|020000000001\n"
 
-        def probe(rows, bound="", owner="020000000001"):
+        def probe(rows, bound="", owner="020000000001", trailer=()):
             flow = [""] * 25
             flow[1], flow[2], flow[8], flow[9] = CLIENT, REMOTE, "123", "1"
             flow[20], flow[22], flow[24] = "4000", bound, "ab"*8
-            return lab.lifetime_check(rows, ["|".join(flow)+"\n"], {CLIENT: bytes.fromhex(owner)}, 4100)
+            return lab.lifetime_check(rows, ["|".join(flow + list(trailer))+"\n"], {CLIENT: bytes.fromhex(owner)}, 4100)
 
         ok = probe([answer()])
+        self.assertEqual(probe([answer()], trailer=["i1:1800000000:1"]), ok)
         self.assertTrue(ok["diagnostic_only"])
         self.assertEqual(ok["long_ttl_candidate_bytes"], 123)
         self.assertNotIn(CLIENT, json.dumps(ok))

@@ -13,6 +13,7 @@ if [ -n "${GHOSTROUTE_LAN_FLOW_FACTS_FILE:-}" ] && [ -z "${GHOSTROUTE_TRAFFIC_ST
 fi
 case "$FACTS_FILE" in /opt/*|/jffs/*) exit 1 ;; esac
 PREV_FILE="$STATE_DIR/lan-flow-facts.prev"
+CLOCK_FILE="$STATE_DIR/lan-flow-facts.clock"
 CAPPED_FILE="$STATE_DIR/lan-flow-facts.capped"
 CLIENT_FILE="$STATE_DIR/lan-client-intervals.json"
 STATUS_FILE="$STATE_DIR/lan-flow-facts.status"
@@ -39,15 +40,22 @@ if ! mkdir -m 700 "$STATE_DIR" 2>/dev/null; then
     ' || exit 1
   fi
 fi
-for target in "$FACTS_FILE" "$PREV_FILE" "$CAPPED_FILE" "$STATUS_FILE" "$PENDING" "$LOCK_DIR"; do
+for target in "$FACTS_FILE" "$PREV_FILE" "$CLOCK_FILE" "$CAPPED_FILE" "$STATUS_FILE" "$PENDING" "$LOCK_DIR"; do
   [ ! -L "$target" ] || exit 1
 done
-for target in "$FACTS_FILE" "$PREV_FILE" "$CAPPED_FILE" "$STATUS_FILE"; do
+for target in "$FACTS_FILE" "$PREV_FILE" "$CLOCK_FILE" "$CAPPED_FILE" "$STATUS_FILE"; do
   [ ! -e "$target" ] || [ -f "$target" ] || exit 1
 done
 
-timestamp="$(date '+%Y-%m-%dT%H:%M:%S%z')"
-start_epoch="$(date '+%s')"
+sample_time="$(date '+%Y-%m-%dT%H:%M:%S%z|%s')" || exit 1
+timestamp="${sample_time%|*}"
+start_epoch="${sample_time##*|}"
+boot=
+uptime=
+if [ -r /proc/sys/kernel/random/boot_id ] && [ -r /proc/uptime ]; then
+  read -r boot < /proc/sys/kernel/random/boot_id || boot=
+  read -r uptime idle < /proc/uptime || uptime=
+fi
 
 private_status_dir() {
   ls -ldn "$1" 2>/dev/null | awk 'NR==1 && $1=="drwx------" && $3==0 {ok=1} END{exit !ok}'
@@ -187,6 +195,9 @@ publish_pending() {
   if [ -f "$PENDING/current" ]; then
     mv -f "$PENDING/current" "$PREV_FILE" || return 1
   fi
+  if [ -f "$PENDING/clock" ]; then
+    mv -f "$PENDING/clock" "$CLOCK_FILE" || return 1
+  fi
   if [ -f "$PENDING/clients" ]; then
     mv -f "$PENDING/clients" "$CLIENT_FILE" || return 1
   fi
@@ -194,6 +205,7 @@ publish_pending() {
 }
 
 cleanup_sample() {
+  rm -f "$1/stage/clock"
   rm -f "$1/remotes" "$1/routes" "$1/selected" "$1/stage/clients"
   rm -f "$1/ids" "$1/anchored" "$1/events" "$1/conntrack" "$1/read_failed" "$1/lan" "$1/delta" "$1/ranked" "$1/batch" "$1/stage/current" "$1/stage/window"
   rmdir "$1/stage" 2>/dev/null || true
@@ -393,6 +405,25 @@ awk -v max_rows="$MAX_ROWS" '
 
 previous_input="$PREV_FILE"
 [ -s "$PREV_FILE" ] && [ ! -f "$CAPPED_FILE" ] || previous_input=/dev/null
+
+# A clock receipt belongs to exactly one committed counter inode. Compare
+# elapsed uptime too, so a wall-clock step cannot certify an interval.
+interval_start=-
+if [ "$previous_input" != /dev/null ] && [ -s "$CLOCK_FILE" ] && [ -n "$boot" ] && [ -n "$uptime" ]; then
+  interval_start="$(awk -F'|' -v inode="$(ls -i "$PREV_FILE" | awk 'NR==1 {print $1}')" \
+      -v boot="$boot" -v up="$uptime" -v now="$start_epoch" '
+    END {
+      if (NR != 1 || NF != 4 || ("i" $1) != ("i" inode) || inode !~ /^[0-9]+$/ ||
+          length(boot) != 36 || boot !~ /^[0-9a-f-]+$/ || $2 != boot ||
+          $3 !~ /^[0-9]+[.][0-9]+$/ || up !~ /^[0-9]+[.][0-9]+$/ ||
+          length($4) != 10 || $4 !~ /^[1-9][0-9]+$/) { print "reset"; exit }
+      drift = (now - $4) - (up - $3)
+      if (now <= $4 || up <= $3 || drift < -1 || drift > 1) print "reset"
+      else print $4
+    }
+  ' "$CLOCK_FILE")" || failed baseline_failed
+  [ "$interval_start" != reset ] || previous_input=/dev/null
+fi
 
 # Claim the optional observer handoff once, under the same lock as the
 # baseline. An interrupted or late handoff may lose detail, never replay it.
@@ -609,12 +640,14 @@ if [ -n "$identities" ] && [ -f "$client_reader" ] && [ ! -L "$CLIENT_FILE" ] &&
     rm -f "$WORK/stage/clients"
 fi
 publish_baseline() {
+  inode="$(ls -i "$TMP_CURRENT" | awk 'NR==1 {print $1}')"
+  printf '%s|%s|%s|%s\n' "$inode" "$boot" "$uptime" "$start_epoch" > "$WORK/stage/clock" || failed baseline_failed
   mv "$WORK/stage" "$PENDING" || failed stage_failed
   publish_pending || failed publish_failed
 }
 if [ "$previous_input" = /dev/null ]; then
   publish_baseline
-  if [ -f "$CAPPED_FILE" ]; then
+  if [ -f "$CAPPED_FILE" ] || [ "$interval_start" = reset ]; then
     # Resume only after the new baseline is in place. Never carry a batch
     # or a counter increment from before the gap into a later interval.
     rm -f "$events" "$CAPPED_FILE" || failed baseline_failed
@@ -671,7 +704,8 @@ awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" '
 while IFS= read -r remote; do
   printf '%s|' "$remote" && route_evidence_for_ip "$remote" && printf '\n' || failed batch_failed
 done < "$WORK/remotes" > "$WORK/routes" || failed batch_failed
-awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" -v stamp="$timestamp" '
+awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" -v stamp="$timestamp" \
+    -v interval="i1:$interval_start:$((groups - ${dropped_groups:-0}))" '
   BEGIN { OFS = "|" }
   FILENAME == ARGV[1] {
     split($0, entry, / +/)
@@ -719,22 +753,26 @@ awk -F'|' -v cap="$MAX_FACTS" -v limit="$MAX_ROUTE_IPS" -v stamp="$timestamp" '
     if ($11 != "" || $13 == "bindings_failed") for (i = 11; i <= NF; i++) state = state "|" $i
     print stamp, $1, $2, $3, $4, intent, $5, $6, $7, $8,
       ($10 != "" ? $10 : "conntrack_connection_delta"), "observed_delta", "ip", "ok",
-      basis, "", "", state
+      basis, "", "", state, interval
   }
 ' "$WORK/selected" "$WORK/routes" "$TMP_DELTA" > "$TMP_BATCH" || failed batch_failed
 facts_written="$(wc -l < "$TMP_BATCH" | tr -d " ")" || failed batch_failed
 
 if [ "$facts_written" -gt 0 ]; then
-  # Retain only complete rows. Keep the candidate private until both files
+  # Retain only complete polls. Keep the candidate private until both files
   # have been staged. The current snapshot is the baseline for the next run.
   if [ -f "$FACTS_FILE" ]; then
     counts="$(wc -lc < "$FACTS_FILE")" || failed history_read_failed
     set -- $counts
     batch_bytes="$(wc -c < "$TMP_BATCH")" || failed batch_failed
-    awk -v skip_rows="$(($1 + facts_written - MAX_HISTORY))" \
+    awk -F'|' -v skip_rows="$(($1 + facts_written - MAX_HISTORY))" \
         -v skip_bytes="$(($2 + batch_bytes - MAX_BYTES))" '
-      BEGIN { bytes=0 }
-      { if (NR > skip_rows && bytes >= skip_bytes) print; bytes += length($0) + 1 }
+      FILENAME == ARGV[2] { print; next }
+      {
+        if (NR <= skip_rows || bytes < skip_bytes) discard = $1
+        else if (discard == "" || $1 != discard) { print; discard = "" }
+        bytes += length($0) + 1
+      }
     ' "$FACTS_FILE" "$TMP_BATCH" > "$TMP_WINDOW" || failed history_write_failed
   else
     mv -f "$TMP_BATCH" "$TMP_WINDOW" || failed batch_failed

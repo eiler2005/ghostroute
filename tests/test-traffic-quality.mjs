@@ -791,7 +791,7 @@ test("selected full-VPS detail uses matching source policy within the same uniqu
 
 test("the destination gap rounds up and keeps possible names out of the release decision", () => {
   function unnamedUdp(extraByte) {
-    const data = report({ bytes: i => [4_281_000, 1_070_250, 7_148_750 + (i === 8 ? extraByte : 0)] });
+    const data = report({ bytes: i => [4_500_000, 1_125_000, 6_875_000 + (i === 8 ? extraByte : 0)] });
     for (const row of data.traffic_facts.filter(r => r.evidence_level === "flow_sample" && !r.dns_qname)) {
       const sample = data.traffic_evidence.flow_samples.find(s => s.sample_id === row.sample_id);
       Object.assign(sample, { proto: "udp", remote_port: "55000" });
@@ -802,16 +802,16 @@ test("the destination gap rounds up and keeps possible names out of the release 
   const exact = checkTrafficQuality(unnamedUdp(0), now);
   assert.equal(exact.status, "pass");
   assert.deepEqual(exact.destinationGap, {
-    missingBytes: 0, upperBoundBytes: 48_161_250, needsNewEvidence: false,
+    missingBytes: 0, upperBoundBytes: 50_625_000, needsNewEvidence: false,
   });
 
   const data = unnamedUdp(1);
   const short = checkTrafficQuality(data, now);
   assert.equal(short.coverage.flowBytes, 112_500_001);
-  assert.equal(short.coverage.destinations.identifiedBytes, 48_161_250);
+  assert.equal(short.coverage.destinations.identifiedBytes, 50_625_000);
   assert.equal(short.status, "below_minimum");
   assert.deepEqual(short.destinationGap, {
-    missingBytes: 1, upperBoundBytes: 48_161_250, needsNewEvidence: true,
+    missingBytes: 1, upperBoundBytes: 50_625_000, needsNewEvidence: true,
   });
 
   const udp = data.traffic_evidence.flow_samples.find(s => s.proto === "udp");
@@ -821,9 +821,9 @@ test("the destination gap rounds up and keeps possible names out of the release 
   data.collector_metrics.source_row_counts.dns_queries++;
   const possible = checkTrafficQuality(data, now);
   assert.deepEqual(possible.destinationGap, {
-    missingBytes: 1, upperBoundBytes: 55_310_000, needsNewEvidence: false,
+    missingBytes: 1, upperBoundBytes: 57_500_000, needsNewEvidence: false,
   });
-  assert.equal(possible.coverage.destinations.identifiedBytes, 48_161_250);
+  assert.equal(possible.coverage.destinations.identifiedBytes, 50_625_000);
   assert.equal(possible.destinationsPass, false);
   assert.equal(possible.status, "below_minimum");
 });
@@ -878,7 +878,7 @@ test("v3 accepts exactly 80% named flow bytes and 80% catalog bytes among named 
   assert.equal(result.status, "pass");
   assert.equal(result.dnsPass, true);
   assert.equal(result.appsPass, true);
-  assert.equal(result.minimumPct, 42.81);
+  assert.equal(result.minimumPct, 45);
   assert.equal(result.targetPct, 60);
   assert.equal(result.appsMinimumPct, 80);
   assert.equal(result.dnsTargetPct, 80);
@@ -950,7 +950,7 @@ test("the optional start breakdown explains gaps without removing older transfer
 test("75% app coverage no longer meets the 80% objective even with destinations above target", () => {
   const minimum = checkTrafficQuality(report({bytes: () => belowTarget}), now);
   assert.equal(minimum.status, "below_minimum");
-  assert.equal(minimum.minimumPct, 42.81);
+  assert.equal(minimum.minimumPct, 45);
   assert.equal(minimum.targetPct, 60);
   assert.equal(minimum.destinationsPass, true);
   assert.equal(minimum.destinationsTargetMet, true);
@@ -995,23 +995,23 @@ test("one byte below the DNS target only warns, while one byte below the app min
   assert.deepEqual(apps.warnings, []);
 });
 
-test("destinations accept the inclusive 42.81% minimum and warn below the inclusive 60% stretch", () => {
-  const atMinimum = [4_281_000, 1_070_250, 7_148_750];
+test("destinations accept the inclusive 45% minimum and warn below the inclusive 60% stretch", () => {
+  const atMinimum = [4_500_000, 1_125_000, 6_875_000];
   const atStretch = [6_000_000, 1_500_000, 5_000_000];
   const minimum = checkTrafficQuality(report({ bytes: () => atMinimum }), now);
   assert.equal(minimum.status, "pass");
   assert.equal(minimum.destinationsPass, true);
   assert.equal(minimum.destinationsTargetMet, false);
   assert.equal(minimum.appsPass, true);
-  assert.equal(minimum.coverage.destinations.identifiedPct, 42.8);
+  assert.equal(minimum.coverage.destinations.identifiedPct, 45);
   assert.equal(minimum.destinationGap.missingBytes, 0);
   assert.deepEqual(minimum.warnings, ["dns_below_target", "destinations_below_target"]);
-  // One byte short fails even though both coverage values round to 42.8%.
-  const under = checkTrafficQuality(report({ bytes: i => i === 8 ? [4_281_000, 1_070_249, 7_148_751] : atMinimum }), now);
+  // One byte short fails even though both coverage values round to 45%.
+  const under = checkTrafficQuality(report({ bytes: i => i === 8 ? [4_500_000, 1_124_999, 6_875_001] : atMinimum }), now);
   assert.equal(under.status, "below_minimum");
   assert.equal(under.destinationsPass, false);
   assert.equal(under.appsPass, true);
-  assert.equal(under.coverage.destinations.identifiedPct, 42.8);
+  assert.equal(under.coverage.destinations.identifiedPct, 45);
   assert.equal(under.destinationGap.missingBytes, 1);
   assert.deepEqual(under.warnings, []);
   const stretch = checkTrafficQuality(report({ bytes: () => atStretch }), now);
@@ -1044,7 +1044,7 @@ test("shared answers contribute to flow volume but never increase named bytes", 
 test("the destination minimum and gap remain exact near MAX_SAFE_INTEGER", () => {
   for (const delta of [-1, 0, 1]) {
     const data = report({ bytes: i => {
-      const named = 428_100_000_000_000 + (i === 8 ? delta : 0);
+      const named = 450_000_000_000_000 + (i === 8 ? delta : 0);
       return [named - 1_000, 1_000, 1_000_000_000_000_000 - named];
     } });
     const result = checkTrafficQuality(data, now);

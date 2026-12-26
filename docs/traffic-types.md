@@ -14,9 +14,10 @@
 ### Как читать отчёт
 
 1. **Имя назначения.** Какую долю всех измеренных байтов потоков (F)
-   можно связать с конкретным именем (H)? Для выпуска нужно H/F ≥ 42,81%,
+   можно связать с конкретным именем (H)? Для выпуска нужно H/F ≥ 45%,
    цель 60%. Среди байтов с именем хотя бы 80% должны соответствовать
-   клиентскому приложению из каталога (A/H).
+   клиентскому приложению из каталога (A/H). Вместе эти пороги гарантируют
+   распознавание приложения минимум для 36% измеренных байтов (45% × 80%).
 2. **Тип трафика.** Для какой доли F есть основания назвать категорию
    сервиса? В эту долю входят только высокая и средняя уверенность.
    Остальной трафик разбит на гипотезы и неизвестный тип. Для этой
@@ -254,8 +255,9 @@ when the operator laptop is off.
 ### Interpreting the report
 
 **Destination names** measure how many observed flow bytes (F) have a
-verified name (H). Release requires H/F ≥ 42.81%, with a target of 60%.
+verified name (H). Release requires H/F ≥ 45%, with a target of 60%.
 Client applications from the catalog (A) must cover at least 80% of H.
+Together these thresholds guarantee at least 36% of F (45% × 80%).
 
 **Traffic types** measure the share of F with a high or medium confidence
 service category. Hypotheses and unknown types are shown separately.
