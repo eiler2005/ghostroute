@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { midnightSql, publishMidnightProof } from "../lib/accounting/midnight-proof.mjs";
+import { updateHistory } from "../lib/release-quality/history.mjs";
+import { assessRelease, emptyBytes } from "../lib/release-quality/criteria.mjs";
+import { releaseVersions } from "../lib/release-quality/versions.mjs";
 
 const midnight = Date.parse("2026-01-01T00:00:00+03:00");
 const minute = 60_000, now = midnight + 100 * minute;
@@ -35,6 +38,25 @@ function fixture(t) {
   save();
   return { dir, db, file, history, recent, save };
 }
+
+test("the actual history writer preserves the receipts read by the midnight verifier", t => {
+  const { dir, history, recent } = fixture(t);
+  const versions = releaseVersions("ca11000", "aaaaaaa");
+  let state;
+  for (const offset of [0, 9]) {
+    const polls = recent.slice(offset, offset + 9).map(p => ({ ...emptyBytes(), ...p, gapBytes: 10 }));
+    const result = { status: "insufficient", polls: 9, reasons: [], coverage: {
+      lastSampleUtc: iso(polls.at(-1).time), flowBytes: 900, destinations: { identifiedBytes: 720 },
+      applications: { identifiedCatalogBytes: 630 }, dns: { namedBytes: 0 },
+    } };
+    const release = assessRelease(result, polls, polls.map(p => ({ ts: iso(p.time), facts: p.facts })), versions);
+    state = updateHistory(state, { generatedAt: iso(polls.at(-1).time), intelligence: { release } }, now);
+  }
+  assert.equal(state.recent.length, 18);
+  assert.ok(state.recent.every(p => p.facts === 2 && p.verified === true && !Object.hasOwn(p, "private")));
+  writeFileSync(history, JSON.stringify(state));
+  assert.equal(publishMidnightProof(dir, now).status, "pass");
+});
 
 test("Moscow 6+12 uses the expiry index, preserves the ledger and records one private daily proof", t => {
   const { dir, db, file } = fixture(t);

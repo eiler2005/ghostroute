@@ -53,6 +53,8 @@ A name can describe infrastructure shared by many applications. A sustained two-
 
 ## Daily checks
 
+The private five-minute row includes the verified flag and source row count. The midnight verifier needs both. A missing receipt can be recovered only from a new verified poll with the exact same timestamp and every byte field equal. This preserves the original revision. No evidence is synthesized from a clock slot.
+
 - The watcher records verified five-minute intervals for seven days. The detailed archive keeps the first result of each quarter hour, up to 672 files. Compact daily counts serve 14, 30 and 90 days. Never sum overlapping reports.
 - From 01:40 until 04:00 MSK, after a full run releases both locks, [the verifier](../modules/traffic-intelligence/lib/accounting/midnight-proof.mjs) compares six polls before midnight and twelve after against indexed, read-only SQLite. Require matching timestamps, rows and both directions with 30 seconds of scheduling tolerance. Check `dayMsk` and `status` in the private `traffic-midnight.json`. A partial result retries on the next full run in that window. Missing history produces no file. The check needs no operator computer.
 - Rolling expiry remains part of each full pass. In compact mode the first eligible pass from 04:15 until 05:30 MSK attempts a WAL checkpoint and, for compatible databases, incremental reclamation. A busy reader defers completion. No forced database rewrite. See [retention](maintenance-and-retention.md).
@@ -91,6 +93,8 @@ Restore the scoped UI and previous compatible analyzer independently. Confirm th
 **Каталог.** [Закрытый отчёт за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review) показывает повторяемость, TCP и UDP, байты без признаков отдельного потока и результат без крупнейшей идентифицируемой передачи. В пересчёте исключаются её байты из числителей и знаменателей. `maxGainPoints` — предельный прирост в процентных пунктах при безошибочной разметке всех пробелов. Пропущенные часы не восстанавливаются оценками. Срок хранения исходных данных остаётся прежним. Кандидаты сравниваются на одних фактах. Для каждого изменения каталога требуется отдельное решение оператора.
 
 **Хранение и сверка.** Пятиминутные наблюдения хранятся семь дней. Архив сохраняет первый подробный отчёт каждой четверти часа, до 672 файлов. Для 14, 30 и 90 дней используются суточные суммы. Пересекающиеся окна не суммируются.
+
+Для ночной сверки в закрытой строке опроса сохраняются признак проверки и число исходных записей. Восстановить пропущенные поля можно по подтверждённому повторному опросу при точном совпадении времени и всех счётчиков байтов. Исходная версия сохраняется. Само попадание в интервал не подтверждает данные.
 
 С 01:40 до 04:00 МСК после полного сбора и освобождения обеих блокировок [проверка](../modules/traffic-intelligence/lib/accounting/midnight-proof.mjs) сверяет шесть опросов до полуночи и двенадцать после с SQLite только для чтения. Должны совпасть время, число строк и байты по направлениям. Допуск расписания составляет 30 секунд. Проверяйте `dayMsk` и `status` в закрытом `traffic-midnight.json`. При неполном результате следующий полный цикл повторяет сверку в этом окне. Без истории анализатора файл не создаётся. Компьютер оператора для этого не нужен.
 

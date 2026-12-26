@@ -36,6 +36,25 @@ function fixture(end = now, options = {}) {
   return { polls, receipts, assess, report };
 }
 
+test("an overlapping receipt restores missing metadata only with identical counts and timestamp", () => {
+  const state = updateHistory(null, fixture().report, now);
+  for (const p of state.recent) { delete p.verified; delete p.facts; }
+  const next = now + 5 * minute;
+  const report = fixture(next, { version: revisionB }).report;
+  report.intelligence.release.polls[0].udpBytes++;
+  report.intelligence.release.polls[0].tcpBytes--;
+  report.intelligence.release.polls[1].verified = false;
+  const saved = updateHistory(state, report, next);
+  assert.deepEqual(saved.recent.slice(0, 3), state.recent.slice(0, 3));
+  for (const p of saved.recent.slice(3, -1)) {
+    assert.equal(p.verified, true);
+    assert.equal(p.facts, 4);
+    assert.deepEqual(p.versions, versions);
+  }
+  assert.equal(saved.recent.length, 10);
+  assert.deepEqual(saved.recent.at(-1).versions, revisionB);
+});
+
 test("all three release gates are independent at exact byte boundaries", () => {
   for (const [h, a, domains, applications, overall] of [
     [4_500_000, 3_600_000, "pass", "pass", "pass"],

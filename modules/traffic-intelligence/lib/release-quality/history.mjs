@@ -112,10 +112,19 @@ export function updateHistory(previous, report, now, activatedAt, processingMs =
   const since = same ? Math.max(previous.since, activatedAt ?? 0) : previous ? activation : activatedAt ?? 0;
   const slots = new Map((previous?.recent ?? []).map(row => [slot(row.time), row]));
   for (const p of [...(release.late ?? []), ...polls]) {
-    if (!p.verified || p.time <= cutoff || p.time > time + 30_000 || !balanced(p)) continue;
+    if (p.verified !== true || p.time <= cutoff || p.time > time + 30_000 || !balanced(p)) continue;
     const key = slot(p.time), saved = slots.get(key);
+    if (!Number.isSafeInteger(p.facts) || p.facts <= 0 || p.facts >= 2400 || p.facts === 1200) continue;
+    const receipt = { facts: p.facts, verified: true, ...(p.late === true ? { late: true } : {}) };
+    // A previous writer dropped the two receipt fields. Recover only from
+    // an exact verified replay. Keep the original version and every byte.
+    if (saved && saved.verified === undefined && saved.facts === undefined &&
+        saved.time === p.time && byteFields.every(k => saved[k] === p[k])) {
+      slots.set(key, { ...saved, ...receipt });
+      continue;
+    }
     if (saved && (p.late || saved.time !== p.time || JSON.stringify(saved.versions) !== JSON.stringify(versions))) continue;
-    slots.set(key, { time: p.time, versions, ...Object.fromEntries(byteFields.map(k => [k, p[k]])) });
+    slots.set(key, { time: p.time, versions, ...receipt, ...Object.fromEntries(byteFields.map(k => [k, p[k]])) });
   }
   const sorted = [...slots.values()].sort(byTime);
   const recent = sorted.filter(r => r.time > cutoff);
