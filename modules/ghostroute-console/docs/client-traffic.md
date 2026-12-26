@@ -27,6 +27,30 @@ device counter. The warning below makes the differing scopes visible.
 
 </details>
 
+## Profiles and connections
+
+Choose a profile in **Clients**. **Profile counter** is the volume for the
+selected period. **Observed connections** counts authenticated events tied
+to that exact profile. Select an app to see its domains. A connection to an
+IP without a confirmed name contributes only to the connection count.
+Search and sorting by connection count or latest observation work on both
+desktop and phone.
+
+For example, a profile with 1 GiB and 12 recorded connections to one app
+shows two independent numbers. Any of those connections could carry most
+of the traffic. Dividing the GiB among the 12 connections would create a
+false app ranking. Connection detail covers at most the last 48 hours
+within the selected period. Check the displayed timestamps for the last
+completed full import. Background connections and gaps in the journal
+limit what can be inferred about use.
+
+A shared relay without a profile identity cannot supply individual detail.
+A profile with only a counter shows the reason for the missing breakdown.
+A profile with only events shows **Not measured** for bytes. When both
+measured destination bytes and connection events exist, switch between
+the views with **Show profile connections**. Desktop route diagnostics
+remain available from the side panel.
+
 ## Reading the numbers
 
 - **Device counter** shows the inventory total for the period. It may
@@ -123,7 +147,11 @@ query plan, including the absence of a temporary sort.
    same display label or device ID. Links use the client key. An older
    device ID or alias must resolve to one row. An ambiguous legacy link
    opens no detail. Select the intended profile from the inventory.
-2. `clientUsageForDevice` calls `measuredClientDestinations` once for the
+2. The writer publishes `profile_activity` alongside the inventory. Console
+   reads it by window and exact key. No request scans the raw event journal,
+   calls the router or starts a collection. The last successful import stays
+   visible until the next publication within the same calendar window.
+   For measured destinations `clientUsageForDevice` calls `measuredClientDestinations` once for the
    selected key. It reads disjoint segments through `clientDestinationLaneRows`
    and applies route, channel, confidence and traffic class filters before
    computing totals. Only positive observed or exact addresses and domains

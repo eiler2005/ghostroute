@@ -1,3 +1,4 @@
+import { withProfileActivity } from "../client-usage.mjs";
 import { explicitAccessChannel } from "../channels.mjs";
 import { clientActivityByHour } from "../client-activity.mjs";
 import { trafficMeasurement } from "../traffic-measurement.mjs";
@@ -4564,11 +4565,18 @@ export function selectInventoryRowsForClient(
   return byAlias.length === 1 ? byAlias : [];
 }
 
+export function preparedProfileActivity(period = "today") {
+  const snapshot = getPreparedWindowSnapshot("profile_activity", period, "all");
+  if (!snapshot || snapshot.windowStartUtc !== mskWindowBounds(period).startUtc) return null;
+  return snapshot.payload;
+}
+
 function listClientInventoryUncached(args: PageArgs = {}) {
   const page = clampPage(args.page);
   const pageSize = clampPageSize(args.pageSize, 25, 100);
   const showInactive = Boolean(args.showInactive);
-  const inventory = clientInventoryRows(args.filters || {});
+  const inventory = withProfileActivity(clientInventoryRows(args.filters || {}),
+    preparedProfileActivity(args.filters?.period)?.profiles || [], args.filters?.trafficClass);
   const allRows = selectInventoryRowsForClient(inventory, args.filters?.client)
     .filter((row) => {
       const total = Number(row.total_bytes || 0);
@@ -4581,12 +4589,14 @@ function listClientInventoryUncached(args: PageArgs = {}) {
         row.channel !== args.filters.channel &&
         !(row.channels || []).includes(args.filters.channel)
       ) return false;
-      if (args.filters?.route && args.filters.route !== "all" && routeFromCounters(row) !== args.filters.route) return false;
+      const route = row.profile_connections && !total ? row.route : routeFromCounters(row);
+      if (args.filters?.route && args.filters.route !== "all" && route !== args.filters.route) return false;
       if (args.filters?.confidence && args.filters.confidence !== "all" && row.confidence !== args.filters.confidence) return false;
       return clientSearch(row, args.filters?.search);
     });
-  const hiddenInactive = allRows.filter((row) => Number(row.total_bytes || 0) <= 0 && row.registry_registered).length;
-  const rows = allRows.filter((row) => Number(row.total_bytes || 0) > 0 || (showInactive && row.registry_registered));
+  const active = (row: Record<string, any>) => Number(row.total_bytes) > 0 || row.profile_connections > 0;
+  const hiddenInactive = allRows.filter((row) => !active(row) && row.registry_registered).length;
+  const rows = allRows.filter((row) => active(row) || (showInactive && row.registry_registered));
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
   const effectivePage = Math.min(page, totalPages);
   const offset = (effectivePage - 1) * pageSize;
@@ -4958,18 +4968,28 @@ function clientLaneSummaryRows(clientKey: string, period = "today") {
 
 function clientDestinationLaneRows(clientKeys: string | Array<string>, period = "today", trafficLane = "all",
   scope: Array<[string, string]> = [], exactKey = false) {
-  const keys = uniqueNonEmpty(Array.isArray(clientKeys) ? clientKeys : [clientKeys]);
+  const rawKeys = Array.isArray(clientKeys) ? clientKeys : [clientKeys];
+  const keys = exactKey ? rawKeys.filter(Boolean) : uniqueNonEmpty(rawKeys);
   if (keys.length === 0) return [];
   const db = getDb();
-  const clientMatch = clientMatchPredicate(exactKey ? ["client_key"] : ["client_key", "client_label"], keys);
+  const clientMatch = exactKey
+    ? { sql: "client_key in (" + keys.map(() => "?").join(",") + ")", params: keys }
+    : clientMatchPredicate(["client_key", "client_label"], keys);
   const conditions = trafficLane && trafficLane !== "all" ? [...scope, ["traffic_lane", trafficLane]] : scope;
   const laneSql = conditions.map(([column]) => `and ${column} = ?`).join(" ");
   function* readSegments() {
     for (const segment of windowAggregateSegmentsForSelector(period)) {
       const granularity = laneGranularity(segment.layer);
-      // Seek by the indexed Moscow bucket. The UTC predicates trim the last partial bucket.
+      // Equality on all three leading key columns avoids reading other clients'
+      // destinations. The finest segment never exceeds one Moscow day.
+      const step = { week: 604800000, day: 86400000, hour: 3600000, "5min": 300000 }[granularity];
+      const buckets = [];
+      for (let at = Date.parse(segment.start); at < Date.parse(segment.end); at += step) {
+        buckets.push(toMskKey(new Date(at).toISOString(), granularity));
+      }
+      if (!buckets.length) continue;
       const params = [
-        granularity, toMskKey(segment.start, granularity), toMskKey(segment.end, granularity),
+        granularity, ...buckets,
         segment.start, segment.end,
         ...clientMatch.params, ...conditions.map(([, value]) => value),
       ];
@@ -4996,7 +5016,7 @@ function clientDestinationLaneRows(clientKeys: string | Array<string>, period = 
                max(last_seen_utc) as last_seen_utc
           from client_destination_by_lane
          where bucket_granularity = ?
-           and bucket_key between ? and ?
+           and bucket_key in (${buckets.map(() => "?").join(",")})
            and bucket_start_utc >= ?
            and bucket_start_utc < ?
            and ${clientMatch.sql}

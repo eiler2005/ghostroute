@@ -292,7 +292,7 @@ test("catalog and cold live use the seeded SQLite read models", async t => {
   const catalogQueries = plans.length;
   selectors.measuredClientDestinations("fixture-client", filters);
   const clientPlans = plans.slice(catalogQueries);
-  assert.ok(clientPlans.length && clientPlans.every(plan => /bucket_granularity=\? AND bucket_key>\? AND bucket_key<\?/.test(plan)),
+  assert.ok(clientPlans.length && clientPlans.every(plan => /bucket_granularity=\? AND bucket_key=\? AND client_key=\?/.test(plan)),
     JSON.stringify(clientPlans));
   assert.equal(model.catalog.length, 500);
   assert.deepEqual(model.catalog.map(row => row.domain), store.normalizedRows("normalized_catalog").slice(0, 500).map(row => row.domain));

@@ -23,9 +23,12 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
   const query = param("usageQuery");
   const recent = param("usageSort") === "recent";
   const view = param("usageView");
-  const usage = clientUsageForDevice(client, filters, {
+  const measured = clientUsageForDevice(client, filters, {
     family, query, recent, view, page: param("usagePage"), fallbackDomains: mobile,
   });
+  const activity = measured.activity;
+  const events = measured.profileOnly || (!!activity && param("usageMode") === "connections");
+  const usage = events && activity ? activity : measured;
   const intelligence = getClientTrafficIntelligenceModel(client);
   const path = mobile ? "/m/clients" : "/clients";
   const base = new URLSearchParams();
@@ -35,6 +38,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
   }
   const close = path + (base.size ? "?" + base : "") + "#inventory";
   base.set("client", selectedClientValue(client));
+  if (events) base.set("usageMode", "connections");
   if (usage.showDomains) base.set("usageView", "domains");
   else if (view === "apps") base.set("usageView", "apps");
   if (family) base.set("usageApp", family);
@@ -51,35 +55,55 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
   const period = filters.period === "week" ? "Week" : filters.period === "month" ? "Month" : "Today";
   const scope = [filters.channel, filters.route, filters.trafficClass, filters.confidence]
     .filter(value => value && value !== "all");
-  const viewBytes = usage.showDomains ? usage.domainBytes : usage.appBytes;
+  const viewTotal = events ? (activity?.showDomains ? activity?.namedConnections : activity?.appConnections)
+    : measured.showDomains ? measured.domainBytes : measured.appBytes;
+  const count = (n: number) => n.toLocaleString("en-US") + (n === 1 ? " connection" : " connections");
+  const counter = client.total_bytes == null ? "Not measured" : bytes(client.total_bytes);
   return (
     <section className="card client-usage" id="client-usage" aria-label="Client usage">
       <header>
         <div>
           <h2>Traffic for {client.label || client.client_label || client.id}</h2>
-          <small>{period}{scope.length ? " · Samples filtered by " + scope.join(" · ") : ""}</small>
+          <small>{period}{scope.length ? (events ? " · Connections filtered by " : " · Samples filtered by ") + scope.join(" · ") : ""}</small>
         </div>
         <a href={close} aria-label="Close client usage"><X size={18} aria-hidden /></a>
       </header>
+      {activity && !measured.profileOnly && <a href={href({ usageMode: events ? "" : "connections", usageApp: "", usageQuery: "" })}>
+        {events ? "Show measured flows" : "Show profile connections"}
+      </a>}
       <div className="usage-measurements" role="group" aria-label="Traffic measurements">
-        <div><small>Device counter</small><strong>{client.total_bytes == null ? "—" : bytes(client.total_bytes)}</strong></div>
-        <div><small>Sampled flows</small><strong>{usage.sampledBytes ? bytes(usage.sampledBytes) : "—"}</strong></div>
-        <div><small>Without a domain</small><strong>{usage.sampledBytes ? bytes(usage.unnamedBytes) : "—"}</strong></div>
+        <div><small>{events ? "Profile counter" : "Device counter"}</small><strong>{counter}</strong></div>
+        {events ? activity && <>
+          <div><small>Observed connections</small><strong>{activity.connections.toLocaleString("en-US")}</strong></div>
+          <div><small>With a domain</small><strong>{activity.namedConnections.toLocaleString("en-US")}</strong></div>
+        </> : <>
+          <div><small>Sampled flows</small><strong>{measured.sampledBytes ? bytes(measured.sampledBytes) : "—"}</strong></div>
+          <div><small>Without a domain</small><strong>{measured.sampledBytes ? bytes(measured.unnamedBytes) : "—"}</strong></div>
+        </>}
       </div>
-      {usage.conflict && <p role="status">Samples exceed the device counter. The two measurements can overlap.</p>}
+      {!events && measured.conflict && <p role="status">Samples exceed the device counter. The two measurements can overlap.</p>}
+      {events && measured.activityFrom && <p className="usage-note usage-activity">
+        Profile activity · {shortDateTime(measured.activityFrom)} – {shortDateTime(measured.activityThrough)} MSK.
+        {" "}Only recorded connections are shown. Bytes per destination are unavailable.
+      </p>}
+      {events && !activity?.connections ? <p role="status">
+        No domains linked to measured traffic. {scope.length ? "No recorded connections match these filters."
+          : "No connection details are available for this profile in the retained window."}
+      </p> : <>
       <nav className="usage-tabs" aria-label="Usage breakdown">
         <a href={href({ usageView: "apps", usageApp: "" })} aria-current={!usage.showDomains ? "page" : undefined}>
-          Apps ({usage.appCount}) <strong>{bytes(usage.appBytes)}</strong>
+          Apps ({usage.appCount}) <strong>{events ? count(activity!.appConnections) : bytes(measured.appBytes)}</strong>
         </a>
         <a href={href({ usageView: "domains", usageApp: "" })} aria-current={usage.showDomains ? "page" : undefined}>
-          Domains ({usage.domainCount}) <strong>{bytes(usage.domainBytes)}</strong>
+          Domains ({usage.domainCount}) <strong>{events ? count(activity!.namedConnections) : bytes(measured.domainBytes)}</strong>
         </a>
       </nav>
-      <p>Apps and domains can include the same bytes.</p>
+      <p>{events ? "Apps and domains can include the same connections." : "Apps and domains can include the same bytes."}</p>
+      {!events && measured.appBytes > measured.domainBytes && <p>Some apps match several possible domains. Only unique matches count towards domain bytes.</p>}
       {family && (
         <div className="usage-family">
           <a href={href({ usageApp: "" })}>{family} <X size={16} aria-label="Clear app filter" /></a>
-          {usage.appOnlyBytes > 0 && <small>{bytes(usage.appOnlyBytes)} matched the app without a unique domain.</small>}
+          {!events && measured.appOnlyBytes > 0 && <small>{bytes(measured.appOnlyBytes)} matched the app without a unique domain.</small>}
         </div>
       )}
       <form action={path + "#client-usage"}>
@@ -89,7 +113,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
           <input type="text" name="usageQuery" aria-label="Find an app or domain" defaultValue={query} placeholder="Find an app or domain" />
         </label>
         <select name="usageSort" aria-label="Sort usage" defaultValue={recent ? "recent" : "bytes"}>
-          <option value="bytes">Most traffic</option>
+          <option value="bytes">{events ? "Most connections" : "Most traffic"}</option>
           <option value="recent">Latest interval</option>
         </select>
         <button type="submit">Filter</button>
@@ -100,24 +124,26 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
           {usage.rows.map((row: Record<string, any>) => (
             <li key={row.label}>
               <div>
-                {usage.showDomains || !row.domains.length
+                {usage.showDomains || (!events && !row.domains.length)
                   ? <strong>{row.label}</strong>
                   : <a href={href({ usageApp: row.label, usageView: "domains", usageQuery: "" })}><strong>{row.label}</strong> <ArrowUpRight size={14} aria-hidden /></a>}
-                <small>
+                {!events && <small>
                   {usage.showDomains
                     ? [row.background ? "Background" : row.family || "No app match", row.hostBytes && bytes(row.hostBytes) + " by host", row.route].filter(Boolean).join(" · ")
                     : [row.sample, row.ambiguousBytes && bytes(row.ambiguousBytes) + " likely · shared host"].filter(Boolean).join(" · ")}
-                </small>
+                </small>}
               </div>
               <time dateTime={row.latest || undefined}>{row.latest ? "Latest interval " + shortDateTime(row.latest).replace(/:\d{2}\.\d{3}$/, "") + " MSK" : "Time unavailable"}</time>
               <div className="usage-volume">
-                <strong>{bytes(row.bytes)}</strong>
-                <progress aria-label={"Share of " + (usage.showDomains ? "domain" : "app") + " traffic"} max={viewBytes} value={row.bytes} />
+                <strong>{events ? count(row.connections) : bytes(row.bytes)}</strong>
+                <progress aria-label={"Share of " + (usage.showDomains ? "domain" : "app") + (events ? " connections" : " traffic")}
+                  max={viewTotal} value={events ? row.connections : row.bytes} />
               </div>
             </li>
           ))}
         </ul>
-      ) : <p>{query || family ? "No matching traffic." : "No " + (usage.showDomains ? "domains" : "apps") + " linked to measured traffic in this window."}</p>}
+      ) : <p>{query || family ? "No matching traffic." : "No " + (usage.showDomains ? "domains" : "apps") +
+        (events ? " linked to recorded connections." : " linked to measured traffic in this window.")}</p>}
       {usage.pages > 1 && (
         <nav className="usage-pages" aria-label="Usage pages">
           {usage.page > 1 && <a href={href({ usagePage: String(usage.page - 1) })}><ChevronLeft size={16} aria-hidden /> Previous</a>}
@@ -125,6 +151,7 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
           {usage.page < usage.pages && <a href={href({ usagePage: String(usage.page + 1) })}>Next <ChevronRight size={16} aria-hidden /></a>}
         </nav>
       )}
+      </>}
       <p className="usage-note">Connections can include background activity. DNS queries alone add no traffic.</p>
       {intelligence && (
         <section className={intelligenceStyles.client} aria-labelledby="client-intelligence-title">

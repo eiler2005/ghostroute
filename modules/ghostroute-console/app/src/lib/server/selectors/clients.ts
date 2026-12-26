@@ -1,5 +1,5 @@
-import { clientUsage } from "../../client-usage.mjs";
-import { measuredClientDestinations } from "../selectors";
+import { clientUsage, profileUsage, isProfileCounter } from "../../client-usage.mjs";
+import { measuredClientDestinations, preparedProfileActivity } from "../selectors";
 import type { ConsoleFilters } from "../types";
 
 export {
@@ -48,11 +48,18 @@ export function clientUsageForDevice(
   filters: ConsoleFilters,
   options: { view: string; family: string; query: string; recent: boolean; page: string; fallbackDomains?: boolean },
 ) {
-  const { rows, sampledBytes, filtered } = measuredClientDestinations(client.client_key || client.id || "", filters);
+  const key = client.client_key || client.id || "";
+  const saved = preparedProfileActivity(filters.period);
+  const profile = saved?.profiles?.find((item: Record<string, any>) => item.client_key === key);
+  const { rows, sampledBytes, filtered } = measuredClientDestinations(key, filters);
   const usage = clientUsage(rows, options);
   const total = Number(client.total_bytes);
   return {
     ...usage,
+    activity: profile ? profileUsage(profile.groups, { ...options, filters }) : null,
+    profileOnly: !sampledBytes && Boolean(profile || isProfileCounter(client)),
+    activityFrom: saved?.from,
+    activityThrough: saved?.through,
     sampledBytes,
     unnamedBytes: sampledBytes - usage.domainBytes,
     conflict: !filtered && Number.isSafeInteger(total) && total > 0 && sampledBytes > total,

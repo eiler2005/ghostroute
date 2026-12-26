@@ -164,7 +164,9 @@ function fixture(t) {
   const total = () => db.prepare("select sum(bytes) from client_traffic_5min").pluck().get();
   const compare = (at = now) => {
     const actual = read();
-    assert.equal(actual.filter(row => row.kind !== "dns_counts").length, 45);
+    assert.equal(actual.filter(row => !["dns_counts", "profile_activity"].includes(row.kind)).length, 45);
+    assert.deepEqual(actual.filter(row => row.kind === "profile_activity").map(row => [row.window, row.traffic_class]),
+      [["month", "all"], ["today", "all"], ["week", "all"]]);
     assert.equal(actual.filter(row => row.kind === "dns_counts").length, 3);
     const rebuilt = rebuildPreparedWindows(db, at, { incremental: false });
     assert.equal(rebuilt.reusedBuckets, 0);

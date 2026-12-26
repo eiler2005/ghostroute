@@ -59,6 +59,19 @@ measures additional TLS names on identical v3 flow samples.
 [Парное сравнение TCP](../traffic-observatory/docs/tcp-shadow.md#русский)
 отделяет прирост распознавания от изменений объёма трафика.
 
+## Profile activity · Активность профилей
+
+[Profile activity](lib/accounting/profile-activity.mjs) groups verified
+connection events by client key in the accounting writer. A counter supplies
+bytes only at its measured scope. The approved app catalog classifies named
+destinations. Event counts stay outside byte totals and release coverage.
+See [client examples](../ghostroute-console/docs/client-traffic.md#profiles-and-connections).
+
+Библиотека учёта группирует подтверждённые соединения по ключу профиля.
+Объём берётся из счётчика на том уровне, где он измерен. Приложения
+определяет утверждённый каталог. Число событий не влияет на байты
+и показатели качества выпуска. [Примеры в Console](../ghostroute-console/docs/client-traffic-ru.md#профили-и-соединения).
+
 ## Data ownership
 
 Name evidence and application attribution run in order on the VPS in the

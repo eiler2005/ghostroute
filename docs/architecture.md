@@ -772,6 +772,13 @@ counter deltas to a connection generation before aggregation. Its host signal
 is independent of the DNS journal and never creates a DNS query. App-only
 agreement between several domains cannot establish a unique domain.
 
+Authenticated proxy connections are an independent view of a profile.
+The accounting writer publishes `profile_activity` in the same SQLite
+transaction as the inventory. Its partial index follows raw event retention.
+Counter-only, connection-only and byte-attributed observations remain
+distinct. [Client examples](../modules/ghostroute-console/docs/client-traffic.md#profiles-and-connections)
+explain how to read a period longer than the retained event history.
+
 Device intervals and sampled flows have distinct measurement boundaries.
 The v3 reader compares deduplicated detail with its covering LAN intervals.
 Console compares all measured destinations, including unnamed IPs, with

@@ -149,7 +149,7 @@ export function MobileClientList({ rows, keep, selected }: {
           </span>
           <span className="mobile-row-meta">
             <ChannelBadge value={row.channel} />
-            <b>{bytes(row.total_bytes || 0)}</b>
+            <b>{row.total_bytes == null && row.profile_connections ? row.profile_connections + " connections" : bytes(row.total_bytes || 0)}</b>
           </span>
         </a>
       ))}

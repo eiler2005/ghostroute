@@ -1,5 +1,5 @@
 import test from "node:test";
-import { toMskKey } from "../src/lib/time/window.mjs";
+import { toMskKey, mskWindowBounds } from "../src/lib/time/window.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -136,6 +136,23 @@ test("the selected client's key owns its bytes even if a different device shares
     assert.deepEqual(selectInventoryRowsForClient(rows, "all"), rows);
   });
   const now = new Date().toISOString();
+  await t.test("a counter and prepared profile connections remain separate without reading the raw ledger", () => {
+    const groups = [{ domain: "meet.google.com", family: "Google Meet", channel: "Channel anyT",
+      route: "VPS", confidence: "observed", traffic_class: "client", latest: now, connections: 17 }];
+    const saved = { from: mskWindowBounds("today").startUtc, through: now, profiles: [{ client_key: "profile", groups }] };
+    db.prepare(`insert into traffic_window_snapshots(kind, window, traffic_class, window_start_utc,
+      window_end_utc, source_version, computed_at_utc, payload_json) values ('profile_activity',
+      'today','all',?,?, 'fixture',?,?)`).run(saved.from, now, now, JSON.stringify(saved));
+    const profile = { id: "shared", client_key: "profile", channel: "Channel anyT", total_bytes: 987654321 };
+    const usage = clientUsageForDevice(profile, { period: "today" }, {});
+    assert.equal(usage.profileOnly, true);
+    assert.equal(usage.sampledBytes + usage.appBytes + usage.domainBytes, 0);
+    assert.equal(usage.activity.rows[0].label, "Google Meet");
+    assert.equal(usage.activity.rows[0].connections, 17);
+    assert.equal(profile.total_bytes, 987654321);
+    assert.equal(clientUsageForDevice({ ...profile, client_key: "Profile" }, {}, {}).activity, null);
+    assert.equal(clientUsageForDevice(profile, { route: "Direct" }, {}).activity.connections, 0);
+  });
   const bucketKey = toMskKey(now, "5min");
   const write = db.prepare(`insert into client_destination_by_lane
     (bucket_granularity,bucket_key,bucket_start_utc,client_key,client_label,destination_key,bytes,route,last_seen_utc,confidence)
@@ -143,6 +160,7 @@ test("the selected client's key owns its bytes even if a different device shares
   write.run(bucketKey, now, "first", "static.example.invalid", 90, "Direct", now);
   write.run(bucketKey, now, "first", "media.example.invalid", 10, "VPS", now);
   write.run(bucketKey, now, "second", "private.example.invalid", 800, "Direct", now);
+  write.run(bucketKey, now, "FIRST", "different.example.invalid", 400, "Direct", now);
   const target = { client_key: "first", id: "local-alias", label: "Tablet", total_bytes: 100 };
   const usage = clientUsageForDevice(target, { period: "today" }, { view: "domains" });
   assert.equal(usage.sampledBytes, 100);

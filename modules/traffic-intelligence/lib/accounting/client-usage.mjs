@@ -1,5 +1,6 @@
 import { isObservedClientApp } from "./app-family.mjs";
 import { isDomainLikeLabel, isServiceEvidenceRow } from "./attribution-eligibility.mjs";
+export { isProfileCounter, profileUsage, withProfileActivity } from "./profile-activity.mjs";
 
 // Every input row is one destination and source of the selected client, merged
 // across matching lanes and non-overlapping buckets by listClientSiteEvidence.

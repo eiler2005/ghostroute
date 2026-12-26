@@ -469,6 +469,24 @@ test("client usage follows the selected device and drills into the same app byte
   await expect(usage).toHaveCount(0);
 });
 
+test("profile activity uses recorded connections and isolates applications per client", async ({ page, isMobile }) => {
+  const path = isMobile ? "/m/clients" : "/clients";
+  await page.goto(path + "?client=fixture-profile-C");
+  const card = page.getByRole("region", { name: "Client usage" });
+  await expect(card).toContainText("Not measured");
+  await expect(card).toContainText("Observed connections");
+  await expect(card).toContainText("2 connections");
+  await expect(card).not.toContainText("0 B");
+  await card.getByRole("link", { name: /Google Meet/ }).click();
+  await expect(card).toContainText("meet.google.com");
+  await expect(card).not.toContainText("separate.example.invalid");
+  await expect(card).not.toContainText("192.0.2.");
+  await page.goto(path + "?client=fixture-profile-anyT");
+  await expect(card).toContainText("separate.example.invalid");
+  await expect(card).not.toContainText("Google Meet");
+  await expect(card).not.toContainText("meet.google.com");
+});
+
 test("retained Home Reality connection counts cannot manufacture app or site byte rankings", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop-only Home Reality attribution detail");
   await page.goto("/apps?client=test-home-reality-estimated");

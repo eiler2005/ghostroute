@@ -90,6 +90,18 @@ flowchart TD
 
 A name can describe infrastructure shared by many applications. A sustained two-way UDP stream is consistent with several activities. Neither observation proves a specific app. Review [the private 72-hour report](../modules/traffic-intelligence/README.md#private-catalog-review) for recurrence, TCP/UDP, unassignable stream bytes and the largest identifiable transfer. `maxGainPoints` is an upper bound if every remaining catalog gap could be mapped correctly. Removing a transfer also removes its named and application bytes from denominators and numerators. Missing raw hours stay missing. Do not retain additional raw data to raise coverage. Compare candidates on identical inputs and obtain separate approval for **every** catalog change.
 
+### Client activity after publication
+
+Each full accounting pass publishes `profile_activity` for today, week
+and month alongside the client windows. The event horizon is the shortest
+of the selected period, raw retention and 48 hours. A profile identity,
+the original event ID and a verified proxy connection are required.
+Shared relay events stay unassigned. A client page reads the prepared
+snapshot and indexed destination buckets. The five-minute release signal
+can therefore be fresher than the app list. Verify an active profile on
+both screens after the first full pass. Rolling back the Console image
+leaves the extra snapshot and index harmless to the previous reader.
+
 ## Daily checks
 
 The private five-minute row includes the verified flag and source row count. The midnight verifier needs both. A missing receipt can be recovered only from a new verified poll with the exact same timestamp and every byte field equal. This preserves the original revision. No evidence is synthesized from a clock slot.
@@ -177,6 +189,19 @@ Restore the scoped UI and previous compatible analyzer independently. Confirm th
 границы измерения. Подставлять их вместо 1 000 МБ из примера нельзя.
 
 **Каталог.** [Закрытый отчёт за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review) показывает повторяемость, TCP и UDP, байты без признаков отдельного потока и результат без крупнейшей идентифицируемой передачи. В пересчёте исключаются её байты из числителей и знаменателей. `maxGainPoints` — предельный прирост в процентных пунктах при безошибочной разметке всех пробелов. Пропущенные часы не восстанавливаются оценками. Срок хранения исходных данных остаётся прежним. Кандидаты сравниваются на одних фактах. Для каждого изменения каталога требуется отдельное решение оператора.
+
+### Карточки после публикации
+
+При каждом полном пересчёте модуль учёта публикует `profile_activity`
+за день, неделю и месяц вместе со сводками клиентов. Детализация ограничена
+выбранным периодом, сроком хранения исходных записей и 48 часами. Нужны
+подтверждённое соединение, исходный идентификатор события и ключ профиля.
+События общего ретранслятора без владельца остаются без привязки.
+Карточка читает готовую сводку и индексированные интервалы назначений.
+Поэтому пятиминутный сигнал качества может быть свежее списка приложений.
+После первого полного цикла проверьте активный профиль на обоих экранах.
+При возврате предыдущего образа Console старая версия пропускает
+дополнительную сводку и индекс.
 
 ### Ежедневные проверки
 

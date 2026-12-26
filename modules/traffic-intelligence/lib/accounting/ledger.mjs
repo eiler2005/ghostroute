@@ -1,4 +1,5 @@
 import { bucketOutputs, planBucketReplay } from "./bucket-replay.mjs";
+import { prepareProfileActivity } from "./profile-activity.mjs";
 import { supersededCounters } from "./counter-ownership.mjs";
 import { recordDailyCounterVolumes, retainedVolumeRows } from "./daily-counter-volume.mjs";
 import { explicitAccessChannel } from "./channels.mjs";
@@ -2274,9 +2275,19 @@ function rebuildPreparedWindowPayloads(db, sourceVersion, computedAt) {
   })))];
   const windows = [];
   const todayCharts = new Map();
+  const activityByStart = new Map();
   for (const window of ["today", "week", "month"]) {
     const bounds = mskWindowBounds(window, computedAt);
     const facts = aggregateRowsForWindow(db, window, computedAt, todayVolume);
+    // Keep connection counts separate from every byte projection. Publish
+    // them in the same transaction and never extend the raw evidence horizon.
+    const from = maxIso(bounds.startUtc, isoMinusHours(computedAt, 24 * Math.min(2, trafficRetentionPolicy().rawDays)));
+    if (!activityByStart.has(from)) {
+      activityByStart.set(from, prepareProfileActivity(db, from, isoPlusMs(bounds.endUtc, 1)));
+    }
+    const profiles = activityByStart.get(from);
+    writePreparedWindow(db, "profile_activity", window, "all", bounds, sourceVersion, computedAt,
+      { from, through: bounds.endUtc, profiles });
     const payload = buildPreparedWindowPayload(db, window, facts, computedAt, "all", todayTimeline);
     for (const trafficClass of PREPARED_TRAFFIC_CLASSES) {
       const classPayload = trafficClass === "all" ? payload

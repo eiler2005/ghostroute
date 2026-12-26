@@ -627,6 +627,19 @@ function seed(db) {
     ["api.telegram.org", "Direct", 300_000_000, 0, 300_000_000, "direct-out"],
     ["apple.com", "VPS", 200_000_000, 200_000_000, 0, "reality-out"],
   ];
+  const profileEvent = db.prepare(`insert into traffic_facts
+    (fact_id, snapshot_id, collected_at, event_ts_utc, client_key, channel, destination, destination_kind,
+     connections, identity_confidence, byte_confidence, allocation_basis, evidence_level, confidence)
+    values (?, ?, ?, ?, ?, ?, ?, 'connection_event', 1, 'observed', 'not_measured',
+      'connection_event_only', 'proxy_connection_event', 'observed')`);
+  for (const [id, key, channel, domain] of [
+    ["one", "fixture-profile-C", "Channel C", "meet.google.com"],
+    ["two", "fixture-profile-C", "Channel C", "meet.google.com"],
+    ["three", "fixture-profile-C", "Channel C", "192.0.2.10"],
+    ["other", "fixture-profile-anyT", "Channel anyT", "separate.example.invalid"],
+  ]) {
+    profileEvent.run("test-profile:" + id, trafficSnapshotId, now.toISOString(), now.toISOString(), key, channel, domain);
+  }
   const homeRealityEstimatedClient = clients.find((entry) => entry.key === "test-home-reality-estimated");
   for (const [destination, route, bytes, viaVpsBytes, directBytes, outbound] of homeRealityEstimatedFlows) {
     const idx = homeRealityEstimatedFlows.findIndex((entry) => entry[0] === destination);

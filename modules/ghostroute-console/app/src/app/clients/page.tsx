@@ -350,23 +350,27 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
     acc[action] = (acc[action] || 0) + 1;
     return acc;
   }, {});
-  const activeRows = inventoryRows.filter((row) => Number(row.total_bytes || 0) > 0);
+  const activeRows = inventoryRows.filter((row) => Number(row.total_bytes || 0) > 0 || row.profile_connections > 0);
+  const volume = (row: Record<string, any>) => row.total_bytes == null && row.profile_connections
+    ? row.profile_connections + " connections" : bytes(row.total_bytes || 0);
   const knownRows = primaryRows.filter((row: Record<string, any>) => row.client_attributed !== false && !String(row.role || row.label || "").toLowerCase().includes("unknown"));
   const selected: Record<string, any> | undefined = selectedClientParam && selectedClientParam !== "all"
     ? listClientInventory({ page: 1, pageSize: 1, filters: { period: filters.period, trafficClass: filters.trafficClass, client: selectedClientParam }, showInactive: true }).rows[0]
     : undefined;
   const selectedClientId = selectedClientValue(selected);
   const model = buildLightweightShellModel(filters, { devices: clientsPage.rows });
-  const selectedAlerts = selected ? listAlarmEvents({ page: 1, pageSize: 5, filters: { ...filters, search: selectedClientId } }).rows : [];
+  const diagnosticRequest = scalar(params.diagnostics) === "1" || selectedLane !== "all";
+  const showDiagnostics = selected && !mobile && (!selected.profile_connections || diagnosticRequest);
+  const selectedAlerts = showDiagnostics ? listAlarmEvents({ page: 1, pageSize: 5, filters: { ...filters, search: selectedClientId } }).rows : [];
   const selectedRoute = selected ? routeFromBytes(selected) : "Unknown";
-  const rawSelectedActivity = selected ? listClientActivity(selected, filters.period || "today") : [];
+  const rawSelectedActivity = showDiagnostics ? listClientActivity(selected, filters.period || "today") : [];
   const selectedActivity = rawSelectedActivity.length ? rawSelectedActivity : fallbackClientActivityRows(selected, selectedRoute);
-  const rawSelectedLaneRows = selected ? listClientLaneSummary(selected, filters.period || "today", { limit: 80 }) : [];
+  const rawSelectedLaneRows = showDiagnostics ? listClientLaneSummary(selected, filters.period || "today", { limit: 80 }) : [];
   const selectedLaneRows = rawSelectedLaneRows.length ? rawSelectedLaneRows : fallbackClientLaneRows(selected, selectedRoute);
   const selectedLaneSummary = reconcileLaneSummary(summarizeLaneRows(selectedLaneRows), selected);
-  const rawSelectedLaneDestinations = selected ? listClientDestinationsByLane(selected, filters.period || "today", { lane: selectedLane, limit: 16 }) : [];
+  const rawSelectedLaneDestinations = showDiagnostics ? listClientDestinationsByLane(selected, filters.period || "today", { lane: selectedLane, limit: 16 }) : [];
   const selectedLaneDestinations = rawSelectedLaneDestinations.length ? rawSelectedLaneDestinations : fallbackClientDestinationRows(selected, selectedRoute, selectedLane);
-  const selectedRouteEvidence = selected ? listRouteEvidenceDefects(filters.period || "today", { client: selected, limit: 12 }) : [];
+  const selectedRouteEvidence = showDiagnostics ? listRouteEvidenceDefects(filters.period || "today", { client: selected, limit: 12 }) : [];
   const selectedEvidenceSummary = evidenceSummary(selectedRouteEvidence, Number(selected?.total_bytes || 0));
   const filterParams = {
     desktop: mobile ? "1" : undefined,
@@ -386,6 +390,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
     next.set("page", String(clientsPage.page));
     next.set("pageSize", String(clientsPage.pageSize));
     if (selected) next.set("client", String(selectedClientId));
+    if (diagnosticRequest) next.set("diagnostics", "1");
     if (lane !== "all") next.set("lane", lane);
     return `/clients?${next.toString()}`;
   };
@@ -460,7 +465,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                       <tr key={selectedClientValue(row)} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
                         <td><a className="row-link" href={clientHref(row)} aria-current={isSelectedRow(row) ? "true" : undefined} title={inventoryDeviceLabel(row)}>{inventoryDeviceLabel(row)}</a></td>
                         <td><a className="row-link row-link-with-badges" href={clientHref(row)}><ChannelBadge value={row.channel} /></a></td>
-                        <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>
+                        <td><a className="row-link" href={clientHref(row)}>{volume(row)}</a></td>
                         <td><a className="row-link" href={clientHref(row)}>{row.owner || row.client_label || "Inventory"}</a></td>
                         <td><a className="row-link" href={clientHref(row)}>{row.device_type || row.role || "Unknown device"}</a></td>
                         <td><a className="row-link row-pair" href={clientHref(row)}><LastSeen row={row} /></a></td>
@@ -506,7 +511,7 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
                           <tr key={selectedClientValue(row)} className={`clickable-row ${isSelectedRow(row) ? "selected" : ""}`}>
                             <td><a className="row-link" href={clientHref(row)} aria-current={isSelectedRow(row) ? "true" : undefined} title={row.label}>{row.label || "Unknown LAN device"}</a></td>
                             <td><a className="row-link row-link-with-badges" href={clientHref(row)}><ChannelBadge value={row.channel} /></a></td>
-                            <td><a className="row-link" href={clientHref(row)}>{bytes(row.total_bytes || 0)}</a></td>
+                            <td><a className="row-link" href={clientHref(row)}>{volume(row)}</a></td>
                             <td>
                               <a className="row-link" href={clientHref(row)}>
                                 {row.review_state ? title(row.review_state) : row.role || "Unknown device"}
@@ -545,6 +550,13 @@ export default async function ClientsPage({ searchParams }: { searchParams?: Sea
               <MonitorSmartphone size={32} strokeWidth={1.5} />
               <strong>Select a device to inspect details</strong>
               <span>See apps, domains and traffic for the selected window.</span>
+            </div>
+          ) : selected.profile_connections && !showDiagnostics ? (
+            <div className="detail-list">
+              <div className="detail-row"><span>Profile counter</span><strong>{selected.total_bytes == null ? "Not measured" : bytes(selected.total_bytes)}</strong></div>
+              <div className="detail-row"><span>Access channel</span><ChannelBadge value={selected.channel} /></div>
+              <a className="row-link" href="#client-usage">View apps and domains</a>
+              {selected.total_bytes != null && <a className="row-link" href={laneHref("all") + "&diagnostics=1"}>Route diagnostics and alerts</a>}
             </div>
           ) : (
             <>
