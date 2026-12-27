@@ -14,6 +14,18 @@ The [timer](../modules/traffic-intelligence/vps/ghostroute-traffic-feed.timer) s
 
 The full collector reads additional sources, owns SQLite writes and updates historical totals independently. A later client total on a completed accounting window can differ from a rolling LAN window. Compare timestamps, directions and populations before comparing percentages. WAN counters, application bytes and observed LAN bytes can overlap.
 
+### One health read per full pass
+
+The VPS collector runs `traffic-summary` once and requests
+`router-health-report --json --health-only` separately. Health still checks
+current state and capacity. It skips the nested legacy `traffic-report` scan
+of router logs. A validated summary for today from this pass becomes a
+`traffic_summary_ref` only if it precedes the health timestamp by at most
+ten minutes on the same Moscow date. Otherwise the reference is `null`.
+A missing reference means no comparable summary. Health remains available.
+The [operator check](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence)
+distinguishes avoided scans from measured physical USB reads.
+
 ### Reading the timestamps
 
 Suppose a full pass starts at 10:00. At the default 15-minute interval the
@@ -146,6 +158,18 @@ Restore the scoped UI and previous compatible analyzer independently. Confirm th
 **Полный цикл.** Один процесс обновляет SQLite, клиентские итоги и историю
 с дополнительными источниками. Сопоставляйте одинаковые интервалы,
 направления и состав клиентов. WAN, наблюдения LAN и байты приложений могут пересекаться.
+
+### Одна проверка состояния за полный цикл
+
+Сборщик на VPS один раз получает `traffic-summary` и отдельно запускает
+`router-health-report --json --health-only`. Проверки состояния и запаса
+ресурсов продолжаются. Вложенное чтение журналов через `traffic-report`
+пропускается. В `traffic_summary_ref` попадает ссылка на проверенную сводку
+за сегодня из того же цикла. На момент проверки ей должно быть от нуля
+до десяти минут, обе отметки должны относиться к одним московским суткам.
+При отсутствии подходящей сводки ссылка равна `null`, состояние остаётся
+доступным. Как [измерить физическое чтение USB](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence),
+описано в инструкции оператора.
 
 ### Как читать время
 

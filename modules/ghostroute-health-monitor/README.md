@@ -68,6 +68,7 @@ Run its offline fixture with
 
 - `./modules/ghostroute-health-monitor/bin/router-health-report`
 - `./modules/ghostroute-health-monitor/bin/router-health-report --save`
+- `./modules/ghostroute-health-monitor/bin/router-health-report --json --health-only`
 - `./modules/ghostroute-health-monitor/bin/ghostroute-health-report`
 - `./modules/ghostroute-health-monitor/bin/ghostroute-health-report --save`
 - `./modules/ghostroute-health-monitor/bin/status`
@@ -78,6 +79,16 @@ Run its offline fixture with
 - `./modules/ghostroute-health-monitor/bin/egress-dpi-probe`
 - `./modules/ghostroute-health-monitor/bin/telegram-egress-check`
 - Runtime-only router command: `/jffs/scripts/health-monitor/run-once`
+
+Console uses `--json --health-only` to keep the state, checks, capacity and
+freshness fields while leaving the legacy traffic summary empty. This mode
+rejects `--save`. Standalone reports keep their traffic summary by default.
+See [publication and recovery](../../docs/traffic-publication.md).
+
+В режиме `--json --health-only` сохраняются проверки, состояние, показатели
+ресурсов и свежести. Встроенная сводка трафика пуста. Режим несовместим с
+`--save`. Обычный ручной отчёт по-прежнему включает трафик. Подробнее
+в [схеме публикации](../../docs/traffic-publication.md#ru).
 
 `status` is the compact daily view: overall drift count, STEALTH capacity,
 Channel A/Home Reality invariants, Channel B ingress/relay summary, rule-set

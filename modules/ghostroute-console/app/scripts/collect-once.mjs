@@ -13,6 +13,7 @@ import { acquireCollectorLock, acquireSharedCollectorLock } from "./lib/collecto
 import { validateSnapshotPayload, withSnapshotContractDefaults } from "./lib/snapshot-contracts.mjs";
 import { runSqliteBackupRetention } from "./lib/sqlite-backups.mjs";
 import { publishMidnightProof } from "../../../traffic-intelligence/lib/accounting/midnight-proof.mjs";
+import { toMskKey } from "../../../traffic-intelligence/lib/accounting/time/window.mjs";
 
 const appDir = path.resolve(new URL("..", import.meta.url).pathname);
 const moduleDir = path.resolve(appDir, "..");
@@ -48,7 +49,7 @@ const commands = [
   ["router_rollups", "modules/traffic-observatory/bin/traffic-rollup-export", ["--json", period], { allowFailure: true, retries: 1 }],
   evidenceCommand,
   factsCommand,
-  ["health", "modules/ghostroute-health-monitor/bin/router-health-report", ["--json"], { allowFailure: true, retries: 1 }],
+  ["health", "modules/ghostroute-health-monitor/bin/router-health-report", ["--json", "--health-only"], { allowFailure: true, retries: 1 }],
   ["deploy_gate", "modules/ghostroute-health-monitor/bin/live-check", ["--json", "--active-probe", "--deploy-gate", "--no-log"], { allowFailure: true, retries: 1 }],
   ["leaks", "modules/ghostroute-health-monitor/bin/leak-check", ["--json"], { timeoutMs: 300000 }],
   ["domains", "modules/dns-catalog-intelligence/bin/domain-report", ["--json", "--all"]],
@@ -188,6 +189,16 @@ for (const job of pollOrder) {
     const stdout = measureStage(`read_${type}`, () => runReadOnlyCommand(command, args, options));
     received = true;
     const report = JSON.parse(stdout);
+    if (type === "health") {
+      // Link only to a validated snapshot in this collection. The health
+      // checks remain independent when the traffic reader fails.
+      const summary = collected.find(entry => entry.type === "traffic_summary")?.payload;
+      const age = Date.parse(report.generated_at) - Date.parse(summary?.generated_at);
+      report.traffic_summary_ref = summary?.source?.command === "traffic-summary" &&
+        summary.source.period === "today" && age >= 0 && age <= 600_000 &&
+        toMskKey(summary.generated_at) === toMskKey(report.generated_at)
+        ? { type: "traffic_summary", generated_at: summary.generated_at } : null;
+    }
     if (combined) {
       const { traffic_evidence: evidence, ...facts } = report;
       if (facts.schema_version !== 3 || facts.source?.source_report !== "traffic-evidence") {

@@ -231,6 +231,33 @@ assert_json_valid "$HEALTH_OUT"
 assert_common_contract "$HEALTH_OUT"
 assert_json_key "$HEALTH_OUT" checks
 
+# The Console already read its traffic summary. A bad fixture path makes any
+# attempt to reopen it fail, without invoking a live traffic report.
+health_only="$TMPDIR/health-only.json"
+ROUTER_HEALTH_STATE_FILE="${PROJECT_ROOT}/modules/recovery-verification/fixtures/router-health/state-sample.env" \
+  ROUTER_HEALTH_HISTORY_FILE="$TMPDIR/history.env" \
+  ROUTER_HEALTH_TRAFFIC_SUMMARY_FILE="$TMPDIR/not-present" \
+  "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/router-health-report" --json --health-only > "$health_only"
+ruby -rjson - "$HEALTH_OUT" "$health_only" <<'RUBY'
+normal, light = ARGV.map { |path| JSON.parse(File.read(path)) }
+abort 'missing health summary fixture' if normal.fetch('traffic_summary').empty?
+abort 'unexpected second traffic summary' unless light.fetch('traffic_summary') == {}
+%w[overall services checks capacity freshness growth_trends raw_keys].each do |section|
+  abort "health section changed: #{section}" unless normal.fetch(section) == light.fetch(section)
+end
+RUBY
+
+for invalid in --health-only "--json --save --health-only"; do
+  # Test the argument check with offline fixtures even if validation regresses.
+  if ROUTER_HEALTH_STATE_FILE="${PROJECT_ROOT}/modules/recovery-verification/fixtures/router-health/state-sample.env" \
+    ROUTER_HEALTH_HISTORY_FILE="$TMPDIR/history.env" ROUTER_HEALTH_TRAFFIC_SUMMARY_FILE="$TMPDIR/traffic-summary.env" \
+    "${PROJECT_ROOT}/modules/ghostroute-health-monitor/bin/router-health-report" $invalid > /dev/null 2>"$TMPDIR/health-mode.err"; then
+    echo "Expected incompatible health-only mode to fail" >&2
+    exit 1
+  fi
+  grep -q 'requires --json without --save' "$TMPDIR/health-mode.err"
+done
+
 cat > "$TMPDIR/leak.jsonl" <<'EOF'
 {"ts":"2026-04-28T10:00:00+0300","probe":"channel_a_reality","status":"OK","message":"Reality path is reachable.","evidence":"exit_ip=203.0.113.1"}
 {"ts":"2026-04-28T10:00:00+0300","probe":"mobile_routing_leaks","status":"OK","message":"No leak.","evidence":"total=2"}

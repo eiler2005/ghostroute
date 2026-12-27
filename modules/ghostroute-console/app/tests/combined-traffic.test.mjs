@@ -35,7 +35,8 @@ function fixture(t) {
     "ghostroute-health-monitor/bin/live-check": { checks: [] },
     "dns-catalog-intelligence/bin/domain-report": {},
     "dns-catalog-intelligence/bin/dns-forensics-report": { queries: [] },
-    "traffic-observatory/bin/traffic-summary": { totals: {}, window: { from: cutoff } },
+    "traffic-observatory/bin/traffic-summary": { source: { command: "traffic-summary", period: "today" },
+      totals: { client_observed_bytes: 42 }, window: { from: cutoff } },
     "traffic-observatory/bin/traffic-rollup-export": {
       traffic_totals: [], traffic_destinations: [], dns_rollups: [], collector_metrics: {},
     },
@@ -120,7 +121,46 @@ for (const combined of [true, false]) {
       "health", "deploy_gate", "leaks", "domains", "dns",
     ]);
     assert.deepEqual(db.prepare("select ok_count, error_count from collector_runs").get(), { ok_count: 10, error_count: 0 });
+    const health = JSON.parse(db.prepare("select payload_json from snapshots where type='health'").pluck().get());
+    assert.deepEqual(health.traffic_summary_ref, { type: "traffic_summary", generated_at: now });
+    assert.equal(calls.filter(name => name === "traffic-summary").length, 1);
     assertPublishedTraffic(db);
+  });
+}
+
+test("a missing summary never suppresses health checks or triggers another traffic read", t => {
+  const { dir, run, polls } = fixture(t);
+  fs.writeFileSync(path.join(dir, "modules/traffic-observatory/bin/traffic-summary"), "#!/bin/sh\nexit 1\n");
+  fs.writeFileSync(path.join(dir, "modules/ghostroute-health-monitor/bin/router-health-report"),
+    '#!/bin/sh\n[ "$*" = "--json --health-only" ] || exit 1\necho \'' +
+    JSON.stringify({ schema_version: 1, source: { command: "router-health-report" }, generated_at: now,
+      checks: [{ status: "CRIT" }] }) + "'\n");
+  const db = run(true);
+  const health = JSON.parse(db.prepare("select payload_json from snapshots where type='health'").pluck().get());
+  assert.equal(health.traffic_summary_ref, null);
+  assert.equal(health.checks[0].status, "CRIT");
+  assert.deepEqual(polls(), ["traffic-evidence"]);
+  assert.deepEqual(db.prepare("select type from collector_errors").pluck().all(), ["traffic_summary"]);
+});
+
+for (const [label, time, checked, valid] of [
+  ["the previous Moscow day", "20:59:59", "21:00:00", false],
+  ["exactly ten minutes old", "10:00:00", "10:10:00", true],
+  ["over ten minutes old", "10:00:00", "10:10:01", false],
+  ["from the future", "10:00:01", "10:00:00", false],
+]) {
+  test("health reference when the summary is " + label, t => {
+    const { dir, run } = fixture(t);
+    const stamp = clock => "2026-10-12T" + clock + "Z";
+    const changeTime = (file, clock) => {
+      const report = path.join(dir, "modules", file);
+      fs.writeFileSync(report, fs.readFileSync(report, "utf8").replace(now, stamp(clock)));
+    };
+    changeTime("traffic-observatory/bin/traffic-summary", time);
+    changeTime("ghostroute-health-monitor/bin/router-health-report", checked);
+    const db = run(true);
+    const row = db.prepare("select payload_json from snapshots where type='health'").pluck().get();
+    assert.deepEqual(JSON.parse(row).traffic_summary_ref, valid ? { type: "traffic_summary", generated_at: stamp(time) } : null);
   });
 }
 

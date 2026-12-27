@@ -7,6 +7,7 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 SAVE_MODE=0
 JSON_MODE=0
+HEALTH_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --save)
@@ -17,12 +18,21 @@ while [ $# -gt 0 ]; do
       JSON_MODE=1
       shift
       ;;
+    --health-only)
+      HEALTH_ONLY=1
+      shift
+      ;;
     *)
-      echo "Usage: ./modules/ghostroute-health-monitor/bin/router-health-report [--json] [--save]" >&2
+      echo "Usage: ./modules/ghostroute-health-monitor/bin/router-health-report [--json [--health-only]] [--save]" >&2
       exit 1
       ;;
   esac
 done
+
+if [ "$HEALTH_ONLY" = 1 ] && { [ "$JSON_MODE" != 1 ] || [ "$SAVE_MODE" = 1 ]; }; then
+  echo "--health-only requires --json without --save" >&2
+  exit 1
+fi
 
 router_health_load_env
 
@@ -47,13 +57,15 @@ else
   router_collect_capacity_history "${PROJECT_ROOT}/docs/vpn-domain-journal.md" "$HISTORY_FILE" "$(date +%F)"
 fi
 
-if [ -n "${ROUTER_HEALTH_TRAFFIC_SUMMARY_FILE:-}" ]; then
+if [ "$HEALTH_ONLY" = 1 ]; then
+  # Console owns a separate same-run counter snapshot. Never rescan logs here.
+  : > "$TRAFFIC_SUMMARY"
+elif [ -n "${ROUTER_HEALTH_TRAFFIC_SUMMARY_FILE:-}" ]; then
   cp "$ROUTER_HEALTH_TRAFFIC_SUMMARY_FILE" "$TRAFFIC_SUMMARY"
 else
   "${PROJECT_ROOT}/modules/traffic-observatory/bin/traffic-report" > "$TRAFFIC_OUTPUT"
   router_extract_traffic_summary "$TRAFFIC_OUTPUT" "$TRAFFIC_SUMMARY"
 fi
-router_render_health_markdown "$STATE_FILE" "$HISTORY_FILE" "$TRAFFIC_SUMMARY" > "$MARKDOWN_OUTPUT"
 
 if [ "$JSON_MODE" = "1" ]; then
   ruby -rjson -rtime - "$STATE_FILE" "$HISTORY_FILE" "$TRAFFIC_SUMMARY" <<'RUBY'
@@ -178,6 +190,7 @@ RUBY
   exit 0
 fi
 
+router_render_health_markdown "$STATE_FILE" "$HISTORY_FILE" "$TRAFFIC_SUMMARY" > "$MARKDOWN_OUTPUT"
 cat "$MARKDOWN_OUTPUT"
 
 if [ "$SAVE_MODE" = "1" ]; then

@@ -169,6 +169,28 @@ interval, the next delay should be 180 seconds.
 | Full collection including Deploy Gate | 15 minutes | 15 minutes | 35 minutes |
 | Live events | 10 minutes | 30 minutes | 30 seconds |
 
+For a staged upgrade, verify the reader accepts `--json --health-only` before
+switching the Console collector. Run `bash modules/ghostroute-console/tests/test-json-contracts.sh`
+and the `combined-traffic.test.mjs` fixture first. Review any affected
+[restricted reader hashes](../../../docs/console-router-ssh-access.md) separately.
+Check `read_health` duration, checks and `traffic_summary_ref` across several
+full passes. A missing, old, future or previous-day summary must leave the
+reference null without a second traffic scan. Compare physical USB read and
+write counters in matched windows of equal length and similar traffic.
+Check for resets, I/O errors and available memory. Timing alone cannot measure
+disk savings. Roll back the collector before the reader and retain the data.
+
+При поэтапном обновлении сначала проверьте поддержку `--json --health-only`
+у считывателя, затем переключайте сборщик Console. До этого выполните тесты
+JSON и `combined-traffic.test.mjs`. Отдельно проверьте затронутые контрольные
+суммы разрешённых команд. За несколько полных циклов сравните время
+`read_health`, состав проверок и `traffic_summary_ref`. Если сводки нет, она
+устарела, датирована будущим или вчерашним днём, ссылка должна быть `null`
+без второго обхода журналов. Сравните счётчики чтения и записи USB за равные
+периоды с похожим трафиком. Проверьте сбросы счётчиков, ошибки ввода-вывода
+и доступную память. Одно ускорение проверки не доказывает экономию чтения.
+Для отката сначала верните прежний сборщик, затем считыватель. Сохраните данные.
+
 Deploy-gate CRIT output is stored even when the command exits non-zero, so
 Health Center can show the exact deploy blocker. Deploy-gate JSON must carry a
 `source.command`; the Console collector also applies a narrow compatibility
