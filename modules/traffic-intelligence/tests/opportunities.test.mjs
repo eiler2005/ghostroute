@@ -1,0 +1,279 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { opportunitiesReport, sensitivity, updateOpportunities } from "../lib/opportunities.mjs";
+import { releaseVersions } from "../lib/release-quality/versions.mjs";
+import { emptyBytes } from "../lib/release-quality/criteria.mjs";
+
+const now = Date.now(), period = 300_000;
+const iso = n => new Date(n).toISOString();
+const revision = "a".repeat(40);
+process.env.TRAFFIC_ANALYZER_REVISION = revision;
+const host = "archive.example.invalid";
+
+function fixture(at = now, count = 9) {
+  const versions = releaseVersions("cafe777");
+  const window = { period: "today", timezone: "UTC", start_ts_utc: iso(at - 43_200_000), end_ts_utc: iso(at + 43_200_000) };
+  const generated_at = iso(at);
+  const raw = { schema_version: 1, window, generated_at, flow_samples: [], dns_queries: [],
+    flow_poll_counts: [], collector_metrics: { revision: versions.collector } };
+  const counts = { flow_samples: count, traffic_facts: count, dns_links: 0, dns_queries: 0 };
+  const facts = { schema_version: 3, generated_at, window, traffic_evidence: raw, traffic_facts: [], dns_links: [],
+    source: { source_report: "traffic-evidence", period: "today" }, collector_metrics: { source_row_counts: counts } };
+  const ledger = { qualitySchemaVersion: 1, generatedAt: generated_at, since: 0, versions, recent: [] };
+  for (let i = 0; i < count; i++) {
+    const time = at - 5_000 - (count - i - 1) * period, ts = iso(time);
+    const client_ip = "192.0.2.10", ip = "198.51.100.10", id = "sample-" + ts;
+    const source = "conntrack_event_delta", bytes = 100;
+    raw.flow_samples.push({ sample_id: id, ts, total_bytes: bytes, out_bytes: 0, in_bytes: bytes,
+      status: "ok", source, allocation_basis: "observed_delta", client_ip, remote_ip: ip, proto: "tcp",
+      remote_port: 443, connections: 1, connection_start_utc: iso(time - 10_000), stream_key: "cafe7a66eafb093d" });
+    facts.traffic_facts.push({ fact_id: id, sample_id: id, traffic_class: "client", event_ts_utc: ts,
+      evidence_level: "flow_sample", accounting_status: "ok", sources: ["traffic-evidence", source],
+      allocation_basis: "observed_delta", byte_confidence: "observed", client_key: client_ip, client_ip,
+      destination_ip: ip, destination_port: 443, protocol: "tcp", connections: 1, destination_kind: "ip", destination: ip,
+      bytes, bytes_up: 0, bytes_down: bytes, via_vps_bytes: 0, direct_bytes: bytes, unknown_bytes: 0,
+      route: "Direct", dns_status: "no_match" });
+    raw.flow_poll_counts.push({ ts, facts: 1 });
+    ledger.recent.push({ ...emptyBytes(), time, versions, verified: true, facts: 1,
+      flowBytes: bytes, downloadBytes: bytes, tcpBytes: bytes });
+  }
+  function name(i, value = host, bucket = "gapBytes") {
+    const r = facts.traffic_facts[i], s = raw.flow_samples[i], p = ledger.recent[i];
+    Object.assign(s, { name_source: "flow_host", connection_name: value, name_observed_utc: s.connection_start_utc });
+    Object.assign(r, { destination_kind: "domain", destination: value, connection_host: value,
+      destination_confidence: "connection_host" });
+    p.namedBytes = p[bucket] = r.bytes;
+  }
+  function udp(i) {
+    const policy = { route_source: "ipset", route_basis: "selected_full_vps", matched_ipset: "GR_A_FULL_VPS" };
+    Object.assign(raw.flow_samples[i], policy, { proto: "udp" });
+    Object.assign(facts.traffic_facts[i], policy, { protocol: "udp", route: "VPS", via_vps_bytes: 100, direct_bytes: 0 });
+    Object.assign(ledger.recent[i], { udpBytes: 100, tcpBytes: 0 });
+  }
+  function answer(i, age, domain, extra) {
+    const s = raw.flow_samples[i];
+    raw.dns_queries.push({ id: String(++counts.dns_queries), status: "ok", event_type: "answer", qtype: "A",
+      domain, client_ip: s.client_ip, answer_ip: s.remote_ip, ts_source: "source_timestamp",
+      ts: iso(Date.parse(s.connection_start_utc) - age), ...extra });
+  }
+  return { facts, ledger, raw, name, udp, answer, update: previous => updateOpportunities(facts, ledger, previous, at) };
+}
+
+test("all byte buckets reconcile with the production gate without counting providers as apps", () => {
+  const { name, udp, raw, facts, update } = fixture();
+  name(0); name(1); name(2, "youtube.com", "appBytes"); name(3, "cdn.cloudfront.net", "providerBytes");
+  name(4, "background.invalid", "backgroundBytes");
+  facts.traffic_facts[4].traffic_class = "service_system";
+  udp(5);
+  facts.traffic_facts[6].dns_status = "shared";
+  raw.flow_samples[7].name_source = "invalid";
+  delete raw.flow_samples[8].connection_start_utc;
+  const state = update(), result = opportunitiesReport(state);
+  assert.deepEqual(result.reasons, { shared: 100, rejected: 100, noStart: 100, noNameAtStart: 100 });
+  assert.equal(result.signals.fullUdpNoClientAnswerBytes, 100);
+  assert.equal(result.signals.fullUdpProbeBytes, 100);
+  assert.equal(result.signals.tcpTlsProbeBytes, 0);
+  assert.equal(result.top.length, 1);
+  assert.equal(result.top[0].slots, 2);
+  assert.equal(result.top[0].peakBytes, 100);
+  assert.equal(result.top[0].hostBytes, 200);
+  assert.equal(result.top[0].scenarios.ifConfirmed.appPct, 60);
+  assert.equal(result.probeScenarios.at(-1).domainPct, 66.67);
+  assert.equal(opportunitiesReport(state, true).top[0].name, host);
+  for (const marker of [host, "192.0.2.", "198.51.", "sample-", "cafe7a"]) assert.ok(!JSON.stringify(result).includes(marker));
+  assert.equal(opportunitiesReport(state, false, now + 660_000).stale, true);
+});
+
+test("earlier stream and DNS windows remain separate hypotheses and never add bytes", () => {
+  const { name, raw, answer, update } = fixture();
+  name(0);
+  raw.flow_samples[1].connection_start_utc = raw.flow_samples[0].connection_start_utc;
+  raw.flow_samples[2].stream_key = "a".repeat(16);
+  answer(0, 620_000, "old.invalid");
+  answer(2, 0, host); answer(2, 1, "conflict.invalid");
+  answer(5, 800_000, "stranger.invalid", { client_ip: "192.0.2.99" });
+  const result = opportunitiesReport(update());
+  assert.equal(result.signals.earlierStreamBytes, 100);
+  // At poll 4 one reply is exactly 600 s old, the other is 600 s + 1 ms.
+  // The same boundary removes just one reply from the 30-minute view at poll 8.
+  assert.equal(result.signals.ambiguousAnswerBytes, 200);
+  assert.equal(result.signals.priorOnlyBytes, 200);
+  assert.equal(result.totals.namedBytes, 100);
+  assert.equal(result.totals.appBytes, 0);
+});
+
+test("exact replay, overlap, stale and mixed revisions, duplicates and mismatched proofs", () => {
+  const a = fixture(), state = a.update();
+  assert.deepEqual(a.update(state), state);
+  const b = fixture(now + period);
+  b.ledger.recent.unshift(a.ledger.recent[0]);
+  const next = b.update(state);
+  assert.equal(next.polls.length, 10);
+  assert.equal(opportunitiesReport(next, false, now + period).missing, 0);
+  assert.throws(() => a.update(next));
+  for (const change of [
+    x => x.ledger.versions.classifier = "bbbbbbb", x => x.ledger.recent[0].verified = false,
+    x => x.ledger.recent[0].facts++, x => x.ledger.recent[0].udpBytes++,
+    x => x.ledger.recent.push(x.ledger.recent[0]), x => x.ledger.generatedAt = iso(now - 1),
+    x => x.raw.flow_poll_counts[0].facts++, x => x.raw.flow_poll_counts.pop(),
+    x => x.raw.flow_samples[1].sample_id = x.raw.flow_samples[0].sample_id,
+    x => x.raw.flow_samples[1].in_bytes--, x => { x.name(1); x.raw.flow_samples[1].name_source = "invalid"; },
+  ]) {
+    const broken = fixture();
+    change(broken);
+    assert.throws(() => broken.update());
+  }
+  assert.throws(() => updateOpportunities(a.facts, a.ledger, null, now + 900_000));
+  const later = fixture(now + 86_400_000);
+  assert.equal(later.update(state).polls.length, 9);
+  assert.throws(() => a.update({ ...state, since: now }));
+  state.polls[0].reasons.noStart = 1;
+  assert.throws(() => opportunitiesReport(state));
+});
+
+test("atomic CLI on the real pair format, private output, error redaction and no overwrite", t => {
+  const dir = mkdtempSync(join(tmpdir(), "opportunity-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [out, input, history] = ["out", "in", "ledger"].map(name => join(dir, name));
+  for (const path of [out, input, history]) mkdirSync(path, { mode: 0o700 });
+  const f = fixture();
+  f.name(3);
+  const { traffic_evidence, ...facts } = f.facts;
+  const stamp = facts.generated_at.replace(/[:.]/g, "-");
+  const write = (file, value) => writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
+  write(join(input, "traffic_facts-" + stamp + ".json"), facts);
+  write(join(input, "traffic_evidence-" + stamp + ".json"), traffic_evidence);
+  const ledger = join(history, "release-history.json");
+  write(ledger, f.ledger);
+  const cli = fileURLToPath(new URL("../bin/traffic-opportunities.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+  const collect = ["collect", out, input, history];
+  assert.equal(run(...collect).status, 0);
+  const path = join(out, "opportunities.json");
+  const saved = readFileSync(path, "utf8");
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.ok(!saved.includes("192.0.2."));
+  assert.equal(run(...collect).status, 0);
+  assert.ok(!run("report", out).stdout.includes(host));
+  assert.equal(JSON.parse(run("report", out, "--private").stdout).top[0].name, host);
+  chmodSync(ledger, 0o644);
+  for (const args of [collect, ["report", out, "--unsafe"], ["collect", out, input, out]]) {
+    const result = run(...args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(!result.stderr.includes(host));
+  }
+  assert.equal(readFileSync(path, "utf8"), saved);
+});
+
+test("timer runs once after each feed with a sandboxed writer and a separate read-only report", t => {
+  const root = mkdtempSync(join(tmpdir(), "opportunities-run-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const vps = path => readFileSync(new URL("../vps/" + path, import.meta.url), "utf8").replaceAll("\r", "");
+  assert.match(vps("ghostroute-traffic-opportunities.timer"), /OnCalendar=\*-\*-\* \*:04\/5:20 UTC/);
+  assert.match(vps("ghostroute-traffic-opportunities.service"), /opportunities\.sh collect\n/);
+  for (const dir of ["vps", "active-ti", "out", "in", "ledger"]) mkdirSync(join(root, dir));
+  const script = join(root, "vps/opportunities.sh");
+  const source = vps("opportunities.sh")
+    .replace("/opt/ghostroute-traffic-intelligence", root + "/active-ti")
+    .replace("/var/lib/ghostroute-traffic-opportunities", root + "/out")
+    .replace("/var/lib/ghostroute-traffic-feed", root + "/in")
+    .replace("/opt/ghostroute-console/data/traffic-types", root + "/ledger")
+    .replace("/proc/meminfo", root + "/mem");
+  writeFileSync(script, source);
+  writeFileSync(join(root, "docker"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+  writeFileSync(join(root, "df"), '#!/bin/sh\necho FS 0 0 3000000\n', { mode: 0o700 });
+  writeFileSync(join(root, "mem"), "MemAvailable: 2000000\n");
+  writeFileSync(join(root, "source"), revision);
+  writeFileSync(join(root, "active-ti/active"), revision);
+  const run = (...args) => spawnSync("sh", [script, ...args], { encoding: "utf8",
+    env: { ...process.env, PATH: root + ":" + process.env.PATH } });
+  const result = run("collect");
+  assert.equal(result.status, 0, result.stderr);
+  for (const required of ["--network\nnone", "--read-only", "--memory\n448m", "--memory-swap\n448m",
+    "dst=/in,readonly", "dst=/quality,readonly", "dst=/out\n", "--log-driver\nnone", "--user\n10000:10000"]) {
+    assert.ok(result.stdout.includes(required));
+  }
+  for (const args of [[], ["--private"]]) {
+    const report = run("report", ...args);
+    assert.equal(report.status, 0);
+    assert.match(report.stdout, /dst=\/out,readonly/);
+    assert.doesNotMatch(report.stdout, /dst=\/(in|quality)/);
+    assert.equal(report.stdout.includes("--private"), args.length > 0);
+  }
+  assert.notEqual(run("report", "--foo").status, 0);
+  writeFileSync(join(root, "mem"), "MemAvailable: 900000\n");
+  assert.notEqual(run("collect").status, 0);
+  writeFileSync(join(root, "source"), "b".repeat(40));
+  assert.notEqual(run("report").status, 0);
+});
+
+test("only one older answer for this endpoint and client within the two boundaries", () => {
+  function prior(age, overrides, extra) {
+    const f = fixture(now, 1);
+    f.udp(0);
+    f.answer(0, age, "a.example", overrides);
+    if (extra) extra(f);
+    const result = opportunitiesReport(f.update());
+    assert.equal(result.totals.namedBytes, 0);
+    assert.equal(result.totals.appBytes, 0);
+    return result.signals.priorOnlyBytes;
+  }
+  for (const [label, age, ov, extra] of [
+    ["alternate client IP", 900_000, { client_ip: "203.0.113.9" }],
+    ["mismatched answer IP", 900_000, { answer_ip: "198.51.100.7" }],
+    ["non-success status", 900_000, { status: "NXDOMAIN" }],
+    ["non-client timestamp source", 900_000, { ts_source: "server" }],
+    ["stale (>30min)", 3_600_000],
+    ["future (negative age)", -1_000],
+    ["AT lower boundary 600000 (needs strictly >)", 600_000],
+    ["AFTER upper boundary 1800001", 1_800_001],
+    ["two different old answers", 700_000, undefined, (f) => f.answer(0, 800_000, "b.example")],
+    ["recent reply alongside old one", 900_000, undefined, (f) => f.answer(0, 1_000, "a.example")],
+  ]) {
+    assert.equal(prior(age, ov, extra), 0, label);
+  }
+  assert.equal(prior(600_001), 100);
+  assert.equal(prior(1_800_000), 100);
+});
+
+test("reused stream key with a different birth cannot inherit an earlier name", () => {
+  const { name, update } = fixture();
+  name(0);
+  const r = opportunitiesReport(update());
+  assert.equal(r.totals.namedBytes, 100);
+  assert.equal(r.totals.appBytes, 0);
+  assert.equal(r.signals.earlierStreamBytes, 0);
+});
+
+const s = (domainPct, appPct, appTotalPct) => ({ domainPct, appPct, appTotalPct });
+
+test("denominators: withoutCandidate shrinks F and H; ifConfirmed grows only A", () => {
+  assert.deepEqual(sensitivity({ flowBytes: 1000, namedBytes: 500, appBytes: 250 }, 100), {
+    observed: s(50, 50, 25),
+    withoutCandidate: s(44.44, 62.5, 27.78), // 400/900, 250/400, 250/900
+    ifConfirmed: s(50, 70, 35), // H,F unchanged; A=350
+  });
+});
+
+test("F=H and C=H zeroes both F' and H' in withoutCandidate", () => {
+  assert.deepEqual(sensitivity({ flowBytes: 50, namedBytes: 50, appBytes: 0 }, 50), {
+    observed: s(100, 0, 0),
+    withoutCandidate: s(null, null, null),
+    ifConfirmed: s(100, 100, 100),
+  });
+});
+
+
+test("reject invalid byte subsets and non-integer counts", () => {
+  const base = { flowBytes: 100, namedBytes: 50, appBytes: 20 };
+  for (const [totals, value] of [[base,-1], [base,31], [base,0.5], [{ ...base, flowBytes: 2**53 }, 1],
+    [{ ...base, namedBytes: 10 },0], [{ ...base, namedBytes: 101 },0]]) {
+    assert.throws(() => sensitivity(totals, value), RangeError);
+  }
+});

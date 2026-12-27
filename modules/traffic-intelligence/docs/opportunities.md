@@ -1,0 +1,162 @@
+# Traffic Intelligence · Recognition diagnostics
+
+[По-русски](#ru) · [Quality policy](../../../docs/release-quality.md) · [Module](../README.md)
+
+## Reading the report
+
+Run `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh report` on
+the analysis host. The JSON is anonymous by default. Only a trusted operator
+may add `--private` to see exact candidate names. Keep the output private.
+Use the normal release report for decisions.
+
+1. Check `generatedAt`, `stale`, `polls`, `first`, `last` and `missing`.
+   Times in the last two fields describing the interval are Unix milliseconds.
+   A stale report exits with code 2. A failed read or check exits with code 1.
+   Missing counts only gaps between the first and last stored polls.
+   A full day needs 288 distinct verified polls, including quiet periods.
+2. Read `observed` by volume. F counts flow bytes, H counts those with a
+   qualified name and A counts the subset assigned to a client application.
+   The three percentages are H/F, A/H and A/F. A zero denominator gives null.
+   WAN and tunnel counters have separate scopes.
+3. The four `reasons` add up to F − H. They describe a shared answer, rejected
+   evidence, missing connection birth or no name at birth. `signals` can overlap.
+   An absent A reply refers only to the exported DNS window. The router can
+   retain other replies and publish a validated name through its registry.
+   `priorOnlyBytes` found a single older name between ten and thirty minutes
+   with no recent reply. It says nothing about TTL validity. `earlierStreamBytes`
+   requires an earlier qualified name on the same client, channel, endpoint,
+   transport, stream key and birth in this pair. Neither signal earns credit.
+4. `probeScenarios` models hypothetical name recovery on two disjoint pools,
+   selected full-egress UDP and TCP on the HTTPS port. Both require one
+   identifiable stream with an observed birth. Neither proves a protocol,
+   application or user action. The modeled shares are assumptions.
+5. Review `top` by bytes, peak poll, recurrence and `hostBytes` confirmed by
+   stream metadata. `withoutCandidate` removes only its retained unmatched
+   bytes from F and H. `ifConfirmed` adds them only to A. These are sensitivity
+   checks. Require independent evidence for dedicated use and explicit
+   approval before changing a catalog. Shared infrastructure and background
+   services have separate buckets. The report retains the largest 32 eligible
+   names per poll and shows ten across the window. `unrankedBytes` accounts
+   for the omitted tail and names that cannot be reviewed. The ranking is
+   approximate when this value is positive.
+
+## Data path and operations
+
+```text
+RAM → feed → release watcher → verified polls → Console
+        │                          │
+        └── read-only paired facts ─┴→ one-shot comparison → private CLI
+```
+
+The [timer](../vps/ghostroute-traffic-opportunities.timer) runs after the
+five-minute feed. It adds no router requests. The [reader](../bin/traffic-opportunities.mjs)
+reruns the production evidence checks, compares the exact timestamp, receipt,
+versions and all ten byte totals, then keeps the first accepted view of each
+poll. An overlapping export can fill a hole. Later DNS retention cannot
+silently rewrite the first observation. The input pair is limited to 64 MiB.
+A missing receipt, fingerprint mismatch, stale input or an inconsistent
+total stops publication. The last good file remains available.
+
+The isolated [runner](../vps/opportunities.sh) uses the active analyzer image
+with no network, read-only inputs, a 0.35 CPU limit and a 448 MiB memory
+limit with no extra swap. It yields below 1 GiB available memory or disk.
+The sole writable mount is a private directory. Atomic replacement keeps
+up to 24 hours and 288 polls in one file under 8 MiB after each successful
+refresh. Candidate names stay in that file. Client identifiers, endpoint
+addresses, raw queries and packet contents are excluded. Stopping refresh
+leaves the last file on disk. Remove it when retiring the job.
+
+**Installation and verification.** Run `./tests/run-traffic.sh --intelligence`
+and the repository coverage checks. Stage the tested revision in
+`/opt/ghostroute-traffic-opportunities/releases/<revision>`. Include
+`bin/traffic-snapshot.mjs`, `bin/traffic-opportunities.mjs`,
+`lib/opportunities.mjs` and the three opportunities files from `vps/`.
+Add the running analyzer's read-only library tree after verifying its files
+against the release manifest. Put its active revision in `source`. Keep
+program files root-owned. Create `/var/lib/ghostroute-traffic-opportunities`
+with mode 0700 owned by the analyzer user. Test `collect` and `report`
+in isolation before pointing `current` at the staged directory and enabling
+the matching timer. Verify the next scheduled service result and check that
+the analyzer and Console remain healthy. A change to the active analyzer
+requires revalidation and a fresh diagnostic history.
+
+**Rollback.** Disable and stop only `ghostroute-traffic-opportunities.timer`,
+wait for its service to exit and switch back to a compatible tested directory.
+For removal, delete only this job's unit files, private output and program
+directory. Reload systemd. The feed, release history, Console and router
+remain independent.
+
+<a id="ru"></a>
+
+## Как читать отчёт
+
+На сервере аналитики выполните
+`/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh report`.
+По умолчанию в JSON нет имён. Только оператору для закрытого разбора доступен
+флаг `--private`. Не публикуйте такой вывод. Решение о выпуске принимают по
+[отчёту качества](../../../docs/release-quality-ru.md).
+
+1. Проверьте `generatedAt`, `stale`, `polls`, `first`, `last` и `missing`.
+   Границы интервала указаны в миллисекундах Unix. Код 2 означает устаревшие
+   данные, код 1 означает ошибку чтения или сверки. Пропуски считаются между
+   первым и последним опросом. Для полных суток нужны 288 разных сверенных
+   опросов, включая часы с малой нагрузкой.
+2. В `observed` указаны доли по байтам. F — трафик потоков, H — его часть
+   с подтверждённым именем, A — часть H с клиентским приложением.
+   Доли равны H/F, A/H и A/F. При нулевом знаменателе выводится null.
+   У счётчиков WAN и туннелей другие границы измерения.
+3. Сумма четырёх причин в `reasons` равна F − H. Учитываются неоднозначный
+   ответ, отклонённое свидетельство, отсутствие начала соединения и отсутствие
+   имени при известном начале. Признаки в `signals` могут пересекаться.
+   Отсутствие ответа A относится только к доступной выгрузке DNS.
+   Роутер может сохранить другие ответы и передать подтверждённое имя
+   через реестр соединений. В `priorOnlyBytes` попадает одно имя старше
+   десяти минут и не старше тридцати при отсутствии свежего ответа.
+   Срок действия этим не подтверждён. Для `earlierStreamBytes` требуется
+   более раннее имя в той же паре файлов при совпадении клиента, канала,
+   назначения, транспорта, ключа и времени начала. Признаки не меняют H и A.
+4. В `probeScenarios` моделируется получение имён для двух групп на порту
+   HTTPS. Первая группа — UDP с полной маршрутизацией через VPS, вторая —
+   TCP. Требуется отдельный поток с известным началом. Доли выбраны для
+   оценки возможного эффекта. Протокол, приложение и действия пользователя
+   по порту не устанавливаются.
+5. Смотрите объём, максимум за один опрос, повторяемость и байты с именем
+   из соединения в `hostBytes`. Сценарий `withoutCandidate` вычитает из F
+   и H только учтённые байты кандидата без приложения. Сценарий
+   `ifConfirmed` прибавляет их только к A. Для изменения каталога нужны
+   независимое подтверждение назначения узла и отдельное согласование.
+   У общей инфраструктуры и фоновых служб свои категории. Сохраняются
+   32 крупнейших имени каждого опроса. В итог попадают десять. Если
+   `unrankedBytes` положителен, рейтинг приблизительный. Поле включает
+   отброшенный хвост и имена, непригодные для проверки.
+
+## Работа и откат
+
+После каждой пятиминутной выгрузки отдельное задание читает ту же пару
+фактов и свидетельств и сверяет её с журналом качества. Дополнительных
+обращений к роутеру нет. Проверяются точное время, квитанция, версии и
+все десять сумм байтов. Сохраняется первый проверенный результат опроса.
+Повторная выгрузка может заполнить пропуск. Предел пары составляет 64 МиБ.
+При расхождении, устаревании или отсутствии квитанции остаётся прошлый файл.
+
+Задание использует образ работающего анализатора без сети и с доступом
+к входам только для чтения. Ограничения составляют 0,35 ядра и 448 МиБ
+без дополнительного swap. Для запуска нужно по 1 ГиБ доступной памяти
+и свободного места. После успешного обновления в приватном файле остаётся
+до 288 опросов за последние сутки. Размер меньше 8 МиБ. Сохраняются имена
+кандидатов. Адреса, идентификаторы устройств, запросы и пакеты не записываются.
+
+**Установка и проверка.** Выполните `./tests/run-traffic.sh --intelligence`
+и проверки покрытия репозитория. Подготовьте каталог проверенной версии
+по перечню выше. Сверьте библиотеки с манифестом активного анализатора,
+запишите его ревизию в `source`. Код принадлежит администратору, отдельный
+каталог результатов с правами 0700 — пользователю анализатора. Проверьте
+`collect` и `report` изолированно. Переключите ссылку `current` и включите
+таймер. Проверьте следующий запуск и состояние Console и анализатора.
+При смене версии анализатора повторите проверку с чистой историей диагностики.
+
+**Откат.** Отключите только `ghostroute-traffic-opportunities.timer`,
+дождитесь выхода задания и верните совместимую версию. При полном удалении
+уберите только его файлы systemd, код и приватный результат, затем обновите
+конфигурацию systemd. После остановки последний файл остаётся на диске.
+Основной сбор, история качества, Console и роутер работают независимо.

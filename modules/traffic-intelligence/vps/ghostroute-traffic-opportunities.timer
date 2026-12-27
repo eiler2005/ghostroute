@@ -1,0 +1,9 @@
+[Unit]
+Description=Review the last verified traffic polls after the five-minute feed
+
+[Timer]
+OnCalendar=*-*-* *:04/5:20 UTC
+AccuracySec=3s
+
+[Install]
+WantedBy=timers.target

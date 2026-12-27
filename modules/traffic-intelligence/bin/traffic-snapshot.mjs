@@ -75,13 +75,13 @@ function openInput(path) {
   return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 }
 
-function readPair(pair, generatedAt, previous) {
+function readPair(pair, generatedAt, previous, limit = PAIR_LIMIT) {
   const factsFd = openInput(pair.facts);
   try {
     const evidenceFd = openInput(pair.evidence);
     try {
       const factsStat = regular(factsFd), evidenceStat = regular(evidenceFd);
-      if (factsStat.size + evidenceStat.size > BigInt(PAIR_LIMIT)) throw new Error();
+      if (factsStat.size + evidenceStat.size > BigInt(limit)) throw new Error();
       // The publisher's stamp identifies the pair. Avoid loading large snapshots again on each poll.
       if (previous === generatedAt) return null;
       const facts = readJson(factsFd, factsStat), evidence = readJson(evidenceFd, evidenceStat);
@@ -133,7 +133,7 @@ function readLatest(output) {
   }
 }
 
-function publish(output, result) {
+export function publish(output, result) {
   const staged = `${output}.${randomUUID()}.tmp`;
   const fd = openSync(staged, "wx", 0o600);
   try {
@@ -148,6 +148,15 @@ function publish(output, result) {
   } finally {
     rmSync(staged, { force: true });
   }
+}
+
+// A diagnostic reader must use the identical pair and file checks as the watch.
+export function readDiagnosticPair(input) {
+  const { pair, generatedAt } = newestPair(input);
+  const { facts, factsStat, evidenceStat } = readPair(pair, generatedAt, null, 64 * 1024 * 1024);
+  return { facts, stillCurrent: () => newestPair(input).generatedAt === generatedAt &&
+    unchanged(factsStat, lstatSync(pair.facts, { bigint: true, throwIfNoEntry: false })) &&
+    unchanged(evidenceStat, lstatSync(pair.evidence, { bigint: true, throwIfNoEntry: false })) };
 }
 
 function snapshot() {
@@ -196,10 +205,12 @@ function snapshot() {
   return 0;
 }
 
-try {
-  process.exitCode = snapshot();
-  if (process.exitCode === 2) console.log("Traffic snapshot waiting for a complete newer pair.");
-} catch {
-  console.error("Traffic snapshot could not be processed.");
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    process.exitCode = snapshot();
+    if (process.exitCode === 2) console.log("Traffic snapshot waiting for a complete newer pair.");
+  } catch {
+    console.error("Traffic snapshot could not be processed.");
+    process.exitCode = 1;
+  }
 }

@@ -317,6 +317,7 @@ restart. An observation still held only in router RAM can be lost.
 | Router USB | Entware, service files and logs, counter history, isolated-channel SQLite, JSONL export and cursors | [Channel intervals and gaps](maintenance-and-retention.md#what-can-be-cleaned) expire after eight days. Services manage their own logs. |
 | VPS, Console SQLite | Imported facts, client history and prepared totals | [Retention by table](maintenance-and-retention.md#console-traffic-policy) ranges from short-lived detail to 14 days of history and 31 days of daily budget totals. |
 | VPS, private quality history | Verified intervals, detailed reports and compact daily counts | [Traffic Intelligence](traffic-publication.md#daily-checks) retains seven days of detail and daily summaries for comparisons up to 90 days. |
+| VPS, private [recognition diagnostics](../modules/traffic-intelligence/docs/opportunities.md) | Read-only feed and quality history → reasons and candidate scenarios | Each refresh retains up to 288 polls over 24 hours. Exact names are restricted to operator review. No feedback into routing, release scores or Console. |
 
 ## Управление и хранение состояния
 
@@ -332,6 +333,7 @@ restart. An observation still held only in router RAM can be lost.
 | USB роутера | Entware, файлы и журналы служб, история счётчиков, SQLite отдельных каналов | База, JSONL и позиции чтения связаны. [Интервалы и пропуски](maintenance-and-retention.md#what-can-be-cleaned) хранятся восемь дней. У журналов служб свои сроки. |
 | SQLite на VPS | Импортированные факты, история и готовые итоги Console | Подробности удаляются раньше. [Сводки](maintenance-and-retention.md#console-traffic-policy) доступны до 14 дней, суточные итоги для бюджета — до 31 дня. |
 | Отдельная история качества на VPS | Подтверждения опросов, отчёты и суточные суммы | [Подробности за семь дней](traffic-publication.md#ежедневные-проверки) и сравнение по сводкам за 14, 30 и 90 дней. |
+| VPS, закрытый [разбор распознавания](../modules/traffic-intelligence/docs/opportunities.md#ru) | Из тех же данных и журнала качества получаем причины пропусков и оценку кандидатов | После обновления остаётся до 288 опросов за сутки. Имена доступны только оператору. Расчёт не меняет маршруты, оценки релиза и данные Console. |
 
 ### Доступ и резервные копии
 

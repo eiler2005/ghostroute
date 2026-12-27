@@ -12,6 +12,7 @@ on the VPS and supplies [Console](../ghostroute-console/README.md) and the CLI.
 | [Watcher](bin/traffic-watch.mjs) | Verified pairs → recent evidence, types and release quality | Изолированный процесс проверяет пару без сетевого доступа |
 | [Accounting](lib/accounting/) | Counters and facts → client totals, attribution and history | Библиотека работает внутри сборщика. Только сборщик записывает итоги в SQLite |
 | [Quality](bin/release-quality.mjs) · [catalog review](bin/catalog-gaps.mjs) | Private results → checks and proposals | Отчёты и предложения. Для изменения каталога требуется отдельное решение оператора |
+| [Recognition diagnostics](docs/opportunities.md) · [Разбор пропусков](docs/opportunities.md#ru) | Matched polls → private CLI with reasons and candidate impact | Сверяет те же байты на VPS каждые пять минут. Каталог и опубликованные доли остаются прежними |
 
 [Publication](../../docs/traffic-publication.md) · [Два цикла и пример расчёта](../../docs/traffic-publication.md#ru) · [Release Quality](../../docs/release-quality.md) · [Качество релиза](../../docs/release-quality-ru.md) · [ADR 0013](../../docs/adr/0013-release-quality.md)
 

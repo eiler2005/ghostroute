@@ -1,0 +1,10 @@
+[Unit]
+Description=Compare verified traffic evidence with the private release ledger
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=90
+ExecStart=/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh collect
