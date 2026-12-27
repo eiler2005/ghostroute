@@ -89,6 +89,14 @@ test.describe("Release Quality", () => {
     await expect(report.getByText("Processing · 1.2 s", { exact: true })).toBeVisible();
     const periods = report.locator(".quality-period");
     await expect(periods.locator("summary b")).toHaveText(["24h", "7d", "14d", "30d", "90d"]);
+    // The static proxy must receive the full SVG text even without React.
+    const markers = await report.locator("line[data-event]").evaluateAll(lines =>
+      lines.map(line => ({ kind: line.getAttribute("data-event"), text: line.querySelector("title")?.textContent })));
+    expect(markers.length).toBeGreaterThan(0);
+    for (const { kind, text } of markers) {
+      expect(text?.split(" · ")[0]).toBe(kind);
+      expect(text).toMatch(/ · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    }
     for (const period of await periods.all()) {
       await period.locator("summary").click();
       await expect(period.getByRole("img")).toHaveCount(4);
@@ -1313,14 +1321,18 @@ test("mobile navigation works with native links and a single search field", asyn
 });
 
 test("empty flow searches preserve selected filters until reset, including desktop mode", async ({ page, isMobile }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
   await page.goto("/traffic?desktop=1");
   const form = page.getByRole("form", { name: "Filters" });
   await form.locator("[name=route]").selectOption("VPS");
   const channel = form.locator("[name=channel]");
   const chosen = (await channel.selectOption({ index: 1 }))[0];
   await form.getByRole("textbox").fill("no-such-destination.invalid");
+  await expect(form.locator("[name=route]")).toHaveValue("VPS");
   await form.getByRole("button").click();
   await expect(page.getByText("No traffic rows", { exact: true })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("route")).toBe("VPS");
   expect(new URL(page.url()).pathname).toBe("/traffic");
   if (isMobile) expect(new URL(page.url()).searchParams.get("desktop")).toBe("1");
   await expect(channel).toHaveValue(chosen);
@@ -1330,6 +1342,7 @@ test("empty flow searches preserve selected filters until reset, including deskt
   await expect(channel).toHaveValue("all");
   await expect(form.locator("[name=route]")).toHaveValue("all");
   await expect(form.getByRole("textbox")).toHaveValue("");
+  expect(errors).toEqual([]);
 });
 
 test("desktop filters follow the available data on each screen", async ({ page }) => {

@@ -46,6 +46,10 @@ device counter. The warning below makes the differing scopes visible.
 
 </details>
 
+Flow Explorer keeps the selected route and channel when a search has no
+matches. Use **Reset filters** to start over. On the release quality chart,
+each event marker includes the event type and UTC time in the initial page.
+
 ## Profiles and connections
 
 Choose a profile in **Apps** or **Clients**. The Apps inventory includes

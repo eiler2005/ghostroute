@@ -39,7 +39,7 @@ function Plot({ period, label, keys, events, limit = 100, activity = false }: {
         <line key={i} x1={x(e.time)} x2={x(e.time)} y1="0" y2="100" strokeDasharray="4 3"
           data-event={e.kind} stroke={e.kind === "activation" ? "#79bfff" : e.kind === "catalog" ? "#ffbd69" :
             e.kind === "recovered" ? "#62e6bc" : "#ff8080"}>
-          <title>{e.kind} · {new Date(e.time).toISOString()}</title>
+          <title>{`${e.kind} · ${new Date(e.time).toISOString()}`}</title>
         </line>
       ))}
       {keys.map(key => {
