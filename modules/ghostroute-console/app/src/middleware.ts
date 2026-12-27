@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 const mobileRoutes: Record<string, string> = {
   "/": "/m",
+  "/preview": "/m/preview",
   "/traffic": "/m/traffic",
   "/dns": "/m/dns",
   "/clients": "/m/clients",

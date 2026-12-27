@@ -1270,3 +1270,43 @@ test("Apps keeps the clicked inventory ID when two clients share an observed ali
   await expect(active).toHaveCount(1);
   await expect(active).toHaveAttribute("href", /client=192\.0\.2\.90/);
 });
+
+test.describe("Opt-in Console preview", () => {
+  test.use({ javaScriptEnabled: false, baseURL: "http://127.0.0.1:3218" });
+
+  test("client activity keeps measurements and profile connections isolated", async ({ page, isMobile }) => {
+    await page.goto("/preview");
+    const path = isMobile ? "/m/preview" : "/preview";
+    expect(new URL(page.url()).pathname).toBe(path);
+    const panel = page.getByRole("region", { name: "Client activity" });
+    await expect(panel.getByRole("combobox")).toHaveValue("test-iphone-heavy");
+    await expect(panel.locator(".xp-grid")).toHaveCSS("display", "grid");
+    await expect(panel).not.toContainText("ip-only-dns.example.invalid");
+    await expect(panel.locator("progress")).toHaveCount(2);
+    const app = panel.locator("#app-list .xp-row").filter({ hasText: "Telegram" });
+    const volume = await app.locator("b").innerText();
+    await app.click();
+    const domains = panel.locator("#domain-list .xp-row");
+    await expect(domains).toHaveCount(1);
+    await expect(domains).toContainText("fixture.telegram.org");
+    await expect(domains.locator("b")).toHaveText(volume);
+    await panel.getByRole("link", { name: "Latest", exact: true }).click();
+    await expect(domains).toHaveCount(1);
+    await expect(panel.getByRole("combobox")).toHaveValue("test-iphone-heavy");
+    for (const profile of ["C", "anyT"]) {
+      await panel.getByRole("combobox").selectOption("fixture-profile-" + profile);
+      await panel.getByRole("button", { name: "Show" }).click();
+      await expect(panel).toContainText("recorded connections");
+      await expect(panel).not.toContainText("fixture.telegram.org");
+      await expect(panel).toContainText(profile === "C" ? "meet.google.com" : "separate.example.invalid");
+      await expect(panel).not.toContainText(profile === "C" ? "separate.example.invalid" : "meet.google.com");
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    }
+    await domains.first().click();
+    await expect(page.locator("#client-usage")).toContainText("separate.example.invalid");
+    await page.goto(path + "?device=not-a-client");
+    await expect(page.locator("#explore")).toContainText("No matching client");
+    await page.goto(isMobile ? "/m" : "/");
+    await expect(page.locator("#review")).toHaveCount(0);
+  });
+});

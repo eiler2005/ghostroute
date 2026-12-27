@@ -34,11 +34,13 @@ export async function ConsoleShell({
   model,
   filters,
   keep,
+  preview = false,
   children,
 }: {
   active: string;
   model: ConsoleModel;
   filters: ConsoleFilters;
+  preview?: boolean;
   keep?: Record<string, string | undefined>;
   children: React.ReactNode;
 }) {
@@ -80,7 +82,7 @@ export async function ConsoleShell({
   if (filters.channel && filters.channel !== "all") channels.add(filters.channel);
   const hasFilters = Boolean(filters.trafficClass && filters.trafficClass !== "all");
   const filterForm = (
-    <form action={active} key={JSON.stringify(filters)} className="filters page-filters" aria-label="Filters">
+    <form action={preview ? "/preview" : active} key={JSON.stringify(filters)} className="filters page-filters" aria-label="Filters">
       {desktop && <input type="hidden" name="desktop" value="1" />}
       {Object.entries(keep || {}).map(([key, value]) => value && <input type="hidden" name={key} value={value} key={key} />)}
       {active === "/" ? <input type="hidden" name="period" value={filters.period || "today"} /> : active !== "/catalog" && (
@@ -148,6 +150,7 @@ export async function ConsoleShell({
         <header className="topbar">
           <h1>{active === "/intelligence" ? "Traffic Intelligence" : title}</h1>
           <div className="system-status">
+            {preview && <a className="compare" href={desktopPath("/")}>Original ↗</a>}
             <details className="snapshot-info">
               <summary className={`freshness freshness-${model.freshnessStatus}`} title={freshnessTitle}>
                 <Activity size={16} aria-hidden="true" />
@@ -178,11 +181,18 @@ export async function ConsoleShell({
             <nav className="period-tabs" aria-label="Traffic period">
               {["today", "week", "month"].map(period => {
                 const params = new URLSearchParams({ period });
+                if (preview && keep?.device) params.set("device", keep.device);
                 if (filters.trafficClass && filters.trafficClass !== "all") params.set("trafficClass", filters.trafficClass);
                 if (desktop) params.set("desktop", "1");
-                return <a key={period} href={`/?${params}`} aria-current={(filters.period || "today") === period ? "page" : undefined}>{period}</a>;
+                return <a key={period} href={`${preview ? "/preview" : "/"}?${params}`} aria-current={(filters.period || "today") === period ? "page" : undefined}>{period}</a>;
               })}
             </nav>
+            {preview && <nav className="jump-nav" aria-label="Dashboard sections">
+              <a className="xp-direct" href="#explore">Apps & domains</a>
+              <a href="#channels">Channels</a>
+              <a href="#rankings">Rankings</a>
+              <a href="#system">Health</a>
+            </nav>}
             <details className="overview-filters" open={hasFilters}>
               <summary><SlidersHorizontal size={15} />Filters<ChevronDown size={14} /></summary>
               {filterForm}

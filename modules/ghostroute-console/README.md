@@ -24,6 +24,34 @@ Apps and Domains views, client isolation, filters and drilldown.
 [Traffic quality](../../docs/traffic-quality.md) defines the byte accounting
 and release checks.
 
+## Experimental dashboard
+
+Open `/preview` or `/m/preview` in the authenticated Console. The regular
+dashboards stay at `/` and `/m`. In **Apps & domains**, choose a client
+and select **Show**. Select an app to narrow the domains, or **Latest**
+to sort by last observed interval. The selector lists up to 100 active
+clients. Open Clients for the full inventory. The mobile overview covers
+today. Desktop uses the selected period and traffic class.
+
+The preview uses the same prepared measurements as Clients. App and domain
+shares overlap. Profile activity may show connections only. Background
+activity is possible and a DNS query alone does not establish a visit.
+The preview adds no collection, classification or storage changes.
+To leave the experiment, open the regular dashboard. To remove the routes,
+redeploy the prior reviewed revision using the [UI rollback procedure](docs/operator-runbook.md#console-ui-release-and-git-rollback).
+
+## Экспериментальная сводка
+
+Откройте `/preview` или `/m/preview` после входа в Console. В разделе
+**Apps & domains** выберите клиента и нажмите **Show**. Выбор приложения
+ограничивает список доменов. **Latest** сортирует по последнему интервалу
+наблюдения. В списке до 100 активных клиентов, полный перечень доступен
+в Clients. На телефоне показаны данные за сегодня.
+
+Доли приложений и доменов могут пересекаться. Для профилей без измеренных
+байтов доступно число соединений. Запрос DNS сам по себе не подтверждает
+посещение сайта. Обычные панели остаются по адресам `/` и `/m`.
+
 ### Collector ownership and freshness
 
 Use the [traffic reset procedure](docs/operator-runbook.md#explicit-traffic-history-reset)
