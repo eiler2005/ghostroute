@@ -95,7 +95,10 @@ and the routing/app surfaces, see
   these boundaries exist.
 - **Testing** — a layered pyramid (static contract checks -> mock/fixture
   integration -> Console smoke -> Playwright e2e), CI-gated on every push/PR via
-  [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Health tooling is
+  [`.github/workflows/ci.yml`](.github/workflows/ci.yml). The
+  [80% coverage gate](docs/testing.md#code-coverage) checks Python and Node
+  together and each of Traffic Intelligence and Console. Ruby accounting,
+  Go channel statistics and C DNS have separate checks. Health tooling is
   driven end-to-end against stubbed `ssh`/`vault`/`curl` (see
   [`docs/testing.md`](docs/testing.md)).
 - **Security & privacy** — secrets stay out of git (Ansible Vault), a

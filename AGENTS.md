@@ -315,6 +315,21 @@ hidden assumptions, over-engineering, broad diffs, and weak verification.
 
 ## Checks
 
+- Require at least **80% line coverage** for production code in the repository.
+  Run `./tests/run-code-coverage.sh` for Python and Node, including files
+  with zero hits. It checks the combined measured sources and the Traffic
+  Intelligence and Console modules separately. Run `./tests/run-native-coverage.sh`
+  for independent Ruby accounting, Go channel statistics and C DNS thresholds.
+  Keep stricter module targets.
+  See [scope and gaps](docs/testing.md#code-coverage) before quoting results.
+  For runtimes without a line tracer require behavior fixtures and disclose
+  the unmeasured surface. Never count source inspections as executed lines.
+  Do not lower the threshold or exclude a failing source to pass a build.
+  Keep this metric separate from the fraction of traffic attributed to apps.
+- For per-client app changes verify the client key, lane, period and evidence
+  type on desktop and mobile. Test both supported connection events and
+  counters with no destination. No connection count implies measured bytes.
+
 Prefer the narrowest check that proves the change. Useful safe checks:
 
 ```bash

@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 case "${1:-}" in
   --usb)
     echo '[traffic/usb] Local spool, counters and USB observer fixtures'
-    for fixture in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport mobile_reality_accounting; do
+    for fixture in isolated_channel_snapshot isolated_channel_store isolated_channel_collector channel_d_spool channel_transport mobile_reality_accounting activate_anyt_stats activate_snell_stats amn_counters channel_d_log channel_d_profiles; do
       python3 "$ROOT/modules/traffic-observatory/tests/test_$fixture.py"
     done
     bash "$ROOT/modules/traffic-observatory/tests/test-isolated-channel-evidence.sh"
@@ -68,7 +68,7 @@ case "${1:-}" in
   --code-coverage)
     echo '[traffic/code-coverage] Traffic Intelligence library exercised by module, evidence and SQLite integration tests'
     cd "$ROOT/modules/ghostroute-console/app"
-    node --test --experimental-test-coverage --test-coverage-include='**/modules/traffic-intelligence/lib/**/*.mjs' \
+    node --test --experimental-test-coverage --test-coverage-lines=80 --test-coverage-include='**/modules/traffic-intelligence/lib/**/*.mjs' \
       ../../traffic-intelligence/tests/*.test.mjs ../../../tests/test-traffic-{quality,type-summary,streams}.mjs tests/*.test.mjs
     ;;
   --lab)

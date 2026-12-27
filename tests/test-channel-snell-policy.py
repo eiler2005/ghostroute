@@ -2,6 +2,7 @@
 import copy
 import importlib.util
 import hashlib
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -16,6 +17,47 @@ runtime_spec.loader.exec_module(runtime)
 
 
 class RuntimeRecoveryTests(unittest.TestCase):
+    def test_stats_and_connection_events_survive_policy_reload(self):
+        # Run the real watcher against a fake filesystem and child process.
+        # A malformed optional stats file must not remove client identities.
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = {'slots': [{'port': 1}], 'cover': 'example.invalid'}
+            (root / 'settings.json').write_text(json.dumps(settings))
+            (root / 'config.json').write_text('{}')
+            opts = root / 'observability.json'
+            opts.write_text('{"stats_listen":"fixture","connection_events":true}')
+            anyt, policy = Mock(), Mock()
+            anyt.stats_api.return_value = {'fixture': True}
+            anyt.connection_logging.side_effect = lambda cfg, value: value.get('connection_events')
+            policy.project.side_effect = lambda *_: {'outbounds': [{'tag': 'fixture'}], 'slots': settings['slots']}
+            snapshots = []
+            def tick(_):
+                snapshots.append(json.loads((root / 'policy.json').read_text()))
+                self.assertTrue((root / 'healthy').exists())
+                if len(snapshots) == 1:
+                    opts.write_text('[]')
+                else:
+                    raise SystemExit
+            with patch.object(runtime, 'BASE', root), patch.object(runtime, 'RUN', root), \
+                    patch.object(runtime, 'EVENTS', root / 'lifecycle.jsonl'), \
+                    patch.object(runtime, 'Path', side_effect=lambda p: root / Path(p).name), \
+                    patch.object(runtime, 'signal'), patch.object(runtime, 'load', side_effect=[anyt, policy]), \
+                    patch.object(runtime, 'subprocess') as commands, patch.object(runtime.time, 'sleep', tick):
+                commands.Popen.return_value.poll.return_value = None
+                with self.assertRaises(SystemExit):
+                    runtime.watch()
+            expected = ['snell-lab-' + str(i) for i in range(1, 4)]
+            anyt.stats_api.assert_called_once_with('fixture', expected, expected, ['fixture'])
+            anyt.compact_connection_log.assert_called_once_with(root / 'policy.log')
+            self.assertEqual(snapshots[0].pop('experimental'), {'fixture': True})
+            self.assertEqual(snapshots[0], snapshots[1])
+            self.assertEqual(snapshots[1]['slots'], settings['slots'])
+            self.assertEqual(commands.Popen.call_count, 2)
+            self.assertEqual(commands.Popen.return_value.terminate.call_count, 2)
+            self.assertFalse((root / 'healthy').exists())
+            self.assertFalse((root / 'watch.pid').exists())
+
     def test_strict_egress_selects_only_a_pinned_engine(self):
         with TemporaryDirectory() as directory:
             base = Path(directory)

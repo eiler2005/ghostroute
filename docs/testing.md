@@ -19,6 +19,50 @@ router runtime hooks and a Node/SQLite Console. The test strategy is built so th
 **contract** of each layer can be verified **offline, deterministically, and in
 CI**, without touching a live router or VPS.
 
+## Code coverage
+
+The repository floor is **80%**. The automated checks run on pushes and pull
+requests. Install Console dependencies with
+`npm --prefix modules/ghostroute-console/app ci` and install the matching
+Chromium and WebKit browsers. Use the Python and Node versions in CI.
+
+| Command | What blocks a release |
+|---|---|
+| `./tests/run-code-coverage.sh` | Below 80% of the combined measured lines, or below 80% in Traffic Intelligence or Console separately. Empty Python, Node or mapped desktop/mobile results also fail. |
+| `./tests/run-native-coverage.sh` | Below 80% in any of three independent reports. Ruby measures the traffic accounting libraries by line, Go measures channel statistics by statement and LLVM measures the compiled DNS fixtures by line. Requires Ruby, Go, Clang and LLVM. |
+| `./tests/run-traffic.sh --code-coverage` | Quick V8 check of the loaded Traffic Intelligence library. Keep the higher targets for changed data processing code. |
+
+The full line check runs the fast fixtures, optional channel and USB tests,
+Mac guard unit tests, Node integration and seeded GUI suites. It creates a
+temporary virtual environment and a private copy of the app for server source
+maps. Dependencies may need network access. No deployment credentials or live
+router are required. The production build does not publish these maps.
+
+The denominator includes production JS, TS, TSX and Python in `modules/`,
+`ansible/` and `scripts/`, including Python entrypoints without an extension.
+V8 hits are merged once per original line across unit and server runs.
+Nonblank source lines count except comment prefixes. Python uses executable
+statements from coverage.py. Unloaded files count as zero. Test harnesses,
+declarations, app build configuration and generated dependencies are excluded.
+The gate compares integer counts before rounding. Each module is listed so
+that gaps remain visible even if the combined percentage passes.
+
+The mapped lines cover Next.js server rendering. Browser hydration is outside
+that measurement. Ruby and compiler reports use their own denominators.
+Shell and embedded scripts, Swift, the separate tunnel probe, live socket paths excluded
+from the DNS fixture and deployment templates are outside the automated line
+total. Keep their behavioral and platform checks. A static text match never
+counts as an executed line. Report the scope with every percentage.
+
+**По-русски.** Порог покрытия кода 80% проверяется по общему числу измеряемых
+строк JS, TS, TSX и Python и отдельно для Traffic Intelligence и Console.
+Файл без вызовов даёт ноль покрытых строк. Повторный запуск строки не увеличивает
+результат. Для утилиты статистики Go и автономного кода DNS на C действуют
+отдельные пороги 80%. Shell, Ruby, Swift, встроенные сценарии, шаблоны, отдельная
+туннельная проба и работа DNS с реальным сокетом в общий процент не входят.
+Для них сохраняются функциональные проверки. Распознавание доменов и приложений
+измеряется независимо от покрытия кода.
+
 ## Test pyramid
 
 ### Traffic accounting
@@ -142,13 +186,15 @@ not routing verification.
 
 ## CI
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs two jobs on every
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs three jobs on every
 push and pull request:
 
 1. **Repo checks** installs Python and Node, the Ansible and Console dependencies,
    `ripgrep`, `rsync` and Ruby, then runs `./tests/run-fast.sh`.
 2. **Console smoke** installs Playwright Chromium and WebKit and runs
    `./tests/run-smoke.sh`, uploading traces on failure.
+3. **Runtime line coverage** runs the native and combined checks above. Raw
+   reports and test source maps stay in temporary storage.
 
 Manual workflow dispatch also runs the desktop Chromium performance job.
 

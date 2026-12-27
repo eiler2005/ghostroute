@@ -7,6 +7,9 @@
 *.icns binary
 *.ts text eol=lf
 *.tsx text eol=lf
+*.j2 text eol=lf
+modules/**/fixtures/** text=auto eol=lf
+tests/fixtures/** text=auto eol=lf
 .github/workflows/*.yml text eol=lf
 deploy.sh text eol=lf
 verify.sh text eol=lf

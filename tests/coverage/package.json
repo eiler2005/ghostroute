@@ -1,0 +1,7 @@
+{
+  "name": "ghostroute-test-coverage",
+  "private": true,
+  "dependencies": {
+    "v8-to-istanbul": "9.3.0"
+  }
+}

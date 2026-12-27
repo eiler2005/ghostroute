@@ -204,6 +204,19 @@ test('only observed profile events contribute, including across replay and expir
     }
   }
   assert.equal(JSON.stringify(data).includes('192.0.2.'), false);
+  // The same key can own several lanes. The upper bound is exclusive and
+  // replaying an event moves neither its day nor its owning profile.
+  insert.run('next-channel', channels[1], 'key0', 'www.youtube.com', 'Direct', T(2), 'observed', 0);
+  const next = prepareProfileActivity(db, T(2), T(3));
+  assert.equal(next.length, 1);
+  assert.equal(next[0].client_key, 'key0');
+  assert.equal(profileUsage(next[0].groups, { filters: { channel: channels[0] } }).appCount, 0);
+  const combined = prepareProfileActivity(db, T(1), T(3)).find(row => row.client_key === 'key0');
+  for (const [channel, label] of [[channels[0], 'Google Meet'], [channels[1], 'YouTube']]) {
+    const lane = profileUsage(combined.groups, { filters: { channel } });
+    assert.deepEqual(lane.rows.map(row => [row.label, row.connections]), [[label, 1]]);
+  }
+  assert.equal(profileUsage(combined.groups, { recent: true }).rows[0].label, 'YouTube');
   db.exec('delete from traffic_facts');
   assert.deepEqual(prepareProfileActivity(db, T(1), T(2)), []);
 });

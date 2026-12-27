@@ -30,6 +30,54 @@ def sample(up, down, client=1, identity=1):
 
 
 class LabTest(unittest.TestCase):
+    def test_native_labels_require_full_evidence_and_release_all_flows(self):
+        native = Mock()
+        native.ffi.string.side_effect = lambda value, *args: value
+        native.lib.engine_lib_ndpi_version.return_value = b"5.0-test"
+        native.ffi.new.return_value.src_ip = [0]
+        native.ffi.new.return_value.dst_ip = [0]
+        native.lib.meter_update_flow.return_value = 0
+        packet = struct.pack("!BBHHHBBH4s4sHHHH", 0x45, 0, 29, 1, 0, 64, 17, 0,
+                             socket.inet_aton(CLIENT), socket.inet_aton(REMOTE),
+                             11111, 3478, 9, 0) + b"x"
+        with patch.dict("sys.modules", {"_lib_engine": native}):
+            engine = dpi.Engine()
+            for slot, (guessed, confidence, label) in enumerate((
+                    (False, dpi.FULL_DPI, b"STUN"), (True, dpi.FULL_DPI, b"Video"),
+                    (False, dpi.FULL_DPI-1, b"Video"), (False, dpi.FULL_DPI, b"Unknown"))):
+                native.lib.meter_initialize_flow.return_value = Mock(
+                    guessed=guessed, confidence=confidence, application_name=label)
+                for tick in range(dpi.PER_FLOW + 3):
+                    engine.add(slot, packet, tick)
+                self.assertEqual(engine.flows[slot][1], dpi.PER_FLOW)
+            self.assertEqual(engine.finish(), {0: "STUN"})
+            self.assertEqual(native.lib.meter_free_flow.call_count, 4)
+            native.lib.dissector_cleanup.assert_called_once_with(engine.ctx)
+            self.assertFalse(engine.flows)
+            native.lib.engine_lib_ndpi_version.return_value = b"incompatible"
+            with self.assertRaisesRegex(ValueError, "version"):
+                dpi.Engine()
+
+    def test_partial_native_samples_never_publish_guessed_usage(self):
+        for dropped, limit, expected in ((0, 2, "ok"), (1, 2, "incomplete"), (0, 1, "incomplete")):
+            with self.subTest(dropped=dropped, limit=limit), \
+                    patch.object(dpi, "socket") as network, patch.object(dpi, "resource"), \
+                    patch.object(dpi, "os") as system, patch.object(dpi, "attach"), \
+                    patch.object(dpi, "Engine") as create, patch.object(dpi, "MAX_PACKETS", limit), \
+                    patch.object(dpi, "time") as clock:
+                clock.monotonic.side_effect = [0, 0.1, 2]
+                sock = network.socket.return_value.__enter__.return_value
+                sock.recv.return_value = b"invalid"
+                sock.getsockopt.return_value = struct.pack("=II", 1, dropped)
+                create.return_value.flows = {}
+                create.return_value.finish.return_value = {}
+                result = dpi.collect([], {}, 1)
+                self.assertEqual(result["status"], expected)
+                if expected == "incomplete":
+                    self.assertEqual(result, {"status": "incomplete"})
+                sock.recv.assert_called_once_with(dpi.MAX_LEN)
+                system.setuid.assert_called_once_with(65534)
+
     def setUp(self):
         self.before = sample(10, 20)
         self.after = sample(50, 80)

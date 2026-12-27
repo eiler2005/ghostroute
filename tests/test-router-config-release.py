@@ -70,10 +70,18 @@ class Release(unittest.TestCase):
         self.candidate = self.root / "candidate config.json"
         self.candidate.write_bytes(b"valid")
         self.candidate.chmod(0o600)
-        source = (ANSIBLE / "scripts/router-config-release.py").read_text()
         self.script = self.root / "release.py"
-        self.script.write_text(source.replace("/tmp/ghostroute-egress-emergency.lock", str(self.lock))
-                               .replace("/opt/etc/ghostroute-egress-emergency", str(self.base)))
+        # Import the real entrypoint. Override its resources before calling main
+        # so a change in a path literal cannot silently escape this fixture.
+        self.script.write_text(f"""import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('release', {str(ANSIBLE / 'scripts/router-config-release.py')!r})
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+release.LOCK = Path({str(self.lock)!r})
+release.BASE = Path({str(self.base)!r})
+release.main()
+""")
         self.log = self.root / "actions"
         self.log.touch()
         self.init = self.root / "init"

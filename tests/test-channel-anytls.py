@@ -349,6 +349,74 @@ class SecondClientTests(unittest.TestCase):
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_optional_stats_keep_client_keys_distinct_even_if_listener_is_busy(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(runtime, 'BASE', Path(temp)), \
+                patch.object(runtime, 'RUN', Path(temp)), patch.object(runtime, 'SOURCE', Path(temp) / 'source'), \
+                patch.object(runtime, 'policy_module', return_value=policy), patch.object(runtime, 'call') as check, \
+                patch.object(policy, 'stats_listener_available') as available:
+            root = Path(temp)
+            clients = settings()
+            clients['users'].append({'name': 'lab-client-02', 'password': 'fixture-second-' * 4})
+            users = [user['name'] for user in clients['users']]
+            runtime.SOURCE.write_text(json.dumps(fixtures['render']()))
+            (root / 'settings.json').write_text(json.dumps(clients))
+            (root / runtime.STRICT_HYBRID_MARKER).touch()
+            opts = root / 'observability.json'
+            opts.write_text('{"connection_events":true,"stats_listen":"127.0.0.1:12345"}')
+            available.return_value = True
+            runtime.refresh_policy()
+            path = root / 'policy.json'
+            config = json.loads(path.read_text())
+            stats = config.pop('experimental')['v2ray_api']['stats']
+            self.assertEqual(stats['users'], users)
+            self.assertEqual(config['log']['level'], 'info')
+            self.assertEqual(runtime.status()['clients_configured'], 2)
+            self.assertTrue(runtime.status()['source_current'])
+            available.return_value = False
+            runtime.refresh_policy()
+            self.assertEqual(json.loads(path.read_text()), config)
+            opts.write_text('[]')
+            runtime.refresh_policy()
+            fallback = json.loads(path.read_text())
+            self.assertNotIn('experimental', fallback)
+            for name in ('route', 'inbounds', 'outbounds'):
+                self.assertEqual(fallback[name], config[name])
+            check.side_effect = lambda *_: runtime.SOURCE.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'changed during projection'):
+                runtime.refresh_policy()
+            self.assertEqual(json.loads(path.read_text()), fallback)
+            self.assertFalse((root / 'policy.next.json').exists())
+            self.assertFalse(runtime.status()['source_current'])
+
+    def test_healthy_start_requires_memory_and_both_owners_before_accepting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            s = settings()
+            (root / runtime.STRICT_HYBRID_MARKER).touch()
+            (root / 'settings.json').write_text(json.dumps(s))
+            (root / 'policy.json').write_text(json.dumps(policy.project(fixtures['render'](), s, strict_hybrid=True)))
+            (root / 'source').write_bytes(b'fixture')
+            (root / 'policy.source.sha256').write_text(runtime.digest(root / 'source'))
+            for key in ('certificate_path', 'key_path'):
+                (root / Path(s[key]).name).touch()
+            mem = root / 'meminfo'
+            mem.write_text('MemAvailable: 100000 kB\n')
+            with patch.object(runtime, 'RUN', root), patch.object(runtime, 'BASE', root), \
+                    patch.object(runtime, 'SOURCE', root / 'source'), patch.object(runtime, 'policy_environment'), \
+                    patch.object(runtime, 'Path', side_effect=lambda p: root / Path(p).name), \
+                    patch.object(runtime, 'call', return_value=subprocess.CompletedProcess([], 0, '', '')) as command, \
+                    patch.object(runtime, 'input_signature', return_value='fixture'), patch.object(runtime, 'check_port'), \
+                    patch.object(runtime, 'spawn') as spawn, patch.object(runtime, 'ready', return_value=True), \
+                    patch.object(runtime, 'owned_pid', side_effect=lambda _: (root / 'owned.json').exists()):
+                with self.assertRaisesRegex(ValueError, 'Insufficient memory'):
+                    runtime.start()
+                spawn.assert_not_called()
+                self.assertFalse((root / 'owned.json').exists())
+                mem.write_text('MemAvailable: 210000 kB\n')
+                runtime.start()
+                self.assertEqual([call.args[0] for call in spawn.call_args_list], ['policy', 'watch'])
+                command.assert_called_with('iptables', '-I', runtime.CHAIN, '1', '-j', 'ACCEPT')
+
     def test_port_check_rejects_active_listener(self):
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)

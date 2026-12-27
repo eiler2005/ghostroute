@@ -31,6 +31,75 @@ fixtures = runpy.run_path(str(ROOT / 'tests/test-sensitive-sites.py'))
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_isolated_start_accounts_for_peers_and_rolls_back_an_incomplete_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = fixture_bundle(root)
+            raw = ipc_state(settings) + 'last_handshake_time_sec=0\nlast_handshake_time_sec=123\n'
+            net = root / 'net'
+            for name in (runtime.TUN, runtime.IFACE):
+                (net / name).mkdir(parents=True)
+                (net / name / 'flags').write_text('0x1')
+                (net / name / 'rp_filter').write_text('1')
+            def fake_path(path):
+                if path in ('/proc/sys/net/ipv4/conf', '/sys/class/net'):
+                    return net
+                return root / Path(path).name
+            with patch.object(runtime, 'RUN', root), patch.object(runtime, 'BASE', root), \
+                    patch.object(runtime, 'preflight'), patch.object(runtime, 'Path', side_effect=fake_path), \
+                    patch.object(runtime, 'subprocess') as commands, patch.object(runtime, 'policy_environment', return_value={}), \
+                    patch.object(runtime, 'uapi', return_value=raw), patch.object(runtime, 'os') as system, \
+                    patch.object(runtime.time, 'sleep'):
+                commands.run.return_value.returncode = 0
+                commands.Popen.return_value.pid = 222
+                # The engine socket never appears. Do not retain ownership or
+                # open the outer listener on this failed start.
+                with self.assertRaisesRegex(RuntimeError, 'timed out'):
+                    runtime.start(settings)
+                self.assertFalse((root / 'owned.json').exists())
+                self.assertFalse((root / 'engine.pid').exists())
+                allow = ('iptables', '-I', 'GR_AMN_UDP', '1', '-j', 'ACCEPT')
+                self.assertNotIn(allow, [item.args[0] for item in commands.run.call_args_list])
+                system.kill.assert_not_called()
+                (root / (runtime.IFACE + '.sock')).touch()
+                (root / 'engine.log').write_bytes(b'x' * (1024 * 1024 + 1))
+                with patch.object(runtime, 'owned_pid', return_value=222):
+                    runtime.start(settings)
+                    result = runtime.status()
+                    self.assertEqual(result['configured_peers'], len(settings['peers']))
+                    self.assertEqual(result['peers_with_handshake'], 1)
+                    self.assertEqual(result['wire_profile'], settings['wire_profile'])
+                    self.assertEqual(commands.run.call_args.args[0], allow)
+                    self.assertEqual((root / 'engine.log').stat().st_size, 0)
+                    with self.assertRaisesRegex(RuntimeError, 'already owns'):
+                        runtime.start(settings)
+
+    def test_preflight_rejects_busy_resources_and_memory_pressure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            s = fixture_bundle(root)
+            (root / 'amneziawg-go').touch()
+            (root / 'source').write_bytes(b'fixture')
+            (root / 'policy.source.sha256').write_text(hashlib.sha256(b'fixture').hexdigest())
+            mem = root / 'meminfo'
+            mem.write_text('MemAvailable: 100000 kB\n')
+            responses = {('iptables', '-S', 'FORWARD'): '-A FORWARD -i br0 -j GR_A_EGRESS_GUARD',
+                         ('ip', '-4', 'route', 'show', 'table', 'all'): 'default via 192.0.2.1'}
+            def run(args, **kw):
+                return runtime.subprocess.CompletedProcess(args, int(args[:3] == ('ip', 'link', 'show')),
+                                                           responses.get(args, ''), '')
+            with patch.object(runtime, 'BASE', root), patch.object(runtime, 'SOURCE', root / 'source'), \
+                    patch.object(runtime, 'policy_environment'), patch.object(runtime.subprocess, 'run', run), \
+                    patch.object(runtime, 'Path', side_effect=lambda p: root / Path(p).name), \
+                    patch.object(Path, 'is_char_device', return_value=True):
+                with self.assertRaisesRegex(AssertionError, 'memory'):
+                    runtime.preflight(s)
+                mem.write_text('MemAvailable: 210000 kB\n')
+                runtime.preflight(s)
+                responses[('netstat', '-ln')] = f"udp 0 0 0.0.0.0:{s['port']}"
+                with self.assertRaisesRegex(AssertionError, 'Listener'):
+                    runtime.preflight(s)
+
     def test_strict_egress_engine_must_match_its_pin(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

@@ -17,6 +17,19 @@ Legacy expectations such as `br0 -> RC_VPN_ROUTE`, `OUTPUT -> RC_VPN_ROUTE`, or 
 
 ## What Tests Cover
 
+The [repository coverage gate](../docs/testing.md#code-coverage) runs
+`./tests/run-code-coverage.sh` and `./tests/run-native-coverage.sh`.
+The 80% floor is independent of traffic recognition and the number of cases.
+The second command enforces separate thresholds for the Ruby accounting
+libraries, Go channel statistics and C DNS sample. Its history test checks
+all nine channel labels, overlapping detail, a repeated midnight baseline
+and counter resets. Run `ruby tests/test-traffic-channel-history.rb` in isolation.
+For a focused check of the home page and per-channel client history use
+`npm --prefix modules/ghostroute-console/app run test:e2e:gui -- --grep 'Channel app history|home separates ranked'`.
+Check every supported event lane and both counter-only examples in desktop
+Chromium, mobile Chromium and iPhone WebKit. A measured destination attached
+to the right device can have bytes. A connection event can only have a count.
+
 ### Traffic layer gates
 
 | Gate | Command | Defects caught |
@@ -388,8 +401,9 @@ Run `bash tests/test-traffic-summary-midnight.sh` without operator credentials.
 
 ### Manual isolated channel accounting fixtures
 
-Run the relevant group when changing a channel adapter or its accounting
-format. These component tests exercise optional activation and per-channel
+The coverage gate runs this group through `./tests/run-traffic.sh --usb`.
+Use the individual commands below to isolate a failure after an adapter
+or accounting change. These component tests exercise optional activation and per-channel
 counter implementations in isolation. Activation tests use temporary trees
 and mocked service commands. The shared collection runner covers the evidence
 contract and the Channel D cursor, rotation and truncation checks on every run.

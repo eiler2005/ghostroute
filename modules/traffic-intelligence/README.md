@@ -275,12 +275,14 @@ rollover after raw expiry, partial history and repeated publication.
 | [Name evidence / Источники имён](tests/name-stage.test.mjs) | Disabling the app catalog preserves names and byte counts per transport. Без каталога приложений имена и объёмы байтов по протоколам сохраняются. |
 
 `./tests/run-traffic.sh --coverage` also tests the exporter boundary.
-`./tests/run-traffic.sh --code-coverage` reports V8 coverage of this library
-including the Console SQLite integrations and requires the app dependencies.
+`./tests/run-traffic.sh --code-coverage` checks the 80% V8 line floor for
+the loaded library including Console SQLite integrations. Install the app
+dependencies first. The [full gate](../../docs/testing.md#code-coverage)
+counts files the tests never load and checks each release module separately.
 Keep GUI assertions in [Console](../ghostroute-console/app/tests/e2e/dashboard-volume.spec.ts).
 
 Команда `--coverage` дополнительно проверяет обмен фактами между модулями.
-Отдельный прогон `--code-coverage` измеряет исполнение кода библиотеки
+Отдельный прогон `--code-coverage` проверяет порог 80% строк загруженной библиотеки
 с учётом интеграционных тестов SQLite и требует установленных зависимостей
 Console. Для проверки экрана используйте `./tests/run-traffic.sh --gui`.
 

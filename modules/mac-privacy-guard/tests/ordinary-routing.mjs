@@ -12,7 +12,10 @@ async function scenario(mode, initial, control='controlled_by_this_extension'){
   const context=vm.createContext({TextEncoder,TextDecoder,btoa,atob,crypto:webcrypto,
     fetch:async url=>({ok:true,json:async()=>url==='ordinary-routing.json'?{mode}:[]}),
     chrome:{runtime:{getURL:p=>p},proxy:{settings,onProxyError:{addListener(){}}},privacy:{network:{webRTCIPHandlingPolicy:setting('default'),networkPredictionEnabled:setting(true)}}}});
-  for(const file of ['pac.js','strict.js'])vm.runInContext(readFileSync(new URL('../extension/'+file,import.meta.url),'utf8'),context);
+  for(const file of ['pac.js','strict.js']){
+    const source=new URL('../extension/'+file,import.meta.url);
+    vm.runInContext(readFileSync(source,'utf8'),context,{filename:source.href});
+  }
   const guard=new context.GuardStrict(Promise.resolve([{condition:{requestDomains:['sensitive.example.org']}}]),async()=>{blocked++;},()=>{});
   await guard.loaded;
   await guard.sync({enabled:true,system_direct:true,port:10081,catalog_digest:guard.digest});

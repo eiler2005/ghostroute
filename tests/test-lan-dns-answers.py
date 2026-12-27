@@ -46,6 +46,56 @@ def packet(answers=(), question=QUESTION, client=CLIENT, port=15200, ident=17, f
 
 
 class Exchange(unittest.TestCase):
+    def test_packet_loss_before_or_after_checkpoint_does_not_create_a_full_span(self):
+        deadline = 1000
+        prefix = deadline - (dns.CAPTURE_END - dns.PREFIX_END)
+        addr = lambda direction: ("fixture", 0, direction, 0, MAC)
+        for earlier, later in ((0, 0), (1, 0), (0, 1)):
+            with self.subTest(earlier=earlier, later=later), \
+                    patch.object(socket, 'AF_PACKET', 17, create=True), patch.object(socket, 'socket') as create, \
+                    patch.object(dns.fcntl, 'ioctl', return_value=bytes(20) + LOCAL), patch.object(dns, 'dns_filter'), \
+                    patch.object(dns, 'time') as clock, patch.object(dns, 'flush', False):
+                sock = create.return_value.__enter__.return_value
+                sock.recvfrom.side_effect = [(packet(), addr(dns.HOST)), (packet([rr()]), addr(dns.OUTGOING)), socket.timeout()]
+                sock.getsockopt.side_effect = [struct.pack("=II", 2, earlier), struct.pack("=II", 0, later)]
+                clock.monotonic.side_effect = [10, 10, 11, 11, prefix, prefix, deadline]
+                clock.time.side_effect = [1000, 1001]
+                captured, stats = [], {}
+                def collect():
+                    return dns.observe({CLIENT: MAC}, deadline, check=lambda: None, stats=stats,
+                                       checkpoint=lambda events, leases: captured.append(set(events)))
+                if earlier or later:
+                    with self.assertRaisesRegex(dns.GuardStopped, "kernel_drops"):
+                        collect()
+                else:
+                    self.assertEqual(collect(), captured[0])
+                self.assertEqual(stats["packets"], 2)
+                self.assertEqual(len(captured), 0 if earlier else 1)
+                if captured:
+                    self.assertEqual(captured[0], {(1001, CLIENT, socket.inet_ntoa(ANSWER), "cdn.example.invalid", 20)})
+                if later:
+                    self.assertEqual(stats["loss_reason"], "kernel_drops")
+
+    def test_guarded_command_requires_slot_deadline_and_releases_lock(self):
+        with patch.object(dns, 'LAB', False), patch.object(dns, 'OWNER', os.geteuid()), \
+                patch.object(dns, 'directory_fd', side_effect=[11, 12]) as directory, \
+                patch.object(dns, 'os', wraps=os) as operating, patch.object(dns, 'time') as clock, \
+                patch.object(dns, 'signal'), patch.object(dns.fcntl, 'flock'), patch.object(dns, 'GuardedDNS') as guard:
+            operating.environ = {}
+            operating.close.side_effect = lambda _: None
+            operating.nice.side_effect = lambda _: None
+            clock.time.return_value = 361
+            self.assertEqual(dns.guarded_main(), 1)
+            operating.environ["GHOSTROUTE_EVIDENCE_DEADLINE"] = str(360 + dns.CAPTURE_END)
+            clock.time.return_value = 386
+            self.assertEqual(dns.guarded_main(), 1)
+            directory.assert_not_called()
+            clock.time.return_value = 361
+            guard.return_value.run.return_value = 0
+            self.assertEqual(dns.guarded_main(), 0)
+            guard.assert_called_once_with(360)
+            self.assertEqual([call.args for call in operating.close.call_args_list], [(12,), (11,)])
+
     def test_idle_imports(self):
         probe = """
 import runpy, sys
