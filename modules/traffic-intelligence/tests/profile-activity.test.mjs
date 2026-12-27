@@ -163,7 +163,7 @@ test('only observed profile events contribute, including across replay and expir
   const insert = db.prepare(`insert or replace into traffic_facts values
     (?,?,?,?,?,?,'not_measured',?,?,'connection_event_only','ok','proxy_connection_event',
     'connection_event',1,'observed','client')`);
-  const channels = ['A/Home Reality', 'Channel B', 'Channel C', 'Channel anyT', 'Channel Snell'];
+  const channels = ['A/Home Reality', 'Channel B', 'Channel C', 'Channel anyT', 'Channel Snell', 'Channel Amn'];
   for (const [i, channel] of channels.entries()) {
     for (let replay = 0; replay < 2; replay++) {
       insert.run('meeting' + i, channel, 'key' + i, 'meet.google.com', 'VPS', T(1), 'observed', 0);
@@ -176,6 +176,10 @@ test('only observed profile events contribute, including across replay and expir
   add('relay', 'proxy.example.invalid', 'key0', 'channel_only');
   add('unowned', 'proxy.example.invalid', 'unattributed:Channel B');
   add('address', 'proxy.example.invalid', 'remote:192.0.2.2');
+  add('probe', 'meet.google.com', 'lab-probe');
+  for (const channel of ['Channel D', 'Channel M']) {
+    add('decoy-' + channel, 'meet.google.com', 'key0', 'observed', channel);
+  }
   add('lan', 'example.invalid', 'key0', 'observed', 'Home Wi-Fi/LAN');
   add('volume', 'example.invalid', 'key0', 'observed', channels[0], 1024);
   add('invalid', 'example.invalid/path');
@@ -190,6 +194,10 @@ test('only observed profile events contribute, including across replay and expir
     assert.equal(usage.namedConnections, i ? 1 : 2);
     assert.equal(usage.appConnections, 1);
     assert.equal(usage.rows[0].label, 'Google Meet');
+    assert.equal(profileUsage(client.groups, { filters: { channel } }).appConnections, 1);
+    assert.equal(profileUsage(client.groups, { filters: {
+      channel: channels[(i + 1) % channels.length],
+    } }).connections, 0);
     assert.equal(profileUsage(client.groups, {filters:{route:'Direct'}}).connections, i ? 0 : 2);
     for (const filters of [{channel:'Channel D'}, {confidence:'estimated'}, {trafficClass:'other'}]) {
       assert.equal(profileUsage(client.groups, {filters}).connections, 0);

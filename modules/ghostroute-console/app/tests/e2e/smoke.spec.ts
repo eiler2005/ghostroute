@@ -330,6 +330,43 @@ test("dashboard rankings hide pseudo clients and keep destinations populated", a
   await expect(topDestinations).not.toContainText("Home Reality ingress");
 });
 
+test("home separates ranked bytes from profile connections before selecting a device", async ({ page, isMobile }, testInfo) => {
+  const path = isMobile ? "/m" : "/";
+  for (const period of isMobile ? ["today"] : ["today", "week", "month"]) {
+    await page.goto(path + "?period=" + period);
+    const region = page.getByRole("region", { name: "Where traffic goes" });
+    await expect(region).toBeVisible();
+    await expect(region.locator(".leaders-grid")).toHaveCSS("display", "grid");
+    const payload = await (await page.request.get("/api/dashboard?period=" + period)).json();
+    const analytics = payload.dashboard_analytics;
+    for (const [title, rows, key] of [
+      ["Top apps", analytics.topAppFamilies, "app_family"],
+      ["By destination", analytics.topDestinations, "label"],
+    ] as const) {
+      const box = region.locator(".leaders-grid > div").filter({ hasText: title });
+      await expect(box.locator("li")).toHaveCount(Math.min(3, rows.length));
+      for (const [i, row] of rows.slice(0, 3).entries()) {
+        const item = box.locator("li").nth(i);
+        await expect(item.locator(".leader-name")).toHaveText(row[key]);
+        await expect(item).toHaveAttribute("data-value", String(row.bytes));
+        await expect(item.locator("b")).toHaveText(/B$/);
+      }
+    }
+    const counts = region.locator(".leaders-grid > div").filter({ hasText: "Profile connections" });
+    await expect(counts.locator("li")).toHaveCount(1);
+    await expect(counts).toContainText("Google Meet");
+    await expect(counts.locator("b")).toHaveText("1,255");
+    await expect(counts).not.toContainText(/MB|GB|YouTube/);
+    expect(await region.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await expect(region.getByRole("link", { name: "By client" })).toHaveAttribute("href", "#explore");
+    if (period === "today") {
+      await expect(region.locator(".leader-name a").first()).toHaveAttribute("href",
+        (isMobile ? "/m" : "") + "/traffic?search=" + encodeURIComponent(analytics.topDestinations[0].label));
+      await region.screenshot({path: testInfo.outputPath("leaders.png")});
+    }
+  }
+});
+
 test("dashboard renders prepared destination and app rankings without losing measured detail", async ({ page, isMobile }) => {
   await page.goto(isMobile ? "/?desktop=1" : "/");
   const response = await page.request.get("/api/dashboard?period=today&trafficClass=all");
@@ -514,6 +551,49 @@ test("profile activity uses recorded connections and isolates applications per c
   await expect(card).toContainText("separate.example.invalid");
   await expect(card).not.toContainText("Google Meet");
   await expect(card).not.toContainText("meet.google.com");
+});
+
+test.describe("Channel app history", () => {
+  const channels = ["A/Home Reality", "Channel B", "Channel C", "Channel anyT",
+    "Channel Snell", "Channel Amn", "Channel D", "Channel M"];
+  for (const [i, channel] of channels.entries()) {
+    test(`${channel} isolates one client's app history and counter`, async ({ page, isMobile }) => {
+      const base = isMobile ? "/m" : "";
+      const key = "fixture-lane-" + i;
+      const params = new URLSearchParams({ client: key, channel });
+      await page.goto(base + "/apps?" + params);
+      const selected = page.locator("a[aria-current=true][href*='client=" + key + "']").first();
+      await expect(selected).toBeVisible();
+      const card = page.locator("#client-usage");
+      if (channel === "Channel D" || channel === "Channel M") {
+        await expect(card).toHaveCount(0);
+        await expect(page.getByText(isMobile ? "No app-family rows for this device." : "No app-family rows", { exact: true })).toBeVisible();
+        await page.goto(base + "/apps?client=" + key);
+        await expect(page.getByText("Other / uncategorized", { exact: false })).toBeVisible();
+        await expect(page.getByText("YouTube", { exact: false })).toHaveCount(0);
+        await page.goto(base + "/clients?" + params);
+        await expect(card.locator(".usage-measurements strong").first()).toHaveText(new RegExp("^" + (i + 2) + "(?:\\.0)? MB$"));
+        await expect(card).not.toContainText("YouTube");
+        return;
+      }
+      const count = (i + 1) + (i ? " connections" : " connection");
+      await expect(card).toContainText("Profile counter");
+      await expect(card.locator(".usage-measurements strong").first()).toHaveText(new RegExp("^" + (i + 2) + "(?:\\.0)? MB$"));
+      await expect(card.locator("li")).toHaveCount(1);
+      await expect(card.locator("li")).toContainText(count);
+      await expect(card.locator("li")).not.toContainText("MB");
+      await card.getByRole("link", { name: /Google Meet/ }).click();
+      await expect(card.getByText("meet.google.com")).toBeVisible();
+      expect(new URL(page.url()).searchParams.get("channel")).toBe(channel);
+      await page.goto(base + "/clients?" + params);
+      await expect(card.locator("li")).toContainText("Google Meet");
+      await expect(card.locator("li")).toContainText(count);
+      await page.goto(base + "/?device=" + key);
+      await expect(page.locator("#app-list .xp-row").first()).toContainText("Google Meet");
+      await page.locator("#app-list .xp-row").first().click();
+      await expect(page.locator("#domain-list")).toContainText("meet.google.com");
+    });
+  }
 });
 
 test("Apps opens verified channel activity, keeps drill-down in Apps and isolates profiles", async ({ page, isMobile }) => {

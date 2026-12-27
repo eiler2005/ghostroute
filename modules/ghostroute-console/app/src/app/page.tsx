@@ -1,4 +1,5 @@
 import { DashboardStyle } from "@/components/dashboard/DashboardStyle";
+import { TrafficLeaders } from "@/components/dashboard/TrafficLeaders";
 import { ClientExplorer } from "@/components/dashboard/ClientExplorer";
 import { Signals, Overview, DashboardGroup } from "@/components/dashboard/Overview";
 import Link from "next/link";
@@ -345,7 +346,8 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
       <ConsoleShell active="/" model={model} filters={filters} keep={{ device }}>
       <div className="dashboard-analytics">
         <Signals model={model}>{warnings}</Signals>
-          <Overview boundary={boundary} total={total} coverage={flowCoverage} />
+        <Overview boundary={boundary} total={total} coverage={flowCoverage} />
+        <TrafficLeaders filters={filters} />
         <div className="dashboard-hero">
           <TrafficTodayChart points={todayPoints} />
           <RouteSplit observed={total} viaVps={model.totals.viaVpsBytes} direct={model.totals.directBytes} unknown={model.totals.unknownBytes} windowLabel={trafficWindowText}>

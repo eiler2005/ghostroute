@@ -13,6 +13,25 @@ Apps to check the empty result. The inventory search only narrows the list.
 The open panel keeps its client and applies the selected traffic filters
 to its measurements, including a single route on a mixed-route device.
 
+## Where traffic goes
+
+The desktop and mobile home pages show three leaders in each of three lists.
+Desktop follows the selected period and traffic class. Mobile uses today.
+The lists cover the network even when a client is selected below.
+
+- **Top apps** and **By destination** use Traffic Intelligence's prepared
+  rankings. Percentages use all sampled flow bytes in that window, including
+  unmatched bytes. Bars compare rows with the leader of the same list. A flow
+  can appear in both lists. Adding the lists would count it twice.
+- **Profile connections** ranks app families by authenticated connection events.
+  Frequent background connections can lead this list with very little traffic.
+  Profile byte counters, individual DNS lookups and unknown targets cannot
+  create a measured app. A missing list stays empty.
+
+Select **By client** to inspect one device, or select a destination in today's
+view to search for it in flows. The cards use the cached dashboard and profile
+windows. Opening them starts no router collection.
+
 ## Desktop and phone examples
 
 The seeded test device deliberately includes more flow samples than its

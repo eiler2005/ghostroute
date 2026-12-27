@@ -1,4 +1,5 @@
 import { DashboardStyle } from "@/components/dashboard/DashboardStyle";
+import { TrafficLeaders } from "@/components/dashboard/TrafficLeaders";
 import { ClientExplorer } from "@/components/dashboard/ClientExplorer";
 import { Signals, Overview, DashboardGroup } from "@/components/dashboard/Overview";
 import { ArrowUpRight, History } from "lucide-react";
@@ -106,7 +107,7 @@ export default async function MobileHomePage({ searchParams }: { searchParams?: 
       <MobileShell active="/m" model={model} filters={filters} desktopPath="/">
         <Signals model={model} mobile>{health}</Signals>
         <Overview boundary={boundary} total={snapshot?.totals?.observedBytes ?? null} coverage={snapshot?.destinationAttributionCoverage} mobile />
-        <a className="xp-shortcut" href="#explore">Explore apps & domains ↓</a>
+        <TrafficLeaders filters={filters} mobile />
       <DailyTraffic rows={channelTraffic} prepared={snapshot} />
       <ClientExplorer params={params} filters={filters} mobile />
       <MobileSection title="Top clients" detail="Today · measured client traffic" href="/m/clients"><MobileClientList rows={clients} /></MobileSection>

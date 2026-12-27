@@ -277,6 +277,30 @@ test("Apps keep unassigned bytes outside named families even when a vendor or pr
   assert.equal(system.namedBytes, 0);
 });
 
+test("Apps keep measured per-client history isolated in every lane", () => {
+  const now = new Date().toISOString();
+  const insert = db.prepare(`insert into client_destination_by_lane
+    (bucket_granularity,bucket_key,bucket_start_utc,client_key,channel,route,confidence,traffic_class,destination_key,bytes)
+    values ('5min',?,?,?,?,'VPS','observed','client',?,?)`);
+  const channels = ["Home Wi-Fi/LAN", "A/Home Reality", "Channel B", "Channel C", "Channel D",
+    "Channel M", "Channel Snell", "Channel Amn", "Channel anyT"];
+  const key = toMskKey(now, "5min");
+  for (const [i, channel] of channels.entries()) {
+    insert.run(key, now, "history-a", channel, "meet.google.com", 101 + i);
+    insert.run(key, now, "history-b", channel, "www.youtube.com", 901 + i);
+  }
+  for (const [i, channel] of channels.entries()) {
+    for (const [client, family, amount] of [["history-a", "Google Meet", 101], ["history-b", "YouTube", 901]]) {
+      const result = selectors.listAppFamilyRows({
+        clientTarget: { id: client, client_key: client, label: "Shared display label", total_bytes: 99999 },
+        filters: { ...filters, client, channel, trafficClass: "client" },
+      });
+      assert.equal(result.namedBytes, amount + i, channel);
+      assert.deepEqual(result.rows.map(row => [row.app_family, row.bytes]), [[family, amount + i]], channel);
+    }
+  }
+});
+
 test("Apps group every destination of the selected device before ranking and paging", () => {
   const client = "fixture-many-sites";
   const now = new Date().toISOString();

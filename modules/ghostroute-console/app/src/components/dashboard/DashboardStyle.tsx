@@ -4,6 +4,30 @@ export function DashboardStyle() {
 #dashboard-home{--secondary:#cbd0d5;--danger:#ff737e;--mint:#62e6bc;--lavender:#ad9bff;--warn:#f5bb62;--text:#f2f4f5;--tint:#62e6bc12;--panel:#181c21;--line:#2c333b;background:#101316;--muted:#a9b5c3}
 #dashboard-home .dashboard-analytics,#dashboard-home .dashboard-hero,#dashboard-home .inside,#dashboard-home .dashboard-rank-grid{gap:14px}
 #dashboard-home .inside{display:grid;grid-template-columns:minmax(0,1fr)}
+#dashboard-home .leaders{border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:16px 18px;min-width:0}
+#dashboard-home .leaders-head,#dashboard-home .leaders-head a{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#dashboard-home .leaders-head a{color:var(--mint);font-size:14px;min-height:32px}
+#dashboard-home .leaders h2{margin:0;font-size:18px}
+#dashboard-home .leaders-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:12px 0}
+#dashboard-home .leaders-grid>div{--accent:var(--mint);min-width:0}
+#dashboard-home .leaders-grid>div+div{--accent:var(--lavender);border-left:1px solid var(--line);padding-left:18px}
+#dashboard-home .leaders-grid>div:last-child{--accent:var(--warn)}
+#dashboard-home .leaders h3{margin:0 0 6px;font-size:14px;color:var(--accent)}
+#dashboard-home .leaders ol{list-style:none;padding:0;margin:0}
+#dashboard-home .leaders li{display:flex;align-items:center;gap:10px;font-size:14px;min-height:36px;font-variant-numeric:tabular-nums}
+#dashboard-home .leaders p,#dashboard-home .leaders small{margin:0;font-size:13px;color:var(--muted);line-height:1.45}
+#dashboard-home .leaders small{min-width:48px;text-align:right}
+#dashboard-home .leader-name{min-width:0;flex:1}
+#dashboard-home .leader-name :is(span,a){display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.8}
+#dashboard-home .leader-name a:hover{text-decoration:underline}
+#dashboard-home .leader-name i{display:block;height:3px;background:var(--accent);border-radius:4px}
+@media(max-width:1150px){
+  #dashboard-home .leaders-grid{grid-template-columns:minmax(0,1fr);gap:14px}
+  #dashboard-home .leaders-grid>div+div{border:0;border-top:1px solid var(--line);padding:12px 0 0}
+  #dashboard-home .leaders-head a{min-height:44px}
+  #dashboard-home .leaders{padding:10px 14px}
+  #dashboard-home .leaders li{font-size:15px}
+}
 #dashboard-home .card{padding:18px;border-radius:15px}
 #dashboard-home .nav-section{margin-top:14px}
 #dashboard-home .nav{min-height:39px}

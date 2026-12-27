@@ -632,6 +632,17 @@ function seed(db) {
      connections, identity_confidence, byte_confidence, allocation_basis, evidence_level, confidence)
     values (?, ?, ?, ?, ?, ?, ?, 'connection_event', 1, 'observed', 'not_measured',
       'connection_event_only', 'proxy_connection_event', 'observed')`);
+  // Every profile has a counter. Only lanes with authenticated connection
+  // evidence may expose the destination. Deliberately feed the others a decoy.
+  const channelCases = ["A/Home Reality", "Channel B", "Channel C", "Channel anyT",
+    "Channel Snell", "Channel Amn", "Channel D", "Channel M"];
+  for (const [i, channel] of channelCases.entries()) {
+    const key = "fixture-lane-" + i;
+    for (let n = 0; n <= i; n++) {
+      profileEvent.run(key + ":" + n, trafficSnapshotId, now.toISOString(), now.toISOString(),
+        key, channel, i < 6 ? "meet.google.com" : "youtube.com");
+    }
+  }
   for (const [id, key, channel, domain] of [
     ...Array.from({ length: 1234 }, (_, n) => [String(n), "fixture-profile-C", "Channel C", "meet.google.com"]),
     ["three", "fixture-profile-C", "Channel C", "192.0.2.10"],
@@ -688,6 +699,11 @@ function seed(db) {
     });
   }
   const counterOnlyClientFlows = [
+    ...channelCases.map((channel, i) => ({
+      id: "test-seed:lane-" + i, client: "fixture-lane-" + i, device_key: "fixture-lane-" + i,
+      channel, client_ip: "", route: "Unknown", bytes: (i + 2) * 1024 ** 2,
+      via_vps_bytes: 0, direct_bytes: 0,
+    })),
     {
       id: "test-seed:counter-only-large",
       client: "mobile-source-99",
