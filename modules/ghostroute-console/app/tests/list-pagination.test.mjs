@@ -26,6 +26,7 @@ const hooks = registerHooks({
 const { getDb, knownDeviceRows } = await import("../src/lib/server/store.ts");
 const selectors = await import("../src/lib/server/selectors.ts");
 const { appEvidence, appFilterParams } = await import("../src/lib/server/selectors/apps.ts");
+const { clientUsageForDevice } = await import("../src/lib/server/selectors/clients.ts");
 hooks.deregister();
 const db = getDb();
 test.after(() => db.close());
@@ -305,6 +306,23 @@ test("Apps preserve an explicit device across evidence filters and search device
   assert.equal(empty.filtered, true);
   assert.equal(empty.totalBytes, 0);
   assert.deepEqual(empty.dnsRows, full.dnsRows);
+});
+
+test("Apps pairs a channel counter with the exact profile's connections without assigning its bytes", () => {
+  const client = "fixture-profile-C";
+  const now = new Date().toISOString();
+  const row = { client_key: client, client_label: client, channel: "Channel C", bytes: 5_000_000, unknown_bytes: 5_000_000 };
+  db.prepare("insert or replace into traffic_window_snapshots values('clients','today','all',?,?,?,?,?)")
+    .run(now, now, "channel-activity", now, JSON.stringify({ rows: [row] }));
+  const evidence = appEvidence({ ...filters, client }, 1, 25, false);
+  assert.equal(evidence.appDeviceRows.find(r => r.client_key === client).profile_connections, 1235);
+  assert.equal(evidence.selected.total_bytes, 5_000_000);
+  assert.equal(evidence.namedBytes, 0);
+  const { activity } = clientUsageForDevice(evidence.selected, filters, {});
+  assert.equal(activity.appConnections, 1234);
+  assert.deepEqual(activity.rows.map(r => r.label), ["Google Meet"]);
+  assert.equal(activity.rows[0].bytes, undefined);
+  assert.equal(clientUsageForDevice(evidence.selected, { ...filters, channel: "Channel B" }, {}).activity.connections, 0);
 });
 
 test("Apps refresh device inventory and residual after a prepared window changes", () => {

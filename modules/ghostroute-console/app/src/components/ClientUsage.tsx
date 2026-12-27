@@ -12,9 +12,10 @@ type Props = {
   params: NonNullable<Awaited<SearchParams>>;
   filters: ConsoleFilters;
   mobile?: boolean;
+  inApps?: boolean;
 };
 
-export function ClientUsage({ client, params, filters, mobile }: Props) {
+export function ClientUsage({ client, params, filters, mobile, inApps }: Props) {
   function param(key: string) {
     const value = params[key];
     return (Array.isArray(value) ? value[0] : value) || "";
@@ -27,15 +28,16 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
     family, query, recent, view, page: param("usagePage"), fallbackDomains: mobile,
   });
   const activity = measured.activity;
-  const events = measured.profileOnly || (!!activity && param("usageMode") === "connections");
+  const events = inApps || measured.profileOnly || (!!activity && param("usageMode") === "connections");
   const usage = events && activity ? activity : measured;
-  const intelligence = getClientTrafficIntelligenceModel(client);
-  const path = mobile ? "/m/clients" : "/clients";
+  const intelligence = !inApps && getClientTrafficIntelligenceModel(client);
+  const path = (mobile ? "/m" : "") + (inApps ? "/apps" : "/clients");
   const base = new URLSearchParams();
   for (const key of ["period", "search", "route", "channel", "trafficClass", "confidence",
     "showInactive", "page", "pageSize", "desktop", "lane"]) {
     if (param(key)) base.set(key, param(key));
   }
+  if (inApps && param("showServiceDns") === "1") base.set("showServiceDns", "1");
   const close = path + (base.size ? "?" + base : "") + "#inventory";
   base.set("client", selectedClientValue(client));
   if (events) base.set("usageMode", "connections");
@@ -63,12 +65,12 @@ export function ClientUsage({ client, params, filters, mobile }: Props) {
     <section className="card client-usage" id="client-usage" aria-label="Client usage">
       <header>
         <div>
-          <h2>Traffic for {client.label || client.client_label || client.id}</h2>
+          <h2>{inApps ? "App families for" : "Traffic for"} {client.label || client.client_label || client.id}</h2>
           <small>{period}{scope.length ? (events ? " · Connections filtered by " : " · Samples filtered by ") + scope.join(" · ") : ""}</small>
         </div>
-        <a href={close} aria-label="Close client usage"><X size={18} aria-hidden /></a>
+        {!inApps && <a href={close} aria-label="Close client usage"><X size={18} aria-hidden /></a>}
       </header>
-      {activity && !measured.profileOnly && <a href={href({ usageMode: events ? "" : "connections", usageApp: "", usageQuery: "" })}>
+      {!inApps && activity && !measured.profileOnly && <a href={href({ usageMode: events ? "" : "connections", usageApp: "", usageQuery: "" })}>
         {events ? "Show measured flows" : "Show profile connections"}
       </a>}
       <div className="usage-measurements" role="group" aria-label="Traffic measurements">

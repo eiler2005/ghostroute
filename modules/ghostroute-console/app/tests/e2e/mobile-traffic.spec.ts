@@ -34,6 +34,7 @@ test("mobile destinations match the desktop daily ranking and link to flow searc
   })));
 
   await page.goto("/m");
+  await page.locator(".fold > summary").filter({ hasText: "Top destinations" }).click();
   const card = page.locator(".mobile-card").filter({ has: page.getByRole("heading", { name: "Top destinations", exact: true }) });
   await expect(card).toContainText("Today");
   const rows = card.locator("a.mobile-row");

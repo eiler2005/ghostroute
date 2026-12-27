@@ -178,10 +178,17 @@ export async function ConsoleShell({
             <nav className="period-tabs" aria-label="Traffic period">
               {["today", "week", "month"].map(period => {
                 const params = new URLSearchParams({ period });
+                if (keep?.device) params.set("device", keep.device);
                 if (filters.trafficClass && filters.trafficClass !== "all") params.set("trafficClass", filters.trafficClass);
                 if (desktop) params.set("desktop", "1");
                 return <a key={period} href={`/?${params}`} aria-current={(filters.period || "today") === period ? "page" : undefined}>{period}</a>;
               })}
+            </nav>
+            <nav className="jump-nav" aria-label="Dashboard sections">
+              <a className="xp-direct" href="#explore">Apps & domains</a>
+              <a href="#channels">Channels</a>
+              <a href="#rankings">Rankings</a>
+              <a href="#system">Health</a>
             </nav>
             <details className="overview-filters" open={hasFilters}>
               <summary><SlidersHorizontal size={15} />Filters<ChevronDown size={14} /></summary>

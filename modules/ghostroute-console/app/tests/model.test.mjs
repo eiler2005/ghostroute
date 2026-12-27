@@ -1163,7 +1163,8 @@ test("observability rebuild writes capped prepared health summaries", () => {
     source: { command: "deploy-gate" },
     overall_status: "WARN",
     mode: "readonly",
-    checks: Array.from({ length: 12 }, (_, i) => ({ id: `deploy-${i}`, component: "test", status: "WARN", summary: `deploy check ${i}` })),
+    checks: [...Array.from({ length: 12 }, (_, i) => ({ id: `deploy-${i}`, component: "test", status: "WARN", summary: `deploy check ${i}` })),
+      { id: "real-failure", status: "CRIT", summary: "Failed after the display limit" }],
   });
   const result = rebuildObservabilityReadModels(db);
   assert.equal(result.summaryCount, 4);
@@ -1172,6 +1173,9 @@ test("observability rebuild writes capped prepared health summaries", () => {
   const summary = JSON.parse(row.payload_json);
   assert.equal(summary.alarms.length, 10);
   assert.equal(summary.deployGate.checks.length, 10);
+  assert.equal(summary.deployGate.checks[0].id, "real-failure");
+  assert.equal(summary.deployGate.status, "CRIT");
+  assert.equal(summary.deployGate.collectorStatus, "WARN");
   assert.equal(summary.health.checks.length, 20);
   assert.equal(summary.leaks.evidence.length, 10);
   const mobileHomeRow = db.prepare("select payload_json from console_page_summaries where page = 'mobile_home'").get();

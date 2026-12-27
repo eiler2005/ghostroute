@@ -29,7 +29,14 @@ device counter. The warning below makes the differing scopes visible.
 
 ## Profiles and connections
 
-Choose a profile in **Clients**. **Profile counter** is the volume for the
+Choose a profile in **Apps** or **Clients**. The Apps inventory includes
+profiles with recorded connections even before a counter arrives. In Apps,
+select a family to filter the domain list, or select **Domains** to see
+unclassified destinations too. Switching profiles clears the app filter.
+The selected channel, period and route still constrain the list. If no
+verified events match a profile, its counter cannot supply an app ranking.
+
+**Profile counter** is the volume for the
 selected period. **Observed connections** counts authenticated events tied
 to that exact profile. Select an app to see its domains. A connection to an
 IP without a confirmed name contributes only to the connection count.

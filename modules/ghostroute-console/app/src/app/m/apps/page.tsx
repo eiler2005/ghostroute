@@ -1,4 +1,5 @@
 import { AppCoverage } from "@/components/AppCoverage";
+import { ClientUsage } from "@/components/ClientUsage";
 import { MobileShell } from "@/components/MobileShell";
 import { bytes, ChannelBadge, Pagination, RouteBadge } from "@/components/Widgets";
 import { selectedClientValue } from "@/lib/server/selectors/clients";
@@ -22,7 +23,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
   const pageSize = mobilePageSize(scalar(params.pageSize));
   const evidence = appEvidence(filters, page, pageSize, includeServiceDns);
   const { apps, selected, selectedClientId, selectedTitle, exceedsMeasured } = evidence;
-  const appDeviceRows = evidence.appDeviceRows.slice(0, 25);
+  const appDeviceRows = evidence.appDeviceRows;
   const dnsRows = evidence.dnsRows.slice(0, 12);
   const model = buildLightweightShellModel(filters, { devices: evidence.devices });
   const keep = appFilterParams(filters, includeServiceDns);
@@ -34,7 +35,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
 
   return (
     <MobileShell active="/m/apps" model={model} filters={filters} keep={keep} desktopPath={`/apps?${new URLSearchParams(extraParams)}`}>
-      <MobileSection title="Device Inventory" detail={`${appDeviceRows.length} active >= 1 MiB`}>
+      <MobileSection title="Device Inventory" detail={`${appDeviceRows.length} with traffic or profile activity`}>
         <div className="mobile-list">
           {appDeviceRows.map((row: Record<string, any>) => (
             <a className="mobile-row" href={appHref(row, extraParams)} key={row.id || row.label} aria-current={selectedClientId && selectedClientValue(row) === selectedClientId ? "true" : undefined}>
@@ -44,14 +45,17 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
               </span>
               <span className="mobile-row-meta">
                 <ChannelBadge value={row.channel} />
-                <b>{bytes(row.total_bytes || 0)}</b>
+                <b>{row.total_bytes == null ? "Not measured" : bytes(row.total_bytes)}</b>
               </span>
             </a>
           ))}
         </div>
       </MobileSection>
 
-      <MobileSection title="App families" detail={selectedTitle}>
+      {selected?.profile_connections > 0 && (
+        <ClientUsage client={selected} filters={filters} params={params} inApps mobile />
+      )}
+      {(!selected?.profile_connections || evidence.namedBytes > 0) && <MobileSection title="App families" detail={selectedTitle}>
         {selected ? <AppCoverage evidence={evidence} /> : null}
         {exceedsMeasured ? (
           <p role="status">Evidence exceeds measured window traffic ({bytes(selected!.total_bytes)}). Application samples may overlap or cover a different observation interval.</p>
@@ -79,7 +83,7 @@ export default async function MobileAppsPage({ searchParams }: { searchParams?: 
         )}
         <Pagination basePath="/m/apps" page={apps.page} pageSize={apps.pageSize} total={apps.total} totalPages={apps.totalPages}
           extraParams={extraParams} />
-      </MobileSection>
+      </MobileSection>}
 
       <MobileSection title="Latest DNS domains" detail={selectedTitle}>
         <a className={`mobile-action ${includeServiceDns ? "active" : ""}`} href={`/m/apps?${dnsModeParams.toString()}`}>

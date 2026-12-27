@@ -88,28 +88,6 @@ function alarmMatchesStatus(row: Record<string, any>, status: string) {
   return rowStatus === normalized;
 }
 
-function isControlMachineOnlyGate(row: Record<string, any>) {
-  return String(row.id || "").startsWith("vps_edge_") && String(row.evidence || "").includes("ansible_or_vault=missing");
-}
-
-function displayDeployGateCheck(row: Record<string, any>) {
-  if (!isControlMachineOnlyGate(row)) return row;
-  return {
-    ...row,
-    status: "N/A",
-    summary: String(row.summary || "").replace(/^Deploy gate failed:\s*/i, "") || "Control-machine-only check not available inside Console collector",
-    suggested_action: "Run the deploy gate from the GhostRoute control machine with Vault access.",
-  };
-}
-
-function deployGateStatus(rows: Array<Record<string, any>>, fallback?: string) {
-  const visibleRows = rows.map(displayDeployGateCheck);
-  if (visibleRows.some((row) => row.status === "CRIT")) return "CRIT";
-  if (visibleRows.some((row) => row.status === "WARN")) return "WARN";
-  if (visibleRows.some((row) => row.status === "OK")) return "OK";
-  return fallback || "UNKNOWN";
-}
-
 function makeHref(path: string, params: Record<string, string | number | undefined>) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -224,8 +202,8 @@ export async function GET(request: Request) {
   const active = Number(summary?.alarmCounts?.active ?? allAlarms.length);
   const checks = Array.isArray(summary?.health?.checks) ? summary.health.checks : [];
   const deployGateSnapshot = summary?.deployGate || null;
-  const deployGateChecks = Array.isArray(deployGateSnapshot?.checks) ? deployGateSnapshot.checks.map(displayDeployGateCheck) : [];
-  const deployStatus = deployGateStatus(deployGateChecks, deployGateSnapshot?.status || "UNKNOWN");
+  const deployGateChecks = Array.isArray(deployGateSnapshot?.checks) ? deployGateSnapshot.checks : [];
+  const deployStatus = deployGateSnapshot?.status || "UNKNOWN";
   const leakSnapshot = summary?.leaks || null;
   const newest = Object.values(summary?.snapshotTimes || {}).filter(Boolean).sort().pop() as string | undefined;
   const freshnessMinutes = minutesSince(newest);
@@ -307,6 +285,8 @@ export async function GET(request: Request) {
       </section>
       <section class="card">
         <div class="card-title"><h2>Deploy Gate</h2><span class="badge status-${statusTone(deployStatus)}">${escapeHtml(deployStatus)}</span></div>
+        ${deployGateSnapshot?.collectorStatus && deployGateSnapshot.collectorStatus !== deployStatus
+          ? `<p>Collector result ${escapeHtml(deployGateSnapshot.collectorStatus)}. Verify unavailable edge checks on the control machine before release.</p>` : ""}
         ${!deployGateSnapshot ? `<div class="empty">No deploy-gate snapshot.</div>` : `<div class="meta"><span>mode <b>${escapeHtml(deployGateSnapshot.mode || "unknown")}</b></span><span>duration <b>${escapeHtml(deployGateSnapshot.estimated_duration || "n/a")}</b></span><span>generated <b>${escapeHtml(deployGateSnapshot.generated_at ? shortDateTime(deployGateSnapshot.generated_at) : "n/a")}</b></span></div>${deployGateChecks.map((row: Record<string, any>) => rowCard(row, statusTone(row.status), row.component ? `${row.component} / ${row.id}` : row.id || "deploy check", row.status || "UNKNOWN", compactText(row.summary || "no summary", 220), row.suggested_action ? compactText(row.suggested_action, 220) : "")).join("")}`}
       </section>
       <section class="card">

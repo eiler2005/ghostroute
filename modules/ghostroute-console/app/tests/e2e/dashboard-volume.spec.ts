@@ -2,6 +2,9 @@ import {test,expect} from '@playwright/test';
 
 test('network totals stay separate from client filters on both home screens', async ({page, isMobile}, info) => {
   await page.goto(isMobile ? '/m' : '/?route=Direct&trafficClass=service_background');
+  await expect(page.locator('.meters')).toContainText('15.00 GB');
+  await expect(page.locator('.sources')).not.toHaveAttribute('open', '');
+  await page.locator('.sources summary').first().click();
   const panel = page.getByRole('region', {name:'Network traffic', exact:true});
   const wan = panel.getByRole('region', {name:'Internet (WAN)'});
   const lan = panel.getByRole('region', {name:'Local network (LAN)'});
@@ -20,6 +23,7 @@ test('network totals stay separate from client filters on both home screens', as
   await panel.screenshot({path:info.outputPath('network-traffic.png')});
   if (!isMobile) {
     await page.goto('/?period=month');
+    await page.locator('.sources summary').first().click();
     await expect(panel).toContainText('This month · Whole network');
     await expect(panel).not.toContainText('without a confirmed profile');
     const mskDay = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Moscow',day:'numeric'}).format(new Date());
@@ -89,7 +93,8 @@ test('visible flow labels and client volume match the same prepared API window',
   if (!isMobile) {
     await expect(page.locator('.dashboard-split dl .legend-unknown dd')).toContainText(gib(data.totals.unknownBytes));
   }
-  for (const card of [flow, total, page.locator('.network-traffic')]) {
+  await page.locator('.sources summary').first().click();
+  for (const card of [flow, total, page.locator('.network-traffic'), page.locator('.meters'), page.locator('#explore')]) {
     await expect(card).toBeVisible();
     expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   }
@@ -105,9 +110,11 @@ test('an empty class cannot borrow flow coverage from the previous period or hid
   await expect(sample).toHaveCount(0);
   await expect(page.getByText('Flow sample unavailable for this period.')).toBeVisible();
   await expect(page.locator('.dashboard-split .split-total strong')).toHaveText('0 B');
+  await page.locator('.sources summary').first().click();
   await expect(page.locator('.network-traffic')).toContainText('Today · Whole network');
   await expect(page.getByRole('region', {name:'Internet (WAN)'}).locator('dd').first()).toHaveText('15.00 GB');
   await page.goto('/?period=week' + desktop);
+  await page.locator('.sources summary').first().click();
   const week = await (await page.request.get('/api/dashboard?period=week&trafficClass=all')).json();
   await expect(sample).toHaveAttribute('data-flow-coverage', String(week.destination_attribution_coverage.observed_bytes));
   await expect(page.locator('.network-traffic')).not.toContainText('without a confirmed profile');

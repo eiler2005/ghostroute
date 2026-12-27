@@ -1,4 +1,5 @@
 import { AppCoverage } from "@/components/AppCoverage";
+import { ClientUsage } from "@/components/ClientUsage";
 import { ConsoleShell } from "@/components/ConsoleShell";
 import { bytes, ChannelBadge, EmptyState, Pagination, RouteBadge, StatusBadge, timeWithMillis } from "@/components/Widgets";
 import { selectedClientValue } from "@/lib/server/selectors/clients";
@@ -78,7 +79,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
                   <tr key={row.id || row.label} className={`clickable-row ${isSelected ? "selected" : ""}`}>
                     <td><a className="row-link" href={appHref(row, extraParams)} aria-current={isSelected ? "true" : undefined} title={appDeviceLabel(row)}>{appDeviceLabel(row)}</a></td>
                     <td><a className="row-link row-link-with-badges" href={appHref(row, extraParams)}><ChannelBadge value={row.channel} /></a></td>
-                    <td><a className="row-link" href={appHref(row, extraParams)}>{bytes(row.total_bytes || 0)}</a></td>
+                    <td><a className="row-link" href={appHref(row, extraParams)}>{row.total_bytes == null ? "Not measured" : bytes(row.total_bytes)}</a></td>
                     <td><a className="row-link" href={appHref(row, extraParams)}>{row.owner || row.client_label || "Inventory"}</a></td>
                     <td><a className="row-link" href={appHref(row, extraParams)}>{row.device_type || row.role || "Unknown device"}</a></td>
                     <td><a className="row-link" href={appHref(row, extraParams)}>{timeWithMillis(row.display_ts_utc || row.last_seen || row.event_ts_utc || row.collected_at, true)}</a></td>
@@ -92,7 +93,10 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
         </div>
       </section>
 
-      <section className="card app-families">
+      {selected?.profile_connections > 0 && (
+        <ClientUsage client={selected} filters={filters} params={params} inApps />
+      )}
+      {(!selected?.profile_connections || evidence.namedBytes > 0) && <section className="card app-families">
         <div className="toolbar">
           <div>
             <h2>App families for {selectedTitle}</h2>
@@ -169,7 +173,7 @@ export default async function AppsPage({ searchParams }: { searchParams?: Search
           totalPages={apps.totalPages}
           extraParams={extraParams}
         />
-      </section>
+      </section>}
 
       <section className="card client-popular-sites-list app-domains">
         <div className="toolbar">

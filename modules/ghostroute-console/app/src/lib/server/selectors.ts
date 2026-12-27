@@ -4534,9 +4534,10 @@ export function listAppDeviceRows(args: PageArgs = {}) {
   const pageSize = clampPageSize(args.pageSize, 25, args.maxPageSize || 100);
   const filters = { ...(args.filters || {}), client: "all" };
   return cacheGet(`list-app-device-rows:${dbContentVersion()}:${filtersKey(filters)}:${minBytes}:${pageSize}`, () => {
-    return clientInventoryRows(filters)
-      .filter((row) => observedByteValue(row) >= minBytes)
-      .filter((row) => {
+    return withProfileActivity(clientInventoryRows(filters),
+      preparedProfileActivity(filters.period)?.profiles || [], filters.trafficClass)
+      .filter((row: Record<string, any>) => observedByteValue(row) >= minBytes || row.profile_connections > 0)
+      .filter((row: Record<string, any>) => {
         if (
           filters.channel &&
           filters.channel !== "all" &&

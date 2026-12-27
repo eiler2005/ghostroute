@@ -320,6 +320,19 @@ tail -500 /opt/var/log/sing-box.log | grep 'inbound/vless\[reality-in\]'
 
 ### `mobile_routing_leaks` WARN
 
+Home Reality and Channel B checks also read simple exact direct routes from
+the rendered policy. A match requires the same inbound, complete hostname
+and destination port. A different port, subdomain, another inbound or a rule
+with additional conditions cannot suppress a warning. If the generated
+format changes, check the parser against the new fixture before relying on
+an exception. The monitor only reads the policy.
+
+В проверках Home Reality и Channel B прямое исключение из конфигурации
+требует совпадения входящего канала, полного имени и порта назначения.
+Поддомен, другой порт или правило с дополнительным условием не снимают
+предупреждение. При изменении формата конфигурации сначала проверьте
+разбор на тестовом примере. Монитор читает правила и не меняет маршруты.
+
 Для проверок клиентских соединений в обоих каталогах ищутся полное имя
 и его родительские домены по границам меток. Прямое исключение имеет
 приоритет над родительским managed-доменом. Если отчёт перестал укладываться

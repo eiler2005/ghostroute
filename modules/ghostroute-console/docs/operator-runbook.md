@@ -201,6 +201,19 @@ from the trusted control checkout. Review its result independently before
 deployment. Keep the collector's original status visible and leave control
 credentials off the server.
 
+Health Center derives the gate status from the full list before displaying
+up to ten checks, with critical results first. Only the two edge checks
+for the listener and public DNS with exact evidence `ansible_or_vault=missing`
+can appear as **N/A**. The original collector status remains visible when it
+differs. The deployment command still fails if it cannot verify the edge.
+
+Health Center определяет статус по всему списку, затем показывает до десяти
+проверок начиная с критических. Статус **N/A** при отсутствии Ansible или
+Vault относится только к двум проверкам внешнего узла с точной причиной
+`ansible_or_vault=missing`. Если исходный статус отличается, он виден рядом.
+Перед выпуском выполните команду выше с управляющего компьютера. Недоступность
+проверки там по-прежнему блокирует выпуск.
+
 Collectors keep per-job locks to avoid duplicate runs and share a SQLite
 writer lock while storing snapshots and rebuilding read models. Stale locks
 are recovered by PID. Startup runs full, light and live collection in sequence.

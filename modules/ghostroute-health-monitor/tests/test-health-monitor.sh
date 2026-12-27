@@ -262,6 +262,52 @@ ipset=/managed.invalid/STEALTH_DOMAINS
 EOF
 printf '%s\n' 'direct.managed.invalid' > "$FIXTURE/direct-domains"
 export HEALTH_MONITOR_DIRECT_DOMAINS_FILE="$FIXTURE/direct-domains"
+export SINGBOX_CONFIG_PATH="$FIXTURE/scoped.json"
+cat > "$SINGBOX_CONFIG_PATH" <<'EOF'
+{
+  "route": {
+    "rules": [
+      {
+        "domain": [
+          "probe.managed.invalid"
+        ],
+        "inbound": "reality-in",
+        "outbound": "direct-out",
+        "port": 8443
+      },
+      {
+        "auth_user": ["other"],
+        "domain": ["restricted.managed.invalid"],
+        "inbound": "reality-in",
+        "outbound": "direct-out",
+        "port": 8443
+      }
+    ]
+  }
+}
+EOF
+cat > "$SINGBOX_LOG_PATH" <<EOF
++0300 ${TODAY} 10:06:00 INFO [201 0ms] inbound/vless[reality-in]: inbound connection to probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [201 1ms] outbound/direct[direct-out]: outbound connection to probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [202 0ms] inbound/vless[reality-in]: inbound connection to probe.managed.invalid:8444
++0300 ${TODAY} 10:06:00 INFO [202 1ms] outbound/direct[direct-out]: outbound connection to probe.managed.invalid:8444
++0300 ${TODAY} 10:06:00 INFO [203 0ms] inbound/vless[reality-in]: inbound connection to sub.probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [203 1ms] outbound/direct[direct-out]: outbound connection to sub.probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [204 0ms] inbound/vless[reality-in]: inbound connection to restricted.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [204 1ms] outbound/direct[direct-out]: outbound connection to restricted.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [205 0ms] inbound/socks[channel-b-relay-socks]: inbound connection to probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [205 1ms] outbound/direct[direct-out]: outbound connection to probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [206 0ms] inbound/vless[reality-in]: inbound connection to probe.managed.invalid:8443
++0300 ${TODAY} 10:06:00 INFO [206 1ms] outbound/vless[reality-out]: outbound connection to probe.managed.invalid:8443
+EOF
+"$MONITOR_DIR/run-probes"
+tail -1 "$RAW_FILE" | grep -F 'total=5 reality=1 direct=4 unresolved=0 managed_direct=3 direct_via_vps=1' >/dev/null
+HEALTH_MONITOR_PROBE_FILTER=channel_b_routing_leaks "$MONITOR_DIR/run-probes"
+tail -1 "$RAW_FILE" | grep -F 'total=1 reality=0 direct=1 unresolved=0 managed_direct=1' >/dev/null
+sed 's/"reality-in"/"channel-b-relay-socks"/g' "$FIXTURE/scoped.json" > "$FIXTURE/relay.json"
+SINGBOX_CONFIG_PATH="$FIXTURE/relay.json" HEALTH_MONITOR_PROBE_FILTER=channel_b_routing_leaks "$MONITOR_DIR/run-probes"
+tail -1 "$RAW_FILE" | grep -F 'total=1 reality=0 direct=1 unresolved=0 managed_direct=0' >/dev/null
+unset SINGBOX_CONFIG_PATH
 cat > "$SINGBOX_LOG_PATH" <<EOF
 +0300 ${TODAY} 10:06:00 INFO [110 0ms] inbound/vless[reality-in]: inbound connection to a.B.Managed.Invalid:443
 +0300 ${TODAY} 10:06:00 INFO [110 1ms] outbound/direct[direct-out]: outbound connection to a.b.managed.invalid:443

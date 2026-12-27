@@ -1,8 +1,11 @@
+import { DashboardStyle } from "@/components/dashboard/DashboardStyle";
+import { ClientExplorer } from "@/components/dashboard/ClientExplorer";
+import { Signals, Overview, DashboardGroup } from "@/components/dashboard/Overview";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { channelColors } from "@/lib/channel-colors";
 import { ConsoleShell } from "@/components/ConsoleShell";
-import { FlowSample, NetworkTraffic } from "@/components/NetworkTraffic";
+import { FlowSample } from "@/components/NetworkTraffic";
 import { networkBoundaryForPeriod } from "@/lib/server/selectors/dashboard";
 import { bytes, compactBytes, ConfidenceBadge, EmptyState, MetricCard, RouteBadge, StatusBadge } from "@/components/Widgets";
 import { dashboardView } from "@/lib/server/selectors/dashboard-view";
@@ -312,18 +315,44 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
     latestDecisions, intelligenceSummary,
   } = dashboardView(filters);
   const total = model.totals.observedBytes;
+  const params = (await searchParams) || {};
+  const device = typeof params.device === "string" ? params.device : undefined;
+  const boundary = networkBoundaryForPeriod(filters.period || "today");
+  const warnings = (
+        <section className="card compact-warnings">
+          <h2>Warnings</h2>
+          {model.alerts.length === 0 ? (
+            <EmptyState title="No active warnings" />
+          ) : (
+            <div className="detail-list">
+              {model.alerts.slice(0, 8).map((alert, idx) => (
+                <div className="detail-row" key={idx}>
+                  <span>
+                    {alert.title}
+                    {alert.detail ? <small className="subtle block-detail">{alert.detail}</small> : null}
+                  </span>
+                  <strong>{alert.severity}</strong>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+  );
 
   return (
-    <ConsoleShell active="/" model={model} filters={filters}>
+    <div id="dashboard-home">
+      <DashboardStyle />
+      <ConsoleShell active="/" model={model} filters={filters} keep={{ device }}>
       <div className="dashboard-analytics">
-        <NetworkTraffic boundary={networkBoundaryForPeriod(filters.period || "today")} />
+        <Signals model={model}>{warnings}</Signals>
+          <Overview boundary={boundary} total={total} coverage={flowCoverage} />
         <div className="dashboard-hero">
           <TrafficTodayChart points={todayPoints} />
           <RouteSplit observed={total} viaVps={model.totals.viaVpsBytes} direct={model.totals.directBytes} unknown={model.totals.unknownBytes} windowLabel={trafficWindowText}>
             <FlowSample coverage={flowCoverage} preparedAt={model.generatedAt} />
           </RouteSplit>
         </div>
-        <section className="card dashboard-channels">
+        <section id="channels" className="card dashboard-channels">
           <div className="dashboard-card-head">
             <h2>Traffic by channel</h2>
             <a className="dashboard-card-link" href={`/channels?period=${filters.period || "today"}`}>Open all <ArrowUpRight size={14} aria-hidden="true" /></a>
@@ -349,11 +378,15 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
             ))}</div> : <p>No channel history observed</p>}
           </details>
         </section>
+        <ClientExplorer params={params} filters={filters} />
+        <DashboardGroup title="Traffic rankings" subtitle="Clients · Destinations · Apps" id="rankings" open>
         <div className={topDestinations.length > 6 ? "dashboard-rank-grid" : "dashboard-rank-grid short-rankings"}>
           <RankedClients rows={inventoryTopClients} />
           <RankedDestinations rows={topDestinations} coverage={detailCoverage} />
           <RankedApps rows={topApps} coverage={detailCoverage} href={appsHref} />
         </div>
+        </DashboardGroup>
+        <DashboardGroup title="System health" subtitle="Runtime checks" id="system" open>
         <div className="grid cards dashboard-status">
           {model.statusCards.map((card) => (
             <section className="card" key={card.label}>
@@ -364,6 +397,8 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
           ))}
         </div>
 
+        </DashboardGroup>
+        <DashboardGroup title="Traffic intelligence" subtitle="Classification · Accounting · Collector" >
         <section className="card">
           <div className="toolbar">
             <h2>Traffic Intelligence Summary</h2>
@@ -405,25 +440,8 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
             </div>
           </section>
         </div>
-        <section className="card compact-warnings">
-          <h2>Warnings</h2>
-          {model.alerts.length === 0 ? (
-            <EmptyState title="No active warnings" />
-          ) : (
-            <div className="detail-list">
-              {model.alerts.slice(0, 8).map((alert, idx) => (
-                <div className="detail-row" key={idx}>
-                  <span>
-                    {alert.title}
-                    {alert.detail ? <small className="subtle block-detail">{alert.detail}</small> : null}
-                  </span>
-                  <strong>{alert.severity}</strong>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
+        </DashboardGroup>
+        <DashboardGroup title="Connection details" subtitle="Recent flows · Background · Unclassified" >
         <section className="card">
           <div className="toolbar">
             <h2>Client traffic snapshot rows</h2>
@@ -494,6 +512,8 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
           </section>
         </div>
 
+        </DashboardGroup>
+        <DashboardGroup title="Operator tools" subtitle="Topology · Actions" >
         <div className="grid two">
           <section className="card">
             <div className="toolbar">
@@ -520,7 +540,9 @@ export default async function Dashboard({ searchParams }: { searchParams?: Searc
             </div>
           </section>
         </div>
+        </DashboardGroup>
       </div>
-    </ConsoleShell>
+      </ConsoleShell>
+    </div>
   );
 }

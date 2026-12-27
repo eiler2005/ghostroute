@@ -516,6 +516,27 @@ test("profile activity uses recorded connections and isolates applications per c
   await expect(card).not.toContainText("meet.google.com");
 });
 
+test("Apps opens verified channel activity, keeps drill-down in Apps and isolates profiles", async ({ page, isMobile }) => {
+  const path = isMobile ? "/m/apps" : "/apps";
+  await page.goto(path + "?client=fixture-profile-C");
+  const card = page.getByRole("region", { name: "Client usage" });
+  await expect(card).toContainText("Observed connections");
+  await expect(card).toContainText("1,234 connections");
+  await expect(card).toContainText("Not measured");
+  await expect(page.getByText("Other / uncategorized", { exact: false })).toHaveCount(0);
+  await card.getByRole("link", { name: /Google Meet/ }).click();
+  await expect(card).toContainText("meet.google.com");
+  expect(new URL(page.url()).pathname).toBe(path);
+  await expect(card).not.toContainText("separate.example.invalid");
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  await page.locator("a[href*='client=fixture-profile-anyT']").first().click();
+  await expect(card).toContainText("separate.example.invalid");
+  await expect(card).not.toContainText("Google Meet");
+  await page.goto(path + "?client=fixture-profile-C&channel=Channel%20B");
+  await expect(card).toContainText("No recorded connections match");
+  await expect(card).not.toContainText("Google Meet");
+});
+
 test("retained Home Reality connection counts cannot manufacture app or site byte rankings", async ({ page, isMobile }) => {
   test.skip(isMobile, "desktop-only Home Reality attribution detail");
   await page.goto("/apps?client=test-home-reality-estimated");
@@ -656,6 +677,7 @@ test("traffic pages expose channel context without hiding mobile rows", async ({
 
 test("traffic classes and live cadence are explicit", async ({ page, isMobile }) => {
   await page.goto(isMobile ? "/?desktop=1" : "/");
+  await page.locator(".fold > summary").filter({ hasText: "Connection details" }).click();
   await expect(page.getByRole("heading", { name: "Service/background traffic" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Needs attribution" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Client traffic snapshot rows" })).toBeVisible();
@@ -1246,6 +1268,7 @@ test("desktop filters follow the available data on each screen", async ({ page }
   await page.goto("/settings?desktop=1");
   await expect(form).toHaveCount(0);
   await page.goto("/?desktop=1");
+  await page.locator(".fold > summary").filter({ hasText: "Connection details" }).click();
   const row = page.locator("section").filter({ has: page.getByText("Client traffic snapshot rows", { exact: true }) }).locator("tbody a").first();
   const destination = await row.innerText();
   const href = new URL((await row.getAttribute("href"))!, page.url());
@@ -1269,4 +1292,59 @@ test("Apps keeps the clicked inventory ID when two clients share an observed ali
   const active = page.locator("a[href*='apps?'][aria-current=true]");
   await expect(active).toHaveCount(1);
   await expect(active).toHaveAttribute("href", /client=192\.0\.2\.90/);
+});
+
+test.describe("Dashboard client activity", () => {
+  test.use({ javaScriptEnabled: false, baseURL: "http://127.0.0.1:3218" });
+
+  test("client activity keeps measurements and profile connections isolated", async ({ page, isMobile }) => {
+    await page.goto("/");
+    const path = isMobile ? "/m" : "/";
+    expect(new URL(page.url()).pathname).toBe(path);
+    const panel = page.getByRole("region", { name: "Client activity" });
+    await expect(panel.getByRole("combobox")).toHaveValue("test-iphone-heavy");
+    await expect(panel.locator(".xp-grid")).toHaveCSS("display", "grid");
+    await expect(panel).not.toContainText("ip-only-dns.example.invalid");
+    await expect(panel.locator("progress")).toHaveCount(2);
+    const app = panel.locator("#app-list .xp-row").filter({ hasText: "Telegram" });
+    const volume = await app.locator("b").innerText();
+    await app.click();
+    const domains = panel.locator("#domain-list .xp-row");
+    await expect(domains).toHaveCount(1);
+    await expect(domains).toContainText("fixture.telegram.org");
+    await expect(domains.locator("b")).toHaveText(volume);
+    await panel.getByRole("link", { name: "Latest", exact: true }).click();
+    await expect(domains).toHaveCount(1);
+    await expect(panel.getByRole("combobox")).toHaveValue("test-iphone-heavy");
+    for (const profile of ["C", "anyT"]) {
+      await panel.getByRole("combobox").selectOption("fixture-profile-" + profile);
+      await panel.getByRole("button", { name: "Show" }).click();
+      await expect(panel).toContainText("recorded connections");
+      await expect(panel).not.toContainText("fixture.telegram.org");
+      await expect(panel).toContainText(profile === "C" ? "meet.google.com" : "separate.example.invalid");
+      await expect(panel).not.toContainText(profile === "C" ? "separate.example.invalid" : "meet.google.com");
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    }
+    await domains.first().click();
+    await expect(page.locator("#client-usage")).toContainText("separate.example.invalid");
+    await page.goto(path + "?device=not-a-client");
+    await expect(page.locator("#explore")).toContainText("No matching client");
+    await expect(page.locator('a[href^="/preview"], a[href^="/m/preview"]')).toHaveCount(0);
+  });
+
+  test("old dashboard links keep the chosen client and respect desktop mode", async ({ page, isMobile }) => {
+    await page.goto("/preview?device=fixture-profile-C");
+    expect(new URL(page.url()).pathname).toBe(isMobile ? "/m" : "/");
+    await expect(page.locator("#explore select")).toHaveValue("fixture-profile-C");
+    await page.goto("/m/preview?device=fixture-profile-anyT");
+    expect(new URL(page.url()).pathname).toBe("/m");
+    await expect(page.locator("#explore select")).toHaveValue("fixture-profile-anyT");
+    await page.goto("/preview?desktop=1&device=test-iphone-heavy");
+    expect(new URL(page.url()).pathname).toBe("/");
+    await page.locator("#explore select").selectOption("fixture-profile-C");
+    await page.locator("#explore button").click();
+    expect(new URL(page.url()).pathname).toBe("/");
+    expect(new URL(page.url()).searchParams.get("desktop")).toBe("1");
+    await expect(page.locator("#explore")).toContainText("recorded connections");
+  });
 });

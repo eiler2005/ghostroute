@@ -1,3 +1,4 @@
+import { consoleGateCheck, consoleGateReport } from "./console-gate.mjs";
 import { NETWORK_BOUNDARY_TABLE } from "../../src/lib/network-boundary.mjs";
 import { VISIBLE_FLOW_INDEX } from "../../src/lib/flow-session-sql.mjs";
 import { LIVE_CLASS_INDEXES } from "../../src/lib/live-events.mjs";
@@ -1747,7 +1748,7 @@ function buildPreparedHealthSummary(db, rebuiltAt) {
   const deployGate = snapshots.deploy_gate?.payload || null;
   const leakSignals = Array.isArray(leaks.leaks) ? leaks.leaks : [];
   const leakEvidence = Array.isArray(leaks.evidence) ? leaks.evidence : [];
-  const deployChecks = Array.isArray(deployGate?.checks) ? deployGate.checks.map(compactPreparedCheck).slice(0, 10) : [];
+  const gateView = deployGate && consoleGateReport(deployGate);
   const healthChecks = [
     ...(Array.isArray(health.checks) ? health.checks : []),
     ...(Array.isArray(leaks.checks) ? leaks.checks : []),
@@ -1814,11 +1815,12 @@ function buildPreparedHealthSummary(db, rebuiltAt) {
     alarms,
     deployGate: deployGate
       ? {
-          status: preparedStatus(deployGate.overall_status || deployGate.status),
+          status: preparedStatus(gateView.status),
+          collectorStatus: preparedStatus(deployGate.overall_status || deployGate.status),
           mode: text(deployGate.mode || ""),
           estimated_duration: text(deployGate.estimated_duration || ""),
           generated_at: text(deployGate.generated_at || snapshots.deploy_gate?.collected_at || ""),
-          checks: deployChecks,
+          checks: gateView.checks.map(compactPreparedCheck),
         }
       : null,
     health: {
@@ -2426,7 +2428,8 @@ function normalizeDeployGate(db, snapshotId, type, collectedAt, payload) {
     insert into normalized_health(snapshot_id, collected_at, check_name, status, confidence, detail, raw_json)
     values (?, ?, ?, ?, ?, ?, ?)
   `);
-  for (const row of payload.checks || []) {
+  for (const raw of payload.checks || []) {
+    const row = consoleGateCheck(raw);
     insert.run(
       snapshotId,
       collectedAt,
@@ -2434,7 +2437,7 @@ function normalizeDeployGate(db, snapshotId, type, collectedAt, payload) {
       text(row.status || "UNKNOWN").toUpperCase(),
       confidence(row.confidence, payload.overall_status === "OK" ? "exact" : "mixed"),
       text(row.summary || row.message || row.evidence || ""),
-      json(row)
+      json(raw)
     );
   }
 }

@@ -24,6 +24,36 @@ Apps and Domains views, client isolation, filters and drilldown.
 [Traffic quality](../../docs/traffic-quality.md) defines the byte accounting
 and release checks.
 
+## Dashboard and client activity
+
+Open `/` on desktop or `/m` on a phone. Under **Apps & domains**, choose
+a client and select **Show**. Select an app to see its domains. **Latest**
+sorts by the last observed interval. The selector lists up to 100 active
+clients. Open **Clients** for the full inventory. The phone overview covers
+today. Desktop uses the selected period and traffic class. Old preview
+bookmarks redirect to these pages and keep the query parameters.
+
+**Apps** and **Clients** use the same prepared profile activity. The profile
+counter measures volume. For destinations with only connection records, read
+the counts and last observed time. Background activity is possible. A DNS
+query alone cannot establish a visit. See [client traffic](docs/client-traffic.md)
+and [UI rollback](docs/operator-runbook.md#console-ui-release-and-git-rollback).
+
+## Сводка и активность клиентов
+
+Откройте `/` на компьютере или `/m` на телефоне. В блоке **Apps & domains**
+выберите клиента и нажмите **Show**. Нажмите на приложение для просмотра его
+доменов. **Latest** сортирует по последнему интервалу наблюдения. В списке
+до 100 активных клиентов, полный перечень доступен в **Clients**. На телефоне
+сводка показывает сегодняшний день, на компьютере учитывает выбранные период
+и класс трафика. Старые закладки предварительного просмотра перенаправляют
+на основные страницы с сохранением параметров.
+
+В **Apps** и **Clients** используется одна подготовленная сводка. Общий объём
+измеряет счётчик профиля. Если для назначения известны только соединения,
+видны их число и время последнего наблюдения. Возможна фоновая активность.
+Один DNS-запрос не подтверждает посещение сайта. [Подробнее](docs/client-traffic-ru.md).
+
 ### Collector ownership and freshness
 
 Use the [traffic reset procedure](docs/operator-runbook.md#explicit-traffic-history-reset)

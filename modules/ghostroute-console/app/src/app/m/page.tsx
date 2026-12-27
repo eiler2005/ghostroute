@@ -1,6 +1,9 @@
+import { DashboardStyle } from "@/components/dashboard/DashboardStyle";
+import { ClientExplorer } from "@/components/dashboard/ClientExplorer";
+import { Signals, Overview, DashboardGroup } from "@/components/dashboard/Overview";
 import { ArrowUpRight, History } from "lucide-react";
 import { MobileShell } from "@/components/MobileShell";
-import { FlowSample, NetworkTraffic } from "@/components/NetworkTraffic";
+import { FlowSample } from "@/components/NetworkTraffic";
 import { bytes, compactBytes } from "@/components/Widgets";
 import { dashboardChannels } from "@/lib/dashboard-view.mjs";
 import { channelColors } from "@/lib/channel-colors";
@@ -10,8 +13,7 @@ import { mobileDestinations } from "@/lib/server/selectors/mobile-destinations";
 import { todayOnlyFiltersFromSearchParams, type SearchParams } from "@/lib/server/page";
 import { MobileAlarmList, MobileClientList, MobileDnsList, MobileFlowList, MobileLiveList, MobileSection } from "./mobile-ui";
 
-function DailyTraffic({ rows }: { rows: Array<{ channel: string; bytes: number }> }) {
-  const prepared = preparedDashboard("today", "all");
+function DailyTraffic({ rows, prepared }: { rows: Array<{ channel: string; bytes: number }>; prepared: ReturnType<typeof preparedDashboard> }) {
   const { parts } = dashboardChannels(rows);
   const total = prepared?.totals?.observedBytes ?? null;
   const [amount, unit] = total === null ? ["—", ""] : bytes(total).split(" ");
@@ -94,17 +96,33 @@ export default async function MobileHomePage({ searchParams }: { searchParams?: 
   const clients = Array.isArray(mobileHome.clients) ? mobileHome.clients : [];
   const live = Array.isArray(mobileHome.live) ? mobileHome.live : [];
   const alarms = summaryAlarms.slice(0, 5);
+  const health = (<MobileSection title="Health Center" href="/m/health"><MobileAlarmList rows={alarms} /></MobileSection>);
+  const snapshot = preparedDashboard("today", "all");
+  const boundary = networkBoundaryForPeriod("today");
   const channelTraffic = channelTrafficForPeriod("today");
   return (
-    <MobileShell active="/m" model={model} filters={filters} desktopPath="/">
-      <NetworkTraffic boundary={networkBoundaryForPeriod("today")} />
-      <DailyTraffic rows={channelTraffic} />
+    <div id="dashboard-home">
+      <DashboardStyle />
+      <MobileShell active="/m" model={model} filters={filters} desktopPath="/">
+        <Signals model={model} mobile>{health}</Signals>
+        <Overview boundary={boundary} total={snapshot?.totals?.observedBytes ?? null} coverage={snapshot?.destinationAttributionCoverage} mobile />
+        <a className="xp-shortcut" href="#explore">Explore apps & domains ↓</a>
+      <DailyTraffic rows={channelTraffic} prepared={snapshot} />
+      <ClientExplorer params={params} filters={filters} mobile />
       <MobileSection title="Top clients" detail="Today · measured client traffic" href="/m/clients"><MobileClientList rows={clients} /></MobileSection>
+      <DashboardGroup title="Top destinations" subtitle="View details">
       <TopDestinations />
+        </DashboardGroup>
+      <DashboardGroup title="Recent flows" subtitle="View details" >
       <MobileSection title="Recent flows" href="/m/traffic"><MobileFlowList rows={flows} /></MobileSection>
+        </DashboardGroup>
+      <DashboardGroup title="DNS interest" subtitle="View details" >
       <MobileSection title="DNS interest" href="/m/dns"><MobileDnsList rows={dnsRows} /></MobileSection>
-      <MobileSection title="Health Center" href="/m/health"><MobileAlarmList rows={alarms} /></MobileSection>
+        </DashboardGroup>
+      <DashboardGroup title="Live events" subtitle="View details" >
       <MobileSection title="Live events" href="/m/live"><MobileLiveList rows={live} /></MobileSection>
-    </MobileShell>
+        </DashboardGroup>
+      </MobileShell>
+    </div>
   );
 }

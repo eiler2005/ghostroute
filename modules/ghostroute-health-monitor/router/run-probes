@@ -416,6 +416,11 @@ analyze_client_split() {
     printf '%s\n' '__hm_section__ log'
     cat "$log_file" 2>/dev/null
   } | awk -v today="$today" -v inbound_tag="$inbound_tag" -v since_ts="$since_ts" '
+    BEGIN {
+      lane = inbound_tag
+      sub(/^.*\[/, "", lane)
+      sub(/\]$/, "", lane)
+    }
     function conn_id(line,   body, parts) {
       if (match(line, /\[[0-9]+ [^]]+\]/)) {
         body = substr(line, RSTART + 1, RLENGTH - 2)
@@ -468,6 +473,10 @@ analyze_client_split() {
       next
     }
     section == "direct" {
+      if ($1 == "@exact") {
+        if (NF == 4 && $2 == lane) direct_exact[$3, $4] = 1
+        next
+      }
       if ($0 != "") direct_allow[tolower($0)] = 1
       next
     }
@@ -479,6 +488,9 @@ analyze_client_split() {
         if (id != "") {
           client_id[id] = 1
           host_by_id[id] = host_from_line($0)
+          port = $0
+          sub(/^.* connection to .*:/, "", port)
+          port_by_id[id] = port
         }
       }
       if (id != "" && !(id in outbound_by_id)) {
@@ -498,7 +510,7 @@ analyze_client_split() {
         host = host_by_id[id]
         if (host == "") host = outbound_host_by_id[id]
         managed_host = matches_suffix(host, managed)
-        direct_allowed_host = matches_suffix(host, direct_allow)
+        direct_allowed_host = matches_suffix(host, direct_allow) || ((host, port_by_id[id]) in direct_exact)
         if (outbound_by_id[id] == "reality") {
           reality++
           if (direct_allowed_host || (is_direct_like(host) && !managed_host)) {
@@ -574,6 +586,29 @@ extract_direct_domains() {
           }
         }
         BEGIN { reset_rule() }
+        # Only the rendered route.rules records with these four keys qualify.
+        # Keep port and inbound attached to an exact name. A user condition,
+        # nested rule or unrecognized layout must never create an exemption.
+        /^  "route": \{$/ { route = 1 }
+        /^  \},?$/ { route = rules = 0 }
+        route && /^    "rules": \[$/ { rules = 1 }
+        /^    \],?$/ { rules = 0 }
+        rules && /^      \{$/ { record = ""; collecting = 1 }
+        rules && collecting {
+          line = $0
+          sub(/^[[:space:]]+/, "", line)
+          sub(/^\},$/, "}", line)
+          if (length(record) <= 512) record = record line
+          if ($0 ~ /^      \},?$/) {
+            collecting = 0
+            if (record ~ /^\{"domain": \["[A-Za-z0-9._-]+"\],"inbound": "[A-Za-z0-9_-]+","outbound": "direct-out","port": [0-9]+\}$/) {
+              split(record, fields, "\"")
+              port = fields[15]
+              gsub(/[^0-9]/, "", port)
+              if (port > 0 && port + 0 <= 65535) print "@exact", fields[8], fields[4], port
+            }
+          }
+        }
         /^[[:space:]]*\{/ { reset_rule() }
         /"domain_suffix"[[:space:]]*:/ { in_domains = 1 }
         in_domains { collect_quoted_domains($0) }

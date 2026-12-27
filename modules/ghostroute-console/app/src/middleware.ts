@@ -31,6 +31,12 @@ function isBypassed(pathname: string) {
 
 export function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
+  // Retire old bookmarks in one hop, preserving the selected device and filters.
+  if (pathname === "/preview" || pathname === "/m/preview") {
+    const mobile = pathname === "/m/preview" || searchParams.get("phone") === "1" ||
+      (isMobile(request) && searchParams.get("desktop") !== "1");
+    return NextResponse.redirect(mobileRedirectUrl(request, mobile ? "/m" : "/"));
+  }
   if (!isMobile(request) || searchParams.get("desktop") === "1" || isBypassed(pathname)) {
     return NextResponse.next();
   }
