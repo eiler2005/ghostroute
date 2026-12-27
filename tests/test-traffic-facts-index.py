@@ -12,6 +12,31 @@ REPORT = ROOT / "modules/traffic-observatory/bin/traffic-facts"
 
 
 class IndexedFactsTests(unittest.TestCase):
+    def test_dns_inside_server_identifier_keeps_the_named_flow(self):
+        names = {
+            "rr2---sn-b7dns9x.googlevideo.com": "client",
+            "a1DnS2b.example.invalid": "client",
+            "dns.example.invalid": "service_background",
+            "dns64.example.invalid": "service_background",
+            "secure-dns.example.invalid": "service_background",
+            "opendns.example.invalid": "service_background",
+            "resolver.a1dns2b.example.invalid": "service_background",
+            "telemetry.a1dns2b.example.invalid": "service_background",
+            "ocsp.example.invalid": "service_background",
+        }
+        payload = {"generated_at": "2026-11-19T10:01:00Z", "flow_samples": [], "dns_queries": []}
+        for i, name in enumerate(names, 1):
+            ip = f"198.51.100.{i}"
+            payload["flow_samples"].append({"sample_id": str(i), "client_ip": "192.0.2.1",
+                "remote_ip": ip, "ts": "2026-11-19T10:00:00Z", "total_bytes": 100})
+            payload["dns_queries"].append({"id": str(i), "client_ip": "192.0.2.1",
+                "answer_ip": ip, "domain": name, "ts": "2026-11-19T09:59:00Z"})
+        with tempfile.TemporaryDirectory() as directory:
+            facts = self.run_report(REPORT, payload, Path(directory))["traffic_facts"]
+        self.assertEqual(sum(fact["bytes"] for fact in facts), len(names) * 100)
+        self.assertEqual({fact["dns_qname"].lower(): fact["traffic_class"] for fact in facts},
+                         {name.lower(): expected for name, expected in names.items()})
+
     def test_route_index_preserves_scope_protocol_time_and_conflict_rules(self):
         with tempfile.TemporaryDirectory() as directory:
             sample={"sample_id":"sample", "client_ip":"192.0.2.10", "remote_ip":"192.0.2.20", "remote_port":"443", "proto":"tcp", "ts":"2026-11-21T10:00:00Z", "total_bytes":100}

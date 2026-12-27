@@ -685,7 +685,21 @@ function sharedStorageApi(name) {
 // the worker. Use identical buckets when reviewing a private historical sample.
 export function unmatchedCatalogBucket(host, app, trafficClass) {
   const service = value => value === "service_background" || value === "service_system";
-  if (service(trafficClass) || service(app.traffic_role)) return "backgroundBytes";
+  if (trafficClass === "service_system" || service(app.traffic_role)) return "backgroundBytes";
+  if (trafficClass === "service_background") {
+    // The v3 reader also uses this coarse class for CDN suffixes. Only an
+    // actual provider catalog hit can disambiguate it, never a hint or keyword.
+    const name = lower(host);
+    const provider = app.traffic_role === "provider_fallback" &&
+      ["cloudfront.net", "akamaihd.net", "fastly.net", "cloudflare.com", "cloudflare.net"].includes(app.matched_pattern) &&
+      validName(name) && (name === app.matched_pattern || name.endsWith("." + app.matched_pattern));
+    if (provider && !knownBackgroundEndpoint(name) &&
+        !/(?:^|[^a-z0-9])dns|dns(?:[^a-z0-9]|$)/.test(name) &&
+        !/resolver|ocsp|crash|analytics|app-measurement|connectivity|gvt|gstatic|ntp|telemetry|push\.apple|itunes|mzstatic/.test(name)) {
+      return "providerBytes";
+    }
+    return "backgroundBytes";
+  }
   if (app.traffic_role === "provider_fallback" || sharedStorageApi(host)) return "providerBytes";
   if (app.app_source !== "none" || isPublicGoogleStun(host) || knownBackgroundEndpoint(host) ||
       service(classifyDestination(host).traffic_class)) return "backgroundBytes";

@@ -207,7 +207,10 @@ end
 def traffic_class_for(destination)
   value = text(destination).downcase
   return 'personal_cloud' if value.match?(/icloud|google (drive|photos)|photos\.google|drive\.google|dropbox|onedrive|sharepoint|backup/)
-  return 'service_background' if value.match?(/dns|resolver|ocsp|crash|analytics|app-measurement|connectivity|gvt|gstatic|ntp|telemetry|push\.apple|itunes|mzstatic|cloudfront|akamai|fastly|cloudflare/)
+  # Ignore dns embedded inside an opaque alphanumeric label. Keep service
+  # prefixes, suffixes and tokens (dns64, opendns, secure-dns) conservative.
+  return 'service_background' if value.match?(/(?:\A|[^a-z0-9])dns|dns(?:[^a-z0-9]|\z)/)
+  return 'service_background' if value.match?(/resolver|ocsp|crash|analytics|app-measurement|connectivity|gvt|gstatic|ntp|telemetry|push\.apple|itunes|mzstatic|cloudfront|akamai|fastly|cloudflare/)
   return 'unclassified' if value.empty? || value.include?('unknown/unattributed') || value == 'other/ip'
   'client'
 end

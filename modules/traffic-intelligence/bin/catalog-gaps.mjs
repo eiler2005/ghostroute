@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import { isIP } from "node:net";
+import { readFileSync, lstatSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { classifyAppFamily, isClientAppMatch, unmatchedCatalogBucket } from "../lib/app-family.mjs";
 import { matchesObservedFlowSample } from "../lib/traffic-coverage.mjs";
 import { hasConnectionHost, qualifiedName, streamProof } from "../lib/traffic-name-evidence.mjs";
+import { comparePublication } from "../lib/release-quality/comparison.mjs";
+import { emptyBytes } from "../lib/release-quality/criteria.mjs";
+import { toMskKey } from "../lib/accounting/time/window.mjs";
 
 const slotSeconds = 300;
 const iso = seconds => new Date(seconds * 1000).toISOString();
@@ -55,14 +60,15 @@ function readFact(row, links, time) {
       ["conntrack_event_delta", "conntrack_connection_delta"].includes(sample.source)
     ? [sample.stream_key, birth, fact.client_ip, fact.destination_ip, sample.remote_port, sample.proto].join("|")
     : null;
-  return { id: fact.sample_id, sampleMs, bytes: fact.bytes, name: name?.toLowerCase(), proto: sample.proto, key,
+  return { id: fact.sample_id, sampleMs, bytes: fact.bytes, upload: fact.bytes_up,
+    name: name?.toLowerCase(), proto: sample.proto, key,
     trafficClass: fact.traffic_class, ambiguous: fact.dns_status === "shared" ||
       Boolean(fact.dns_qname || fact.connection_host || fact.dns_link_id || fact.destination_kind === "domain") };
 }
 
-export function catalogGaps(db, end) {
-  if (!Number.isSafeInteger(end) || end < 259200) throw new Error();
-  const start = end - 259200;
+export function catalogGaps(db, end, { days = 3, history } = {}) {
+  if (!Number.isInteger(days) || days < 1 || days > 7 || !Number.isSafeInteger(end) || end < days * 86400) throw new Error();
+  const start = end - days * 86400;
   const facts = db.prepare(`select fact_id,event_ts_utc,bytes,
     case when length(evidence_json) <= 65536 then evidence_json end as evidence_json
     from traffic_facts where evidence_level='flow_sample'
@@ -99,6 +105,7 @@ export function catalogGaps(db, end) {
   result.transport = { tcp: { bytes: 0, named: 0, apps: 0 }, udp: { bytes: 0, named: 0, apps: 0 } };
   // Count slots only after duplicate removal. Presence alone cannot prove a complete poll.
   const slots = new Set();
+  const polls = new Map();
   let first = Infinity, last = -Infinity;
   for (const entry of samples.values()) {
     if (!entry) continue;
@@ -107,6 +114,19 @@ export function catalogGaps(db, end) {
     first = Math.min(first, entry.sampleMs);
     last = Math.max(last, entry.sampleMs);
     const { name, bytes: amount } = entry;
+    let poll;
+    if (history !== undefined) {
+      poll = polls.get(entry.sampleMs);
+      if (!poll) {
+        poll = { ...emptyBytes(), facts: 0 };
+        polls.set(entry.sampleMs, poll);
+      }
+      poll.facts++;
+      poll.flowBytes += amount;
+      poll.uploadBytes += entry.upload;
+      poll.downloadBytes += amount - entry.upload;
+      poll[entry.proto + "Bytes"] += amount;
+    }
     result.allBytes += amount;
     if (!Number.isSafeInteger(result.allBytes)) throw new Error();
     const transport = result.transport[entry.proto];
@@ -133,6 +153,10 @@ export function catalogGaps(db, end) {
     const app = classifyAppFamily(name);
     const bucket = !service(entry.trafficClass) && isClientAppMatch(name, app)
       ? "matchedBytes" : unmatchedCatalogBucket(name, app, entry.trafficClass);
+    if (poll) {
+      poll.namedBytes += amount;
+      poll[bucket === "matchedBytes" ? "appBytes" : bucket] += amount;
+    }
     result[bucket] += amount;
     if (bucket === "matchedBytes") {
       transport.apps += amount;
@@ -142,10 +166,12 @@ export function catalogGaps(db, end) {
       if (transfer) transfer.gap += amount;
       let group = gaps.get(name);
       if (!group) {
-        group = { bytes: 0, tcpBytes: 0, udpBytes: 0, observedSlots: 0, lastSlot: -1 };
+        group = { bytes: 0, tcpBytes: 0, udpBytes: 0, observedSlots: 0, lastSlot: -1, dates: new Set() };
         gaps.set(name, group);
       }
       group.bytes += amount;
+      // One unordered batch can straddle Moscow midnight.
+      group.dates.add(toMskKey(new Date(entry.sampleMs).toISOString()));
       group[entry.proto + "Bytes"] += amount;
       if (slot !== group.lastSlot) group.observedSlots++;
       group.lastSlot = slot;
@@ -169,24 +195,34 @@ export function catalogGaps(db, end) {
   result.impact = { observed: impact(), withoutLargestIdentifiable: largest ? impact(largest) : null };
   result.gapDomains = gaps.size;
   result.top = [...gaps].sort((a, b) => b[1].bytes - a[1].bytes || a[0].localeCompare(b[0])).slice(0, 100)
-    .map(([name, { bytes, tcpBytes, udpBytes, observedSlots }]) => ({ name, bytes, tcpBytes, udpBytes,
-      observedSlots, identifiedPct: pct(bytes, result.identifiedBytes), allPct: pct(bytes, result.allBytes) }));
+    .map(([name, { bytes, tcpBytes, udpBytes, observedSlots, dates }]) => ({ name, bytes, tcpBytes, udpBytes,
+      observedSlots, observedDays: dates.size, identifiedPct: pct(bytes, result.identifiedBytes), allPct: pct(bytes, result.allBytes) }));
+  if (history !== undefined) result.publication = comparePublication(history, polls, start * 1000, end * 1000);
   return result;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [, , path, flag, end = Math.floor(Date.now() / 1000)] = process.argv;
   try {
-    if (!path || flag !== "--private" || process.argv.length > 5) throw new Error();
+    const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+      private: { type: "boolean" }, days: { type: "string", default: "3" }, history: { type: "string" },
+    } });
+    const [path, end = Math.floor(Date.now() / 1000)] = positionals;
+    if (!path || !values.private || positionals.length > 2 || !/^[1-7]$/.test(values.days)) throw new Error();
+    let history;
+    if (values.history !== undefined) {
+      const stat = lstatSync(values.history);
+      if (!stat.isFile() || stat.size > 8388608) throw new Error();
+      history = JSON.parse(readFileSync(values.history, "utf8"));
+    }
     const db = new DatabaseSync(path, { readOnly: true });
     try {
       db.exec("pragma query_only=ON; pragma busy_timeout=1000; pragma cache_size=-4096; pragma mmap_size=0");
-      process.stdout.write(JSON.stringify(catalogGaps(db, Number(end))) + "\n");
+      process.stdout.write(JSON.stringify(catalogGaps(db, Number(end), { days: Number(values.days), history })) + "\n");
     } finally {
       db.close();
     }
   } catch {
-    console.error("Catalog report unavailable. Usage: catalog-gaps.mjs DB --private [END_EPOCH_SECONDS]");
+    console.error("Catalog report unavailable. Usage: catalog-gaps.mjs DB --private [END_EPOCH_SECONDS] [--days 1..7] [--history FILE]");
     process.exitCode = 1;
   }
 }

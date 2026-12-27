@@ -108,7 +108,15 @@ A/H, типы трафика, критерии допуска, маршрути�
 с H график скрыт. Разбивку нельзя прибавлять к общему объёму или к
 оценке сетей для трафика без имени.
 
-Для [закрытого списка ста имён за 72 часа](../modules/traffic-intelligence/README.md#private-catalog-review)
+Сочетание `dns` внутри буквенно-цифрового идентификатора сервера само
+по себе не означает работу службы DNS. Метка на границе слова, например
+`dns64` или `secure-dns`, по-прежнему исключает зачёт приложения.
+Если общий признак фона от старого считывателя вызван только суффиксом CDN,
+подтверждённое совпадение с таким суффиксом в каталоге даёт категорию
+«Общая инфраструктура». Метки системных служб и телеметрии сохраняют
+приоритет. Такое уточнение категории не добавляет байтов приложению.
+
+Для [закрытого списка ста имён за 1–7 суток](../modules/traffic-intelligence/README.md#private-catalog-review)
 используйте отдельную команду. Храните отчёт только в закрытом каталоге.
 Новый кандидат требует проверки владельца, общих сетей доставки,
 телеметрии и ложных совпадений. При сравнении применяйте обе версии
@@ -346,7 +354,14 @@ Shares use H in one network-wide window. The chart stays hidden when H is
 zero, the breakdown is missing or the bytes do not reconcile. Never add
 these groups to the total or to network estimates for unnamed traffic.
 
-Use the [private 72-hour ranking](../modules/traffic-intelligence/README.md#private-catalog-review)
+The letters `dns` inside an alphanumeric server identifier alone do not
+establish a DNS service. Service markers at a boundary, such as `dns64`
+and `secure-dns`, still veto app credit. When a CDN suffix alone caused the
+legacy reader's background label, an exact catalog suffix match puts those
+bytes in shared infrastructure. System and telemetry evidence still takes
+precedence. Recategorizing these bytes cannot increase app credit.
+
+Use the [private one-to-seven-day ranking](../modules/traffic-intelligence/README.md#private-catalog-review)
 for the top 100 candidates. Keep the report private. Check ownership,
 shared infrastructure, telemetry and lookalikes before adding a rule.
 Compare both catalogs against the same sample. Retained history cannot

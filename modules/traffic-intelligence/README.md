@@ -21,14 +21,14 @@ The worker publishes `release-quality.json` for the CLI and the two traffic
 pages. Its private slot history stays on the VPS. Run
 `./tests/run-traffic.sh --release-quality` from the repository root.
 The [catalog review](bin/catalog-gaps.mjs) reports `slotCoverage` for the
-requested 72 hours. Fewer than 864 occupied bins or excluded rows give
+requested one to seven days (default 72 hours). Missing bins or excluded rows give
 `partial`. Even `all_slots_observed` establishes presence only. Short raw
 retention can make this review partial. Keep the requested window explicit.
 
 Анализатор публикует общую сводку для CLI и обеих страниц трафика.
 В закрытом отчёте каталога `slotCoverage` показывает фактические границы
-и число интервалов за 72 часа. Если есть пропуски или исключённые строки,
-результат помечен `partial`. Наличие наблюдений во всех 864 интервалах
+и число интервалов за выбранные 1–7 суток (по умолчанию 72 часа).
+Пропуски или исключённые строки дают `partial`. Наличие данных во всех интервалах
 само по себе не доказывает полноту опросов.
 
 [Traffic Intelligence on the VPS](../../docs/traffic-types.md#english) ·
@@ -419,11 +419,13 @@ end in epoch seconds and otherwise ends at the current second.
 
 ```sh
 umask 077
-node bin/catalog-gaps.mjs /private/snapshot.db --private > /private/catalog-review.json
+node bin/catalog-gaps.mjs /private/snapshot.db --private --days 7 \
+  --history /private/release-history.json > /private/catalog-review.json
 ```
 
 The read-only query checks sample identity, byte conservation and retained
-name evidence over 72 hours. It excludes duplicate sample IDs and invalid
+name evidence. Omit `--days` for 72 hours. A seven-day request covers 2,016
+five-minute bins and cannot recover expired rows. It excludes duplicate sample IDs and invalid
 rows, reports their count and stops on capacity overflow. It reads short
 five-minute batches. Use a consistent snapshot for reproducible comparisons
 because retention can change between batches. The top 100 ranks individual
@@ -431,16 +433,39 @@ hostnames by volume, with shares of H and F. Never publish this output in
 Console, version control or external lookups. The report never edits rules.
 
 The private ranking splits bytes by TCP and UDP and counts distinct occupied
-five-minute slots per name. The `impact` comparison removes the largest
+five-minute slots and distinct Moscow dates (`observedDays`) per name.
+The `impact` comparison removes the largest
 identifiable connection across all its observed intervals. Grouped or
 unidentified transfers stay in the totals and have a separate byte count.
 The maximum possible gain assumes that all gaps could be classified correctly.
 
-Закрытый рейтинг показывает TCP, UDP и число отдельных пятиминутных
-интервалов для каждого имени. В сравнении `impact` из повторного расчёта
+With the optional `--history` flag, use a regular private history file (up to
+8 MiB) from the same cutoff as the database snapshot. `publication` compares
+verified polls by exact timestamp, row count, total, direction and transport.
+`recent` and `detail` sum only pairs that match on these fields. `namesChanged`
+counts pairs with different named byte totals. `categoriesChanged` counts
+different buckets at equal named volume. `equal` proves equal aggregates only.
+Check `unverified`, `measurementMismatch`, `recentOnly` and `detailOnly` before
+interpreting differences. These diagnostics cannot qualify a release.
+If the 300,000-sample limit is reached, use shorter disjoint windows.
+
+Закрытый рейтинг показывает TCP, UDP, число отдельных пятиминутных
+интервалов и разных московских дат (`observedDays`) для каждого имени.
+В сравнении `impact` из повторного расчёта
 исключается крупнейшее идентифицируемое соединение за все его интервалы.
 Байты без индивидуального подтверждения остаются в итогах и видны отдельно.
 Предельный прирост предполагает точную классификацию всех пробелов.
+
+Параметр `--history` включает сверку с закрытым файлом истории до 8 МиБ
+на тот же момент, что и снимок базы. В `publication` суммы `recent` и `detail`
+учитывают только подтверждённые пары с одинаковыми временем до миллисекунды,
+числом строк, объёмом, направлениями и транспортом. `namesChanged` означает
+разный объём именованных байтов, `categoriesChanged` — разные категории
+при равном объёме именованных байтов. `equal` подтверждает совпадение сумм,
+тождество конкретных имён требует отдельной проверки. Сначала проверьте
+`unverified`, `measurementMismatch`, `recentOnly` и `detailOnly`. Этот отчёт
+не даёт допуска к выпуску. При достижении лимита 300 000 образцов разделите
+период на меньшие непересекающиеся окна.
 
 Review editorial and community names against public product pages such as
 [Sports](https://www.sports.ru/), [Habr](https://habr.com/ru/about/) and
@@ -452,9 +477,11 @@ telemetry labels and [shared delivery endpoints](https://learn.microsoft.com/en-
 
 Для [анализа пропусков каталога](../../docs/traffic-types.md#почему-у-известного-домена-может-не-быть-приложения)
 запустите команду выше на доверенном узле. Нужны закрытая папка и новое
-имя файла. Можно указать последним аргументом время конца периода в секундах
-Unix. За 72 часа проверяются исходные измерения, суммы байтов и подтверждение
-имени. Исключённые и повторяющиеся строки считаются отдельно. Превышение
+имя файла. Можно указать время конца периода в секундах Unix, сама граница
+исключается. Без `--days` проверяются 72 часа. Запрос за семь суток охватывает
+2 016 интервалов в пределах сохранившейся детализации. Проверяются исходные
+измерения, суммы байтов и подтверждение имени. Исключённые и повторяющиеся
+строки считаются отдельно. Превышение
 лимита завершает проверку без частичного результата. Для повторяемости
 используйте согласованный снимок базы. Выборка читается по пять минут,
 состав активной базы может меняться. Сто крупнейших имён с долями от H и F
