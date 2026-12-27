@@ -312,13 +312,17 @@ def dns_link_for(sample, answers, generated_at, window_seconds, window_start)
     domains = before.map { |entry, _| text(entry['domain']) }.uniq.sort
     valid = observed && observed <= sample_ts && !sample_client.empty? && pinned.bytesize <= 253 &&
       pinned.match?(/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\z/)
+    # A witnessed conflict must survive a shorter DNS log on the next import.
+    # The ledger keeps shared status for this measurement. Do not invent a
+    # DNS link or a complete candidate set from a rejected descriptor.
+    conflict = [{}, 'shared_answer', 'low', '', route_dns]
     if sample['name_source'] == 'flow_host'
       return missing unless valid && (started - observed).abs <= 3
-      return missing if !domains.empty? && !domains.include?(pinned)
+      return conflict if !domains.empty? && !domains.include?(pinned)
       return [*missing, [], pinned] unless domains == [pinned]
     elsif sample['name_source'] == 'dns_answer'
       return missing unless valid && (0..[600, window_seconds].min).cover?(started - observed)
-      return missing if domains.any? { |name| name != pinned }
+      return conflict if domains.any? { |name| name != pinned }
       domains = [pinned]
       if before.empty?
         # This is the descriptor retained with the original counter delta.

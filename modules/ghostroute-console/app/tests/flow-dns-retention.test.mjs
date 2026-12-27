@@ -138,6 +138,27 @@ test("conflicting exact answers stay ambiguous even when only one remains in lat
   assert.equal(ingest({ ...exact(), fact_id: shared.fact_id }).dns_status, "shared");
 });
 
+test("a competing birth answer survives a replay with only a retained pin", t => {
+  const { ingest, db } = fixture(t);
+  const key = "1234567890abcdef";
+  const evidence = JSON.stringify({sample: {stream_key: key, name_source: "dns_answer",
+    connection_name: exact().dns_qname}});
+  const conflict = {...missing, connections:1, evidence_json:evidence, dns_status:"shared", dns_link_confidence:"low"};
+  const pin = {...exact(), connections:1, evidence_json:evidence, dns_status:"approximate_ts", dns_link_confidence:"medium"};
+  ingest(pin);
+  ingest(conflict);
+  for (const replay of [pin, pin]) {
+    const row = ingest(replay);
+    assert.equal(row.dns_status, "shared");
+    assert.equal(row.dns_qname, "");
+    assert.equal(row.destination, sample.destination_ip);
+    assert.equal(row.bytes, sample.bytes);
+    assert.deepEqual(JSON.parse(row.evidence_json).dns_candidate_domains, []);
+  }
+  assert.equal(db.prepare("select count(*) from traffic_dns_links").pluck().get(), 0);
+  assert.equal(ingest({...pin, fact_id:"independent", sample_id:"independent"}).dns_qname, pin.dns_qname);
+});
+
 test("replay preserves the original DNS link type and does not upgrade a witnessed start", t => {
   const { ingest } = fixture(t);
   const start = {...exact(), connections:1, dns_status:"approximate_ts", dns_link_confidence:"medium",

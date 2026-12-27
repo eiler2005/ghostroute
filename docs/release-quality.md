@@ -24,6 +24,18 @@ F excludes WAN counters and diagnostic estimates. H excludes IP hints and consen
 - `unavailable` means missing proof, unknown revision or an expired source. `invalid` means conflicting evidence. Inspect sample identities, timestamps and byte conservation first.
 - Check **both** generation and observation ages. More than ten minutes prevents a current pass. After 45 minutes the view is stale. A successful full run counts toward its scheduled interval. Inspect [stage timings and actual rest](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) before diagnosing an outage. A failed generation shows the prior report with an explicit failure. A legacy installation has no quality history until the new worker publishes.
 
+### Comparing recent and detailed results
+
+Check the [paired publication audit](../modules/traffic-intelligence/README.md#private-catalog-review)
+before attributing a gain to a catalog. Measure the catalog change on identical
+facts with the name stage held fixed. The two paths can have different DNS
+history. When a valid pinned name conflicts with the original client's
+answer at connection start, the reader records ambiguity without a DNS link
+or a consensus set. The ledger keeps that veto for the same measurement and
+stream when the answer expires. No name or app is credited. A later lookup
+or another client's answer cannot veto the original pin. This protection
+requires an observed conflict. It cannot reconstruct expired evidence.
+
 ## History and warnings
 
 The existing VPS watcher checks for a pair every minute. A generation is identified by its UTC timestamp. The sampler timestamp and count prove the five-minute slot. Each slot has a single owner even across releases. A verified correction to the same timestamp and versions can replace it within seven days. The first Moscow hour accepts complete prior-day groups only into empty slots. They cannot qualify the current day. Missing samples stay missing. Low-volume bytes remain visible but low-volume windows cannot teach the baseline.

@@ -232,6 +232,22 @@ test("the quality check verifies shared app evidence against the same single str
   }
 });
 
+test("a competing answer at birth prevents a retained pin from winning after rotation", () => {
+  const streams = [["dns_answer", first, -2], ["flow_host", first, 1]];
+  const conflict = read(streams, [[client, risk, -1]]);
+  const clean = read(streams, [["192.0.2.11", risk, -1], [client, risk, 2]]);
+  const { coverage } = checkTrafficQuality(conflict, end);
+  assert.equal(coverage.flowBytes, 18 * size);
+  assert.equal(coverage.unidentified.byReason.shared, 18 * size);
+  assert.equal(coverage.destinations.identifiedBytes, 0);
+  assert.equal(coverage.applications.consensusBytes, 0);
+  assert.equal(coverage.applications.attributedBytes, 0);
+  assert.equal(conflict.dns_links.length, 0);
+  assert.ok(conflict.traffic_facts.every(row => row.dns_status === "shared" &&
+    row.destination === remote && !row.dns_qname && !row.connection_host && !row.dns_candidate_domains));
+  assert.equal(checkTrafficQuality(clean, end).coverage.destinations.identifiedBytes, 18 * size);
+});
+
 test("invalid time, conflicting evidence and cross-client attribution leave the bytes unassigned", () => {
   const data = read([["flow_host", risk, 1], ["flow_host", risk, 4], ["dns_answer", risk, 5],
     ["shared", "", null, "192.0.2.15"]], [[client, first, -1], [client, "youtube.com", -2]]);
@@ -239,7 +255,8 @@ test("invalid time, conflicting evidence and cross-client attribution leave the 
   assert.equal(result.coverage.flowBytes, size * 36);
   const missing = result.coverage.unidentified;
   assert.equal(missing.bytes, size * 36);
-  assert.equal(missing.byReason.rejected, missing.bytes);
+  assert.equal(missing.byReason.shared, size * 9);
+  assert.equal(missing.byReason.rejected, size * 27);
   for (const buckets of [missing.byReason, missing.byTransport]) {
     assert.equal(Object.values(buckets).reduce((a,b) => a+b, 0), missing.bytes);
   }
