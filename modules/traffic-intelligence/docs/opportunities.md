@@ -12,7 +12,8 @@ Use the normal release report for decisions.
 1. Check `generatedAt`, `stale`, `polls`, `first`, `last` and `missing`.
    Times in the last two fields describing the interval are Unix milliseconds.
    A stale report exits with code 2. A failed read or check exits with code 1.
-   Missing counts only gaps between the first and last stored polls.
+   Missing counts gaps up to the last stored poll, including a quarantined
+   first slot. `quarantined` is part of that number.
    A full day needs 288 distinct verified polls, including quiet periods.
 2. Read `observed` by volume. F counts flow bytes, H counts those with a
    qualified name and A counts the subset assigned to a client application.
@@ -40,6 +41,11 @@ Use the normal release report for decisions.
    for the omitted tail and names that cannot be reviewed. The ranking is
    approximate when this value is positive.
 
+6. `transport` groups unnamed bytes by TCP, UDP and other protocols.
+   Its four reasons sum to each group's unnamed bytes. Older polls without
+   this breakdown remain in the main totals. Use `transport.polls` for the
+   sample size. A null breakdown means no compatible observations.
+
 ## Data path and operations
 
 ```text
@@ -54,8 +60,13 @@ reruns the production evidence checks, compares the exact timestamp, receipt,
 versions and all ten byte totals, then keeps the first accepted view of each
 poll. An overlapping export can fill a hole. Later DNS retention cannot
 silently rewrite the first observation. The input pair is limited to 64 MiB.
-A missing receipt, fingerprint mismatch, stale input or an inconsistent
-total stops publication. The last good file remains available.
+If the same verified poll is later reclassified, the comparison excludes
+that slot until expiry. It keeps only the receipt and measurement counters.
+This never changes the primary history or credits a corrected name. New input
+must still reconcile exactly. A missing receipt, changed measurement,
+fingerprint mismatch or stale input stops publication. The last good file
+remains available. After an interruption check the next fresh timestamp and
+the gap count. Do not erase the file to hide gaps.
 
 The isolated [runner](../vps/opportunities.sh) uses the active analyzer image
 with no network, read-only inputs, a 0.35 CPU limit and a 448 MiB memory
@@ -98,8 +109,8 @@ remain independent.
 
 1. Проверьте `generatedAt`, `stale`, `polls`, `first`, `last` и `missing`.
    Границы интервала указаны в миллисекундах Unix. Код 2 означает устаревшие
-   данные, код 1 означает ошибку чтения или сверки. Пропуски считаются между
-   первым и последним опросом. Для полных суток нужны 288 разных сверенных
+   данные, код 1 означает ошибку чтения или сверки. Поле `missing` включает
+   `quarantined`, даже при исключении первого опроса. Для полных суток нужны 288 разных сверенных
    опросов, включая часы с малой нагрузкой.
 2. В `observed` указаны доли по байтам. F — трафик потоков, H — его часть
    с подтверждённым именем, A — часть H с клиентским приложением.
@@ -130,6 +141,11 @@ remain independent.
    `unrankedBytes` положителен, рейтинг приблизительный. Поле включает
    отброшенный хвост и имена, непригодные для проверки.
 
+6. В `transport` показаны причины отсутствия имён отдельно для TCP, UDP
+   и остальных протоколов. Их сумма равна объёму без имени в каждой группе.
+   Старые опросы без разбивки входят только в общие итоги. Число опросов
+   с разбивкой указано в `transport.polls`. При их отсутствии поле равно null.
+
 ## Работа и откат
 
 После каждой пятиминутной выгрузки отдельное задание читает ту же пару
@@ -137,7 +153,12 @@ remain independent.
 обращений к роутеру нет. Проверяются точное время, квитанция, версии и
 все десять сумм байтов. Сохраняется первый проверенный результат опроса.
 Повторная выгрузка может заполнить пропуск. Предел пары составляет 64 МиБ.
-При расхождении, устаревании или отсутствии квитанции остаётся прошлый файл.
+При уточнении классификации ранее сверенного опроса диагностика исключает
+этот интервал до его истечения. Остаются квитанция и измеренные счётчики.
+Основная история сохраняется. Для новых данных обязательна точная сверка.
+При изменении объёма, направлений, транспорта или версии, устаревании
+или отсутствии квитанции остаётся прошлый файл. После сбоя проверьте
+время публикации и число пропусков. Удалять историю для этого не нужно.
 
 Задание использует образ работающего анализатора без сети и с доступом
 к входам только для чтения. Ограничения составляют 0,35 ядра и 448 МиБ

@@ -40,6 +40,8 @@ function describeMissing(point, row, sample, full, index, key, earlier) {
   const reason = row.dns_status === "shared" ? "shared" : sample.name_source === "invalid" ? "rejected" :
     !sample.connection_start_utc ? "noStart" : sample.name_source ? "rejected" : "noNameAtStart";
   point.reasons[reason] += bytes;
+  const protocol = row.protocol === "tcp" || row.protocol === "udp" ? row.protocol : "other";
+  point.byTransport[protocol][reason] += bytes;
   const answers = index.byPeer.get(JSON.stringify([row.client_ip, row.destination_ip])) ?? [];
   if (!answers.length) signals.noPeerAnswerBytes += bytes;
   const fullUdp = full && row.protocol === "udp";
@@ -102,7 +104,8 @@ function replay(facts, now) {
     ...details,
     observe(row, selected) {
       const time = Date.parse(row.event_ts_utc);
-      if (!points.has(time)) points.set(time, { time, reasons: emptyReasons(), signals: emptySignals(), names: new Map() });
+      if (!points.has(time)) points.set(time, { time, reasons: emptyReasons(), signals: emptySignals(), names: new Map(),
+        byTransport: { tcp: emptyReasons(), udp: emptyReasons(), other: emptyReasons() } });
       point = points.get(time);
       sample = samples.get(row.sample_id);
       full = selected;
@@ -124,11 +127,11 @@ function replay(facts, now) {
   if (receipts.size !== polls.length || receipts.size !== raw.flow_poll_counts.length || polls.length > 9) throw new Error();
   return polls.map(poll => {
     if (receipts.get(poll.time) !== poll.facts) throw new Error();
-    const { reasons, signals, names } = points.get(poll.time);
+    const { reasons, signals, names, byTransport } = points.get(poll.time);
     const sorted = [...names.values()].sort(byVolume);
     // Bound retention per poll, always account for the omitted tail.
     for (const omitted of sorted.slice(32)) signals.unrankedBytes += omitted.bytes;
-    return { ...poll, reasons, signals, candidates: sorted.slice(0, 32) };
+    return { ...poll, reasons, signals, byTransport, candidates: sorted.slice(0, 32) };
   });
 }
 
@@ -139,10 +142,20 @@ function counts(values, template) {
   return keys.reduce((s,k) => s + values[k], 0);
 }
 
+const transportBytes = p => ({ tcp: p.tcpBytes, udp: p.udpBytes, other: p.flowBytes - p.tcpBytes - p.udpBytes });
+
 function checkPoint(p) {
   if (!Number.isSafeInteger(p.time) || !balanced(p) || p.candidates.length > 32 ||
       counts(p.reasons, emptyReasons()) !== p.flowBytes - p.namedBytes) throw new Error();
   counts(p.signals, emptySignals());
+  if (p.byTransport !== undefined) {
+    const total = emptyReasons();
+    for (const [key, bytes] of Object.entries(transportBytes(p))) {
+      if (counts(p.byTransport[key], emptyReasons()) > bytes) throw new Error();
+      add(total, p.byTransport[key]);
+    }
+    if (!isDeepStrictEqual(total, p.reasons)) throw new Error();
+  }
   const s = p.signals;
   if (s.fullUdpProbeBytes > s.fullUdpBytes || s.fullUdpNoClientAnswerBytes > s.fullUdpBytes ||
       s.fullUdpBytes + s.tcpTlsProbeBytes > p.flowBytes - p.namedBytes ||
@@ -157,6 +170,24 @@ function checkPoint(p) {
     gap += c.bytes;
   }
   if (gap !== p.gapBytes) throw new Error();
+}
+
+// A replay may refine attribution. Receipts, directional and transport volumes
+// remain immutable. Keep only those fields for an excluded observation.
+const measured = ["time", "facts", "flowBytes", "uploadBytes", "downloadBytes", "tcpBytes", "udpBytes"];
+function exclusions(state) {
+  const rows = state?.quarantine ?? [];
+  if (!Array.isArray(rows) || rows.length > 288) throw new Error();
+  const result = new Map();
+  for (const row of rows) {
+    const id = slot(row.time);
+    if (result.has(id) || Object.keys(row).length !== measured.length ||
+        !measured.every(k => Number.isSafeInteger(row[k]) && row[k] >= 0) ||
+        row.uploadBytes + row.downloadBytes !== row.flowBytes || row.tcpBytes + row.udpBytes > row.flowBytes)
+      throw new Error();
+    result.set(id, row);
+  }
+  return result;
 }
 
 export function updateOpportunities(facts, ledger, previous, now = Date.now()) {
@@ -174,21 +205,39 @@ export function updateOpportunities(facts, ledger, previous, now = Date.now()) {
     if (verified.has(slot(p.time))) throw new Error();
     verified.set(slot(p.time), p);
   }
-  const slots = new Map();
-  const fresh = replay(facts, now);
-  for (const p of [...(previous?.polls ?? []), ...fresh]) {
+  const slots = new Map(), quarantine = exclusions(previous);
+  function proofFor(p) {
+    const proof = verified.get(slot(p.time));
+    if (!proof || !balanced(proof) || !measured.every(k => p[k] === proof[k])) throw new Error();
+    return proof;
+  }
+  for (const [id, row] of quarantine) {
+    if (row.time <= now - day || row.time < ledger.since) quarantine.delete(id);
+    else proofFor(row);
+  }
+  for (const p of previous?.polls ?? []) {
     if (p.time <= now - day || p.time < ledger.since) continue;
     checkPoint(p);
-    const id = slot(p.time), proof = verified.get(id);
-    if (!proof || proof.time !== p.time || proof.facts !== p.facts ||
-        !byteFields.every(k => p[k] === proof[k])) throw new Error();
+    const id = slot(p.time), proof = proofFor(p);
+    if (slots.has(id) || quarantine.has(id)) throw new Error();
+    if (!byteFields.every(k => p[k] === proof[k])) {
+      quarantine.set(id, Object.fromEntries(measured.map(k => [k, p[k]])));
+    } else slots.set(id, p);
+  }
+  const fresh = replay(facts, now);
+  for (const p of fresh) {
+    if (p.time <= now - day || p.time < ledger.since) continue;
+    checkPoint(p);
+    const id = slot(p.time), proof = proofFor(p);
+    if (!byteFields.every(k => p[k] === proof[k])) throw new Error();
     // First observation fixes the DNS horizon. Later, shorter exports cannot
     // erase an answer or assign the same bytes to a different candidate.
-    if (!slots.has(id)) slots.set(id, p);
+    if (!quarantine.has(id) && !slots.has(id)) slots.set(id, p);
   }
   const polls = [...slots.values()].sort((a,b) => a.time - b.time).slice(-288);
   if (!polls.length || polls.at(-1).time !== fresh.at(-1).time) throw new Error();
-  return { schema: 1, generatedAt: stamp, since: ledger.since, versions, polls };
+  return { schema: 1, generatedAt: stamp, since: ledger.since, versions, polls,
+    quarantine: [...quarantine.values()] };
 }
 
 function add(target, values) {
@@ -199,16 +248,27 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
   const { polls, generatedAt } = state;
   if (state.schema !== 1 || !polls?.length || polls.length > 288 ||
       !Number.isFinite(Date.parse(generatedAt)) || Date.parse(generatedAt) > now + 30_000) throw new Error();
+  const quarantine = exclusions(state);
   const reasons = emptyReasons(), signals = emptySignals(), names = new Map();
   const totals = sumBytes(polls);
+  const group = () => ({ flowBytes: 0, unnamedBytes: 0, reasons: emptyReasons() });
+  const transport = { polls: 0, tcp: group(), udp: group(), other: group() };
   if (!balanced(totals)) throw new Error();
   let last = -Infinity;
   for (const p of polls) {
     checkPoint(p);
-    if (slot(p.time) <= last) throw new Error();
+    if (slot(p.time) <= last || quarantine.has(slot(p.time))) throw new Error();
     last = slot(p.time);
     add(reasons, p.reasons);
     add(signals, p.signals);
+    if (p.byTransport) {
+      transport.polls++;
+      for (const [key, bytes] of Object.entries(transportBytes(p))) {
+        transport[key].flowBytes += bytes;
+        transport[key].unnamedBytes += counts(p.byTransport[key], emptyReasons());
+        add(transport[key].reasons, p.byTransport[key]);
+      }
+    }
     for (const c of p.candidates) {
       const item = names.get(c.name) ?? { name: c.name, bytes: 0, hostBytes: 0, tcpBytes: 0, udpBytes: 0,
         slots: 0, peakBytes: 0, first: p.time };
@@ -224,9 +284,11 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
   }));
   const probePool = signals.fullUdpProbeBytes + signals.tcpTlsProbeBytes;
   const stale = now - Date.parse(generatedAt) > 600_000 || now - polls.at(-1).time > 600_000;
+  const firstSlot = Math.min(slot(polls[0].time), ...quarantine.keys());
+  if ([...quarantine.keys()].some(id => id >= last)) throw new Error();
   return { diagnosticOnly: true, generatedAt, stale, first: polls[0].time, last: polls.at(-1).time,
-    polls: polls.length, missing: last - slot(polls[0].time) + 1 - polls.length, totals,
-    observed: sensitivity(totals, 0).observed, reasons, signals,
+    polls: polls.length, quarantined: quarantine.size, missing: last - firstSlot + 1 - polls.length, totals,
+    observed: sensitivity(totals, 0).observed, reasons, signals, transport: transport.polls ? transport : null,
     // These disjoint probe pools are possibilities, never extra named bytes.
     probeScenarios: [25, 50, 100].map(share => ({ share, domainPct:
       metrics(totals.flowBytes, totals.namedBytes + Math.floor(probePool * share / 100), totals.appBytes).domainPct })),

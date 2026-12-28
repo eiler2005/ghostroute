@@ -89,6 +89,30 @@ test("all byte buckets reconcile with the production gate without counting provi
   assert.equal(opportunitiesReport(state, false, now + 660_000).stale, true);
 });
 
+test("transport reasons reconcile by bytes, skipping legacy details instead of treating them as zero", () => {
+  const f = fixture();
+  f.name(0);
+  f.udp(1);
+  f.udp(2);
+  f.facts.traffic_facts[1].dns_status = "shared";
+  const state = f.update();
+  const transport = opportunitiesReport(state).transport;
+  assert.equal(transport.polls, 9);
+  assert.equal(transport.tcp.flowBytes, 700);
+  assert.equal(transport.tcp.unnamedBytes, 600);
+  assert.equal(transport.tcp.reasons.noNameAtStart, 600);
+  assert.equal(transport.udp.unnamedBytes, 200);
+  assert.equal(transport.udp.reasons.shared, 100);
+  assert.equal(transport.udp.reasons.noNameAtStart, 100);
+  delete state.polls[1].byTransport;
+  const old = opportunitiesReport(state);
+  assert.equal(old.polls, 9);
+  assert.equal(old.transport.polls, 8);
+  assert.equal(old.transport.udp.flowBytes, 100);
+  state.polls[2].byTransport.udp.noStart++;
+  assert.throws(() => opportunitiesReport(state));
+});
+
 test("earlier stream and DNS windows remain separate hypotheses and never add bytes", () => {
   const { name, raw, answer, update } = fixture();
   name(0);
@@ -134,6 +158,52 @@ test("exact replay, overlap, stale and mixed revisions, duplicates and mismatche
   assert.throws(() => a.update({ ...state, since: now }));
   state.polls[0].reasons.noStart = 1;
   assert.throws(() => opportunitiesReport(state));
+});
+
+test("reclassified evidence is isolated across overlapping exports without losing later polls", () => {
+  const first = fixture(), state = first.update();
+  const at = now + period;
+  const next = fixture(at);
+  next.name(2, "youtube.com", "appBytes");
+  next.ledger.recent.unshift(first.ledger.recent[0]);
+  const saved = next.update(state);
+  assert.ok(saved.polls.every(p => p.time !== state.polls[3].time));
+  assert.deepEqual(next.update(saved), saved);
+  const r = opportunitiesReport(saved, false, at);
+  assert.equal(r.quarantined, 1);
+  assert.equal(r.missing, 1);
+  assert.equal(r.polls, 9);
+  assert.equal(r.totals.flowBytes, 900);
+  assert.equal(r.totals.namedBytes, 0);
+  assert.equal(r.last, next.ledger.recent.at(-1).time);
+  // Neither changed measurements nor a new, unverified attribution may be accepted.
+  next.ledger.recent[3].facts++;
+  assert.throws(() => next.update(saved));
+  next.ledger.recent[3].facts--;
+  next.ledger.recent[3].appBytes = 0;
+  next.ledger.recent[3].gapBytes = 100;
+  assert.throws(() => next.update(saved));
+});
+
+test("a stale attribution outside the input no longer blocks publication or counts as measured", () => {
+  const first = fixture(), state = first.update();
+  const at = now + 20 * period;
+  const next = fixture(at);
+  first.name(0, "youtube.com", "appBytes");
+  next.ledger.recent.unshift(...first.ledger.recent);
+  const saved = next.update(state);
+  const r = opportunitiesReport(saved, false, at);
+  assert.equal(r.quarantined, 1);
+  assert.equal(r.polls, 17);
+  assert.equal(r.missing, 12);
+  assert.equal(r.totals.flowBytes, 1700);
+  assert.equal(r.totals.appBytes, 0);
+  const later = fixture(at + 86_400_000);
+  assert.equal(opportunitiesReport(later.update(saved), false, at + 86_400_000).quarantined, 0);
+  const changed = structuredClone(state);
+  changed.polls[0].downloadBytes--;
+  changed.polls[0].uploadBytes++;
+  assert.throws(() => next.update(changed));
 });
 
 test("atomic CLI on the real pair format, private output, error redaction and no overwrite", t => {
