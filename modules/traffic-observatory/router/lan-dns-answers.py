@@ -269,11 +269,17 @@ def carry_batch(path, marker, events, start, stable, check, *, limit=None):
             raise ValueError("invalid prefix history")
         return
     marker.seek(0)
-    tokens = {marker.read(32) for _ in range(size // 32)}
     with open(path, opener=private_file) as previous:
-        owners = lease_tokens(previous, stable)
-        carry(previous, events, start, {ip for ip, token in owners.items() if token in tokens}, check,
-              limit=limit)
+        # Bound the match table by current leases, even for a long old marker.
+        owners = {digest: ip for ip, digest in lease_tokens(previous, stable).items()}
+        clients = set()
+        for _ in range(size // 32):
+            digest = marker.read(32)
+            if len(digest) != 32:
+                raise ValueError("short DNS lease marker")
+            if digest in owners:
+                clients.add(owners[digest])
+        carry(previous, events, start, clients, check, limit=limit)
 
 
 def publish(path, events, start, stable, check=None, ready=None, *, prefix=False):
@@ -331,6 +337,8 @@ def carry(previous, events, start, clients, check=None, *, limit=None):
     # its TTL-less duplicate could revive an already expired answer.
     if not clients:
         return
+    # Reuse the bounded lease strings across the retained ten minutes.
+    owners = {ip: ip for ip in clients}
     for index, line in enumerate(iter(lambda: previous.readline(321), "")):
         if check is not None:
             check()
@@ -338,7 +346,9 @@ def carry(previous, events, start, clients, check=None, *, limit=None):
             raise ValueError("invalid prior DNS batch")
         stamp, client, remote, name, ttl = line.rstrip("\n").split("|")
         if 0 <= start - int(stamp) <= 600 and client in clients:
-            events.add((int(stamp), client, remote, name, int(ttl)))
+            events.add((int(stamp), owners[client], remote, name, int(ttl)))
+            if check is not None and limit is None and len(events) > HISTORY:
+                raise GuardStopped("history_limit")
 
 
 def publish_lifetimes(path, events, start, end, stable):
@@ -386,8 +396,19 @@ def publish_lifetimes(path, events, start, end, stable):
 
 def publish_observations(path, events, start, end, leases, final, check=None, ready=None):
     stable = {ip: mac for ip, mac in leases.items() if final.get(ip) == mac}
-    count = publish(path, {(*row[:4], min(row[4], 600)) for row in events if row[1] in stable},
-                    start, stable, check, ready)
+    if check is not None and not LAB:
+        # The guarded capture owns this set until publication. Keep the existing
+        # tuples and let carry-over use the same table. Prefix snapshots are separate.
+        for row in tuple(events):
+            if row[1] not in stable:
+                events.remove(row)
+            elif row[4] > 600:
+                events.remove(row)
+                events.add((*row[:4], 600))
+        rows = events
+    else:
+        rows = {(*row[:4], min(row[4], 600)) for row in events if row[1] in stable}
+    count = publish(path, rows, start, stable, check, ready)
     if LAB:
         lifetimes = os.path.join(os.path.dirname(path), "lan-dns-lifetimes.tsv")
         publish_lifetimes(lifetimes, events, start, end, stable)

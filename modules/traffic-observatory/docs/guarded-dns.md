@@ -85,6 +85,13 @@ its fact count with the VPS sample count and check for clipped input or
 dropped groups. A skipped shell launch has no reader record. A reboot clears
 RAM. Treat missing records as unknown. Keep all evidence private.
 
+The guarded reader reuses the captured rows when publishing a full batch.
+It streams the previous lease marker against the current leases and stops
+merging when the history limit is exceeded. The separate checkpoint and
+laboratory lifetime measurements keep their original rows. This reduces
+temporary allocations at publication. Admission and stop limits still apply
+to the entire process.
+
 ### Early DNS answers
 
 At 150–159 seconds the ordinary `--guarded` reader checks packet loss,
@@ -262,6 +269,13 @@ Linux ARM64. Нужны свежий отказ оболочки `start_memory`,
 проверьте усечение входа и потерю групп. Если планировщик пропустил запуск,
 записи не будет. При перезагрузке история в памяти очищается.
 Отсутствие записи означает, что результат неизвестен. Данные приватны.
+
+При публикации полной выборки сборщик с защитой повторно использует
+строки текущего опроса. Он последовательно сверяет метки предыдущей
+выборки с текущими арендами адресов и прекращает объединение при превышении
+лимита истории. Контрольная точка и лабораторные измерения срока действия
+сохраняют исходные строки. Это уменьшает временные затраты памяти при
+публикации. Пороги запуска и остановки по-прежнему действуют на весь процесс.
 
 ### Ответы DNS за первую часть интервала
 

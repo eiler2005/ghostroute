@@ -442,6 +442,39 @@ class GuardedDNSTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertFalse(Path(str(self.output) + ".guard.tmp").exists())
 
+    def test_guard_reuses_rows_and_filters_changed_owners_without_relaxing_ttl(self):
+        long = (*ROW[:4], 1500)
+        capped = (*ROW[:4], 600)
+        veto = (*ROW[:4], 0)
+        other = "192.0.2.3"
+        moved = (ROW[0], other, *ROW[2:])
+        events = {long, capped, veto, moved, ROW}
+        with patch.object(DNS, "publish", return_value=1) as publish:
+            DNS.publish_observations("dummy", events, EPOCH, EPOCH + 293,
+                                     {CLIENT: MAC, other: MAC}, {CLIENT: MAC, other: b"moved!"},
+                                     lambda: None)
+            self.assertIs(publish.call_args.args[1], events)
+            self.assertEqual(events, {ROW, capped, veto})
+
+    def test_lab_keeps_unmodified_lifetimes_and_never_uses_carried_rows(self):
+        original = (*ROW[:4], 1200)
+        events = {original}
+        with patch.object(DNS, "LAB", True), patch.object(DNS, "publish", return_value=1) as publish, \
+                patch.object(DNS, "publish_lifetimes") as lifetimes:
+            DNS.publish_observations("dummy", events, EPOCH, EPOCH + 293,
+                                     {CLIENT: MAC}, {CLIENT: MAC}, lambda: None)
+            self.assertIsNot(publish.call_args.args[1], events)
+            self.assertEqual(publish.call_args.args[1], {(*ROW[:4], 600)})
+            self.assertEqual(lifetimes.call_args.args[1], {original})
+
+    def test_oversized_carried_batch_stops_at_first_excess_record(self):
+        import io
+        line = "|".join(map(str, ROW)) + "\n"
+        prior = io.StringIO(line.replace("fixture", "another") + line + "invalid\n")
+        with patch.object(DNS, "HISTORY", 1), self.assertRaisesRegex(DNS.GuardStopped, "history_limit"):
+            DNS.carry(prior, {ROW}, EPOCH + 15, {CLIENT}, lambda: None)
+        self.assertEqual(prior.tell(), len(line))
+
     def test_history_is_limited_and_carry_overflow_is_not_complete(self):
         self.write(self.history_file, b'{"epoch":1,"outcome":"skipped"}\n' * 400)
         self.assertEqual(self.run_reader(), (0, 1))
