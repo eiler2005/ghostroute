@@ -304,6 +304,73 @@ function workspace(t) {
   return { dir, out, watch, run, path: join(out, "release-quality.json"), history: join(out, "release-history.json") };
 }
 
+test("standalone reader only sees read-only inputs from its active analyzer", t => {
+  const { dir, out } = workspace(t);
+  const revision = "a".repeat(40);
+  const script = readFileSync(new URL("../vps/quality-reader.sh", import.meta.url), "utf8")
+    .replace("/opt/ghostroute-traffic-intelligence", JSON.stringify(dir))
+    .replace("/opt/ghostroute-console/data/traffic-types", JSON.stringify(out));
+  const runner = join(dir, "run");
+  writeFileSync(runner, script);
+  writeFileSync(join(dir, "docker"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+  writeFileSync(join(dir, "source"), revision);
+  writeFileSync(join(dir, "active"), revision);
+  const run = () => spawnSync("sh", [runner, "history", "--days", "1"], {
+    encoding: "utf8", env: { PATH: dir + ":/usr/bin:/bin" }, timeout: 5000,
+  });
+  assert.notEqual(run().status, 0);
+  mkdirSync(out);
+  const result = run();
+  assert.equal(result.status, 0);
+  const args = result.stdout.trim().split("\n");
+  assert.deepEqual(args.slice(-5), ["ghostroute-traffic-intelligence:" + revision,
+    "bin/release-quality.mjs", "history", "--days", "1"]);
+  assert.equal(args[args.indexOf("--network") + 1], "none");
+  assert.ok(args.includes("--read-only"));
+  const mounts = args.filter(arg => arg.startsWith("type=bind,"));
+  assert.equal(mounts.length, 3);
+  assert.ok(mounts.every(arg => arg.endsWith(",readonly")));
+  writeFileSync(join(dir, "active"), "b".repeat(40));
+  assert.notEqual(run().status, 0);
+  writeFileSync(join(dir, "source"), "z".repeat(40));
+  writeFileSync(join(dir, "active"), "z".repeat(40));
+  assert.notEqual(run().status, 0);
+});
+
+test("app coverage excluding background and shared networks is byte weighted and advisory", t => {
+  const { dir, watch, run, path, out } = workspace(t);
+  const time = Date.now() - 10_000;
+  const make = (stamp, app, gap, background, shared) => {
+    const h = app + gap + background + shared;
+    const f = fixture(stamp, { h, a: app });
+    for (const p of f.polls) Object.assign(p, { backgroundBytes: background, providerBytes: shared, gapBytes: gap });
+    f.report.intelligence = { release: f.assess(), ...sumBytes(f.polls),
+      catalogGaps: { backgroundBytes: background * 9, providerBytes: shared * 9, gapBytes: gap * 9 } };
+    return f.report;
+  };
+  watch(make(time - 3_000_000, 0, 1_000_000, 500_000, 500_000), time - 3_000_000);
+  const r = make(time, 4_000_000, 0, 2_000_000, 2_000_000);
+  watch(r, time);
+  const model = loadReleaseQuality(dir, time);
+  assert.equal(model.current.applicationScopePct, 100);
+  assert.equal(model.current.applications, 50);
+  assert.equal(model.quality.applications, "below_minimum");
+  assert.equal(model.current.appTotal, 40);
+  assert.equal(model.periods[0].applicationScopePct, 80);
+  assert.equal(JSON.parse(run("history", "--days", "1", "--json").stdout).applicationScopePct, 80);
+  assert.match(run("status").stdout, /Excluding background and shared infrastructure · 100%/);
+  assert.equal(loadReleaseQuality(dir, time + 11 * minute).current.applicationScopePct, null);
+  const damaged = JSON.parse(readFileSync(path));
+  damaged.periods[0].gapBytes++;
+  writeFileSync(path, JSON.stringify(damaged));
+  assert.equal(loadReleaseQuality(dir, time).periods[0].applicationScopePct, null);
+  r.intelligence.catalogGaps.gapBytes++;
+  writeFileSync(join(out, "latest.json"), JSON.stringify(r));
+  assert.equal(loadReleaseQuality(dir, time).current.applicationScopePct, null);
+  watch(make(time + 300_000, 0, 0, 1_000_000, 1_000_000), time + 300_000);
+  assert.equal(loadReleaseQuality(dir, time + 300_000).current.applicationScopePct, null);
+});
+
 test("a single private writer publishes the same result for CLI and GUI, recovering interrupted output", t => {
   const { dir, out, watch, run, path, history } = workspace(t);
   const time = Date.now() - 10_000;

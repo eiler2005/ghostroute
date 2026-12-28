@@ -81,6 +81,7 @@ test.describe("Release Quality", () => {
     await expect(summary).toContainText("Domains 60% · Apps 75%");
     await summary.press("Enter");
     await expect(report.getByText("Integrity · Pass", { exact: true })).toBeVisible();
+    await expect(report.getByText(/Excluding background and shared infrastructure · 96\.77%/)).toBeVisible();
     await expect(report.getByText("fixture-1 → fixture-2")).toBeVisible();
     await expect(report.getByText("Domains 0 pp · Apps -9 pp")).toBeVisible();
     await report.getByText("Release history", { exact: true }).click();
@@ -100,6 +101,7 @@ test.describe("Release Quality", () => {
     for (const period of await periods.all()) {
       await period.locator("summary").click();
       await expect(period.getByRole("img")).toHaveCount(4);
+      await expect(period.getByText(/Excluding background and shared infrastructure · 93\.91%/)).toBeVisible();
       for (const key of ["appTotal", "unknownShare", "infrastructureShare", "completeness", "collectorShare", "processingMs"]) {
         await expect(period.locator(`path[data-metric=${key}]`)).toHaveCount(1);
       }
@@ -344,6 +346,16 @@ test("home separates ranked bytes from profile connections before selecting a de
     await page.goto(path + "?period=" + period);
     const region = page.getByRole("region", { name: "Where traffic goes" });
     await expect(region).toBeVisible();
+    const video = region.getByRole("region", { name: "Possible P2P video" });
+    await expect(video).toBeVisible();
+    await expect(video).toContainText("Low confidence");
+    await expect(video).toContainText("120 B");
+    await expect(video).toContainText("12%");
+    await expect(video).toContainText("Download 50 B");
+    await expect(video).toContainText("Upload 70 B");
+    await expect(video).toContainText("Last 45 min");
+    await expect(video.getByRole("link")).toHaveAttribute("href", isMobile ? "/m/traffic" : "/traffic");
+    expect(await video.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await expect(region.locator(".leaders-grid")).toHaveCSS("display", "grid");
     const payload = await (await page.request.get("/api/dashboard?period=" + period)).json();
     const analytics = payload.dashboard_analytics;

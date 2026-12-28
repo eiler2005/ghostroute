@@ -24,6 +24,21 @@ F excludes WAN counters and diagnostic estimates. H excludes IP hints and consen
 - `unavailable` means missing proof, unknown revision or an expired source. `invalid` means conflicting evidence. Inspect sample identities, timestamps and byte conservation first.
 - Check **both** generation and observation ages. More than ten minutes prevents a current pass. After 45 minutes the view is stale. A successful full run counts toward its scheduled interval. Inspect [stage timings and actual rest](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) before diagnosing an outage. A failed generation shows the prior report with an explicit failure. A legacy installation has no quality history until the new worker publishes.
 
+### Application coverage within the catalog's scope
+
+**Excluding background and shared infrastructure** is an additional reading in
+Console and the release quality CLI. Traffic Intelligence divides confirmed
+application bytes by those same bytes plus the unresolved catalog gap.
+For example, 40 application bytes, 10 unresolved bytes and 50 confirmed
+background or shared bytes give 80% in scope and 40% of all named bytes.
+The release check still uses the latter. The catalog and traffic labels stay
+unchanged.
+
+The current reading requires a fresh, matching pair of reports with nine
+reconciled polls. History uses sums of bytes across the available polls in
+each period. Always check completeness. A missing partition, inconsistent
+total or empty denominator leaves this metric unavailable.
+
 ### Comparing recent and detailed results
 
 Check the [paired publication audit](../modules/traffic-intelligence/README.md#private-catalog-review)
@@ -55,6 +70,14 @@ Regression peers must also match the collector revision. A difference within one
 The last check belongs to each activation. `observed` means both revisions have at least one independently verified window under a compatible policy and collector. `insufficient` means the displayed differences lack that proof. `unavailable` means the pair cannot be compared, including when a revision combines inconsistent component fingerprints. Only paired replay on the same facts can isolate a catalog effect. The shared history retains numeric byte counters, times, revisions and bounded diagnostic fields. It omits sample identities and destination details.
 
 ## Operator commands
+
+For a display-only upgrade, the versioned reader can run independently
+from the pinned analyzer. Where installed on the VPS, replace
+`node bin/release-quality.mjs` below with
+`/opt/ghostroute-traffic-intelligence/quality-reader/run`.
+This one-shot command reads the same reports without network access or
+write access to the data. It refuses to run after an analyzer change.
+Use the worker's CLI after a full analyzer upgrade.
 
 Run in the existing worker from its working directory. Use `--dir <private-output-directory>` against a local copy. Select `--lang ru` or `--lang en` for text or `--json` for versioned output.
 

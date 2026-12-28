@@ -104,6 +104,41 @@ test("v1 keeps its coverage denominators and v2 uses the same flow basis", t => 
   assert.equal(JSON.stringify(report).includes(digest(clientKey)), false);
 });
 
+test("home video uses only fresh, reconciled low-confidence directions with no client identifiers", t => {
+  const { put, latest } = workspace(t);
+  const raw = fixture();
+  raw.polls = 9;
+  raw.reasons = [];
+  const summary = { confidence: "low", bytes: 120, upBytes: 70, downBytes: 50 };
+  raw.coverage.possibleP2pVideo = { ...summary, clientPolls: 1, privateMarker };
+  put("latest", raw);
+  const expected = { ...summary, share: 0.12, windowEnd: raw.coverage.lastSampleUtc };
+  assert.deepEqual(latest().recentVideo, expected);
+  assert.equal(latest().report.appBytes, 450);
+  assert.equal(latest().report.namedBytes, 600);
+  assert.equal(latest(now + 7 * 60_000).recentVideo, null);
+  for (const bad of [null, { confidence: "high" }, { upBytes: 71 }, { upBytes: -1, downBytes: 121 },
+    { bytes: 130, upBytes: 80 }, { clientPolls: 0 }, { upBytes: 70.5, downBytes: 49.5 }]) {
+    put("latest", { ...raw, coverage: { ...raw.coverage,
+      possibleP2pVideo: bad && { ...raw.coverage.possibleP2pVideo, ...bad } } });
+    assert.equal(latest().recentVideo, null);
+    assert.equal(latest().report.appBytes, 450);
+  }
+  put("latest", { ...raw, polls: 8 });
+  assert.equal(latest().recentVideo, null);
+  for (const reasons of [null, ["poll_gap"], ["stale_or_future"], ["poll_limit"], ["unknown"]]) {
+    put("latest", { ...raw, reasons });
+    assert.equal(latest().recentVideo, null);
+  }
+  put("latest", { ...raw, reasons: ["low_volume"], status: "insufficient" });
+  assert.deepEqual(latest().recentVideo, expected);
+  put("latest", { ...raw, intelligence: { ...raw.intelligence, release: { quality: { integrity: "invalid" } } } });
+  assert.equal(latest().recentVideo, null);
+  put("latest", raw);
+  put("watch-state", { failure: "timeout" });
+  assert.equal(latest().recentVideo, null);
+});
+
 test("the named partition uses H, excludes consensus, and never distributes shared bytes to clients", t => {
   const { put, putClients, client, latest } = workspace(t);
   const sample = fixture();

@@ -32,6 +32,16 @@ Select **By client** to inspect one device, or select a destination in today's
 view to search for it in flows. The cards use the cached dashboard and profile
 windows. Opening them starts no router collection.
 
+### Possible P2P video
+
+On both home pages this estimate covers the entire network over the latest
+45 minutes, regardless of the period or selected device. Traffic Intelligence
+checks the nine polls and reconciles upload and download with the low-confidence
+type total. The share uses all sampled flow bytes. These bytes are already
+included in traffic. The pattern cannot identify a streaming service or prove
+viewing. A complete window with no matches shows zero. Missing evidence, a
+failed source or data over ten minutes old leaves the estimate unavailable.
+
 ## Desktop and phone examples
 
 The seeded test device deliberately includes more flow samples than its

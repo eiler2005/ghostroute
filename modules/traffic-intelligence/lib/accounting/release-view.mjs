@@ -20,6 +20,17 @@ const extraRates = ["appTotal", "unknownShare", "infrastructureShare"];
 const directions = ["improving", "stable", "declining", "regression", "unknown"];
 const timestamp = n => count(n) && n <= 8.64e15;
 
+// Advisory only. A complete partition is necessary even when the denominator
+// could be obtained by subtraction. Use measured bytes, never rounded rates.
+function applicationScopePct(row, partition = row) {
+  const { flowBytes, namedBytes, appBytes } = row ?? {};
+  const { backgroundBytes, providerBytes, gapBytes } = partition ?? {};
+  if (![flowBytes, namedBytes, appBytes, backgroundBytes, providerBytes, gapBytes].every(count) ||
+      namedBytes > flowBytes || appBytes + gapBytes + backgroundBytes + providerBytes !== namedBytes) return null;
+  const eligible = appBytes + gapBytes;
+  return eligible ? 100 * appBytes / eligible : null;
+}
+
 function activity(row) {
   if (!pct(row.completeness) || !pct(row.collectorShare) || !count(row.errors) || !count(row.regressions) ||
       !(row.processingMs === null || count(row.processingMs))) throw new Error();
@@ -71,6 +82,7 @@ function publicFields(r) {
           !extraRates.every(k => p[k] === undefined || pct(p[k])) || (p.activity?.length ?? 0) > 365) throw new Error();
       return {
         ...projection(p, ["days", "polls", "expected", "completeness", ...metrics, ...extraRates, ...counters]),
+        applicationScopePct: applicationScopePct(p),
         points: p.points.map(point => {
           if (!extraRates.every(k => point[k] === undefined || pct(point[k]))) throw new Error();
           return projection(point, ["at", "release", ...metrics, ...extraRates]);
@@ -122,9 +134,10 @@ export function readReleaseQuality(base, now = Date.now()) {
           p.points.every(q => iso(q.at) && revision(q.release) && pct(q.domains) && pct(q.applications))) ||
         (r.comparison !== null && (!revision(r.comparison.before) || !revision(r.comparison.after) ||
           !metrics.every(k => delta(r.comparison[k]))))) return null;
-    let failure = null;
+    let failure = null, latest;
     try {
-      if (read(base, "latest.json").generatedAt !== r.generatedAt) failure = "io";
+      latest = read(base, "latest.json");
+      if (latest.generatedAt !== r.generatedAt) failure = "io";
       if (lstatSync(join(base, "release-active.json"), { throwIfNoEntry: false })) {
         const active = read(base, "release-active.json");
         if (active.release !== r.versions.release || !Number.isSafeInteger(active.since) ||
@@ -143,6 +156,13 @@ export function readReleaseQuality(base, now = Date.now()) {
       r.appTotalStatus = status;
     }
     const view = publicFields(r);
+    const detail = latest?.intelligence, coverage = latest?.coverage;
+    view.current.applicationScopePct = r.quality.integrity === "pass" && r.polls === 9 &&
+      r.observedAt && r.observedAt === coverage?.lastSampleUtc &&
+      r.polls === latest.polls && detail?.flowBytes === coverage.flowBytes &&
+      detail?.namedBytes === coverage.destinations?.identifiedBytes &&
+      detail?.appBytes === coverage.applications?.identifiedCatalogBytes
+      ? applicationScopePct(detail, detail?.catalogGaps ?? null) : null;
     if (freshness === "delayed" || freshness === "stale") {
       const firstSeen = now - age + 600_000;
       view.alerts.push({ field: "freshness", severity: freshness === "stale" ? "critical" : "warning", firstSeen, lastSeen: now });

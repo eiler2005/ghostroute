@@ -1119,6 +1119,7 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
   coverage: {
     firstSampleUtc: windowStart, lastSampleUtc: windowEnd, flowBytes: 1000,
     destinations: { identifiedBytes: 600 }, applications: { identifiedCatalogBytes: 450 },
+    possibleP2pVideo: { confidence: "low", bytes: 120, upBytes: 70, downBytes: 50, clientPolls: 1 },
     trafficTypes: {
       typedBytes: 500, tentativeBytes: 120, unknownBytes: 380, byConfidence: confidence(300, 200, 120, 380),
       byType: {
@@ -1177,6 +1178,7 @@ fs.writeFileSync(path.join(trafficTypesDir, "release-quality.json"), JSON.string
   },
   periods: [1, 7, 14, 30, 90].map(days => ({
     days, polls: 36, domains: 59, applications: 81, appTotal: 47.79, expected: days * 288,
+    flowBytes: 10000, namedBytes: 5900, appBytes: 4779, providerBytes: 600, backgroundBytes: 211, gapBytes: 310,
     completeness: 100 * 36 / (days * 288),
     activity: [1300, 1000, null, 1200].map((processingMs, index) => ({
       at: observedAt(5 + (3 - index) * (days === 1 ? 5 : 1440)), processingMs, completeness: 100,

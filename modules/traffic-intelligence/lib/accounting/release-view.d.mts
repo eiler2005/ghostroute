@@ -1,6 +1,7 @@
 type QualityStatus = "pass" | "below_minimum" | "insufficient" | "invalid" | "unavailable";
 type Coverage = { domains: number | null; applications: number | null };
-type Rates = { appTotal?: number | null; unknownShare?: number | null; infrastructureShare?: number | null };
+type Rates = { appTotal?: number | null; unknownShare?: number | null; infrastructureShare?: number | null;
+  applicationScopePct?: number | null };
 type Activity = { completeness: number | null; collectorShare: number | null; processingMs: number | null;
   errors: number; regressions: number };
 type Component = "collector" | "nameEvidence" | "applicationCatalog" | "classifier" | "qualityPolicy";

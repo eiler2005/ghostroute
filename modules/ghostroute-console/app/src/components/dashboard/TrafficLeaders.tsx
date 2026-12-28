@@ -1,6 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 import { compactBytes } from "@/components/Widgets";
 import { trafficLeaders } from "@/lib/server/selectors/dashboard";
+import { getTrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
 import type { ConsoleFilters } from "@/lib/server/types";
 
 type Item = { label: string; value: number };
@@ -26,6 +27,31 @@ function Leaders({ title, rows, links = false, denominator, mobile, byCount = fa
   );
 }
 
+function RecentVideo({ mobile }: { mobile: boolean }) {
+  const { recentVideo: video } = getTrafficIntelligenceModel();
+  const share = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
+  const end = video?.windowEnd && new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit",
+  }).format(new Date(video.windowEnd));
+  return (
+    <section aria-label="Possible P2P video" style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "6px 14px" }}>
+        <a style={{ color: "var(--mint)", fontWeight: 600 }} href={mobile ? "/m/traffic" : "/traffic"}>
+          Possible P2P video ↗
+        </a>
+        {video && <>
+          <strong>{compactBytes(video.bytes)}{video.share != null && ` · ${share.format(video.share)}`}</strong>
+          <span>Download {compactBytes(video.downBytes)}</span>
+          <span>Upload {compactBytes(video.upBytes)}</span>
+        </>}
+      </div>
+      <p>Whole network · Last 45 min{end && ` to ${end} MSK`} · {video
+        ? "Low confidence. Included in sampled traffic. The streaming service is unconfirmed."
+        : "No fresh, complete estimate available."}</p>
+    </section>
+  );
+}
+
 export function TrafficLeaders({ filters, mobile = false }: { filters: ConsoleFilters; mobile?: boolean }) {
   const { apps, destinations, connections, detailBytes } = trafficLeaders(filters);
   const period = filters.period === "week" ? "This week" : filters.period === "month" ? "This month" : "Today";
@@ -44,6 +70,7 @@ export function TrafficLeaders({ filters, mobile = false }: { filters: ConsoleFi
           rows={connections.map((row: {label: string; connections: number}) => ({ label: row.label, value: row.connections }))} />
       </div>
       <p>{period} · {detailBytes ? `Shares of ${compactBytes(detailBytes)} sampled. Apps and destinations overlap.` : "Sample shares unavailable."} Profile activity counts connections only.</p>
+      <RecentVideo mobile={mobile} />
     </section>
   );
 }

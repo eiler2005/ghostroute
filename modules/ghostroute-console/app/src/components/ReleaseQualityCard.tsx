@@ -86,6 +86,7 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
     worker: t("Processor stopped", "Обработка остановлена"), io: t("Source unavailable", "Источник недоступен"),
   };
   const names = { domains: t("Domains", "Домены"), applications: t("Apps", "Приложения") };
+  const scope = t("Excluding background and shared infrastructure", "Без фона и общей инфраструктуры");
   const states = {
     normal: t("Stable", "Стабильно"), provisional: t("Possible drop", "Возможное падение"),
     confirmed: t("Confirmed drop", "Падение подтверждено"), recovering: t("Recovering", "Восстанавливается"),
@@ -169,6 +170,9 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
             <p>{t("Typed", "С известным типом")} {percent(current.typedShare)} · UDP {percent(current.udpShare)}</p>
           </div>
         </div>
+        <p><b>{scope} · {percent(current.applicationScopePct)}</b> · {t(
+          "App matches among named bytes left after these exclusions. The release check still uses all named bytes.",
+          "Доля приложений среди оставшихся именованных байтов. В проверку релиза по-прежнему входят все именованные байты.")}</p>
         <p>{labels.collector} · {percent(model.activity?.collectorShare)} · {t("Completed observations in its own window.",
           "Доля завершённых наблюдений в собственном окне.")}</p>
         <h3>{t("Release comparison", "Сравнение релизов")}</h3>
@@ -219,6 +223,7 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
               {points.length ? (
                 <>
                   <p>{labels.completeness} · {percent(period.completeness)} ({period.polls}/{period.expected ?? "—"})</p>
+                  <p>{scope} · {percent(period.applicationScopePct)}</p>
                   <p><span style={{ color: colors.appTotal }}>{labels.appTotal} {percent(period.appTotal)}</span> · 0–100%</p>
                   <Plot period={period} events={model.events} keys={["domains", "applications", "appTotal"]}
                     label={`${label} · ${names.domains} / ${names.applications} / ${labels.appTotal} · 0–100%`} />

@@ -296,6 +296,16 @@ export function loadClientTrafficIntelligence(dataDir, { clientKey }, now = Date
   }
 }
 
+function videoView(raw, bytes, detail, summary) {
+  if (!detail || !record(raw) || raw.confidence !== "low" ||
+      ![raw.bytes, raw.upBytes, raw.downBytes, raw.clientPolls].every(count) ||
+      raw.bytes !== bytes || raw.upBytes + raw.downBytes !== bytes ||
+      raw.upBytes > detail.uploadBytes || raw.downBytes > detail.downloadBytes ||
+      (bytes === 0) !== (raw.clientPolls === 0) || raw.clientPolls > bytes) return null;
+  return { confidence: "low", bytes, upBytes: raw.upBytes, downBytes: raw.downBytes,
+    share: ratio(bytes, summary.flowBytes), windowEnd: summary.windowEnd };
+}
+
 function checkedReport(raw, now) {
   if (raw?.diagnosticOnly !== true || !["pass", "below_minimum", "insufficient"].includes(raw.status)) throw new Error();
   const generatedAt = utc(raw.generatedAt), processedAt = utc(raw.processedAt);
@@ -337,6 +347,9 @@ function checkedReport(raw, now) {
     .map(reason => QUALITY.get(reason)).filter(Boolean) : [];
   if (polls !== null && polls < 9 && !notes.includes(QUALITY.get("poll_gap"))) notes.push("Observation window is incomplete.");
   const p2pBytes = p2p?.low ?? 0;
+  const complete = polls === 9 && Array.isArray(raw.reasons) &&
+    raw.reasons.every(reason => reason === "low_volume") &&
+    (!Object.hasOwn(raw.intelligence ?? {}, "release") || raw.intelligence.release?.quality?.integrity === "pass");
   const summary = { generatedAt, processedAt, windowStart, windowEnd, flowBytes, namedBytes, appBytes, typedBytes };
   let intelligence = null;
   try {
@@ -357,6 +370,7 @@ function checkedReport(raw, now) {
     catch { notes.push("Reader diagnostics are inconsistent and were withheld."); }
   }
   return { ...summary, p2pBytes, unknownBytes: totals.unknown, polls, notes, intelligence, collector,
+    video: complete ? videoView(coverage.possibleP2pVideo, p2pBytes, intelligence, summary) : null,
     shares: { named: ratio(namedBytes, flowBytes), app: ratio(appBytes, namedBytes), typed: ratio(typedBytes, flowBytes),
       p2p: ratio(p2pBytes, flowBytes), unknown: ratio(totals.unknown, flowBytes) },
     rows: rows.map(row => ({ ...row, share: ratio(row.bytes, flowBytes) })) };
@@ -387,5 +401,6 @@ export function loadTrafficTypes(dataDir, now = Date.now()) {
   const observationDelayed = Boolean(report?.windowEnd && now - Date.parse(report.windowEnd) > RECENT_MEASUREMENT_MS);
   /** @type {"source-problem" | "stale" | "current" | "waiting"} */
   const status = problem ? "source-problem" : stale ? "stale" : report?.flowBytes ? "current" : "waiting";
-  return { status, problem, stale, observationDelayed, report };
+  const recentVideo = status === "current" && !observationDelayed ? report?.video ?? null : null;
+  return { status, problem, stale, observationDelayed, report, recentVideo };
 }

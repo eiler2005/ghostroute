@@ -8,6 +8,8 @@ function format(model, cmd, language, selection) {
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
   const pct = n => n == null ? "—" : number.format(n) + "%";
   const pp = n => n == null ? "—" : number.format(n) + t(" pp", " п. п.");
+  const scope = row => t("Excluding background and shared infrastructure", "Без фона и общей инфраструктуры")
+    + " · " + pct(row.applicationScopePct) + t(" (informational)", " (справочно)");
   const status = code => language === "ru" ? ({
     pass: "норма", below_minimum: "ниже минимума", insufficient: "мало данных", unavailable: "недоступно",
     invalid: "ошибка данных", delayed: "задержка", fresh: "актуально", stale: "устарело", failed: "сбой",
@@ -24,6 +26,7 @@ function format(model, cmd, language, selection) {
   if (cmd === "history") {
     lines.push(selection.days + t(" days", " дней") + " · " + selection.polls + t(" polls", " опросов"),
       "H/F " + pct(selection.domains) + " · A/H " + pct(selection.applications) + " · A/F " + pct(selection.appTotal),
+      scope(selection),
       t("Completeness", "Полнота") + " · " + pct(selection.completeness));
     for (const p of selection.points) lines.push([p.at, p.release, pct(p.domains), pct(p.applications)].join("  "));
   } else if (cmd === "compare") {
@@ -39,6 +42,7 @@ function format(model, cmd, language, selection) {
       lines.push(t("Overall", "Итог") + " · " + status(model.quality.overall),
         t("Integrity", "Целостность") + " · " + status(model.quality.integrity) + " · " + model.polls + "/9",
         "A/F " + pct(model.current.appTotal) + " · " + status(model.appTotalStatus) + " · UDP " + pct(model.current.udpShare),
+        scope(model.current),
         t("Type coverage", "Доля трафика с типом") + " · " + pct(model.current.typedShare),
         t("Collector", "Сборщик") + " · " + pct(model.activity?.collectorShare),
         t("Processing", "Обработка") + " · " + (model.activity?.processingMs == null ? "—" : model.activity.processingMs + t(" ms", " мс")));
