@@ -43,7 +43,7 @@ case "$*" in
             printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'
             now=$(date +%s)
             # Keep the mail/UDP cutoff even once the temporary permission expires.
-            set -- --env "NAMES_PILOT_FIRST=$first" "$@"
+            set -- --env NAMES_PILOT_PATTERN=cycle --env "NAMES_PILOT_FIRST=$first" "$@"
             if [ "$now" -ge "$first" ] && [ "$now" -lt "$((first + 19800))" ]; then
                 staging=$(mktemp -d /run/ghostroute-names.XXXXXXXX)
                 trap 'rm -f "$staging/batch"; rmdir "$staging"' EXIT

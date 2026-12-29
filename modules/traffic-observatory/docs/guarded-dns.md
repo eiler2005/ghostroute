@@ -130,6 +130,12 @@ before enabling partial handoffs again.
 
 ## Native observer qualification
 
+For the coordinated [five-hour comparison](../../traffic-intelligence/docs/names-pilot.md)
+the supervisor uses `--pilot-cycle` and reserves every third slot in a group
+of five for DNS. This mode also accepts a confirmed Python startup refusal
+through second 26 and rechecks it under the production lock. The standalone
+`--hour` procedure below remains shell-only.
+
 The optional Linux ARM64 program under `native/` runs separately for twelve
 five-minute slots. It does not replace the scheduled reader. Only a fresh
 `start_memory` refusal from the shell and a completed primary poll can
@@ -217,6 +223,12 @@ refusals and idle slots from quality comparisons and report them separately.
   Сохраните курсор штатного журнала, счётчики байтов и историю.
 
 ## Проверка нативного сборщика
+
+Для [пятичасовой проверки](../../traffic-intelligence/docs/names-pilot.md#ru)
+режим `--pilot-cycle` отводит под DNS третий интервал каждой пятёрки.
+Он также принимает итоговый отказ Python до 26-й секунды включительно
+и повторно проверяет его под блокировкой. В самостоятельном режиме
+`--hour` ниже подходит только отказ оболочки.
 
 Отдельная программа из `native/` работает 12 пятиминутных интервалов на
 Linux ARM64. Нужны свежий отказ оболочки `start_memory`, завершённый

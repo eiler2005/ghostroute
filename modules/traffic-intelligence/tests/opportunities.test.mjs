@@ -530,7 +530,7 @@ test("reject invalid byte subsets and non-integer counts", () => {
 });
 
 import { comparePilot } from "../lib/names-pilot.mjs";
-import { parseEnvelope } from "../lib/pilot-evidence.mjs";
+import { parseEnvelope, phase } from "../lib/pilot-evidence.mjs";
 
 function pilotCase() {
   const first = 1770000060, start = first * 1000, now = start + 9 * period + 5000;
@@ -600,4 +600,44 @@ test("a stopped diagnostic retains the byte control and old hints stop exactly a
   assert.equal(state.polls.filter(p => p.serviceHints).length, 2);
   assert.equal(state.polls.length, 9);
   assert.equal(opportunitiesReport(state, false, config.now).serviceHints.polls, 2);
+});
+
+test("interleaved receipts cover a full cycle without reusing the sequential plan", () => {
+  const { config, run } = pilotCase();
+  const { first } = config;
+  const phases = { udp: 0, tcp: 0, dns: 0 };
+  for (let i = 0; i < 60; i++) {
+    const epoch = first + i * 300;
+    const mode = ["udp", "tcp", "dns", "udp", "tcp"][i % 5];
+    assert.equal(phase(first, epoch, true), mode);
+    const line = mode === "dns" ? "D " + epoch + " no_refusal 0 0 0 0" :
+      JSON.stringify({ version: 1, epoch, status: "skipped", reason: "start_memory", starts: 0, records: [] });
+    const text = "names-v2 " + first + "\n@ " + epoch + " 1 0 0\n" + line + "\n";
+    assert.throws(() => parseEnvelope(text, first));
+    assert.throws(() => parseEnvelope(text.replace(/no_refusal|start_memory/, "ok"), first, true));
+    const receipt = parseEnvelope(text, first, true).get(epoch);
+    assert.equal(receipt.mode, mode);
+    phases[receipt.mode]++;
+  }
+  assert.deepEqual(phases, { udp: 24, tcp: 24, dns: 12 });
+  assert.throws(() => run(null, { interleaved: true }));
+  assert.throws(() => run(run(), { interleaved: true, evidence: new Map() }));
+});
+
+test("TCP diagnostics use the same birth window as the credit decision and keep main bytes", () => {
+  const { config, f, run } = pilotCase();
+  const epoch = config.first + 300;
+  f.raw.flow_samples[1].connection_start_utc = iso((epoch - 1) * 1000);
+  f.raw.flow_samples[3].remote_port = f.facts.traffic_facts[3].destination_port = 8080;
+  const opts = { interleaved: true, evidence: new Map() };
+  const report = run(null, opts);
+  assert.equal(report.rows[1].eligibleBytes, 0);
+  assert.equal(report.total.flowBytes, 900);
+  assert.equal(report.total.tcpUnresolved.non_443_bytes, 100);
+  assert.equal(report.total.tcpUnresolved.prior_interval_birth_bytes, 100);
+  assert.equal(report.total.tcpUnresolved.eligible_tcp_bytes, 700);
+  assert.equal(report.total.tcpUnresolved.direct_bytes, 900);
+  assert.equal(report.total.additionalNames, 0);
+  assert.equal(report.byPhase.tcp.tcpUnresolved.eligible_tcp_bytes, 200);
+  assert.deepEqual(run(report, opts), report);
 });

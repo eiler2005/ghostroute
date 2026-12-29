@@ -1,4 +1,4 @@
-/* One RAM-only qualification hour. Never starts the production DNS reader
+/* RAM-only diagnostic with a fixed deadline. Never starts the production DNS reader
  * or publishes its evidence. Only a fresh startup refusal opens a slot. */
 #define _GNU_SOURCE
 #include "lan-dns-answers.h"
@@ -24,6 +24,7 @@
 #define ROOT "/tmp/ghostroute-native-dns"
 #define STATE "/tmp/ghostroute-traffic-evidence"
 #define FACTS "/tmp/ghostroute-lan-flow"
+#define SHADOW "/tmp/ghostroute-tcp-shadow"
 #define MODE "/jffs/configs/traffic-name-observer"
 #define DNS_FILE "/lan-dns-shadow.tsv"
 #define KIB(mib) ((mib) * 1024U)
@@ -70,7 +71,7 @@ static bool refused(const char *text, int64_t epoch)
 
 /* Accept only the compact terminal pre-capture receipt from GuardedDNS.
  * The production lock and a fresh facts receipt are still required. */
-static bool early_refusal(const char *text, int64_t slot_time)
+static bool terminal_refusal(const char *text, int64_t slot_time, bool rotating)
 {
     char prefix[128];
     int n = snprintf(prefix, sizeof(prefix), "{\"epoch\":%" PRId64
@@ -87,13 +88,18 @@ static bool early_refusal(const char *text, int64_t slot_time)
     if (strstr(start, "\"stop_s\"")) return false;
     char *end;
     long seconds = strtol(start, &end, 10);
-    return start[0] >= '0' && start[0] <= '9' && *end == ',' && seconds >= 0 && seconds < 23 &&
-           end[strlen(end)-2] == '}';
+    const char tail[] = ",\"candidate\":null}\n";
+    size_t len = strlen(end);
+    return start[0] >= '0' && start[0] <= '9' && (start[0] != '0' || end == start + 1) &&
+           *end == ',' && seconds >= 0 && seconds < (rotating ? 27 : 23) && len >= 2 && end[len-2] == '}' &&
+           (!rotating || (len >= sizeof(tail)-1 && strstr(text, ",\"candidate\":") == end + len - (sizeof(tail)-1) &&
+                          !strcmp(end + len - (sizeof(tail)-1), tail)));
 }
 
 #ifndef SHADOW_FIXTURE
 static volatile sig_atomic_t stopped;
-static bool pilot;
+static bool pilot, rotating;
+static char cycle_plan[96];
 static int64_t epoch, wall;
 static double mono, last;
 static struct pressure state;
@@ -153,12 +159,16 @@ static bool enabled(void)
 {
     static const char *const blocks[] = {
         ROOT "/stop", "/tmp/ghostroute-name-trial", "/tmp/ghostroute-name-v2",
-        "/tmp/ghostroute-tcp-shadow", STATE "/lan-flow-hosts.tsv",
+        STATE "/lan-flow-hosts.tsv",
         STATE "/lan-flow-hosts.tsv.tmp", STATE "/lan-flow-hosts.tsv.lock",
         STATE "/events.disabled", STATE "/hosts.disabled", STATE "/dns.disabled",
         FACTS "/events.disabled", FACTS "/hosts.disabled", FACTS "/dns.disabled"
     };
-    char mode[8];
+    char mode[8], plan[sizeof(cycle_plan)];
+    if (rotating) {
+        if (!missing(SHADOW "/stop") || !read_private(SHADOW "/plan", plan, sizeof(plan), 0) ||
+            strcmp(plan, cycle_plan)) return false;
+    } else if (!missing(SHADOW)) return false;
     if (stopped || !read_private(MODE, mode, sizeof(mode), 0) || strcmp(mode, "dns\n")) return false;
     for (size_t i = 0; i < sizeof(blocks) / sizeof(*blocks); i++)
         if (!missing(blocks[i])) return false;
@@ -254,14 +264,15 @@ static int check(void)
     return reason != NULL;
 }
 
-static bool skipped_launch(void)
+static bool skipped_launch(char *receipt)
 {
     char path[160], data[4096];
     snprintf(path, sizeof(path), FACTS "/guarded-dns-shell.%d", (int)(epoch / 300 % 9));
     if (!read_private(path, data, sizeof(data), epoch) || !refused(data, epoch)) {
         if (!pilot || !read_private(STATE "/lan-dns-guard.status.json", data, sizeof(data), epoch) ||
-            !early_refusal(data, epoch)) return false;
+            !terminal_refusal(data, epoch, rotating)) return false;
     }
+    memcpy(receipt, data, strlen(data)+1);
     if (!read_private(FACTS "/lan-flow-facts.status", data, sizeof(data), epoch)) return false;
     const char *p = strchr(data, '|');
     if (!p || !(p = strchr(p + 1, '|'))) return false;
@@ -274,19 +285,35 @@ static void slot(int lock)
     state = (struct pressure){0};
     reason = NULL;
     unsigned rows = 0;
-    while (!stopped && time(NULL) < epoch + 23 && clock_ok(monotonic()) && enabled()) {
-        if (skipped_launch()) break;
+    /* Production retains its entire 25 s admission window. A refusal is
+     * final only after the observer directory lock has been released. */
+    const int64_t wait_until = epoch + (rotating ? 29 : 23);
+    const int64_t start_before = epoch + (rotating ? 31 : 25);
+    char receipt[4096], again[4096];
+    bool locked = false;
+    reason = "no_refusal";
+    while (!stopped && time(NULL) < wait_until && clock_ok(monotonic()) && enabled()) {
+        if (skipped_launch(receipt)) {
+            if (!flock(lock, LOCK_EX | LOCK_NB)) {
+                locked = true;
+                break;
+            }
+            reason = "busy";
+            if (!rotating || errno != EWOULDBLOCK) break;
+        }
         usleep(300000);
     }
     if (stopped || !enabled() || !clock_ok(monotonic())) reason = "disabled";
-    else if (time(NULL) >= epoch + 23 || !skipped_launch()) reason = "no_refusal";
-    else if (flock(lock, LOCK_EX | LOCK_NB)) reason = "busy";
-    else {
+    if (locked) {
+        reason = NULL;
         last = monotonic();
-        if (!resources(&prev)) reason = "probe";
+        if (!enabled() || !clock_ok(last) || !skipped_launch(again) || strcmp(receipt, again))
+            reason = "changed";
+        else if (!resources(&prev)) reason = "probe";
         else {
             usleep(1050000);
-            if (!check() && time(NULL) < epoch + 25 && skipped_launch()) {
+            if (!check() && skipped_launch(again) && !strcmp(receipt, again) &&
+                time(NULL) < start_before) {
                 char dir[160], out[192];
                 snprintf(dir, sizeof(dir), ROOT "/%" PRId64, epoch);
                 snprintf(out, sizeof(out), "%s" DNS_FILE, dir);
@@ -322,10 +349,26 @@ int main(int argc, char **argv)
 {
     umask(077);
     if (geteuid() || argc != 2) return 2;
-    pilot = !strcmp(argv[1], "--pilot-hour");
+    rotating = !strcmp(argv[1], "--pilot-cycle");
+    pilot = rotating || !strcmp(argv[1], "--pilot-hour");
     if (!pilot && strcmp(argv[1], "--hour")) return 2;
     signal(SIGTERM, stop);
     signal(SIGINT, stop);
+    mono = monotonic();
+    wall = time(NULL);
+    if (mono < 0 || wall < 1) return 3;
+    int64_t first = wall - (wall - 60) % 300 + 300;
+    if (rotating) {
+        int dir = directory(SHADOW);
+        int64_t expected, boot;
+        char extra;
+        if (dir < 0) return 3;
+        close(dir);
+        if (!read_private(SHADOW "/plan", cycle_plan, sizeof(cycle_plan), 0) ||
+            sscanf(cycle_plan, "cycle %" SCNd64 " 60 0 %" SCNd64 " %c", &expected, &boot, &extra) != 2 ||
+            expected != first || boot < 1 || boot > INT32_MAX ||
+            llabs(boot - (int64_t)mono - (first - wall)) > 5) return 3;
+    }
     int own = directory(ROOT), lock = directory(STATE), facts = directory(FACTS);
     struct rlimit mem = {6 * 1024 * 1024, 6 * 1024 * 1024}, core = {0, 0};
     if (own < 0 || lock < 0 || facts < 0 || flock(own, LOCK_EX | LOCK_NB) ||
@@ -333,15 +376,16 @@ int main(int argc, char **argv)
         !enabled() || !storage_ok(true)) return 3;
     close(facts);
     if (nice(10) == -1 && errno) return 3;
-    mono = monotonic();
-    wall = time(NULL);
-    if (mono < 0 || wall < 1) return 3;
-    int64_t first = wall - (wall - 60) % 300 + 300;
-    alarm((unsigned)(first + 3600 - wall));
-    printf("start %" PRId64 " %" PRId64 "\n", first, first + 3600);
+    int64_t end = first + (rotating ? 18000 : 3600);
+    alarm((unsigned)(end - wall));
+    printf("start %" PRId64 " %" PRId64 "\n", first, end);
     fflush(stdout);
-    for (epoch = first; epoch < first + 3600; epoch += 300) {
-        while (!stopped && time(NULL) < epoch && clock_ok(monotonic())) sleep(1);
+    for (epoch = first; epoch < end; epoch += 300) {
+        if (rotating && (epoch - first) / 300 % 5 != 2) continue;
+        while (!stopped && time(NULL) < epoch && clock_ok(monotonic())) {
+            if (rotating && !enabled()) return 4;
+            sleep(rotating && epoch - time(NULL) > 5 ? 5 : 1);
+        }
         if (!enabled() || !clock_ok(monotonic()) || !storage_ok(false)) return 4;
         slot(lock);
         if (!strcmp(reason, "cleanup") || !strcmp(reason, "storage") || !strcmp(reason, "clock")) return 4;

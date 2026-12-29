@@ -97,7 +97,7 @@ idx=0
 while [ "$idx" -lt 60 ]; do
   epoch=$((first+idx*300))
   echo "$epoch|v|reason=sampled|facts=2|input_capped=0|dropped_groups=0" >status
-  if [ "$idx" -lt 12 ]; then
+  if [ "$((idx % 5))" -eq 2 ]; then
     echo "$epoch complete 1 190000 500 1" >>native.log
     mkdir "native/$epoch"
     echo "$epoch|192.0.2.1|198.51.100.1|app.example.invalid|30" >"native/$epoch/lan-dns-shadow.tsv"
@@ -113,9 +113,11 @@ cat export
                                 text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(lines[:2], ["io 12 12 12", "names-v1 " + str(FIRST)])
-        self.assertEqual(len(lines), 8)
-        self.assertEqual([json.loads(s)["epoch"] for s in lines[3::2]], [FIRST + i * 300 for i in range(57,60)])
+        self.assertEqual(lines[:2], ["io 12 12 12", "names-v2 " + str(FIRST)])
+        self.assertEqual(len(lines), 9)
+        self.assertTrue(lines[3].startswith(f"D {FIRST + 57 * 300} complete 1 "))
+        self.assertIn("app.example.invalid", lines[4])
+        self.assertEqual([json.loads(s)["epoch"] for s in lines[6::2]], [FIRST + i * 300 for i in (58, 59)])
         for bad in ["initial|v|reason=sampled|facts=2|input_capped=0|dropped_groups=0",
                     "later|v|reason=busy|facts=2|input_capped=0|dropped_groups=0",
                     "later|v|reason=sampled|facts=2|input_capped=1|dropped_groups=0",

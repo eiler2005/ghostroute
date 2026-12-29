@@ -11,14 +11,16 @@ const uint = s => {
   return Number(s);
 };
 const canonical = s => s.toLowerCase().replace(/\.$/, "");
-export const phase = (first, epoch) => epoch < first + 3600 ? "dns" : epoch < first + 10800 ? "udp" : "tcp";
+const cycle = ["udp", "tcp", "dns", "udp", "tcp"];
+export const phase = (first, epoch, interleaved = false) => interleaved ?
+  cycle[(epoch - first) / 300 % cycle.length] : epoch < first + 3600 ? "dns" : epoch < first + 10800 ? "udp" : "tcp";
 
 function dnsReceipt(text, lines, epoch) {
   const values = text.split(" ");
   check(values.length === 7 && values[0] === "D" && uint(values[1]) === epoch);
   const reason = values[2];
   const [count, min_ram_kib, peak_rss_kib, max_iowait_pct] = values.slice(3).map(uint);
-  check(count <= 8192 && /^[a-z_]{1,40}$/.test(reason) && (reason === "complete" || !count));
+  check(reason !== "ok" && count <= 8192 && /^[a-z_]{1,40}$/.test(reason) && (reason === "complete" || !count));
   const records = new Map();
   for (let i = 0; i < count; i++) {
     const parts = lines.pop().split("|");
@@ -38,7 +40,7 @@ function hostReceipt(text, epoch, protocol) {
   check(row.version === 1 && row.epoch === epoch && ["complete", "skipped", "stopped"].includes(row.status) &&
     typeof row.reason === "string" && /^[a-z_]{1,40}$/.test(row.reason) && Number.isSafeInteger(row.starts) &&
     row.starts >= 0 && Array.isArray(row.records) && row.records.length <= Math.min(row.starts, 512) &&
-    (row.status === "complete" ? row.reason === "ok" : row.records.length === 0));
+    (row.status === "complete" ? row.reason === "ok" : !["ok", "complete"].includes(row.reason) && row.records.length === 0));
   const records = new Map();
   for (const rec of row.records) {
     check(typeof rec.key === "string" && /^[0-9a-f]{16}$/.test(rec.key) && typeof rec.proof === "string" &&
@@ -51,16 +53,16 @@ function hostReceipt(text, epoch, protocol) {
   return { ...row, count: records.size, records };
 }
 
-export function parseEnvelope(text, first) {
+export function parseEnvelope(text, first, interleaved = false) {
   check(Number.isSafeInteger(first) && first % 300 === 60 && Buffer.byteLength(text) <= 1048576 && text.endsWith("\n"));
   const lines = text.slice(0, -1).split("\n").reverse(), result = new Map();
-  check(lines.pop() === "names-v1 " + first);
+  check(lines.pop() === (interleaved ? "names-v2 " : "names-v1 ") + first);
   while (lines.length) {
     const fields = lines.pop().split(" ");
     check(result.size < 3 && fields.length === 5 && fields[0] === "@");
     const [epoch, facts, capped, dropped] = fields.slice(1).map(uint);
     check(epoch >= first && epoch < first + 18000 && epoch % 300 === 60 && !result.has(epoch));
-    const mode = phase(first, epoch);
+    const mode = phase(first, epoch, interleaved);
     const line = lines.pop();
     const item = mode === "dns" ? dnsReceipt(line, lines, epoch) : hostReceipt(line, epoch, mode);
     check([item.min_ram_kib, item.peak_rss_kib, item.max_iowait_pct].every(n =>
@@ -70,15 +72,26 @@ export function parseEnvelope(text, first) {
   return result;
 }
 
+// Keep the comparison denominator and actual admission criteria identical.
+export function ineligibleReason(row, sample, epoch, duplicate = false) {
+  const born = Date.parse(sample?.connection_start_utc) / 1000;
+  if (!Number.isSafeInteger(born)) return "no_valid_birth_bytes";
+  if (born < epoch) return "prior_interval_birth_bytes";
+  if (born >= epoch + 300) return "no_valid_birth_bytes";
+  if (duplicate || !row.client_key || !isIPv4(row.client_ip) || !isIPv4(row.destination_ip) ||
+    sample.connections !== 1 || !/^[a-f0-9]{16}$/.test(sample.stream_key) ||
+    !["conntrack_event_delta", "conntrack_connection_delta"].includes(sample.source))
+    return "no_single_stream_bytes";
+  if (sample.name_source || sample.connection_name || row.dns_status !== "no_match" ||
+    row.destination_kind !== "ip" || row.dns_link_id || row.sni || row.connection_host ||
+    row.dns_qname || row.dns_candidate_domains?.length) return "rejected_name_evidence_bytes";
+  return null;
+}
+
 export function lookupEvidence(item, row, sample, full, answers = []) {
-  const born = Date.parse(sample.connection_start_utc) / 1000;
   if (!item || item.status !== "complete" || item.capped || item.dropped ||
-      !Number.isSafeInteger(born) || born < item.epoch || born >= item.epoch + 300 ||
-      !row.client_key || !isIPv4(row.client_ip) || !isIPv4(row.destination_ip) || sample.connections !== 1 ||
-      !["conntrack_event_delta", "conntrack_connection_delta"].includes(sample.source) ||
-      !/^[a-f0-9]{16}$/.test(sample.stream_key) || sample.name_source || sample.connection_name ||
-      row.dns_status !== "no_match" || row.destination_kind !== "ip" || row.dns_link_id ||
-      row.sni || row.connection_host || row.dns_qname || row.dns_candidate_domains?.length) return null;
+      ineligibleReason(row, sample, item.epoch)) return null;
+  const born = Date.parse(sample.connection_start_utc) / 1000;
   let name;
   if (item.mode === "dns") {
     const rows = item.records.get(row.client_ip + "|" + row.destination_ip) ?? [];

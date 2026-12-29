@@ -3,8 +3,43 @@
 #include "../native/dns-shadow.c"
 #include <assert.h>
 
+static void test_deadlines(void)
+{
+    const char *fmt = "{\"epoch\":%ld,\"outcome\":\"skipped\",\"reason\":\"start_memory\","
+        "\"rows\":null,\"handoff\":{},\"start_s\":%s,\"stop_s\":%s,\"admission\":{},"
+        "\"batch\":null,\"candidate\":null}\n";
+    char s[512], dup[1024];
+    long epoch = 360;
+#define MK(e, st, sp) (snprintf(s, sizeof s, fmt, (long)(e), st, sp), s)
+    assert(terminal_refusal(MK(360, "null", "22"), epoch, false));
+    assert(!terminal_refusal(MK(360, "null", "23"), epoch, false));
+    assert(!terminal_refusal(MK(360, "null", "25"), epoch, false));
+    assert(terminal_refusal(MK(360, "null", "0"), epoch, true));
+    assert(terminal_refusal(MK(360, "null", "25"), epoch, true));
+    assert(terminal_refusal(MK(360, "null", "26"), epoch, true));
+    assert(!terminal_refusal(MK(360, "null", "27"), epoch, true));
+    assert(!terminal_refusal(MK(360, "null", "-1"), epoch, false));
+    assert(!terminal_refusal(MK(360, "null", "-1"), epoch, true));
+    assert(!terminal_refusal(MK(360, "null", "18446744073709551615"), epoch, true));
+    assert(!terminal_refusal(MK(359, "null", "25"), epoch, true));
+    assert(!terminal_refusal(MK(361, "null", "22"), epoch, false));
+    assert(!terminal_refusal(MK(360, "24", "25"), epoch, true));
+    snprintf(s, sizeof s, fmt, epoch, "null", "25");
+    snprintf(dup, sizeof dup, "%s%s", s, s);
+    assert(!terminal_refusal(dup, epoch, true));
+    assert(!terminal_refusal(dup, epoch, false));
+    s[strlen(s) - 1] = '\0';
+    assert(!terminal_refusal(s, epoch, true));
+    snprintf(s, sizeof s, fmt, epoch, "null", "25");
+    memcpy(strstr(s, "candidate\":null") + 11, "true", 4);
+    assert(!terminal_refusal(s, epoch, true));
+    assert(!terminal_refusal(MK(360, "null", "01"), epoch, true));
+#undef MK
+}
+
 int main(void)
 {
+    test_deadlines();
     assert(refused("360:start_memory\n", 360));
     assert(!refused("60:start_memory\n", 360));
     assert(!refused("360:start_memory\n360:load\n", 360));
@@ -12,19 +47,19 @@ int main(void)
     assert(!refused("360:start_memory", 360));
     const char *ok = "{\"epoch\":360,\"outcome\":\"skipped\",\"reason\":\"start_memory\",\"rows\":null,"
                      "\"handoff\":{},\"start_s\":null,\"stop_s\":20,\"batch\":null}\n";
-    assert(early_refusal(ok, 360));
-    assert(!early_refusal(ok, 361));
-    assert(!early_refusal("{}", 360));
+    assert(terminal_refusal(ok, 360, false));
+    assert(!terminal_refusal(ok, 361, false));
+    assert(!terminal_refusal("{}", 360, false));
     char text[512];
     strcpy(text, ok);
     memcpy(strstr(text, "20,"), "25", 2);
-    assert(!early_refusal(text, 360));
+    assert(!terminal_refusal(text, 360, false));
     strcpy(text, ok);
     memcpy(strstr(text, "null,\"stop_s"), "0001", 4);
-    assert(!early_refusal(text, 360));
+    assert(!terminal_refusal(text, 360, false));
     strcpy(text, ok);
     memcpy(strstr(text, "skipped"), "stopped", 7);
-    assert(!early_refusal(text, 360));
+    assert(!terminal_refusal(text, 360, false));
     struct pressure p = {0};
     struct usage u = {.ram = KIB(180), .peak = KIB(5), .load = 6};
     assert(!limit(&p, &u, 1, 200, true));

@@ -39,7 +39,10 @@ async function main([command, directory, input, history, ...rest]) {
   const now = Date.now();
   const first = Number(process.env.NAMES_PILOT_FIRST || 0);
   if (first && (!Number.isSafeInteger(first) || first % 300 !== 60)) throw new Error();
-  const state = updateOpportunities(facts, read(ledger), previous, now, first ? first * 1000 : Infinity);
+  // The earlier service-hint pilot has closed. A new cycle never reopens it.
+  const interleaved = process.env.NAMES_PILOT_PATTERN === "cycle";
+  const cutoff = interleaved ? 0 : first ? first * 1000 : Infinity;
+  const state = updateOpportunities(facts, read(ledger), previous, now, cutoff);
   const report = opportunitiesReport(state);
   if (report.stale || Buffer.byteLength(JSON.stringify(state)) >= limit || !stillCurrent() ||
       read(ledger).generatedAt !== state.generatedAt) throw new Error();
@@ -47,14 +50,14 @@ async function main([command, directory, input, history, ...rest]) {
   console.log("Diagnostic polls", report.polls, "missing", report.missing);
   if (!first || now < first * 1000 || now >= (first + 19800) * 1000) return;
   try {
-    await pilot({ directory, first, now, facts, state, stillCurrent, ledger });
+    await pilot({ directory, first, now, facts, state, stillCurrent, ledger, interleaved });
   } catch {
     // A diagnostic failure must not mark the ordinary opportunities timer failed.
     console.error("Names comparison unavailable. Check diagnostic report freshness.");
   }
 }
 
-async function pilot({ directory, first, now, facts, state, stillCurrent, ledger }) {
+async function pilot({ directory, first, now, facts, state, stillCurrent, ledger, interleaved }) {
   const output = join(directory, "names-" + first + ".json");
   const prior = lstatSync(output, { throwIfNoEntry: false }) ? read(output) : null;
   if (prior?.final) return;
@@ -74,11 +77,11 @@ async function pilot({ directory, first, now, facts, state, stillCurrent, ledger
       if (!/^io( [0-9]{1,16}){3}$/.test(line)) throw new Error();
       const [readSectors, writeSectors, writes] = line.split(" ").slice(1).map(Number);
       if (![readSectors, writeSectors, writes].every(Number.isSafeInteger)) throw new Error();
-      evidence = parseEnvelope(body.join("\n"), first);
+      evidence = parseEnvelope(body.join("\n"), first, interleaved);
       io = { readSectors, writeSectors, writes };
     } catch { console.warn("Pilot receipt invalid, preserving independent control"); }
   }
-  const trial = comparePilot(facts, state, prior, { first, now, io, evidence,
+  const trial = comparePilot(facts, state, prior, { first, now, io, evidence, interleaved,
     lists: load("pilot-catalog"), media: load("media"), networks: load("networks") });
   if (!stillCurrent() || read(ledger).generatedAt !== state.generatedAt) throw new Error();
   publish(output, trial);

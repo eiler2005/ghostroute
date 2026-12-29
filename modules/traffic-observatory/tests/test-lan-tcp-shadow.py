@@ -79,6 +79,18 @@ def tls_packet():
 
 
 class MatchTests(unittest.TestCase):
+    def test_interleaved_plan_uses_only_one_observer_per_slot(self):
+        plan = f"cycle {EPOCH} 60 0 5555".encode()
+        schedule = SHADOW["schedule"]
+        for i in range(60):
+            self.assertEqual(schedule(plan, EPOCH + 300*i, 5555 + 300*i),
+                             (EPOCH, EPOCH + 18000, 0, ("udp", "tcp", "dns", "udp", "tcp")[i % 5]))
+        for cfg, offset, drift in ((plan, 18000, 0), (plan, -300, 0), (plan, 300, 6),
+                                   (plan.replace(b" 60 ", b" 48 "), 0, 0)):
+            with self.assertRaises(ValueError):
+                schedule(cfg, EPOCH + offset, 5555 + offset + drift)
+
+
     def test_exact_stream_matches_real_bindings_and_netlink_parser(self):
         flows = {}
         observe = EVENTS["observe"]
@@ -198,6 +210,7 @@ class TrialTests(unittest.TestCase):
             "module": self.module,
             "select": SimpleNamespace(select=self.select),
             "socket": SimpleNamespace(AF_PACKET=17, SOCK_DGRAM=socket.SOCK_DGRAM,
+                                      SOL_SOCKET=socket.SOL_SOCKET, SO_RCVBUF=socket.SO_RCVBUF,
                                       socket=Mock(return_value=self.capture), inet_ntoa=socket.inet_ntoa),
         })
         globals_patch.start()
@@ -220,6 +233,18 @@ class TrialTests(unittest.TestCase):
         self.advance(end - self.now)
         trial.finish({KEY: ("open", IDENT, BORN)}, end)
         return self.root / f"{EPOCH}.json"
+
+    def test_stop_releases_optional_buffers_and_preserves_receipt(self):
+        trial = self.start()
+        self.admit(trial)
+        self.capture.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        trial.stop("memory")
+        self.capture.close.assert_called_once()
+        self.assertFalse(trial.guard())
+        for field in ("sock", "hosts", "quic", "tcp", "allowed", "selected", "dns"):
+            self.assertIsNone(getattr(trial, field))
+        receipt = json.loads(self.finish(trial).read_bytes())
+        self.assertEqual((receipt["starts"], receipt["reason"], receipt["records"]), (1, "memory", []))
 
     def test_activation_window_stop_and_plan_validation(self):
         parse = SHADOW["parse_plan"]

@@ -92,7 +92,7 @@ receipt() {
 publish() {
     set -- $(counters)
     [ "$#" = 3 ] && [ "$1" -ge "$read0" ] && [ "$2" -ge "$write0" ] && [ "$3" -ge "$ops0" ] || return 1
-    printf 'io %s %s %s\nnames-v1 %s\n' "$(($1-read0))" "$(($2-write0))" "$(($3-ops0))" "$first" >new
+    printf 'io %s %s %s\nnames-v2 %s\n' "$(($1-read0))" "$(($2-write0))" "$(($3-ops0))" "$first" >new
     for x in part.0 part.1 part.2; do
         [ ! -f "$x" ] || cat "$x" >>new
     done
@@ -105,7 +105,7 @@ collect() {
     [ "$#" = 4 ] && [ "$3" = 0 ] && [ "$4" = 0 ] || return 1
     stamp=$1
     printf '@ %s %s %s %s\n' "$epoch" "$2" "$3" "$4" >batch.new
-    if [ "$idx" -lt 12 ]; then
+    if [ "$((idx % 5))" -eq 2 ]; then
         line=$(awk -v epoch="$epoch" '$1==epoch && NF==6 {print "D",$0}' native.log)
         [ -n "$line" ] || line="D $epoch missed 0 0 0 0"
         printf '%s\n' "$line" >>batch.new
@@ -151,9 +151,12 @@ run() {
     mount -o bind lan-tcp-shadow.py "$scripts/lan-tcp-shadow.py"
     [ policy.json -ef "$policy" ] && [ lan-flow-hosts.py -ef "$scripts/lan-flow-hosts.py" ] &&
         [ lan-tcp-shadow.py -ef "$scripts/lan-tcp-shadow.py" ] || exit 1
-    ./dns-shadow --pilot-hour >native.log 2>/dev/null &
+    mkdir "$shadow"
+    : >own-shadow
+    printf 'cycle %s 60 %s %s\n' "$first" "$errors" "$boot" >"$shadow/plan"
+    ./dns-shadow --pilot-cycle >native.log 2>/dev/null &
     sleep 1
-    grep -qx "start $first $((first+3600))" native.log
+    grep -qx "start $first $((first+18000))" native.log
     set -- $(counters)
     read0=$1 write0=$2 ops0=$3
     publish
@@ -170,12 +173,6 @@ run() {
     idx=0
     while [ "$idx" -lt 60 ]; do
         epoch=$((first + idx*300))
-        if [ "$idx" = 11 ]; then
-            wait_to "$((first+3596))"
-            mkdir "$shadow"
-            : >own-shadow
-            printf 'names %s 48 %s %s\n' "$((first+3600))" "$errors" "$((boot+3600))" >"$shadow/plan"
-        fi
         wait_to "$((epoch+340))"
         collect
         idx=$((idx+1))

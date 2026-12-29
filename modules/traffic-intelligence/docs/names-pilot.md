@@ -6,16 +6,32 @@ The router records short-lived metadata. The private analysis worker on the VPS
 compares that evidence with the same verified flow bytes. Console, production DNS,
 routing and the production application catalog have no input from this experiment.
 
-| Offset | Optional observation | Limits |
-| --- | --- | --- |
-| 0–60 min | Native DNS after a fresh start-memory refusal | 12 slots, capture by second 25, 5 MiB peak RSS limit |
-| 60–180 min | Selected Full-VPS UDP connection starts | 24 slots, selected leases and HTTPS destination only |
-| 180–300 min | TCP TLS connection starts | 24 slots, existing event loop, netlink takes priority |
-| 0–300 min | Offline catalog replay | A single revision for every comparison |
+## Sampling schedule
 
-The guarded DNS observer keeps its normal admission policy. A late Python refusal,
-a pressure stop during collection or a held production lock cannot launch a second
-capture. The name observer checks the lease at both ends, stream identity and
+The supervisor repeats a 25-minute cycle twelve times. Each slot lasts five
+minutes. Comparing each method with its own control reduces the effect of
+changing load. Different methods still see different connections.
+
+| Slot in cycle | Optional observation | Five-hour budget |
+| --- | --- | --- |
+| 1 and 4 | QUIC starts on Full-VPS leases, standard HTTPS destination | 24 slots |
+| 2 and 5 | TLS starts on TCP, standard HTTPS destination | 24 slots |
+| 3 | Native DNS on a confirmed refusal to start | 12 slots |
+| All | Offline catalog replay on the VPS | One pinned revision |
+
+The primary DNS reader keeps its full 25-second window. The optional native
+reader waits until second 29 for a fresh shell refusal or terminal Python
+`start_memory` receipt from the same slot (no capture, no candidate, stop time
+at most 26 seconds). It needs the exclusive production directory lock, unchanged
+receipt, fresh primary poll and a measured pressure check. It starts before
+second 31 and ends by second 293. A busy reader, partial capture or conflicting
+receipt earns no extra observation. The peak RSS limit is 5 MiB. See the
+[DNS runbook](../../traffic-observatory/docs/guarded-dns.md).
+
+The TCP and UDP observer runs inside the existing flow reader. Netlink takes
+priority. Only the optional socket requests a 64 KiB receive buffer. Kernel
+drops invalidate the observation and a stop releases the parser buffers.
+The name observer checks the lease at both ends, stream identity and
 connection start. The experiment credits only the birth interval. Replies must
 precede or coincide with birth and still be valid under the observed TTL, capped
 at ten minutes. A name from another device, a conflict or a provider range earns
@@ -47,8 +63,9 @@ or temporary USB journal is needed.
    count and original policy digest. Launch detached with no stdin. Verify
    `ready` and the bounded read via the restricted Console key before switching
    the diagnostic release. Record the start in `pilot/first`. Preserve the old
-   aggregate report privately. Only the mail and shared UDP estimates stop at
-   the cutoff. The ordinary opportunities timer and the feed stay enabled.
+   aggregate report privately. Use `names-v2` with `NAMES_PILOT_PATTERN=cycle`.
+   Sequential `names-v1` reports stay separate. Previously closed mail and
+   shared UDP estimates stay closed. The ordinary opportunities timer and the feed stay enabled.
 4. Read `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh names`
    on the VPS. The command returns a private JSON report and exits 2 for a stale
    unfinished run. `verifiedMain` counts polls reconciled against all ten byte
@@ -56,6 +73,10 @@ or temporary USB journal is needed.
    `missingShadow`, `byPhase`, resource peaks and `io` (whole-device sectors and
    write operations since start). `catalogOnly` measures gains at fixed names.
    `combinedGain` includes those bytes and apps on extra names exactly once.
+   `tcpUnresolved` partitions unnamed TCP bytes by the first applicable
+   reason (nonstandard port, invalid start, earlier start, unreliable stream,
+   rejected name evidence, or eligible). The route, direction and maximum row
+   are views of these same bytes. Only eligible starts in this slot can count.
    Media estimates and network owners can overlap and remain separate. A phase
    needs three completed polls with eligible flows and at least 10 MiB each.
    Coverage here does not replace the daily 45%, 80% and 36% release gates.
@@ -65,7 +86,7 @@ or temporary USB journal is needed.
    Confirm the overlay is gone and the original policy and helper hashes match.
    For an early stop create the private supervisor's `stop` marker. On a reboot
    the RAM overlays disappear. To roll back the VPS atomically restore the
-   previous diagnostic release and remove only the optional catalog hook.
+   previous diagnostic release. Retain its existing catalog refresh hook.
    No automatic classification change follows the comparison.
 
 <a id="ru"></a>
@@ -76,12 +97,21 @@ or temporary USB journal is needed.
 же потоках, которые попали в основную статистику. Console продолжает читать
 рабочие сводки. Эксперимент не меняет DNS, маршруты и каталог приложений в проде.
 
-- Первый час нативный DNS-сборщик получает шанс только после подтверждённого
-  отказа по памяти при запуске. К 25-й секунде окно закрыто. При позднем
-  отказе Python и при остановке уже начатого захвата повторного запуска нет.
-- Следующие два часа наблюдатель берёт начало UDP-соединений Full-VPS на
-  стандартном порту HTTPS. Последние два часа он читает начало TCP/TLS.
-  В обоих случаях основной учёт имеет приоритет.
+За пять часов проходят 12 циклов по 25 минут. В каждом цикле пять
+пятиминутных интервалов. Каждый способ сравнивается с основным учётом на
+тех же соединениях. У разных способов наборы соединений различаются.
+
+- В первом и четвёртом интервалах проверяются начала QUIC у клиентов Full-VPS,
+  во втором и пятом — TLS поверх TCP. Оба способа учитывают стандартный
+  порт HTTPS. Основной учёт имеет приоритет. Для дополнительного сокета
+  запрашивается буфер приёма 64 КиБ. При потере пакетов наблюдение отклоняется,
+  при остановке освобождаются буферы разбора.
+- В третьем интервале нативный DNS-сборщик ждёт до 29-й секунды. Основной
+  сборщик сохраняет все 25 секунд на запуск. Нужен свежий отказ оболочки
+  или итоговый отказ Python `start_memory` не позднее 26-й секунды, без начала
+  захвата и промежуточного результата. После получения блокировки сборщик
+  сверяет подтверждение, основной опрос и нагрузку. Захват начинается до
+  31-й секунды и заканчивается к 293-й. Предел пикового RSS составляет 5 МиБ.
 - Домены связываются с конкретным устройством и началом соединения. Для DNS
   учитываются срок ответа и действующая аренда. Прирост считается только
   в интервале начала потока. На границе интервалов это даёт консервативную оценку.
@@ -93,14 +123,19 @@ or temporary USB journal is needed.
 времени, права на RAM-каталог, контрольные суммы и штатные службы. После
 сигнала `ready` проверьте временную команду штатным служебным ключом и
 переключите только диагностическую версию. Предыдущий отчёт сохраните локально
-на VPS. Общие таймеры продолжают работать, дополнительные оценки почты и
-общих UDP-адресов прекращаются на выбранной границе.
+на VPS. Для `names-v2` нужен режим `NAMES_PILOT_PATTERN=cycle`. Общие таймеры
+продолжают работать. Старая последовательная проверка и завершённые оценки
+почты и общих UDP-адресов сохраняются отдельно.
 
 Закрытый отчёт доступен через
 `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh names`.
 В нём `verifiedMain` показывает сверенные основные интервалы из 60,
 `completedShadow` — завершённые дополнительные замеры. Проверьте причины
-пропусков, нагрузку, показатели диска целиком и разницу по каждому этапу.
+пропусков, нагрузку, показатели диска целиком и разницу по каждому способу.
+В `tcpUnresolved` каждый байт TCP без имени попадает в одну группу по первой
+подходящей причине. Проверяются порт, время начала, принадлежность потока и
+противоречия в именах. Остаток пригоден для проверки. Срезы по направлению
+и маршруту и размер крупнейшей записи не прибавляются к сумме групп.
 `catalogOnly` учитывает прирост на ранее известных именах. `combinedGain`
 включает этот прирост и новые приложения без повторного счёта. Оценки по
 медиасетям и инфраструктуре вынесены отдельно. При малом объёме или пропусках
@@ -110,5 +145,5 @@ or temporary USB journal is needed.
 доступ прекращается. Для досрочной остановки создайте файл `stop` в закрытом
 каталоге пилота. Убедитесь, что исходные файлы и политика снова доступны
 с прежними контрольными суммами. Для отката на VPS верните прежнюю ссылку
-диагностики и уберите только дополнительный шаг обновления. Публикация новых
+диагностики и сохраните её штатное обновление справочников. Публикация новых
 правил в проде требует отдельного решения оператора.

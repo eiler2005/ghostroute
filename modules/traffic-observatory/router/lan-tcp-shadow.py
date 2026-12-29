@@ -41,17 +41,21 @@ def parse_plan(data):
 
 
 def schedule(data, epoch, uptime):
-    if not data.startswith(b"names "):
+    if not data.startswith((b"names ", b"cycle ")):
         return (*parse_plan(data), "tcp")
-    _, first, count, errors, boot = data.split()
-    if count != b"48" or not all(n.isdigit() for n in (first, errors, boot)):
+    kind, first, count, errors, boot = data.split()
+    rotating = kind == b"cycle"
+    if count != (b"60" if rotating else b"48") or not all(n.isdigit() for n in (first, errors, boot)):
         raise ValueError("invalid pilot")
     start, _, faults = parse_plan(first + b" 24 " + errors)
     offset = epoch - start
-    if not (0 <= offset < 48 * SLOT and offset % SLOT == 0 and
+    duration = (60 if rotating else 48) * SLOT
+    if not (0 <= offset < duration and offset % SLOT == 0 and
             abs(uptime - int(boot) - offset) <= 5):
         raise ValueError("outside pilot")
-    return start, start + 48 * SLOT, faults, "udp" if offset < 24 * SLOT else "tcp"
+    if rotating:
+        return start, start + duration, faults, ("udp", "tcp", "dns", "udp", "tcp")[offset // SLOT % 5]
+    return start, start + duration, faults, "udp" if offset < 24 * SLOT else "tcp"
 
 
 def unchanged(plan):
@@ -117,8 +121,14 @@ class Trial:
             self.sock.close()
             self.sock = None
         self.records.clear()
+        # The parent can carry on for several minutes. Retain the leases for
+        # start counts, release the optional parsers and pending packets now.
+        self.hosts = self.quic = self.tcp = self.selected = None
+        self.allowed = self.dns = None
 
     def guard(self, force=False):
+        if self.dns is None:
+            return False
         now = time.monotonic()
         if self.previous and not force and now - self.previous[0] < 1:
             return True
@@ -158,6 +168,8 @@ class Trial:
                     row["max_iowait_pct"] = max(row["max_iowait_pct"], round(rate))
                     if not self.admitted and rate < 10 and ram >= 180 * 1024:
                         self.capture()
+                        if not self.active:
+                            return False
                     for i, (pct, seconds, late) in enumerate(self.dns["IOWAIT_LIMITS"]):
                         self.waits[i] = self.waits[i] + elapsed if rate >= pct else 0
                         if self.waits[i] >= (late if time.time() >= self.epoch + 280 else seconds):
@@ -194,6 +206,7 @@ class Trial:
         else:
             self.tcp = self.hosts["TcpHellos"]()
         self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
         if udp:
             self.hosts["hello_filter"](self.sock, True, selected=self.leases, https_only=True)
         else:
@@ -273,7 +286,7 @@ class Trial:
                             if len(self.records) > MAX_RECORDS:
                                 self.stop("event_limit")
                                 break
-                    final = self.dns["read_leases"](int(end), 0)
+                    final = self.dns["read_leases"](int(end), 0) if self.active else {}
                     if self.protocol == "udp":
                         chosen = self.selected()
                         final = {ip: mac for ip, mac in final.items() if ip in chosen}
@@ -304,7 +317,9 @@ def start_trial(start):
         return
     epoch = int(start) - (int(start) - 60) % SLOT
     first, end, errors, protocol = schedule(data, epoch, time.clock_gettime(time.CLOCK_BOOTTIME) - (time.time() - epoch)
-                                           if data.startswith(b"names ") else 0)
+                                           if data.startswith((b"names ", b"cycle ")) else 0)
+    if protocol == "dns":
+        return
     if epoch >= end:
         os.replace(PLAN, ROOT + "/expired")
         return
