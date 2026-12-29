@@ -46,6 +46,34 @@ Use the normal release report for decisions.
    this breakdown remain in the main totals. Use `transport.polls` for the
    sample size. A null breakdown means no compatible observations.
 
+### Mail and shared UDP estimates
+
+`serviceHints` covers only verified polls collected since this diagnostic
+was installed. Check its own `polls`, `first` and `last`. Earlier polls
+remain in the main history. A null section means no compatible polls yet.
+Each group reports bytes received, sent and combined. The service name
+appears only in the private report when a mail estimate is present.
+
+| Field | Observation | Interpretation |
+|---|---|---|
+| `mailRepeated` | TCP on the standard IMAPS port, with the exact service name resolving to that destination in at least two distinct seconds | Medium confidence in the service. This does not identify a mail client or a user action. |
+| `mailSingle` | The same match in just one second | Weak evidence, shown separately for review. |
+| `sharedUdp` | At least two distinct clients and addresses share one remote IPv4 address and dynamic UDP port during the same poll | Endpoint reuse only. The application remains unknown. |
+
+The [rules](../lib/service-hints.mjs) require an unnamed single stream with
+a verified start and no conflicting name metadata. For mail they use only
+successful A replies with source times in the preceding ten minutes, excluding
+the second in which the stream started. A competing name for that address
+through the start vetoes the estimate. The replies can come from other
+clients, so they cannot prove this device's DNS use. The lookback does not
+establish TTL validity. UDP requires an unambiguous mapping of keys to
+addresses within the group. No endpoint or client key survives the poll.
+
+Treat all three groups as subsets of the existing unnamed totals. They may
+overlap other diagnostics. Do not add them to F, H, A or a device counter.
+Check the [regression cases](../tests/opportunities.test.mjs) and compare
+the reported totals with and without matching answers before changing a rule.
+
 ## Data path and operations
 
 ```text
@@ -81,7 +109,7 @@ leaves the last file on disk. Remove it when retiring the job.
 and the repository coverage checks. Stage the tested revision in
 `/opt/ghostroute-traffic-opportunities/releases/<revision>`. Include
 `bin/traffic-snapshot.mjs`, `bin/traffic-opportunities.mjs`,
-`lib/opportunities.mjs` and the three opportunities files from `vps/`.
+`lib/opportunities.mjs`, `lib/service-hints.mjs` and the three opportunities files from `vps/`.
 Add the running analyzer's read-only library tree after verifying its files
 against the release manifest. Put its active revision in `source`. Keep
 program files root-owned. Create `/var/lib/ghostroute-traffic-opportunities`
@@ -145,6 +173,34 @@ remain independent.
    и остальных протоколов. Их сумма равна объёму без имени в каждой группе.
    Старые опросы без разбивки входят только в общие итоги. Число опросов
    с разбивкой указано в `transport.polls`. При их отсутствии поле равно null.
+
+### Оценка почты и совпадений UDP
+
+Раздел `serviceHints` охватывает только проверенные опросы с новой диагностикой.
+Его границы указаны в `first` и `last`, число опросов — в `polls`.
+Старые наблюдения остаются в основном журнале. Пока подходящих опросов нет,
+раздел равен null. Для каждой группы указаны приём, передача и общий объём.
+Название почтового сервиса видно только в закрытом отчёте при совпадении.
+
+| Поле | Что наблюдаем | Как интерпретировать |
+|---|---|---|
+| `mailRepeated` | TCP на стандартном порту IMAPS, точное имя почтового сервиса указывало на адрес получателя в две разные секунды или чаще | Средняя уверенность в сервисе. Почтовую программу и действия человека установить нельзя. |
+| `mailSingle` | Такое совпадение только в одну секунду | Слабое свидетельство, показывается отдельно. |
+| `sharedUdp` | В одном опросе несколько клиентов с разными адресами связались с одним внешним IPv4 и одним динамическим портом UDP | Подтверждено общее назначение. Приложение неизвестно. |
+
+[Правила](../lib/service-hints.mjs) требуют одиночного потока без имени,
+с известным началом и без противоречивых признаков имени. Для почты
+проверяются успешные ответы A с исходным временем за десять минут до
+соединения. Секунда старта исключена. Другое имя для этого адреса в том же
+окне вплоть до начала соединения отменяет оценку. Ответ может относиться
+к другому клиенту. Он не подтверждает запрос данного устройства или срок
+действия DNS. Для UDP требуется однозначное соответствие ключей и адресов
+внутри группы. После опроса сохраняются только суммы по направлениям.
+
+Все три группы входят в объём без имени и могут пересекаться с другими
+диагностическими оценками. Не прибавляйте их к F, H, A и счётчикам устройств.
+Перед изменениями запустите [регрессионные тесты](../tests/opportunities.test.mjs)
+и сравните итоги с подходящими DNS-ответами и без них.
 
 ## Работа и откат
 

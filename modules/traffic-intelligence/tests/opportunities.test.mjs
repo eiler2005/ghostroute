@@ -64,6 +64,184 @@ function fixture(at = now, count = 9) {
   return { facts, ledger, raw, name, udp, answer, update: previous => updateOpportunities(facts, ledger, previous, at) };
 }
 
+function mail() {
+  const f = fixture(now, 1);
+  const row = f.facts.traffic_facts[0], sample = f.raw.flow_samples[0];
+  row.destination_port = "993";
+  sample.remote_port = 993;
+  const answer = (age, extra = {}) => f.answer(0, age, "IMAP.Mail.Ru.", { client_ip: "192.0.2.55", ...extra });
+  return { ...f, row, sample, answer };
+}
+
+test("mail service estimates never credit another client's name, app, or device counter", () => {
+  const f = mail();
+  f.facts.traffic_facts.push({ fact_id: "counter", evidence_level: "lan_device_route_counter", bytes: 8900 });
+  f.facts.collector_metrics.source_row_counts.traffic_facts++;
+  const baseline = opportunitiesReport(f.update());
+  f.answer(600_000);
+  f.answer(600_000);
+  const one = opportunitiesReport(f.update());
+  assert.equal(one.serviceHints.mailSingle.bytes, 100);
+  assert.equal(one.serviceHints.mailRepeated.bytes, 0);
+  f.answer(10_000);
+  const original = structuredClone(f.facts);
+  const state = f.update(), result = opportunitiesReport(state);
+  assert.deepEqual(result.serviceHints.mailRepeated, { bytes: 100, uploadBytes: 0, downloadBytes: 100 });
+  assert.equal(result.serviceHints.mailSingle.bytes, 0);
+  assert.equal(result.serviceHints.polls, 1);
+  assert.equal(result.serviceHints.first, result.serviceHints.last);
+  assert.equal(result.serviceHints.mailService, undefined);
+  assert.equal(opportunitiesReport(state, true).serviceHints.mailService, "Mail.ru IMAP");
+  assert.deepEqual(result.totals, baseline.totals);
+  assert.deepEqual(result.observed, baseline.observed);
+  assert.equal(result.totals.namedBytes, 0);
+  assert.equal(result.totals.appBytes, 0);
+  assert.equal(result.totals.flowBytes, 100);
+  assert.equal(result.top.length, 0);
+  assert.deepEqual(original, f.facts);
+  assert.deepEqual(f.update(state), state);
+  for (const marker of ["imap.", "192.0.", "198.51.", "cafe7a", "sample-"]) {
+    assert.ok(!JSON.stringify(state).includes(marker));
+    assert.ok(!JSON.stringify(result).includes(marker));
+  }
+});
+
+test("mail requires a unique exact A record before birth and a clean, matching stream", () => {
+  for (const [label, change] of [
+    ["port only", () => {}],
+    ["expired", f => f.answer(600_001)],
+    ["future", f => f.answer(-1)],
+    ["simultaneous", f => f.answer(0)],
+    ["other endpoint", f => f.answer(9000, { answer_ip: "198.51.100.11" })],
+    ["spoofed suffix", f => f.answer(9000, { domain: "imap.mail.ru.example.invalid" })],
+    ["extra label", f => f.answer(9000, { domain: "cdn.imap.mail.ru" })],
+    ["not a reply", f => f.answer(9000, { event_type: "query" })],
+    ["resolver failure", f => f.answer(9000, { status: "error" })],
+    ["wrong family", f => f.answer(9000, { qtype: "AAAA" })],
+    ["weak clock", f => f.answer(9000, { ts_source: "server" })],
+    ["conflict", f => { f.answer(9000); f.answer(1000, { domain: "other.example.invalid" }); }],
+    ["simultaneous conflict", f => { f.answer(9000); f.answer(0, { domain: "other.invalid" }); }],
+    ["bad clock", f => f.answer(9000, { ts: "yesterday" })],
+    ["missing peer", f => f.answer(9000, { client_ip: "" })],
+    ["copied candidates", f => { f.answer(9000); f.row.dns_candidate_domains = ["other.invalid"]; }],
+    ["earlier competing name", f => { f.answer(9000, { domain: "other.example.invalid" }); f.answer(1000); }],
+    ["absent birth", f => { f.answer(9000); delete f.sample.connection_start_utc; }],
+    ["absent stream", f => { f.answer(9000); delete f.sample.stream_key; }],
+    ["invalid source", f => { f.answer(9000); f.sample.name_source = "invalid"; }],
+    ["copied SNI", f => { f.answer(9000); f.row.sni = "imap.mail.ru"; }],
+    ["spoofed sample host", f => { f.answer(9000); f.sample.connection_name = "imap.mail.ru"; }],
+    ["shared", f => { f.answer(9000); f.row.dns_status = "shared"; }],
+    ["different port", f => { f.answer(9000); f.row.destination_port = f.sample.remote_port = 443; }],
+    ["UDP", f => { f.udp(0); f.answer(9000); }],
+    ["private target", f => {
+      f.row.destination_ip = f.row.destination = f.sample.remote_ip = "10.0.0.3";
+      f.answer(9000);
+    }],
+  ]) {
+    const f = mail();
+    change(f);
+    const hints = opportunitiesReport(f.update()).serviceHints;
+    assert.equal(hints.mailSingle.bytes + hints.mailRepeated.bytes, 0, label);
+  }
+  const named = mail();
+  named.name(0, "youtube.com", "appBytes");
+  named.answer(9000);
+  const result = opportunitiesReport(named.update());
+  assert.equal(result.totals.appBytes, 100);
+  assert.equal(result.serviceHints.mailSingle.bytes, 0);
+});
+
+test("mail observations count seconds, exclude the birth second and freeze the first view", () => {
+  const f = mail();
+  const birth = Math.floor(Date.parse(f.sample.connection_start_utc) / 1000) * 1000 + 500;
+  f.sample.connection_start_utc = iso(birth);
+  f.answer(200);
+  assert.equal(opportunitiesReport(f.update()).serviceHints.mailSingle.bytes, 0);
+  f.answer(3600);
+  f.answer(3900);
+  const saved = f.update();
+  assert.equal(opportunitiesReport(saved).serviceHints.mailSingle.bytes, 100);
+  f.answer(8200);
+  assert.deepEqual(f.update(saved), saved);
+  assert.equal(opportunitiesReport(f.update()).serviceHints.mailRepeated.bytes, 100);
+});
+
+function together(port = 53123, split = false) {
+  const f = fixture(now, 2);
+  for (const i of [0, 1]) {
+    f.udp(i);
+    const r = f.facts.traffic_facts[i], s = f.raw.flow_samples[i];
+    r.client_ip = r.client_key = s.client_ip = "192.0.2." + (10 + i);
+    r.destination_port = s.remote_port = port;
+  }
+  if (!split) {
+    const [a,b] = f.facts.traffic_facts;
+    const [x,y] = f.raw.flow_samples;
+    a.event_ts_utc = x.ts = b.event_ts_utc;
+    a.bytes_up = x.out_bytes = 70;
+    a.bytes_down = x.in_bytes = 30;
+    f.raw.flow_poll_counts.shift();
+    f.raw.flow_poll_counts[0].facts++;
+    f.ledger.recent.shift();
+    Object.assign(f.ledger.recent[0], { flowBytes: 200, udpBytes: 200, uploadBytes: 70, downloadBytes: 130, facts: 2 });
+    assert.equal(x.ts, y.ts);
+  }
+  return f;
+}
+
+test("high UDP is a same-poll observation, never evidence of a particular service", () => {
+  for (const port of [49152, 65535]) {
+    const f = together(port);
+    const report = opportunitiesReport(f.update());
+    assert.deepEqual(report.serviceHints.sharedUdp, { bytes: 200, uploadBytes: 70, downloadBytes: 130 });
+    assert.equal(report.totals.namedBytes, 0);
+    assert.equal(report.totals.appBytes, 0);
+    assert.equal(report.transport.udp.unnamedBytes, 200);
+    assert.equal(report.serviceHints.mailSingle.bytes, 0);
+    assert.equal(JSON.stringify(report).includes("192.0.2."), false);
+  }
+  for (const change of [
+    (r,s) => { r.destination_ip = r.destination = s.remote_ip = "198.51.100.11"; },
+    (r,s) => { r.destination_port = s.remote_port = 53124; },
+    (r,s) => { r.client_ip = r.client_key = s.client_ip = "192.0.2.10"; },
+    (r,s) => { r.client_key = s.client_key = "192.0.2.10"; },
+    (r,s) => { delete s.stream_key; },
+    r => { r.sni = "video.example.invalid"; },
+  ]) {
+    const f = together();
+    change(f.facts.traffic_facts[1], f.raw.flow_samples[1]);
+    assert.equal(opportunitiesReport(f.update()).serviceHints.sharedUdp.bytes, 0);
+  }
+  for (const f of [together(49151), together(65536), together(53000, true)]) {
+    assert.equal(opportunitiesReport(f.update()).serviceHints.sharedUdp.bytes, 0);
+  }
+});
+
+test("old states have no service estimate, invalid or surplus bytes fail closed", () => {
+  const f = together();
+  for (const change of [
+    h => h.sharedUdp.downloadBytes++,
+    h => h.sharedUdp.uploadBytes = -1,
+    h => h.sharedUdp.client = "unexpected",
+    h => h.mailRepeated.uploadBytes = 1,
+    h => h.unexpected = {},
+    h => delete h.mailSingle,
+  ]) {
+    const state = f.update();
+    change(state.polls[0].serviceHints);
+    assert.throws(() => opportunitiesReport(state));
+  }
+  const old = f.update();
+  delete old.polls[0].serviceHints;
+  assert.equal(opportunitiesReport(old).serviceHints, null);
+  const recent = fixture(now + period, 1);
+  recent.ledger.recent.unshift(f.ledger.recent[0]);
+  const report = opportunitiesReport(recent.update(old), false, now + period);
+  assert.equal(report.polls, 2);
+  assert.equal(report.serviceHints.polls, 1);
+  assert.equal(report.serviceHints.sharedUdp.bytes, 0);
+});
+
 test("all byte buckets reconcile with the production gate without counting providers as apps", () => {
   const { name, udp, raw, facts, update } = fixture();
   name(0); name(1); name(2, "youtube.com", "appBytes"); name(3, "cdn.cloudfront.net", "providerBytes");
@@ -105,6 +283,7 @@ test("transport reasons reconcile by bytes, skipping legacy details instead of t
   assert.equal(transport.udp.reasons.shared, 100);
   assert.equal(transport.udp.reasons.noNameAtStart, 100);
   delete state.polls[1].byTransport;
+  delete state.polls[1].serviceHints;
   const old = opportunitiesReport(state);
   assert.equal(old.polls, 9);
   assert.equal(old.transport.polls, 8);
@@ -229,7 +408,9 @@ test("atomic CLI on the real pair format, private output, error redaction and no
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.ok(!saved.includes("192.0.2."));
   assert.equal(run(...collect).status, 0);
-  assert.ok(!run("report", out).stdout.includes(host));
+  const publicView = run("report", out).stdout;
+  assert.ok(!publicView.includes(host));
+  assert.equal(JSON.parse(publicView).serviceHints.polls, 9);
   assert.equal(JSON.parse(run("report", out, "--private").stdout).top[0].name, host);
   chmodSync(ledger, 0o644);
   for (const args of [collect, ["report", out, "--unsafe"], ["collect", out, input, out]]) {

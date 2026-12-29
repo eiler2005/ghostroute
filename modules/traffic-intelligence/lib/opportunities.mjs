@@ -5,6 +5,7 @@ import { trafficDetails } from "./traffic-details.mjs";
 import { indexTrafficNames, streamProof, validName } from "./traffic-name-evidence.mjs";
 import { balanced, byteFields, ratios, slot, sumBytes } from "./release-quality/criteria.mjs";
 import { releaseVersions } from "./release-quality/versions.mjs";
+import { checkServiceHints, serviceObserver, serviceReport } from "./service-hints.mjs";
 
 const day = 86_400_000;
 const byVolume = (a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name);
@@ -99,6 +100,7 @@ function replay(facts, now) {
   if (!index || samples.size !== raw.flow_samples.length) throw new Error();
   index.clients = new Set([...index.byPeer.values()].map(list => list[0].client_ip));
   const points = new Map(), earlier = new Map(), details = trafficDetails();
+  const services = serviceObserver(facts.traffic_facts, index.byPeer);
   let point, sample, full, key;
   const result = checkTrafficQuality(facts, now, {
     ...details,
@@ -119,6 +121,7 @@ function replay(facts, now) {
     unnamed(row) {
       details.unnamed(row);
       describeMissing(point, row, sample, full, index, key, earlier);
+      if (key) services.observe(row, sample, point.time);
     },
   });
   if (!result.coverage || result.reasons.some(r => !["low_volume", "poll_gap"].includes(r))) throw new Error();
@@ -131,7 +134,8 @@ function replay(facts, now) {
     const sorted = [...names.values()].sort(byVolume);
     // Bound retention per poll, always account for the omitted tail.
     for (const omitted of sorted.slice(32)) signals.unrankedBytes += omitted.bytes;
-    return { ...poll, reasons, signals, byTransport, candidates: sorted.slice(0, 32) };
+    return { ...poll, reasons, signals, byTransport, candidates: sorted.slice(0, 32),
+      serviceHints: services.finish(poll.time) };
   });
 }
 
@@ -148,6 +152,7 @@ function checkPoint(p) {
   if (!Number.isSafeInteger(p.time) || !balanced(p) || p.candidates.length > 32 ||
       counts(p.reasons, emptyReasons()) !== p.flowBytes - p.namedBytes) throw new Error();
   counts(p.signals, emptySignals());
+  checkServiceHints(p);
   if (p.byTransport !== undefined) {
     const total = emptyReasons();
     for (const [key, bytes] of Object.entries(transportBytes(p))) {
@@ -289,6 +294,7 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
   return { diagnosticOnly: true, generatedAt, stale, first: polls[0].time, last: polls.at(-1).time,
     polls: polls.length, quarantined: quarantine.size, missing: last - firstSlot + 1 - polls.length, totals,
     observed: sensitivity(totals, 0).observed, reasons, signals, transport: transport.polls ? transport : null,
+    serviceHints: serviceReport(polls, showNames),
     // These disjoint probe pools are possibilities, never extra named bytes.
     probeScenarios: [25, 50, 100].map(share => ({ share, domainPct:
       metrics(totals.flowBytes, totals.namedBytes + Math.floor(probePool * share / 100), totals.appBytes).domainPct })),
