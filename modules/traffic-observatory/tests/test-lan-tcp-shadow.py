@@ -182,7 +182,7 @@ class TrialTests(unittest.TestCase):
         self.capture.getsockopt.return_value = struct.pack("=II", 20, 0)
         self.fetch = Mock(return_value=[observation(source="clash")[:-1]])
         self.filter = Mock()
-        dependencies = {
+        self.dependencies = dependencies = {
             "lan-dns-answers.py": self.dns,
             "lan-flow-hosts.py": dict(HOSTS, hello_filter=self.filter),
             "lan-clash-names.py": {"fetch": self.fetch},
@@ -276,6 +276,43 @@ class TrialTests(unittest.TestCase):
             self.assertNotIn(value, report_path.read_text())
         self.assertFalse(self.plan.exists())
         self.assertTrue((self.root / "expired").is_file())
+
+    def test_selected_udp_never_uses_clash_or_unselected_hosts(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                self.now, self.monotonic = EPOCH, 0
+                self.plan.write_text(f"names {EPOCH} 48 4 5555")
+                clock = SHADOW["start_trial"].__globals__["time"]
+                clock.CLOCK_BOOTTIME, clock.clock_gettime = 7, lambda _: 5555
+                selected = Mock(side_effect=[{CLIENT}, set() if changed else {CLIENT}])
+                self.dependencies["lan-name-v2.py"] = {"selected_clients": selected}
+                reader = Mock()
+                self.dependencies["lan-quic-initial.py"] = {"InitialReader": lambda: reader}
+                key = (*KEY[:3], "udp", KEY[4])
+                event = Mock(return_value=observation(key=key)[:-1])
+                self.dependencies["lan-flow-hosts.py"]["host_event"] = event
+                self.select.return_value = ([], [], [])
+                trial = self.start()
+                self.admit(trial)
+                self.filter.assert_called_with(self.capture, True, selected=LEASES, https_only=True)
+                self.advance(BORN - self.now)
+                self.select.return_value = ([self.capture], [], [])
+                packet = bytearray(48)
+                packet[9], packet[12:16] = 17, socket.inet_aton(CLIENT)
+                self.capture.recvfrom.return_value = (packet, ("br0", 0, 0, 0, MAC))
+                trial.ready(object(), 0.1)
+                event.assert_not_called()
+                packet[22:24] = struct.pack("!H", 443)
+                trial.ready(object(), 0.1)
+                event.assert_called_once_with(packet, LEASES, BORN, quic=reader)
+                self.advance(END - self.now)
+                trial.finish({key: ("open", IDENT, BORN)}, END)
+                path = self.root / f"{EPOCH}.json"
+                report = json.loads(path.read_text())
+                self.assertEqual(report["status"], "complete")
+                self.assertEqual(len(report["records"]), 0 if changed else 1)
+                self.fetch.assert_not_called()
+                path.unlink()
 
     def test_api_reads_only_after_capture(self):
         (self.root / "clash.json").touch()

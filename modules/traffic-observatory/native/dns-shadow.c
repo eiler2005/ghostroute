@@ -1,5 +1,5 @@
 /* One RAM-only qualification hour. Never starts the production DNS reader
- * or publishes its evidence. Only a fresh pre-Python refusal opens a slot. */
+ * or publishes its evidence. Only a fresh startup refusal opens a slot. */
 #define _GNU_SOURCE
 #include "lan-dns-answers.h"
 #include <errno.h>
@@ -68,8 +68,32 @@ static bool refused(const char *text, int64_t epoch)
     return !strcmp(text, expected);
 }
 
+/* Accept only the compact terminal pre-capture receipt from GuardedDNS.
+ * The production lock and a fresh facts receipt are still required. */
+static bool early_refusal(const char *text, int64_t slot_time)
+{
+    char prefix[128];
+    int n = snprintf(prefix, sizeof(prefix), "{\"epoch\":%" PRId64
+                     ",\"outcome\":\"skipped\",\"reason\":\"start_memory\",\"rows\":null,", slot_time);
+    const char *start = strstr(text, ",\"start_s\":null,\"stop_s\":");
+    if (n <= 0 || (size_t)n >= sizeof(prefix) || strncmp(text, prefix, (size_t)n) ||
+        !start || strstr(text, "\"partial\"") || strstr(text, "\"planned_mode\"") ||
+        strstr(text + n, "\"epoch\"") || strstr(text + n, "\"reason\"") ||
+        strstr(text + n, "\"outcome\"") || strstr(text + n, "\"start_s\"") != start + 1 ||
+        strstr(text + n, "\"rows\"") || strstr(start + 2, "\"start_s\"") ||
+        !strchr(text, '\n') || strcmp(strchr(text, '\n'), "\n"))
+        return false;
+    start += strlen(",\"start_s\":null,\"stop_s\":");
+    if (strstr(start, "\"stop_s\"")) return false;
+    char *end;
+    long seconds = strtol(start, &end, 10);
+    return start[0] >= '0' && start[0] <= '9' && *end == ',' && seconds >= 0 && seconds < 23 &&
+           end[strlen(end)-2] == '}';
+}
+
 #ifndef SHADOW_FIXTURE
 static volatile sig_atomic_t stopped;
+static bool pilot;
 static int64_t epoch, wall;
 static double mono, last;
 static struct pressure state;
@@ -234,7 +258,10 @@ static bool skipped_launch(void)
 {
     char path[160], data[4096];
     snprintf(path, sizeof(path), FACTS "/guarded-dns-shell.%d", (int)(epoch / 300 % 9));
-    if (!read_private(path, data, sizeof(data), epoch) || !refused(data, epoch)) return false;
+    if (!read_private(path, data, sizeof(data), epoch) || !refused(data, epoch)) {
+        if (!pilot || !read_private(STATE "/lan-dns-guard.status.json", data, sizeof(data), epoch) ||
+            !early_refusal(data, epoch)) return false;
+    }
     if (!read_private(FACTS "/lan-flow-facts.status", data, sizeof(data), epoch)) return false;
     const char *p = strchr(data, '|');
     if (!p || !(p = strchr(p + 1, '|'))) return false;
@@ -267,8 +294,15 @@ static void slot(int lock)
                 else {
                     int rc = dns_capture("br0", "/var/lib/misc/dnsmasq.leases", out,
                                          epoch + 293, check, &rows);
-                    if (unlink(out) && errno != ENOENT) reason = "cleanup";
-                    if (rmdir(dir)) reason = "cleanup";
+                    struct stat s;
+                    bool export = pilot && rc == DNS_OK && !reason && !lstat(out, &s) &&
+                        !s.st_uid && s.st_mode == (S_IFREG | 0600) && s.st_nlink == 1 &&
+                        s.st_size <= 192 * 1024 && enabled() && storage_ok(false) && clock_ok(monotonic());
+                    if (!export) {
+                        if (pilot && rc == DNS_OK && !reason) reason = "output";
+                        if (unlink(out) && errno != ENOENT) reason = "cleanup";
+                        if (rmdir(dir)) reason = "cleanup";
+                    }
                     if (!reason) {
                         static const char *const names[] = {"complete", "guard", "leases", "socket",
                             "limit", "drops", "output", "clock"};
@@ -287,7 +321,9 @@ static void slot(int lock)
 int main(int argc, char **argv)
 {
     umask(077);
-    if (geteuid() || argc != 2 || strcmp(argv[1], "--hour")) return 2;
+    if (geteuid() || argc != 2) return 2;
+    pilot = !strcmp(argv[1], "--pilot-hour");
+    if (!pilot && strcmp(argv[1], "--hour")) return 2;
     signal(SIGTERM, stop);
     signal(SIGINT, stop);
     int own = directory(ROOT), lock = directory(STATE), facts = directory(FACTS);

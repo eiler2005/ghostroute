@@ -28,6 +28,8 @@ case "${1:-}" in
     echo '[traffic/tcp] Guarded TCP metadata and paired VPS coverage'
     python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test-lan-clash-names.py"
     python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test-lan-tcp-shadow.py"
+    python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test_pilot_reader.py"
+    python3 -I -S -B "$ROOT/modules/traffic-observatory/tests/test_names_runtime.py"
     node --test "$ROOT/modules/traffic-intelligence/tests/tcp-shadow.test.mjs"
     ;;
   --native-dns)

@@ -14,10 +14,17 @@ function read(path) {
   } finally { closeSync(fd); }
 }
 
-function main([command, directory, input, history, ...rest]) {
+async function main([command, directory, input, history, ...rest]) {
   const dir = lstatSync(directory);
   if (!dir.isDirectory() || (dir.mode & 0o077) || rest.length) throw new Error();
   const path = join(directory, "opportunities.json");
+  if (command === "names" && /^[1-9]\d{9}$/.test(input) && !history) {
+    const report = read(join(directory, "names-" + input + ".json"));
+    if (!report.diagnosticOnly || report.version !== 1 || report.first !== Number(input)) throw new Error();
+    console.log(JSON.stringify(report));
+    if (!report.final && Date.now() - report.processedAt > 600000) process.exitCode = 2;
+    return;
+  }
   if (command === "report" && (!input || input === "--private") && !history) {
     const report = opportunitiesReport(read(path), input === "--private");
     console.log(JSON.stringify(report));
@@ -29,16 +36,57 @@ function main([command, directory, input, history, ...rest]) {
   const ledger = join(history, "release-history.json");
   const previous = lstatSync(path, { throwIfNoEntry: false }) ? read(path) : null;
   const { facts, stillCurrent } = readDiagnosticPair(input);
-  const state = updateOpportunities(facts, read(ledger), previous);
+  const now = Date.now();
+  const first = Number(process.env.NAMES_PILOT_FIRST || 0);
+  if (first && (!Number.isSafeInteger(first) || first % 300 !== 60)) throw new Error();
+  const state = updateOpportunities(facts, read(ledger), previous, now, first ? first * 1000 : Infinity);
   const report = opportunitiesReport(state);
   if (report.stale || Buffer.byteLength(JSON.stringify(state)) >= limit || !stillCurrent() ||
       read(ledger).generatedAt !== state.generatedAt) throw new Error();
   if (state.generatedAt !== previous?.generatedAt) publish(path, state);
   console.log("Diagnostic polls", report.polls, "missing", report.missing);
+  if (!first || now < first * 1000 || now >= (first + 19800) * 1000) return;
+  try {
+    await pilot({ directory, first, now, facts, state, stillCurrent, ledger });
+  } catch {
+    // A diagnostic failure must not mark the ordinary opportunities timer failed.
+    console.error("Names comparison unavailable. Check diagnostic report freshness.");
+  }
+}
+
+async function pilot({ directory, first, now, facts, state, stillCurrent, ledger }) {
+  const output = join(directory, "names-" + first + ".json");
+  const prior = lstatSync(output, { throwIfNoEntry: false }) ? read(output) : null;
+  if (prior?.final) return;
+  const { parseEnvelope } = await import("../lib/pilot-evidence.mjs");
+  const { comparePilot } = await import("../lib/names-pilot.mjs");
+  const input = (path, max) => {
+    const s = lstatSync(path);
+    if (!s.isFile() || s.size > max) throw new Error();
+    return readFileSync(path, "utf8");
+  };
+  const load = name => JSON.parse(input("/pilot/" + name + ".json", 4 * 1024 * 1024));
+  const text = input("/batch", 1048576);
+  let evidence = new Map(), io;
+  if (text) {
+    try {
+      const [line, ...body] = text.split("\n");
+      if (!/^io( [0-9]{1,16}){3}$/.test(line)) throw new Error();
+      const [readSectors, writeSectors, writes] = line.split(" ").slice(1).map(Number);
+      if (![readSectors, writeSectors, writes].every(Number.isSafeInteger)) throw new Error();
+      evidence = parseEnvelope(body.join("\n"), first);
+      io = { readSectors, writeSectors, writes };
+    } catch { console.warn("Pilot receipt invalid, preserving independent control"); }
+  }
+  const trial = comparePilot(facts, state, prior, { first, now, io, evidence,
+    lists: load("pilot-catalog"), media: load("media"), networks: load("networks") });
+  if (!stillCurrent() || read(ledger).generatedAt !== state.generatedAt) throw new Error();
+  publish(output, trial);
+  console.log("Diagnostic comparison", trial.status, trial.verifiedMain, "missing", trial.missingShadow);
 }
 
 try {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 } catch {
   console.error("Traffic opportunity analysis unavailable. Check receipts, versions and freshness.");
   process.exitCode = 1;

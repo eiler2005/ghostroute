@@ -1,0 +1,186 @@
+#!/bin/sh
+# One private RAM overlay. No cron edits, persistence or changes to the main feed.
+set -eu
+umask 077
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+root=/tmp/ghostroute-names-pilot
+native=/tmp/ghostroute-native-dns
+shadow=/tmp/ghostroute-tcp-shadow
+policy=/jffs/addons/ghostroute-console-readonly/policy.json
+scripts=/jffs/scripts
+facts=/tmp/ghostroute-lan-flow/lan-flow-facts.status
+
+private() {
+    [ ! -L "$1" ] && ls -ldn "$1" | awk '$1=="drwx------" && $3==0 {ok=1} END{exit !ok}'
+}
+file() {
+    [ ! -L "$1" ] && ls -ldn "$1" | awk '$1=="-rw-------" && $2==1 && $3==0 && $5<=262144 {ok=1} END{exit !ok}'
+}
+counters() {
+    awk '$3=="sda" && NF>=14 {print $6,$10,$8; ok=1} END{exit !ok}' /proc/diskstats
+}
+health() {
+    IFS=' .' read -r up rest </proc/uptime
+    now=$(date +%s)
+    skew=$((now-first-(up-boot)))
+    [ "$skew" -ge -5 ] && [ "$skew" -le 5 ] && [ "$up" -lt "$((boot + 18900))" ] || return 1
+    [ ! -e stop ] && [ ! -L stop ] && [ "$root" -ef . ] || return 1
+    read -r current </sys/fs/ext4/sda1/errors_count
+    [ "$current" = "$errors" ] || return 1
+    [ ! -e own-native ] || ! grep -Eq ' (storage|clock|cleanup) ' native.log || return 1
+    for name in dnsmasq dnscrypt-proxy sing-box sing-box-atls xray caddy-channel-d-naiveproxy; do
+        pidof "$name" >/dev/null || {
+            [ "$name" = caddy-channel-d-naiveproxy ] && grep -qx caddy-channel-d /proc/[0-9]*/comm 2>/dev/null || return 1
+        }
+    done
+}
+wait_to() {
+    while :; do
+        health || return 1
+        left=$(($1 - now))
+        [ "$left" -gt 0 ] || break
+        [ "$left" -le 20 ] || left=20
+        sleep "$left"
+    done
+}
+release() {
+    if [ "$1" -ef "$2" ]; then umount "$2" || return 1; fi
+}
+cleanup() {
+    trap - EXIT INT TERM
+    set +e
+    : >stop
+    [ ! -e own-native ] || ! private "$native" || : > "$native/stop"
+    [ ! -e own-shadow ] || ! private "$shadow" || : > "$shadow/stop"
+    release policy.json "$policy"
+    release lan-tcp-shadow.py "$scripts/lan-tcp-shadow.py"
+    release lan-flow-hosts.py "$scripts/lan-flow-hosts.py"
+    sleep 3
+    if [ -e own-native ] && private "$native"; then
+        rm -f "$native/stop"
+        for x in "$native"/[0-9]*; do
+            if private "$x" 2>/dev/null; then rm -f "$x/lan-dns-shadow.tsv"; rmdir "$x"; fi
+        done
+        rmdir "$native"
+    fi
+    if [ -e own-shadow ] && private "$shadow"; then
+        rm -f "$shadow"/[0-9]*.json "$shadow"/[0-9]*.json.tmp "$shadow/plan" "$shadow/expired" "$shadow/stop"
+        rmdir "$shadow"
+    fi
+    rm -f part.* export new batch.* native.log ready
+    if [ ! policy.json -ef "$policy" ] && [ ! lan-tcp-shadow.py -ef "$scripts/lan-tcp-shadow.py" ] &&
+       [ ! lan-flow-hosts.py -ef "$scripts/lan-flow-hosts.py" ]; then
+        rm -f policy.json lan-flow-hosts.py lan-tcp-shadow.py dns-shadow own-native own-shadow stop pilot.sha names-pilot start
+        rmdir "$root"
+    fi
+}
+receipt() {
+    file "$facts" && awk -F'|' -v old="$stamp" '
+        NR==1 && $1!=old && $3~/^reason=(sampled|no_new_deltas)$/ {
+            for(i=4;i<=NF;i++){
+                n=split($i,p,"=")
+                if (p[1]~/^(facts|input_capped|dropped_groups)$/) {
+                    if (n!=2 || p[2]!~/^[0-9]+$/ || seen[p[1]]++) exit 1
+                    m[p[1]]=p[2]
+                }
+            }
+            if (seen["facts"] && seen["input_capped"] && seen["dropped_groups"])
+                print $1,m["facts"],m["input_capped"],m["dropped_groups"]
+        }' "$facts"
+}
+publish() {
+    set -- $(counters)
+    [ "$#" = 3 ] && [ "$1" -ge "$read0" ] && [ "$2" -ge "$write0" ] && [ "$3" -ge "$ops0" ] || return 1
+    printf 'io %s %s %s\nnames-v1 %s\n' "$(($1-read0))" "$(($2-write0))" "$(($3-ops0))" "$first" >new
+    for x in part.0 part.1 part.2; do
+        [ ! -f "$x" ] || cat "$x" >>new
+    done
+    [ "$(wc -c <new)" -le 1048576 ]
+    mv -f new export
+}
+collect() {
+    # The *following* facts poll confirms this interval. Never use a stale receipt.
+    set -- $(receipt)
+    [ "$#" = 4 ] && [ "$3" = 0 ] && [ "$4" = 0 ] || return 1
+    stamp=$1
+    printf '@ %s %s %s %s\n' "$epoch" "$2" "$3" "$4" >batch.new
+    if [ "$idx" -lt 12 ]; then
+        line=$(awk -v epoch="$epoch" '$1==epoch && NF==6 {print "D",$0}' native.log)
+        [ -n "$line" ] || line="D $epoch missed 0 0 0 0"
+        printf '%s\n' "$line" >>batch.new
+        case "$line" in
+            "D $epoch complete "*)
+                dir="$native/$epoch"
+                private "$dir" && file "$dir/lan-dns-shadow.tsv" || return 1
+                cat "$dir/lan-dns-shadow.tsv" >>batch.new
+                rm "$dir/lan-dns-shadow.tsv"
+                rmdir "$dir"
+                ;;
+        esac
+    else
+        src="$shadow/$epoch.json"
+        if private "$shadow" && file "$src" 2>/dev/null; then
+            cat "$src" >>batch.new
+            rm "$src"
+        else
+            printf '{"version":1,"epoch":%s,"starts":0,"status":"skipped","reason":"missed","records":[]}\n' "$epoch" >>batch.new
+        fi
+    fi
+    mv -f batch.new "part.$((idx % 3))"
+    publish
+}
+run() {
+    cd "$root"
+    private . && [ "$(pwd -P)" = "$root" ] || exit 1
+    read -r first boot errors original <start
+    [ "$((first%300))" = 60 ] && [ "$errors" = 0 ] || exit 1
+    health && [ "$now" -lt "$((first-12))" ] && [ "$now" -ge "$((first-295))" ] || exit 1
+    for x in "$native" "$shadow" /tmp/ghostroute-name-trial /tmp/ghostroute-name-v2; do
+        [ ! -e "$x" ] && [ ! -L "$x" ] || exit 1
+    done
+    sha256sum -c pilot.sha >/dev/null
+    [ "$(sha256sum "$policy" | cut -d' ' -f1)" = "$original" ]
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
+    : >native.log
+    mkdir "$native"
+    : >own-native
+    mount -o bind policy.json "$policy"
+    mount -o bind lan-flow-hosts.py "$scripts/lan-flow-hosts.py"
+    mount -o bind lan-tcp-shadow.py "$scripts/lan-tcp-shadow.py"
+    [ policy.json -ef "$policy" ] && [ lan-flow-hosts.py -ef "$scripts/lan-flow-hosts.py" ] &&
+        [ lan-tcp-shadow.py -ef "$scripts/lan-tcp-shadow.py" ] || exit 1
+    ./dns-shadow --pilot-hour >native.log 2>/dev/null &
+    sleep 1
+    grep -qx "start $first $((first+3600))" native.log
+    set -- $(counters)
+    read0=$1 write0=$2 ops0=$3
+    publish
+    before=$(cut -d'|' -f1 "$facts")
+    : >ready
+    wait_to "$first"
+    set -- $(counters)
+    read0=$1 write0=$2 ops0=$3
+    wait_to "$((first+40))"
+    stamp=$before
+    set -- $(receipt)
+    [ "$#" = 4 ] && [ "$3" = 0 ] && [ "$4" = 0 ] || exit 1
+    stamp=$1
+    idx=0
+    while [ "$idx" -lt 60 ]; do
+        epoch=$((first + idx*300))
+        if [ "$idx" = 11 ]; then
+            wait_to "$((first+3596))"
+            mkdir "$shadow"
+            : >own-shadow
+            printf 'names %s 48 %s %s\n' "$((first+3600))" "$errors" "$((boot+3600))" >"$shadow/plan"
+        fi
+        wait_to "$((epoch+340))"
+        collect
+        idx=$((idx+1))
+    done
+    wait_to "$((first+18900))" || :
+}
+[ "$#" = 0 ] || exit 64
+run

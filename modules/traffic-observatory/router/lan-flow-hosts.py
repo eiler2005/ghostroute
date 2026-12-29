@@ -273,7 +273,7 @@ class Filter(ctypes.Structure):
     _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
 
 
-def hello_filter(sock, udp=False, pending=None, *, selected=None):
+def hello_filter(sock, udp=False, pending=None, *, selected=None, https_only=False):
     # Never open a general TCP capture. For each partial hello admit only
     # its exact next sequence, ACK and endpoint tuple. Cap the copied bytes
     # at IP + variable TCP header + the remaining handshake length.
@@ -318,6 +318,9 @@ def hello_filter(sock, udp=False, pending=None, *, selected=None):
     if selected is not None:
         # Replace the TCP true branch with the existing reject instruction.
         program[5] = (0x15, 11, 12, 6)
+        if https_only:
+            # Drop other destination ports in the kernel, before copying.
+            program = [(0x28, 0, 0, 22), (0x15, 1, 0, 443), (0x06, 0, 0, 0), *program]
         sources = sorted(int(ipaddress.IPv4Address(ip)) for ip in selected)
         if not 1 <= len(sources) <= 128:
             raise ValueError("invalid selected source count")

@@ -10,6 +10,21 @@ int main(void)
     assert(!refused("360:start_memory\n360:load\n", 360));
     assert(!refused("360:load\n", 360));
     assert(!refused("360:start_memory", 360));
+    const char *ok = "{\"epoch\":360,\"outcome\":\"skipped\",\"reason\":\"start_memory\",\"rows\":null,"
+                     "\"handoff\":{},\"start_s\":null,\"stop_s\":20,\"batch\":null}\n";
+    assert(early_refusal(ok, 360));
+    assert(!early_refusal(ok, 361));
+    assert(!early_refusal("{}", 360));
+    char text[512];
+    strcpy(text, ok);
+    memcpy(strstr(text, "20,"), "25", 2);
+    assert(!early_refusal(text, 360));
+    strcpy(text, ok);
+    memcpy(strstr(text, "null,\"stop_s"), "0001", 4);
+    assert(!early_refusal(text, 360));
+    strcpy(text, ok);
+    memcpy(strstr(text, "skipped"), "stopped", 7);
+    assert(!early_refusal(text, 360));
     struct pressure p = {0};
     struct usage u = {.ram = KIB(180), .peak = KIB(5), .load = 6};
     assert(!limit(&p, &u, 1, 200, true));

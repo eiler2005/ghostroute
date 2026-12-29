@@ -93,14 +93,15 @@ function trackName(point, row, sample, matched, app, key, earlier) {
 
 // Reuse production's qualified rows and byte buckets. Never trust a copied name
 // on a raw fact or compare observations made at different times.
-function replay(facts, now) {
+function replay(facts, now, stopHintsAt) {
   const raw = facts.traffic_evidence;
   const samples = new Map(raw.flow_samples.map(s => [s.sample_id, s]));
   const index = indexTrafficNames(facts.dns_links, raw.dns_queries);
   if (!index || samples.size !== raw.flow_samples.length) throw new Error();
   index.clients = new Set([...index.byPeer.values()].map(list => list[0].client_ip));
   const points = new Map(), earlier = new Map(), details = trafficDetails();
-  const services = serviceObserver(facts.traffic_facts, index.byPeer);
+  const eligible = facts.traffic_facts.filter(row => Date.parse(row.event_ts_utc) < stopHintsAt);
+  const services = eligible.length ? serviceObserver(eligible, index.byPeer) : null;
   let point, sample, full, key;
   const result = checkTrafficQuality(facts, now, {
     ...details,
@@ -121,7 +122,7 @@ function replay(facts, now) {
     unnamed(row) {
       details.unnamed(row);
       describeMissing(point, row, sample, full, index, key, earlier);
-      if (key) services.observe(row, sample, point.time);
+      if (key && point.time < stopHintsAt) services.observe(row, sample, point.time);
     },
   });
   if (!result.coverage || result.reasons.some(r => !["low_volume", "poll_gap"].includes(r))) throw new Error();
@@ -135,7 +136,7 @@ function replay(facts, now) {
     // Bound retention per poll, always account for the omitted tail.
     for (const omitted of sorted.slice(32)) signals.unrankedBytes += omitted.bytes;
     return { ...poll, reasons, signals, byTransport, candidates: sorted.slice(0, 32),
-      serviceHints: services.finish(poll.time) };
+      ...(poll.time < stopHintsAt ? { serviceHints: services.finish(poll.time) } : {}) };
   });
 }
 
@@ -195,7 +196,7 @@ function exclusions(state) {
   return result;
 }
 
-export function updateOpportunities(facts, ledger, previous, now = Date.now()) {
+export function updateOpportunities(facts, ledger, previous, now = Date.now(), stopHintsAt = Infinity) {
   const versions = releaseVersions(facts.traffic_evidence.collector_metrics?.revision);
   const stamp = facts.generated_at;
   if (ledger.qualitySchemaVersion !== 1 || !Number.isSafeInteger(ledger.since) ||
@@ -229,7 +230,7 @@ export function updateOpportunities(facts, ledger, previous, now = Date.now()) {
       quarantine.set(id, Object.fromEntries(measured.map(k => [k, p[k]])));
     } else slots.set(id, p);
   }
-  const fresh = replay(facts, now);
+  const fresh = replay(facts, now, stopHintsAt);
   for (const p of fresh) {
     if (p.time <= now - day || p.time < ledger.since) continue;
     checkPoint(p);

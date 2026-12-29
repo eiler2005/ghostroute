@@ -12,6 +12,21 @@ printf '%s\n' "$rev" | grep -Eq '^[0-9a-f]{40}$'
 test "$rev" = "$(cat "$ti/active")"
 test -d "$store" && test ! -L "$store" || exit 1
 entry=bin/traffic-opportunities.mjs
+staging=
+# The pinned release contains only public lists and a start timestamp.
+# Keep the short-lived read outside the networkless worker and out of its logs.
+pilot_read() {
+    cd /opt/ghostroute-console/repo
+    timeout 18 runuser -u ghostroute_readonly -- /bin/bash -ec '
+        export GHOSTROUTE_ROUTER_ENV_FILE=/opt/ghostroute-console/router.env
+        . "$GHOSTROUTE_ROUTER_ENV_FILE"
+        test "$SSH_IDENTITY_FILE" = /opt/ghostroute-console/router-ssh/console_router_ed25519
+        test "$SSH_KNOWN_HOSTS_FILE" = /opt/ghostroute-console/router-ssh/known_hosts
+        PROJECT_ROOT=$PWD
+        . modules/shared/lib/router-health-common.sh
+        router_health_load_env >/dev/null
+        router_ssh ghostroute-names-pilot-read'
+}
 case "$*" in
     collect)
         test "$#" -eq 1
@@ -23,6 +38,31 @@ case "$*" in
             --mount "type=bind,src=$quality,dst=/quality,readonly" \
             --mount "type=bind,src=$store,dst=/out" \
             "ghostroute-traffic-intelligence:$rev" --max-old-space-size=256 "$entry" collect /out /in /quality
+        if [ -f "$here/pilot/first" ]; then
+            first=$(cat "$here/pilot/first")
+            printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'
+            now=$(date +%s)
+            # Keep the mail/UDP cutoff even once the temporary permission expires.
+            set -- --env "NAMES_PILOT_FIRST=$first" "$@"
+            if [ "$now" -ge "$first" ] && [ "$now" -lt "$((first + 19800))" ]; then
+                staging=$(mktemp -d /run/ghostroute-names.XXXXXXXX)
+                trap 'rm -f "$staging/batch"; rmdir "$staging"' EXIT
+                if [ "$now" -ge "$((first + 18900))" ] ||
+                   ! (ulimit -f 2048; pilot_read) >"$staging/batch" 2>/dev/null; then
+                    : > "$staging/batch"
+                fi
+                chown 10000:10000 "$staging/batch"
+                set -- --mount "type=bind,src=$here/pilot,dst=/pilot,readonly" \
+                    --mount "type=bind,src=$staging/batch,dst=/batch,readonly" "$@"
+            fi
+        fi
+        ;;
+    names)
+        test "$#" -eq 1
+        first=$(cat "$here/pilot/first")
+        printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'
+        set -- --mount "type=bind,src=$store,dst=/out,readonly" \
+            "ghostroute-traffic-intelligence:$rev" --max-old-space-size=128 "$entry" names /out "$first"
         ;;
     report|"report --private")
         test "$1" = report
@@ -31,7 +71,7 @@ case "$*" in
         ;;
     *) exit 64 ;;
 esac
-exec docker run --rm --pull never --network none --read-only --cap-drop ALL \
+docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --pids-limit 32 --memory 448m --memory-swap 448m \
     --cpus 0.35 --user 10000:10000 --ulimit core=0 --log-driver none \
     --mount "type=bind,src=$here/bin,dst=/analysis/bin,readonly" \

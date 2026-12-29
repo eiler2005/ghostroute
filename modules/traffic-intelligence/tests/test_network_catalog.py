@@ -70,6 +70,20 @@ def build(inputs):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_pilot_catalog_is_pinned_and_does_not_accept_a_partial_update(self):
+        raw = {name: name.encode() for name in catalog.PILOT_SOURCE}
+        hashes = {key: hashlib.sha256(value).hexdigest() for key, value in raw.items()}
+        with patch.object(catalog, "PILOT_SOURCE", hashes), patch.object(catalog, "fetch") as fetch:
+            fetch.side_effect = lambda url, limit: raw[url.split("/")[-1]]
+            result = catalog.pilot_catalog(NOW)
+            self.assertEqual(set(result["sources"]), {"youtube", "zoom", "telegram"})
+            self.assertEqual(result["license"], "LICENSE")
+            self.assertEqual(result["fetchedAt"], int(NOW.timestamp() * 1000))
+            self.assertTrue(all(catalog.PILOT_REV in call.args[0] for call in fetch.call_args_list))
+            raw["zoom"] = b"changed"
+            with self.assertRaises(ValueError):
+                catalog.pilot_catalog(NOW)
+
     def test_media_restricts_endpoint_policy_keeps_ipv4_and_expires_after_one_week(self):
         record = dict(id=11, serviceArea="Skype", category="Optimize", required=True,
                       udpPorts="3478,3479,3480,3481", ips=["198.51.100.0/24", "2001:db8::/32"])

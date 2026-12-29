@@ -45,6 +45,8 @@ modules/mac-privacy-guard/tests/run.sh
 # site startup. Repeat just those fixtures for line attribution.
 python3 modules/traffic-observatory/tests/test-lan-clash-names.py
 python3 modules/traffic-observatory/tests/test-lan-tcp-shadow.py
+python3 modules/traffic-observatory/tests/test_pilot_reader.py
+python3 modules/traffic-observatory/tests/test_names_runtime.py
 (
   cd "$APP"
   node --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout \

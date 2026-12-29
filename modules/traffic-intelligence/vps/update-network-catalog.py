@@ -148,6 +148,29 @@ def publish(data, directory, name="networks.json"):
         Path(path).unlink(missing_ok=True)
 
 
+# Private pilot input only. Review both commit and file digests before updating.
+# https://github.com/v2fly/domain-list-community (MIT, upstream license included).
+PILOT_REV = "4cd51a28285acfbbc095d6e1d92dd625b9e365f0"
+PILOT_SOURCE = {
+    "youtube": "1d0e1190be89cee0ce910227e673ec9018244af13b91c255fa1d920579b47427",
+    "zoom": "bf9535bd84985865b4f8a8768ff9b6ec916b28e364fa157cfe30ee1ee6bb06e1",
+    "telegram": "a6b666786b168ceb6135b13352adb54dba133bb73fb063e9ebc571887deff131",
+    "LICENSE": "b9d84a22870d3f21c91a4c6e410c9cc51d00902f5233ad0c84011479244bf7d2",
+}
+
+
+def pilot_catalog(now):
+    sources = {}
+    for key, digest in PILOT_SOURCE.items():
+        name = "LICENSE" if key == "LICENSE" else "data/" + key
+        raw = fetch(f"https://raw.githubusercontent.com/v2fly/domain-list-community/{PILOT_REV}/{name}", 262144)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("unreviewed source")
+        sources[key] = raw.decode("utf-8")
+    return dict(revision=PILOT_REV, fetchedAt=int(now.timestamp() * 1000),
+                license=sources.pop("LICENSE"), sources=sources)
+
+
 def refresh(now, directory):
     # A failed source never extends the lifetime of either last good index.
     failed = []
@@ -161,4 +184,12 @@ def refresh(now, directory):
 
 
 if __name__ == "__main__":
-    refresh(datetime.now(timezone.utc), ROOT)
+    import sys
+
+    now = datetime.now(timezone.utc)
+    if sys.argv[1:] == ["--pilot"]:
+        publish(pilot_catalog(now), ROOT, "pilot-catalog.json")
+    elif not sys.argv[1:]:
+        refresh(now, ROOT)
+    else:
+        raise SystemExit(64)

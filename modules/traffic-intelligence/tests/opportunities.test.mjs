@@ -528,3 +528,76 @@ test("reject invalid byte subsets and non-integer counts", () => {
     assert.throws(() => sensitivity(totals, value), RangeError);
   }
 });
+
+import { comparePilot } from "../lib/names-pilot.mjs";
+import { parseEnvelope } from "../lib/pilot-evidence.mjs";
+
+function pilotCase() {
+  const first = 1770000060, start = first * 1000, now = start + 9 * period + 5000;
+  const f = fixture(now);
+  const lists = { revision: "a".repeat(40), fetchedAt: start, sources: {
+    youtube: "youtube.com", zoom: "zoom.com.cn", telegram: "telegram.dog" } };
+  const networks = { version: 1, generatedAt: iso(start), prefixTime: iso(start), originChecksum: "f".repeat(64),
+    origins: [[0, 0xffffffff, "google"]], google: [[0, 0xffffffff]], cloud: [[0, 1]] };
+  const media = { reviewedAt: start, expiresAt: start + 86400_000,
+    zoom: ["192.0.2.0/24"], teams: ["198.51.100.0/24"] };
+  const stamp = first + 270;
+  const text = "names-v1 " + first + "\n@ " + first + " 1 0 0\nD " + first +
+    " complete 1 200000 1100 5\n" + stamp + "|192.0.2.10|198.51.100.10|www.youtube.com|60\n";
+  const config = { first, now: now + 30000, lists, media, networks, evidence: parseEnvelope(text, first) };
+  return { f, config, text, run: (prior, extra) => comparePilot(f.facts, f.update(), prior, { ...config, ...extra }) };
+}
+
+test("pilot compares the frozen catalog and native observations on the same nine verified polls", () => {
+  const { f, run, config } = pilotCase();
+  f.name(1, "zoom.com.cn");
+  const baseline = f.update();
+  const result = run();
+  assert.equal(result.verifiedMain, 9);
+  assert.equal(result.total.flowBytes, 900);
+  assert.equal(result.total.namedBytes, 100);
+  assert.equal(result.total.additionalNames, 100);
+  assert.equal(result.total.appsOnNewNames, 100);
+  assert.equal(result.total.catalogOnly, 100);
+  assert.equal(result.total.combinedGain, 200);
+  assert.equal(result.total.domainsCandidate, 22.22);
+  assert.equal(result.byPhase.dns.peakRssKiB, 1100);
+  assert.equal(result.byPhase.udp.domains, null);
+  assert.equal(result.missingShadow, 8);
+  assert.equal(result.total.evidence, "insufficient_volume");
+  assert.doesNotMatch(JSON.stringify(result), /youtube|telegram|192[.]0[.]2|198[.]51[.]100/i);
+  assert.deepEqual(run(result), result);
+  assert.deepEqual(f.update(), baseline);
+  assert.throws(() => run(result, { lists: { ...config.lists, revision: "b".repeat(40) } }));
+});
+
+test("late receipt repairs a missing comparison once, without reassigning an existing one", () => {
+  const { run, text, config } = pilotCase();
+  const initial = run(null, { evidence: new Map() });
+  assert.equal(initial.missingShadow, 9);
+  const compared = run(initial);
+  assert.equal(compared.total.additionalNames, 100);
+  const changed = parseEnvelope(text.replace("www.youtube.com", "different.example.invalid"), config.first);
+  assert.deepEqual(run(compared, { evidence: changed }), compared);
+  for (const fields of ["2 0 0", "1 1 0", "1 0 1"]) {
+    const report = run(null, { evidence: parseEnvelope(text.replace("1 0 0\n", fields + "\n"), config.first) });
+    assert.equal(report.total.additionalNames, 0);
+    assert.equal(report.total.reasons.bad_handoff, 1);
+  }
+  assert.equal(run(null, { first: config.first + 300 * 60 }).verifiedMain, 0);
+});
+
+test("a stopped diagnostic retains the byte control and old hints stop exactly at cutoff", () => {
+  const { f, run, config } = pilotCase();
+  const epoch = config.first;
+  const evidence = parseEnvelope("names-v1 " + epoch + "\n@ " + epoch + " 1 0 0\nD " + epoch +
+    " start_memory 0 170000 1200 1\n", epoch);
+  const result = run(null, { evidence });
+  assert.equal(result.total.reasons.start_memory, 1);
+  assert.equal(result.total.completed, 0);
+  assert.equal(result.total.additionalNames, 0);
+  const state = updateOpportunities(f.facts, f.ledger, null, config.now, (epoch + 900) * 1000);
+  assert.equal(state.polls.filter(p => p.serviceHints).length, 2);
+  assert.equal(state.polls.length, 9);
+  assert.equal(opportunitiesReport(state, false, config.now).serviceHints.polls, 2);
+});
