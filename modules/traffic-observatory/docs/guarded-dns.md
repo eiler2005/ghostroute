@@ -130,7 +130,7 @@ before enabling partial handoffs again.
 
 ## Native observer qualification
 
-For the coordinated [five-hour comparison](../../traffic-intelligence/docs/names-pilot.md)
+For the coordinated [five-hour or daily comparison](../../traffic-intelligence/docs/names-pilot.md)
 the supervisor uses `--pilot-cycle` and reserves every third slot in a group
 of five for DNS. This mode also accepts a confirmed Python startup refusal
 through second 26 and rechecks it under the production lock. The standalone
@@ -224,7 +224,7 @@ refusals and idle slots from quality comparisons and report them separately.
 
 ## Проверка нативного сборщика
 
-Для [пятичасовой проверки](../../traffic-intelligence/docs/names-pilot.md#ru)
+Для [проверки за пять часов или сутки](../../traffic-intelligence/docs/names-pilot.md#ru)
 режим `--pilot-cycle` отводит под DNS третий интервал каждой пятёрки.
 Он также принимает итоговый отказ Python до 26-й секунды включительно
 и повторно проверяет его под блокировкой. В самостоятельном режиме

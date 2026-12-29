@@ -318,7 +318,7 @@ restart. An observation still held only in router RAM can be lost.
 | VPS, Console SQLite | Imported facts, client history and prepared totals | [Retention by table](maintenance-and-retention.md#console-traffic-policy) ranges from short-lived detail to 14 days of history and 31 days of daily budget totals. |
 | VPS, private quality history | Verified intervals, detailed reports and compact daily counts | [Traffic Intelligence](traffic-publication.md#daily-checks) retains seven days of detail and daily summaries for comparisons up to 90 days. |
 | VPS, private [recognition diagnostics](../modules/traffic-intelligence/docs/opportunities.md) | Verified feed and quality history → reasons, candidate scenarios and anonymous mail and UDP estimates | The reader retains up to 288 polls over 24 hours. Exact names are restricted to operator review. Estimates stay outside routing, release scores and Console. |
-| [Optional name comparison](../modules/traffic-intelligence/docs/names-pilot.md) | Router RAM → time-limited reader → offline catalog on the VPS | A five-hour cycle alternates QUIC, TLS and fallback DNS. Each comparison uses identical flow samples and records only aggregates. |
+| [Optional name comparison](../modules/traffic-intelligence/docs/names-pilot.md) | Router RAM → time-limited reader → offline catalog on the VPS | A five-hour or 24-hour pilot alternates QUIC, TLS and fallback DNS. Each comparison uses identical flow samples and records only aggregates. |
 
 ## Управление и хранение состояния
 
@@ -335,7 +335,7 @@ restart. An observation still held only in router RAM can be lost.
 | SQLite на VPS | Импортированные факты, история и готовые итоги Console | Подробности удаляются раньше. [Сводки](maintenance-and-retention.md#console-traffic-policy) доступны до 14 дней, суточные итоги для бюджета — до 31 дня. |
 | Отдельная история качества на VPS | Подтверждения опросов, отчёты и суточные суммы | [Подробности за семь дней](traffic-publication.md#ежедневные-проверки) и сравнение по сводкам за 14, 30 и 90 дней. |
 | VPS, закрытый [разбор распознавания](../modules/traffic-intelligence/docs/opportunities.md#ru) | Из проверенных наблюдений и журнала качества получаем причины пропусков, оценку кандидатов и обезличенные объёмы почты и UDP | Сохраняются до 288 опросов за сутки. Имена доступны только оператору. Оценки не меняют маршруты, показатели релиза и данные Console. |
-| [Проверка имён](../modules/traffic-intelligence/docs/names-pilot.md#ru) | RAM роутера → временный доступ → локальные справочники VPS | За пять часов чередуются QUIC, TLS и резервный DNS. Сравнение на одних и тех же потоках сохраняет только агрегаты. Основные сводки и Console независимы от пилота. |
+| [Проверка имён](../modules/traffic-intelligence/docs/names-pilot.md#ru) | RAM роутера → временный доступ → локальные справочники VPS | В течение пяти часов или суток чередуются QUIC, TLS и резервный DNS. Сравнение на одних и тех же потоках сохраняет только агрегаты. Основные сводки и Console независимы от пилота. |
 
 ### Доступ и резервные копии
 

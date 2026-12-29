@@ -42,12 +42,18 @@ case "$*" in
             first=$(cat "$here/pilot/first")
             printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'
             now=$(date +%s)
+            slots=60
+            if [ -f "$here/pilot/slots" ]; then
+                slots=$(cat "$here/pilot/slots")
+                case "$slots" in 60|288) ;; *) exit 1 ;; esac
+            fi
+            end=$((first + slots * 300))
             # Keep the mail/UDP cutoff even once the temporary permission expires.
-            set -- --env NAMES_PILOT_PATTERN=cycle --env "NAMES_PILOT_FIRST=$first" "$@"
-            if [ "$now" -ge "$first" ] && [ "$now" -lt "$((first + 19800))" ]; then
+            set -- --env NAMES_PILOT_PATTERN=cycle --env "NAMES_PILOT_SLOTS=$slots" --env "NAMES_PILOT_FIRST=$first" "$@"
+            if [ "$now" -ge "$first" ] && [ "$now" -lt "$((end + 1800))" ]; then
                 staging=$(mktemp -d /run/ghostroute-names.XXXXXXXX)
                 trap 'rm -f "$staging/batch"; rmdir "$staging"' EXIT
-                if [ "$now" -ge "$((first + 18900))" ] ||
+                if [ "$now" -ge "$((end + 900))" ] ||
                    ! (ulimit -f 2048; pilot_read) >"$staging/batch" 2>/dev/null; then
                     : > "$staging/batch"
                 fi

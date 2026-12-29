@@ -85,7 +85,12 @@ class MatchTests(unittest.TestCase):
         for i in range(60):
             self.assertEqual(schedule(plan, EPOCH + 300*i, 5555 + 300*i),
                              (EPOCH, EPOCH + 18000, 0, ("udp", "tcp", "dns", "udp", "tcp")[i % 5]))
-        for cfg, offset, drift in ((plan, 18000, 0), (plan, -300, 0), (plan, 300, 6),
+        day = f"cycle {EPOCH} 288 0 5555".encode()
+        modes = [schedule(day, EPOCH + 300*i, 5555 + 300*i)[3] for i in range(288)]
+        self.assertEqual([modes.count(k) for k in ("udp", "tcp", "dns")], [115, 115, 58])
+        self.assertEqual(modes[-1], "dns")
+        for cfg, offset, drift in ((day, 86400, 0), (day.replace(b" 288 ", b" 289 "), 0, 0),
+                                   (plan, 18000, 0), (plan, -300, 0), (plan, 300, 6),
                                    (plan.replace(b" 60 ", b" 48 "), 0, 0)):
             with self.assertRaises(ValueError):
                 schedule(cfg, EPOCH + offset, 5555 + offset + drift)

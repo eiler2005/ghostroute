@@ -45,11 +45,11 @@ def schedule(data, epoch, uptime):
         return (*parse_plan(data), "tcp")
     kind, first, count, errors, boot = data.split()
     rotating = kind == b"cycle"
-    if count != (b"60" if rotating else b"48") or not all(n.isdigit() for n in (first, errors, boot)):
+    if count not in ((b"60", b"288") if rotating else (b"48",)) or not all(n.isdigit() for n in (first, errors, boot)):
         raise ValueError("invalid pilot")
     start, _, faults = parse_plan(first + b" 24 " + errors)
     offset = epoch - start
-    duration = (60 if rotating else 48) * SLOT
+    duration = int(count) * SLOT
     if not (0 <= offset < duration and offset % SLOT == 0 and
             abs(uptime - int(boot) - offset) <= 5):
         raise ValueError("outside pilot")

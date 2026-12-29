@@ -641,3 +641,61 @@ test("TCP diagnostics use the same birth window as the credit decision and keep 
   assert.equal(report.byPhase.tcp.tcpUnresolved.eligible_tcp_bytes, 200);
   assert.deepEqual(run(report, opts), report);
 });
+
+test("day pilot bounds include the last DNS slot and reject a short envelope or extra slot", () => {
+  const { config: { first } } = pilotCase();
+  const day = i => {
+    const t = first + i * 300;
+    return "names-v3 " + first + "\n@ " + t + " 1 0 0\nD " + t + " complete 0 190000 500 1\n";
+  };
+  assert.equal(parseEnvelope(day(287), first, true, 288).get(first + 86100).mode, "dns");
+  assert.throws(() => parseEnvelope(day(287), first, true));
+  assert.throws(() => parseEnvelope(day(287).replace("names-v3", "names-v2"), first, true, 288));
+  assert.throws(() => parseEnvelope(day(292), first, true, 288));
+  assert.throws(() => parseEnvelope(day(287), first, true, 289));
+});
+
+test("a full day survives rolling expiry only with the original independently verified totals", () => {
+  const { config } = pilotCase();
+  const { first } = config;
+  const retained = [];
+  let previous, running;
+  const tick = i => {
+    const at = first * 1000 + i * period + 5000;
+    const f = fixture(at);
+    const last = retained.at(-1)?.time ?? 0;
+    retained.push(...f.ledger.recent.filter(row => row.time > last));
+    f.ledger.recent = retained;
+    running = updateOpportunities(f.facts, f.ledger, running, at, 0);
+    return f;
+  };
+  function compare(f, at) {
+    return comparePilot(f.facts, running, previous, { ...config, interleaved: true, slots: 288,
+      evidence: new Map(), quality: f.ledger, now: at, media: { ...config.media, expiresAt: first * 1000 + 2 * 86400_000 } });
+  }
+  for (let i = 9; i <= 288; i += 9) {
+    previous = compare(tick(i), first * 1000 + i * period + 36000);
+  }
+  assert.equal(previous.verifiedMain, 288);
+  assert.equal(previous.final, false);
+  const end = first + 86400;
+  const f = tick(290);
+  assert.equal(running.polls.length, 288);
+  assert.ok(running.polls[0].time > previous.rows[0].time);
+  const instant = (end + 720) * 1000;
+  assert.equal(compare(f, instant - 1).final, false);
+  const result = compare(f, instant);
+  assert.equal(result.final, true);
+  assert.equal(result.status, "inconclusive");
+  assert.equal(result.total.flowBytes, 28800);
+  assert.equal(result.missingMain, 0);
+  assert.equal(result.missingShadow, 288);
+  assert.deepEqual(Object.values(result.byPhase).map(p => p.polls), [58, 115, 115]);
+  const firstProof = retained[0];
+  for (const change of [{ facts: 2 }, { verified: false }, { versions: {} }, { namedBytes: 1, gapBytes: 1 }]) {
+    retained[0] = { ...firstProof, ...change };
+    assert.throws(() => compare(f, instant));
+  }
+  retained.shift();
+  assert.throws(() => compare(f, instant));
+});

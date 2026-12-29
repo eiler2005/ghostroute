@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { buildCatalog } from "./pilot-catalog.mjs";
 import { createTcpBreakdown, summarizeTcp } from "./pilot-tcp.mjs";
@@ -52,17 +53,37 @@ function summary(rows) {
 
 // The official quality ledger has already been checked by updateOpportunities.
 // Replay the identical sample with transient extra metadata. Only counts leave this function.
-export function comparePilot(facts, verified, previous, { first, lists, media, networks, evidence, now, io, interleaved = false }) {
-  const end = first + 18000;
+export function comparePilot(facts, verified, previous, {
+  first, lists, media, networks, evidence, now, io, interleaved = false, slots = 60, quality,
+}) {
+  check(slots === 60 || (interleaved && slots === 288));
+  const end = first + slots * 300;
   check(Number.isSafeInteger(first) && first % 300 === 60 && first > 0 && facts.generated_at === verified.generatedAt);
   const pin = createHash("sha256").update(JSON.stringify([lists, media, networks])).digest("hex");
-  check(!previous || (previous.first === first && previous.pin === pin && previous.version === 1 &&
+  check(!previous || (previous.first === first && previous.end === end && previous.pin === pin && previous.version === 1 &&
     previous.interleaved === interleaved));
   const confirmed = new Map(verified.polls.map(p => [epochFor(p.time), p]));
+  // The rolling report expires the first polls before the daily pilot closes.
+  // Recheck stored rows against the longer quality ledger. Only the ordinary
+  // paired replay may admit new polls or repair missed evidence.
+  const history = new Map();
+  if (slots === 288) {
+    check(quality?.qualitySchemaVersion === 1 && quality.generatedAt === verified.generatedAt &&
+      quality.since === verified.since && isDeepStrictEqual(quality.versions, verified.versions));
+    for (const p of quality.recent) {
+      const epoch = epochFor(p.time);
+      if (epoch < first || epoch >= end) continue;
+      check(!history.has(epoch) && p.verified === true && balanced(p) && p.time >= verified.since &&
+        isDeepStrictEqual(p.versions, verified.versions));
+      history.set(epoch, p);
+    }
+  }
   const rows = new Map();
   for (const row of previous?.rows ?? []) {
     check(row.epoch >= first && row.epoch < end && row.mode === phase(first, row.epoch, interleaved) && epochFor(row.time) === row.epoch &&
-      !rows.has(row.epoch) && balanced(row) && matches(confirmed.get(row.epoch), row));
+      !rows.has(row.epoch) && balanced(row));
+    if (slots === 288) check(matches(history.get(row.epoch), row));
+    if (slots === 60 || row.time > now - 86400_000) check(matches(confirmed.get(row.epoch), row));
     rows.set(row.epoch, row);
   }
   const catalog = buildCatalog(lists, now);
@@ -150,6 +171,7 @@ export function comparePilot(facts, verified, previous, { first, lists, media, n
   for (const poll of details.finish(result.coverage).polls) {
     const epoch = epochFor(poll.time), delta = fresh.get(epoch);
     if (!delta || !matches(confirmed.get(epoch), poll)) continue;
+    if (slots === 288) check(matches(history.get(epoch), poll));
     check(balanced(poll) && poll.namedBytes + delta.additionalNames <= poll.flowBytes &&
       delta.catalogOnly <= poll.gapBytes && delta.combinedGain <= delta.catalogOnly + delta.additionalNames);
     const hints = udpServices(facts, media, { now, since: poll.time, until: poll.time });
@@ -157,13 +179,13 @@ export function comparePilot(facts, verified, previous, { first, lists, media, n
       { zoom: hints.byService.zoom.bytes, teams: hints.byService.teams.bytes } : null });
   }
   const ordered = [...rows.values()].sort((a,b) => a.time - b.time);
-  const due = Math.max(0, Math.min(60, Math.floor((now / 1000 - first - 30) / 300)));
+  const due = Math.max(0, Math.min(slots, Math.floor((now / 1000 - first - 30) / 300)));
   const final = now >= (end + 720) * 1000;
-  check(ordered.length <= 60);
+  check(ordered.length <= slots);
   const byPhase = Object.fromEntries(["dns","udp","tcp"].map(k => [k, summary(ordered.filter(row => row.mode === k))]));
   const total = summary(ordered);
   const sufficient = Object.values(byPhase).every(p => p.evidence === "measured");
-  const status = !final ? "running" : ordered.length !== 60 ? "incomplete" :
+  const status = !final ? "running" : ordered.length !== slots ? "incomplete" :
     !sufficient || ordered.some(r => ["missing", "missed", "bad_handoff"].includes(r.reason)) ? "inconclusive" : "closed";
   return { diagnosticOnly: true, version: 1, revision: lists.revision, pin, first, end, final, interleaved,
     processedAt: now, verifiedMain: ordered.length, completedShadow: total.completed, missingMain: Math.max(0, due - ordered.length),

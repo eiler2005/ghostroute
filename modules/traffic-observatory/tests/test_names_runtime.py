@@ -46,13 +46,20 @@ class Runtime(unittest.TestCase):
         target.chmod(0o600)
         (root / "boot").write_text(ID + "\n")
 
-        def read(at, up=None):
+        def read(at, up=None, slots=60):
             (root / "clock").write_text(str(BOOT + (at if up is None else up)) + ".00 0\n")
-            body = P["read_command"](FIRST, BOOT, ID).replace(P["ROOT"], str(root))
+            body = P["read_command"](FIRST, BOOT, ID, slots).replace(P["ROOT"], str(root))
             body = body.replace("/proc/uptime", "clock").replace("/proc/sys/kernel/random/boot_id", "boot")
             body = body.replace("$(date +%s)", str(FIRST + at)).replace("$3==0", "$3==" + str(os.getuid()))
             return subprocess.run(["sh", "-ec", body], capture_output=True).stdout
 
+        self.assertEqual(read(87299, slots=288), b"test")
+        self.assertFalse(read(87300, slots=288))
+        self.assertFalse(read(87299, 87300, 288))
+        self.assertFalse(read(87300, 87299, 288))
+        for slots in (0, 61, 287, 289, 288.0):
+            with self.assertRaises(ValueError):
+                read(1, slots=slots)
         self.assertEqual(read(18899), b"test")
         for value in (-301, 18900, 20000):
             self.assertFalse(read(value))
@@ -74,6 +81,12 @@ class Runtime(unittest.TestCase):
         self.assertFalse(read(0))
 
     def test_rolling_handoff(self):
+        self.rolling(60, "names-v2")
+
+    def test_daily_handoff(self):
+        self.rolling(288, "names-v3")
+
+    def rolling(self, count, header):
         f = self.base / "status"
         f.touch(mode=0o600)
         shell = (OBS / "router/names-pilot").read_text()
@@ -92,9 +105,10 @@ read0=1 write0=2 ops0=3
 counters() { echo 13 14 15; }
 stamp=initial
 """
+        pre += f"slots={count} header={header}\n"
         script = pre + r'''
 idx=0
-while [ "$idx" -lt 60 ]; do
+while [ "$idx" -lt "$slots" ]; do
   epoch=$((first+idx*300))
   echo "$epoch|v|reason=sampled|facts=2|input_capped=0|dropped_groups=0" >status
   if [ "$((idx % 5))" -eq 2 ]; then
@@ -113,11 +127,15 @@ cat export
                                 text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(lines[:2], ["io 12 12 12", "names-v2 " + str(FIRST)])
+        self.assertEqual(lines[:2], ["io 12 12 12", header + " " + str(FIRST)])
         self.assertEqual(len(lines), 9)
-        self.assertTrue(lines[3].startswith(f"D {FIRST + 57 * 300} complete 1 "))
-        self.assertIn("app.example.invalid", lines[4])
-        self.assertEqual([json.loads(s)["epoch"] for s in lines[6::2]], [FIRST + i * 300 for i in (58, 59)])
+        epochs = [int(s.split()[1]) for s in lines if s.startswith("@ ")]
+        self.assertEqual(epochs, [FIRST + i * 300 for i in range(count - 3, count)])
+        dns = next(i for i in range(count - 3, count) if i % 5 == 2)
+        self.assertTrue(any(s.startswith(f"D {FIRST + dns * 300} complete 1 ") for s in lines))
+        self.assertTrue(any("app.example.invalid" in s for s in lines))
+        self.assertEqual([json.loads(s)["epoch"] for s in lines if s.startswith("{")],
+                         [e for e in epochs if e != FIRST + dns * 300])
         for bad in ["initial|v|reason=sampled|facts=2|input_capped=0|dropped_groups=0",
                     "later|v|reason=busy|facts=2|input_capped=0|dropped_groups=0",
                     "later|v|reason=sampled|facts=2|input_capped=1|dropped_groups=0",

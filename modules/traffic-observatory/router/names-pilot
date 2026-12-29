@@ -24,7 +24,7 @@ health() {
     IFS=' .' read -r up rest </proc/uptime
     now=$(date +%s)
     skew=$((now-first-(up-boot)))
-    [ "$skew" -ge -5 ] && [ "$skew" -le 5 ] && [ "$up" -lt "$((boot + 18900))" ] || return 1
+    [ "$skew" -ge -5 ] && [ "$skew" -le 5 ] && [ "$up" -lt "$((boot + lifetime))" ] || return 1
     [ ! -e stop ] && [ ! -L stop ] && [ "$root" -ef . ] || return 1
     read -r current </sys/fs/ext4/sda1/errors_count
     [ "$current" = "$errors" ] || return 1
@@ -92,7 +92,7 @@ receipt() {
 publish() {
     set -- $(counters)
     [ "$#" = 3 ] && [ "$1" -ge "$read0" ] && [ "$2" -ge "$write0" ] && [ "$3" -ge "$ops0" ] || return 1
-    printf 'io %s %s %s\nnames-v2 %s\n' "$(($1-read0))" "$(($2-write0))" "$(($3-ops0))" "$first" >new
+    printf 'io %s %s %s\n%s %s\n' "$(($1-read0))" "$(($2-write0))" "$(($3-ops0))" "$header" "$first" >new
     for x in part.0 part.1 part.2; do
         [ ! -f "$x" ] || cat "$x" >>new
     done
@@ -153,10 +153,10 @@ run() {
         [ lan-tcp-shadow.py -ef "$scripts/lan-tcp-shadow.py" ] || exit 1
     mkdir "$shadow"
     : >own-shadow
-    printf 'cycle %s 60 %s %s\n' "$first" "$errors" "$boot" >"$shadow/plan"
+    printf 'cycle %s %s %s %s\n' "$first" "$slots" "$errors" "$boot" >"$shadow/plan"
     ./dns-shadow --pilot-cycle >native.log 2>/dev/null &
     sleep 1
-    grep -qx "start $first $((first+18000))" native.log
+    grep -qx "start $first $((first+duration))" native.log
     set -- $(counters)
     read0=$1 write0=$2 ops0=$3
     publish
@@ -171,13 +171,21 @@ run() {
     [ "$#" = 4 ] && [ "$3" = 0 ] && [ "$4" = 0 ] || exit 1
     stamp=$1
     idx=0
-    while [ "$idx" -lt 60 ]; do
+    while [ "$idx" -lt "$slots" ]; do
         epoch=$((first + idx*300))
         wait_to "$((epoch+340))"
         collect
         idx=$((idx+1))
     done
-    wait_to "$((first+18900))" || :
+    wait_to "$((first+lifetime))" || :
 }
-[ "$#" = 0 ] || exit 64
+if [ "$#" = 0 ]; then
+    slots=60 header=names-v2
+elif [ "$#" = 1 ] && [ "$1" = --day ]; then
+    slots=288 header=names-v3
+else
+    exit 64
+fi
+duration=$((slots * 300))
+lifetime=$((duration + 900))
 run

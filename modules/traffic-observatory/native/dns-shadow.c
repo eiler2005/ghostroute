@@ -358,6 +358,7 @@ int main(int argc, char **argv)
     wall = time(NULL);
     if (mono < 0 || wall < 1) return 3;
     int64_t first = wall - (wall - 60) % 300 + 300;
+    int64_t slots = 12;
     if (rotating) {
         int dir = directory(SHADOW);
         int64_t expected, boot;
@@ -365,7 +366,8 @@ int main(int argc, char **argv)
         if (dir < 0) return 3;
         close(dir);
         if (!read_private(SHADOW "/plan", cycle_plan, sizeof(cycle_plan), 0) ||
-            sscanf(cycle_plan, "cycle %" SCNd64 " 60 0 %" SCNd64 " %c", &expected, &boot, &extra) != 2 ||
+            sscanf(cycle_plan, "cycle %" SCNd64 " %" SCNd64 " 0 %" SCNd64 " %c",
+                   &expected, &slots, &boot, &extra) != 3 || (slots != 60 && slots != 288) ||
             expected != first || boot < 1 || boot > INT32_MAX ||
             llabs(boot - (int64_t)mono - (first - wall)) > 5) return 3;
     }
@@ -376,7 +378,7 @@ int main(int argc, char **argv)
         !enabled() || !storage_ok(true)) return 3;
     close(facts);
     if (nice(10) == -1 && errno) return 3;
-    int64_t end = first + (rotating ? 18000 : 3600);
+    int64_t end = first + slots * 300;
     alarm((unsigned)(end - wall));
     printf("start %" PRId64 " %" PRId64 "\n", first, end);
     fflush(stdout);

@@ -53,15 +53,16 @@ function hostReceipt(text, epoch, protocol) {
   return { ...row, count: records.size, records };
 }
 
-export function parseEnvelope(text, first, interleaved = false) {
+export function parseEnvelope(text, first, interleaved = false, slots = 60) {
+  check(slots === 60 || (slots === 288 && interleaved));
   check(Number.isSafeInteger(first) && first % 300 === 60 && Buffer.byteLength(text) <= 1048576 && text.endsWith("\n"));
   const lines = text.slice(0, -1).split("\n").reverse(), result = new Map();
-  check(lines.pop() === (interleaved ? "names-v2 " : "names-v1 ") + first);
+  check(lines.pop() === (slots === 288 ? "names-v3 " : interleaved ? "names-v2 " : "names-v1 ") + first);
   while (lines.length) {
     const fields = lines.pop().split(" ");
     check(result.size < 3 && fields.length === 5 && fields[0] === "@");
     const [epoch, facts, capped, dropped] = fields.slice(1).map(uint);
-    check(epoch >= first && epoch < first + 18000 && epoch % 300 === 60 && !result.has(epoch));
+    check(epoch >= first && epoch < first + slots * 300 && epoch % 300 === 60 && !result.has(epoch));
     const mode = phase(first, epoch, interleaved);
     const line = lines.pop();
     const item = mode === "dns" ? dnsReceipt(line, lines, epoch) : hostReceipt(line, epoch, mode);

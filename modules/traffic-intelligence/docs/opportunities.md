@@ -2,7 +2,7 @@
 
 [По-русски](#ru) · [Quality policy](../../../docs/release-quality.md) · [Module](../README.md)
 
-See the [optional five-hour comparison](names-pilot.md) for the temporary reader and the cutoff for mail and UDP estimates.
+See the [five-hour or daily comparison](names-pilot.md) for the temporary reader and the cutoff for mail and UDP estimates.
 
 ## Reading the report
 
@@ -131,7 +131,7 @@ remain independent.
 
 ## Как читать отчёт
 
-[Пятичасовая проверка имён](names-pilot.md#ru) описывает временный доступ и момент завершения оценок почты и UDP.
+[Проверка имён за пять часов или сутки](names-pilot.md#ru) описывает временный доступ и момент завершения оценок почты и UDP.
 
 На сервере аналитики выполните
 `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh report`.

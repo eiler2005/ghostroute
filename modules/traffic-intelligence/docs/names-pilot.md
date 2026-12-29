@@ -1,4 +1,4 @@
-# Traffic Intelligence · Optional five-hour name comparison
+# Traffic Intelligence · Optional five-hour or daily name comparison
 
 [По-русски](#ru) · [Diagnostics](opportunities.md) · [Quality policy](../../../docs/release-quality.md)
 
@@ -8,16 +8,16 @@ routing and the production application catalog have no input from this experimen
 
 ## Sampling schedule
 
-The supervisor repeats a 25-minute cycle twelve times. Each slot lasts five
-minutes. Comparing each method with its own control reduces the effect of
+The supervisor repeats a 25-minute cycle. A short run has 60 five-minute
+slots. A full day has 288 slots and ends after the DNS slot of the last cycle. Comparing each method with its own control reduces the effect of
 changing load. Different methods still see different connections.
 
-| Slot in cycle | Optional observation | Five-hour budget |
-| --- | --- | --- |
-| 1 and 4 | QUIC starts on Full-VPS leases, standard HTTPS destination | 24 slots |
-| 2 and 5 | TLS starts on TCP, standard HTTPS destination | 24 slots |
-| 3 | Native DNS on a confirmed refusal to start | 12 slots |
-| All | Offline catalog replay on the VPS | One pinned revision |
+| Slot in cycle | Optional observation | Five hours | 24 hours |
+| --- | --- | --- | --- |
+| 1 and 4 | QUIC starts on Full-VPS leases, standard HTTPS destination | 24 slots | 115 slots |
+| 2 and 5 | TLS starts on TCP, standard HTTPS destination | 24 slots | 115 slots |
+| 3 | Native DNS on a confirmed refusal to start | 12 slots | 58 slots |
+| All | Offline catalog replay on the VPS | One pinned revision | Same revision |
 
 The primary DNS reader keeps its full 25-second window. The optional native
 reader waits until second 29 for a fresh shell refusal or terminal Python
@@ -63,7 +63,12 @@ or temporary USB journal is needed.
    count and original policy digest. Launch detached with no stdin. Verify
    `ready` and the bounded read via the restricted Console key before switching
    the diagnostic release. Record the start in `pilot/first`. Preserve the old
-   aggregate report privately. Use `names-v2` with `NAMES_PILOT_PATTERN=cycle`.
+   aggregate report privately. Set the duration once before starting. Use
+   `NAMES_PILOT_PATTERN=cycle` for both runs. The five-hour default uses
+   `names-v2`. For one full day, call `overlay(..., slots=288)`, run the
+   supervisor with `--day` and set `pilot/slots` to `288` in the staged VPS
+   release. The wrapper passes `NAMES_PILOT_SLOTS=288` and requires
+   `names-v3`. Changing duration requires a new start and a separate report.
    Sequential `names-v1` reports stay separate. Previously closed mail and
    shared UDP estimates stay closed. The ordinary opportunities timer and the feed stay enabled.
 4. Read `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh names`
@@ -81,7 +86,11 @@ or temporary USB journal is needed.
    needs three completed polls with eligible flows and at least 10 MiB each.
    Coverage here does not replace the daily 45%, 80% and 36% release gates.
 5. The next poll confirms each slot. A rolling three-slot file permits retry.
-   After five hours the reader winds down. The next timer run at least 12 minutes
+   The first polls of a day age out of the rolling report during finalization.
+   The worker rechecks stored rows against the longer release-quality ledger.
+   A missing, conflicting or unverified receipt prevents confirmation. Only
+   paired polls may supply new observations. At the end of the selected
+   duration capture stops. The next timer run at least 12 minutes
    later closes the report. Access expires at 15 minutes even if the worker fails.
    Confirm the overlay is gone and the original policy and helper hashes match.
    For an early stop create the private supervisor's `stop` marker. On a reboot
@@ -91,14 +100,15 @@ or temporary USB journal is needed.
 
 <a id="ru"></a>
 
-## Пятичасовая проверка распознавания
+## Проверка распознавания за пять часов или сутки
 
 Роутер хранит в RAM только данные для сопоставления. VPS проверяет их на тех
 же потоках, которые попали в основную статистику. Console продолжает читать
 рабочие сводки. Эксперимент не меняет DNS, маршруты и каталог приложений в проде.
 
-За пять часов проходят 12 циклов по 25 минут. В каждом цикле пять
-пятиминутных интервалов. Каждый способ сравнивается с основным учётом на
+За пять часов проходят 12 циклов по 25 минут. В сутки входят 57 полных циклов
+и первые три интервала следующего. Из 288 пятиминуток 115 отведены под QUIC,
+115 под TLS и 58 под резервный DNS. Каждый способ сравнивается с основным учётом на
 тех же соединениях. У разных способов наборы соединений различаются.
 
 - В первом и четвёртом интервалах проверяются начала QUIC у клиентов Full-VPS,
@@ -123,13 +133,17 @@ or temporary USB journal is needed.
 времени, права на RAM-каталог, контрольные суммы и штатные службы. После
 сигнала `ready` проверьте временную команду штатным служебным ключом и
 переключите только диагностическую версию. Предыдущий отчёт сохраните локально
-на VPS. Для `names-v2` нужен режим `NAMES_PILOT_PATTERN=cycle`. Общие таймеры
+на VPS. Для обоих вариантов нужен режим `NAMES_PILOT_PATTERN=cycle`. По умолчанию
+пять часов используют `names-v2`. Для суток передайте `slots=288` в `overlay`,
+запустите наблюдатель с `--day` и запишите `288` в `pilot/slots` подготовленной
+версии на VPS. Для этого запуска принимается только `names-v3`. Смена длины
+требует нового времени старта и отдельного отчёта. Общие таймеры
 продолжают работать. Старая последовательная проверка и завершённые оценки
 почты и общих UDP-адресов сохраняются отдельно.
 
 Закрытый отчёт доступен через
 `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh names`.
-В нём `verifiedMain` показывает сверенные основные интервалы из 60,
+В нём `verifiedMain` показывает сверенные основные интервалы из 60 или 288,
 `completedShadow` — завершённые дополнительные замеры. Проверьте причины
 пропусков, нагрузку, показатели диска целиком и разницу по каждому способу.
 В `tcpUnresolved` каждый байт TCP без имени попадает в одну группу по первой
@@ -140,6 +154,11 @@ or temporary USB journal is needed.
 включает этот прирост и новые приложения без повторного счёта. Оценки по
 медиасетям и инфраструктуре вынесены отдельно. При малом объёме или пропусках
 вывод о качестве ограничен. Порог допуска за сутки сохраняется.
+
+Первые опросы за сутки к моменту закрытия уже выходят из скользящего окна.
+VPS повторно проверяет сохранённые результаты по журналу качества, включая
+версию, время, число фактов и десять объёмов. При расхождении подтверждение
+невозможно. Новые результаты берутся только из парных измерений.
 
 Отчёт закрывается после последней сверки. Через 15 минут после окончания
 доступ прекращается. Для досрочной остановки создайте файл `stop` в закрытом
