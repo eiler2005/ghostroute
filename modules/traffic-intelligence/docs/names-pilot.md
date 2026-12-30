@@ -9,7 +9,11 @@ routing and the production application catalog have no input from this experimen
 The [native primary day](../../traffic-observatory/docs/guarded-dns.md#native-primary-day)
 is a separate, mutually exclusive production experiment. Its verified evidence
 enters the ordinary feed. Compare its clock window with the preceding release
-history, including unanswered starts and the largest flows. To end an
+history, including unanswered starts and the largest flows. Compare matching
+five-minute periods by bytes and split midnight to 06:00 local time from the
+rest. Check primary reconciliation independently of the counts of full
+captures, pressure checkpoints and three-poll cooldowns in the router log.
+If rollback occurred, split the window at the last confirmed handoff. To end an
 interrupted comparison, preserve its report and select a checked release
 with `pilot/retired` containing `closed` and no `pilot/first`.
 This keeps earlier service estimates closed without pulling a pilot batch.
@@ -17,7 +21,11 @@ This keeps earlier service estimates closed without pulling a pilot batch.
 [Суточная замена сборщика](../../traffic-observatory/docs/guarded-dns.md#нативный-сборщик-на-сутки)
 работает отдельно от диагностических пилотов. Её результаты проверяют по
 штатной истории выпуска с учётом времени, пропусков и состава трафика.
-При досрочном завершении сохраните отчёт и выберите проверенную сборку
+Сопоставляйте одинаковые пятиминутки по байтам, отдельно с полуночи
+до 06:00 по местному времени и за остальное время. Полноту основного учёта
+проверяйте отдельно от числа полных, частичных и пропущенных при паузе
+наблюдений по журналу роутера. При откате разделите периоды по последней
+подтверждённой передаче. При досрочном завершении сохраните отчёт и выберите проверенную сборку
 с отметкой `closed` в `pilot/retired` без `pilot/first`. Сборка не читает
 временные данные и сохраняет ограничение прежних оценок по сервисам.
 

@@ -368,7 +368,7 @@ static void slot(int lock)
                 if (mkdir(dir, 0700)) reason = "directory";
                 else {
                     int rc = dns_capture("br0", "/var/lib/misc/dnsmasq.leases", out,
-                                         epoch + 293, check, &rows);
+                                         epoch + 293, check, &rows, NULL);
                     struct stat s;
                     bool export = pilot && rc == DNS_OK && !reason && !lstat(out, &s) &&
                         !s.st_uid && s.st_mode == (S_IFREG | 0600) && s.st_nlink == 1 &&
@@ -421,10 +421,12 @@ static int primary_slot(void)
     last = monotonic();
     if (!resources(&prev)) return 3;
     unsigned rows = 0;
+    struct dns_cut cut = {0};
     usleep(1050000);
     if (!check()) {
         if (time(NULL) >= epoch + 25) return 3;
-        int rc = dns_capture("br0", "/proc/self/fd/3", out, epoch + 291, check, &rows);
+        int rc = dns_capture("br0", "/proc/self/fd/3", out, epoch + 291, check, &rows, &cut);
+        if (rc != DNS_GUARD) cut.rows = 0;
         if (!reason) {
             if (rc == DNS_OK && time(NULL) >= epoch + 291 && time(NULL) < epoch + 294 &&
                 enabled() && clock_ok(monotonic()) && storage_ok(false)) reason = "complete";
@@ -436,7 +438,12 @@ static int primary_slot(void)
     }
     if (!reason) return 3;
     if (strcmp(reason, "complete")) rows = 0;
-    printf("%" PRId64 " %s %u %u %u %u\n", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
+    printf("%" PRId64 " %s %u %u %u %u", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
+    if (cut.rows && (!strcmp(reason, "memory") || !strcmp(reason, "iowait")) &&
+        !stopped && enabled() && clock_ok(monotonic()) && storage_ok(false))
+        printf(" cut %" PRId64 " %" PRId64 " %u %" PRIu64 " %" PRIu64 " %" PRIu64,
+               cut.start - epoch, cut.end - epoch, cut.rows, cut.inode, cut.size, cut.mtime_ns);
+    putchar('\n');
     return fflush(stdout) ? 3 : 0;
 }
 

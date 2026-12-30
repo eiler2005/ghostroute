@@ -14,12 +14,19 @@ enum dns_result {
     DNS_CLOCK = 7   /* Invalid window or clock discontinuity. */
 };
 
+/* Optional, private generation sealed before a resource stop. */
+struct dns_cut {
+    int64_t start, end;
+    unsigned rows;
+    uint64_t inode, size, mtime_ns;
+};
+
 /* One isolated interval on br0. The supervisor owns the slot directory and
  * its lock. output_path must be a new lan-dns-shadow.tsv in private tmpfs.
  * check returns zero while the slot is healthy. On success row_count includes
  * only lease-stable observations. No production history or lease markers. */
 int dns_capture(const char *interface, const char *leases_path,
                 const char *output_path, int64_t end_epoch,
-                int (*check)(void), unsigned *row_count);
+                int (*check)(void), unsigned *row_count, struct dns_cut *cut);
 
 #endif

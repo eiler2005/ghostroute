@@ -20,6 +20,16 @@ shadow = runpy.run_path(str(ROUTER / "lan-tcp-shadow.py"))
 class Batch(unittest.TestCase):
     load = staticmethod(native["load_batch"])
 
+    def test_cut_boundaries_are_exact_and_only_pressure_can_offer_one(self):
+        for end in range(30, 271, 30):
+            data = f"360 iowait 0 165000 2133 20 cut 9 {end} 1 77 41 {360+end}000000000\n".encode()
+            self.assertEqual(native["native_result"](data, 360)[1][:3], (9, end, 1))
+        for bad in [data.replace(b"270", b"269"), data.replace(b"iowait", b"kernel_drops"),
+                    data.replace(b" 1 77", b" 1025 77"), data.replace(b"2133", b"5121"),
+                    data.replace(b" 9 ", b" 28 "), data + b"\n", data[:-1], data.replace(b"630", b"633")]:
+            with self.subTest(line=bad), self.assertRaises(ValueError):
+                native["native_result"](bad, 360)
+
     def test_valid_single_row(self):
         data = b"361|192.0.2.1|8.8.8.8|app.example.invalid|60\n"
         got = self.load(io.BytesIO(data), 1, 360, {"192.0.2.1": b"abcdef"}, lambda: None)
@@ -285,6 +295,101 @@ class Contract(unittest.TestCase):
         worker.close()
         self.assertFalse(tsv.exists())
 
+    def run_cut(self, *, changed=False, disabled=False, shift=9, swapped=False):
+        worker, path = self.dns_worker()
+        Path(worker.slot).mkdir(mode=0o700)
+        worker.created = True
+        worker.src = open(self.leases)
+        worker.generation = native["version"](os.fstat(worker.src.fileno()))
+        worker.leases = {self.client: self.owner}
+        line = f"{self.epoch+shift}|{self.client}|8.8.8.8|fixture.example.invalid|45\n"
+        saved = Path(worker.slot) / "cut"
+        saved.write_text(line)
+        saved.chmod(0o600)
+        os.utime(saved, (self.epoch+60, self.epoch+60))
+        st = saved.stat()
+        if changed:
+            os.utime(saved, (self.epoch+61, self.epoch+61))
+        if disabled:
+            (self.root / "dns.partial.disabled").touch()
+        if swapped:
+            worker.dns["read_leases"] = lambda *_: {self.client: b"xyzxyz"}
+        worker.pipe, write = os.pipe()
+        os.write(write, (f"{self.epoch} memory 0 165000 1132 3 cut 5 60 1 "
+                         f"{st.st_ino} {st.st_size} {st.st_mtime_ns}\n").encode())
+        os.close(write)
+        worker.pid = 42
+        time.time.return_value = self.epoch+295
+        time.monotonic.return_value = 295
+        with patch.object(os, "waitpid", return_value=(42, 0)):
+            worker.finish()
+        worker.close()
+        self.assertFalse(saved.exists() or path.exists())
+        return worker, self.root / "lan-dns-prefix.tsv", self.root / "lan-dns-guard.status.json"
+
+    def test_cut_binds_only_to_a_verified_start_and_current_lease(self):
+        worker, saved, status = self.run_cut()
+        row = json.loads(status.read_text())
+        self.assertEqual((row["outcome"], row["partial"], row["cut_s"], row["rows"]),
+                         ("skipped", True, 60, None))
+        self.assertEqual(saved.read_text(), f"{self.epoch+9}|{self.client}|8.8.8.8|fixture.example.invalid|45\n")
+        # Move the private generation to the fixture clock and re-bind the marker.
+        marker = Path(str(saved)+".lock")
+        for f in (saved, marker):
+            os.utime(f, (self.epoch+295, self.epoch+295))
+        with open(saved) as src:
+            marker.write_bytes(worker.dns["lease_tokens"](src, worker.leases)[self.client])
+        os.utime(marker, (self.epoch+295, self.epoch+295))
+        row["prefix_pair"] = [worker.dns["evidence_signature"](str(f)) for f in (saved, marker)]
+        status.write_text(json.dumps(row))
+        os.utime(status, (self.epoch+295, self.epoch+295))
+        check = events["prefix_handoff"](self.now)
+        self.assertEqual(check[:2], (self.epoch+5, self.epoch+60))
+        def wire():
+            return events["production_wire"](str(saved), self.now, {self.key[:2]}, self.opt, checkpoint=check)
+        self.assertEqual(wire()[0][self.key[:2]][0][1], "fixture.example.invalid")
+        os.utime(marker, (self.epoch+296, self.epoch+296))
+        self.assertEqual(wire(), ({}, {}))
+        (self.root / "stop").touch()
+        self.assertIsNone(events["prefix_handoff"](self.now))
+
+    def test_reject_changed_cut(self):
+        self.assertFalse(self.run_cut(changed=True)[1].exists())
+
+    def test_reject_changed_cut_owner(self):
+        self.assertFalse(self.run_cut(swapped=True)[1].exists())
+
+    def test_reject_cut_before_socket(self):
+        self.assertFalse(self.run_cut(shift=4)[1].exists())
+
+    def test_reject_cut_tail(self):
+        self.assertFalse(self.run_cut(shift=60)[1].exists())
+
+    def test_reject_disabled_cut(self):
+        self.assertFalse(self.run_cut(disabled=True)[1].exists())
+
+    def test_partial_tls_keeps_a_safe_margin_and_rejects_bad_evidence(self):
+        worker, _ = self.dns_worker()
+        trial = shadow["Trial"](self.epoch, self.epoch+86400, 0, worker.dns, self.plan.stat())
+        trial.native, trial.primary, trial.admitted = worker, True, True
+        trial.start_s, trial.cut_s = 5, 60
+        trial.leases = {self.client: self.owner}
+        trial.records = {(self.epoch+when, *self.key, self.host, "tls") for when in (11, 60)}
+        trial.stop("memory")
+        self.assertEqual(len(trial.records), 1)
+        time.time.return_value = self.epoch+294
+        time.monotonic.return_value = 294
+        with patch.dict(trial.finish_names.__globals__, ROOT=str(self.root), storage_errors=lambda: 0):
+            trial.finish_names({self.key: self.flow}, time.time())
+        self.doc = json.loads(self.history.read_text())
+        self.assertEqual(self.doc["status"], "partial")
+        self.save()
+        self.assertEqual(self.host_rows()[0][-1], self.host)
+        for k, v in (("start_s", 8), ("cut_s", 31), ("reason", "kernel_drops"), ("status", "complete")):
+            with patch.dict(self.doc, {k: v}):
+                self.save()
+                self.assertEqual(self.host_rows(), [])
+
     def test_unavailable_missing_late_or_killed_native_child(self):
         worker, path = self.dns_worker()
         time.time.return_value = self.epoch+295
@@ -344,11 +449,21 @@ grade missing
 if grade missing; then exit 1; fi
 grade complete
 for i in 1 2 3 4 5; do grade memory; done
-if grade start_memory; then exit 1; fi
+grade start_memory
+[ "$pressure" = 6 ]
+grade missing
+[ "$pressure" = 0 ] && [ "$faults" = 1 ]
 grade complete
 [ "$pressure" = 0 ] && [ "$faults" = 0 ]
 """
         subprocess.run(["sh", "-ec", script], check=True)
+
+    def test_pause_limits_and_invalid_marker(self):
+        for offset in (-300, 0, 300, 600, 900):
+            self.assertEqual(shadow["paused"](b"360 1260\n", 360+offset), 0 <= offset < 900)
+        for payload in (b"", b"360 1261", b"361 1261", b"360 1260 1", b"360 360"):
+            with self.assertRaises(ValueError):
+                shadow["paused"](payload, 360)
 
     def test_native_activation_uses_native_budget_and_preserves_python_guard(self):
         load = self.root / "load"
@@ -374,25 +489,43 @@ admit
 mount() { mv "$4" "$4.bak"; ln "$3" "$4"; }
 umount() { rm "$1"; mv "$1.bak" "$1"; }
 sleep() { :; }
+date() {
+    if [ "$model" = "late" ]; then echo "$((now+3))"; else echo "$now"; fi
+}
 check_health() { now=$((first-90)); up=$((boot-90)); ram=220000; }
 wait_to() {
     now=$1
-    [ "$now" -ge "$((first+300))" ] || return 0
+    [ "$now" -ge "$((first+298))" ] || return 0
     [ "$model" != "health" ] || return 1
+    if [ "$model" = "paused_loss" ] && [ -f "$shadow/pause" ] && [ "$now" -gt "$((first+1840))" ]; then
+        return 0
+    fi
     if [ "$model" != "accounting" ]; then
         printf '%s|ok|reason=sampled|input_capped=0|dropped_groups=0\n' "$now" >"$state/lan-flow-facts.status"
     fi
     printf '{"epoch":%s,"outcome":"complete","reason":"","native_rss_kib":1112,"peak_rss_kib":22444,"min_ram_kib":201000,"rows":4}\n' "$epoch" >"$evidence/lan-dns-guard.status.json"
     printf '{"reason":"ok"}\n' >"$shadow/$epoch.json"
-    [ "$model" != "missing" ] || rm "$evidence/lan-dns-guard.status.json"
+    if [ "$model" = "late" ] && [ "$idx" = 6 ]; then
+        [ "$(cat "$shadow/pause")" = "$((first+2100)) $((first+3000))" ] || exit 3
+        return 1
+    fi
+    if [ "$model" = "pressure" ] || [ "$model" = "paused_loss" ] || [ "$model" = "late" ]; then
+        if [ "$idx" -lt 6 ]; then
+            printf '{"epoch":%s,"outcome":"skipped","reason":"memory","native_rss_kib":400,"rows":null}\n' "$epoch" >"$evidence/lan-dns-guard.status.json"
+        elif [ "$idx" -lt 9 ]; then
+            [ "$(cat "$shadow/pause")" = "$((first+1800)) $((first+2700))" ] || exit 3
+            rm -f "$shadow/$epoch.json" "$evidence/lan-dns-guard.status.json"
+        fi
+    fi
+    [ "$model" != "missing" ] || rm -f "$evidence/lan-dns-guard.status.json"
 }
 """
         import shutil
         if not shutil.which("sha256sum", path="/sbin:/bin:/usr/sbin:/usr/bin"):
             fixtures += '\nsha256sum() { shasum -a 256 "$@"; }\n'
         fixtures += '\nprivate() { [ -d "$1" ] && [ ! -L "$1" ]; }\n'
-        for model, result, slots in (("normal", "finished", 288), ("health", "health", 0),
-                                     ("accounting", "accounting", 0), ("missing", "reader", 2)):
+        for model, result, slots in (("normal", "finished", 288), ("pressure", "finished", 288), ("health", "health", 0),
+                                     ("late", "health", 6), ("paused_loss", "accounting", 6), ("accounting", "accounting", 0), ("missing", "reader", 2)):
             with self.subTest(model=model):
                 d = self.root.resolve() / model
                 root = d / "ghostroute-native-day"
@@ -419,12 +552,15 @@ wait_to() {
                 for folder, target in ((scripts, "original.sha"), (root, "payload.sha")):
                     (root/target).write_text("".join(f"{hashlib.sha256((folder/n).read_bytes()).hexdigest()}  {folder/n}\n" for n in files))
                 run = subprocess.run(["sh", str(root/"native-day"), "--day"], capture_output=True)
-                self.assertEqual(run.returncode, int(model!="normal"), run.stderr[-300:])
+                self.assertEqual(run.returncode, int(result != "finished"), run.stderr[-300:])
                 log = (d/f"ghostroute-native-day-{self.epoch}.log").read_text().splitlines()
                 self.assertTrue(log[-1].endswith(f" {result} restored=1"), log[-1])
                 self.assertEqual(len(log), slots+2)
+                if model == "pressure":
+                    self.assertEqual([x.split()[1] for x in log[1:11]], ["memory"]*6 + ["paused"]*3 + ["complete"])
+                    self.assertEqual(sum(" paused " in x for x in log), 3)
                 if model == "normal":
-                    self.assertTrue(log[1].endswith(" complete 1112 22444 201000 4 ok"), log[1])
+                    self.assertTrue(log[1].endswith(" complete 1112 22444 201000 4 ok -"), log[1])
                 self.assertFalse(root.exists())
                 for name in files:
                     self.assertEqual((scripts/name).read_text(), "old")

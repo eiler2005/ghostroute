@@ -125,6 +125,7 @@ class Trial:
         self.previous = None
         self.waits = [0] * len(dns["IOWAIT_LIMITS"])
         self.admitted = False
+        self.start_s = self.cut_s = 0
         self.low_since = None
         self.allowed = None
 
@@ -134,7 +135,11 @@ class Trial:
         if self.sock is not None:
             self.sock.close()
             self.sock = None
-        self.records.clear()
+        if self.primary and self.cut_s and reason in ("memory", "iowait"):
+            # Retain only observations sealed while the socket was healthy.
+            self.records = {r for r in self.records if r[0] < self.epoch + self.cut_s}
+        else:
+            self.records.clear()
         # The parent can carry on for several minutes. Retain the leases for
         # start counts, release the optional parsers and pending packets now.
         self.hosts = self.quic = self.tcp = self.selected = None
@@ -194,6 +199,19 @@ class Trial:
         if reason:
             self.stop(reason)
             return False
+        if self.primary and self.admitted:
+            offset = int(time.time()) - self.epoch
+            boundary = offset // 30 * 30
+            if offset < self.cut_s:
+                self.stop("clock")
+                return False
+            if self.cut_s < boundary <= 270 and offset < boundary + 3:
+                # The kernel clears this counter at each read. A single
+                # failed segment invalidates the slot, including its prefix.
+                if struct.unpack("=II", self.sock.getsockopt(263, 6, 8))[1]:
+                    self.stop("kernel_drops")
+                    return False
+                self.cut_s = boundary
         self.previous = now, total, wait
         return True
 
@@ -230,6 +248,7 @@ class Trial:
             self.hosts["hello_filter"](self.sock, mail_tls=self.mail_tls)
         self.sock.bind(("br0", 0x0800))
         self.sock.setblocking(False)
+        self.start_s = int(time.time()) - self.epoch + 1
         self.admitted = True
 
     def ready(self, netlink, timeout):
@@ -285,6 +304,26 @@ class Trial:
                 finally:
                     self.native.close()
 
+    def finish_prefix(self, flows, end):
+        if (not self.records or not self.native or not 1 <= self.start_s <= 25
+                or self.status["reason"] not in ("memory", "iowait")
+                or not self.epoch + 290 <= end < self.epoch + SLOT
+                or storage_errors() != self.errors
+                or os.path.lexists(self.native.dns["FACTS"] + "/dns.partial.disabled")):
+            return
+        self.native.verify()
+        self.native.guard.check(force=True)
+        final = self.native.dns["read_leases"](int(end), 0)
+        records, conflicts = matched(flows, self.records, self.leases, final, self.epoch,
+                                     self.epoch + self.cut_s - 1, owners=True)
+        # Keep the entire +/-3s matching tolerance inside the verified span.
+        records = [row for row in records if self.epoch + self.start_s + 3 <= row["born"]
+                   < self.epoch + self.cut_s - 3]
+        if records:
+            self.native.guard.check(force=True)
+            self.status.update(status="partial", records=records, conflicts=conflicts,
+                               start_s=self.start_s, cut_s=self.cut_s)
+
     def finish_names(self, flows, end):
         # Runs only after the parent has atomically published its normal batch.
         try:
@@ -320,6 +359,8 @@ class Trial:
                     if self.active and self.guard(force=True):
                         records, conflicts = matched(flows, self.records, self.leases, final, self.epoch, int(end), self.protocol, owners=self.primary)
                         self.status.update(status="complete", reason="ok", records=records, conflicts=conflicts)
+            if self.primary and not self.active and self.cut_s:
+                self.finish_prefix(flows, end)
             self.status["starts"] = sum(1 for k, f in flows.items() if k[3] == self.protocol and (self.protocol != "udp" or
                                          (k[0] in getattr(self, "leases", {}) and k[2] == 443)) and f and f[0] in ("open", "close"))
             body = json.dumps(self.status, separators=(",", ":")).encode("ascii") + b"\n"
@@ -334,6 +375,13 @@ class Trial:
         except Exception:
             # Missing is a separate outcome. Never emit a partial record.
             return
+
+
+def paused(data, epoch):
+    start, end = map(int, data.split())
+    if start <= 0 or start % SLOT != 60 or end - start != 3 * SLOT:
+        raise ValueError("invalid pause")
+    return start <= epoch < end
 
 
 def start_trial(start):
@@ -373,6 +421,10 @@ def start_trial(start):
     if trial.primary:
         # Keep a single interpreter. Even if the TLS socket is stopped, the
         # DNS worker and its independent pressure checks remain available.
+        if os.path.lexists(ROOT + "/pause"):
+            marker, _ = dns["read_private"](ROOT + "/pause", 32)
+            if paused(marker, epoch):
+                return
         beat, _ = dns["read_private"](ROOT + "/alive", 32)
         if not 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - int(beat) <= 45:
             return

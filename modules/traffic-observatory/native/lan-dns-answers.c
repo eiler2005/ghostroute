@@ -456,6 +456,75 @@ static int write_rows(struct batch *batch, FILE *out, int (*check)(void), unsign
     return DNS_OK;
 }
 
+/* Sorting the live array would invalidate the duplicate/TTL chains. */
+static int compare_pointers(const void *a, const void *b)
+{
+    return compare(*(const struct event *const *)a, *(const struct event *const *)b);
+}
+
+static int checkpoint(struct batch *batch, int directory, int64_t end,
+                      int (*check)(void), struct dns_cut *cut)
+{
+    const struct event *order[1024];
+    if (!batch->event_count || batch->event_count > 1024 || end <= cut->start)
+        return DNS_OK;
+    unsigned n = 0;
+    for (unsigned i = 0; i < batch->event_count; i++)
+        if (batch->events[i].stamp >= cut->start && batch->events[i].stamp < end)
+            order[n++] = &batch->events[i];
+    if (!n)
+        return DNS_OK;
+    qsort(order, n, sizeof(*order), compare_pointers);
+    struct stat s;
+    if (!fstatat(directory, "cut", &s, AT_SYMLINK_NOFOLLOW)) {
+        if (!cut->rows || s.st_ino != cut->inode || s.st_nlink != 1)
+            return DNS_OUTPUT;
+    } else if (errno != ENOENT || cut->rows)
+        return DNS_OUTPUT;
+    int fd = openat(directory, "cut.tmp", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return DNS_OUTPUT;
+    FILE *out = fdopen(fd, "w");
+    int rc = DNS_OK;
+    if (!out) {
+        close(fd);
+        rc = DNS_OUTPUT;
+    } else {
+        for (unsigned i = 0; i < n; i++) {
+            if (!(i % 64) && check()) {
+                rc = DNS_GUARD;
+                break;
+            }
+            const struct event *row = order[i];
+            if (fprintf(out, "%" PRId64 "|%s|%s|%s|%u\n", row->stamp, row->client,
+                        row->remote, row->name, row->ttl) < 0) {
+                rc = DNS_OUTPUT;
+                break;
+            }
+        }
+        if (fflush(out) || fstat(fd, &s))
+            rc = DNS_OUTPUT;
+        if (fclose(out))
+            rc = DNS_OUTPUT;
+    }
+    if (!rc && check())
+        rc = DNS_GUARD;
+    if (rc || renameat(directory, "cut.tmp", directory, "cut")) {
+        unlinkat(directory, "cut.tmp", 0);
+        return rc ? rc : DNS_OUTPUT;
+    }
+    cut->end = end;
+    cut->rows = n;
+    cut->inode = s.st_ino;
+    cut->size = s.st_size;
+#ifdef __APPLE__
+    cut->mtime_ns = (uint64_t)s.st_mtime * 1000000000 + s.st_mtimespec.tv_nsec;
+#else
+    cut->mtime_ns = (uint64_t)s.st_mtime * 1000000000 + s.st_mtim.tv_nsec;
+#endif
+    return DNS_OK;
+}
+
 #ifndef DNS_FIXTURE
 #include <linux/filter.h>
 #include <linux/if_ether.h>
@@ -506,8 +575,19 @@ static double seconds(clockid_t clock)
     return value.tv_sec + value.tv_nsec / 1e9;
 }
 
+/* PACKET_STATISTICS resets on read. Every failed check ends the slot. */
+static int packet_loss(int fd)
+{
+    struct tpacket_stats stats;
+    socklen_t size = sizeof(stats);
+    if (getsockopt(fd, SOL_PACKET, PACKET_STATISTICS, &stats, &size) ||
+        size != sizeof(stats) || stats.tp_drops)
+        return DNS_DROPS;
+    return DNS_OK;
+}
+
 static int observe(struct batch *batch, int fd, double start, double mono,
-                   int64_t end, int (*check)(void))
+                   int64_t end, int (*check)(void), int directory, struct dns_cut *cut)
 {
     uint32_t local;
     int index;
@@ -515,9 +595,12 @@ static int observe(struct batch *batch, int fd, double start, double mono,
         return DNS_SOCKET;
     struct pollfd input = {.fd = fd, .events = POLLIN};
     double next_check = mono;
+    int64_t boundary = end - 291 + 30;
+    if (cut)
+        cut->start = (int64_t)seconds(CLOCK_REALTIME) + 1;
     for (;;) {
         double now = seconds(CLOCK_REALTIME), elapsed = seconds(CLOCK_MONOTONIC) - mono;
-        if (elapsed < 0 || now < start || now - start - elapsed > 1 ||
+        if (elapsed < 0 || now < start || (cut && now < cut->end) || now - start - elapsed > 1 ||
             elapsed - (now - start) > 1)
             return DNS_CLOCK;
         if (mono + elapsed >= next_check) {
@@ -527,6 +610,18 @@ static int observe(struct batch *batch, int fd, double start, double mono,
         }
         if (now >= end)
             break;
+        if (cut && boundary < end && now >= boundary) {
+            if (check())
+                return DNS_GUARD;
+            if (now < boundary + 2) {
+                if (packet_loss(fd))
+                    return DNS_DROPS;
+                int rc = checkpoint(batch, directory, boundary, check, cut);
+                if (rc)
+                    return rc;
+            }
+            boundary += 30;
+        }
         int ready = poll(&input, 1, 200);
         if (!ready)
             continue;
@@ -541,7 +636,7 @@ static int observe(struct batch *batch, int fd, double start, double mono,
             sender.sll_protocol != htons(ETH_P_IP) || sender.sll_halen != 6)
             return DNS_SOCKET;
         now = seconds(CLOCK_REALTIME);
-        if (now < start)
+        if (now < start || (cut && now < cut->end))
             return DNS_CLOCK;
         if (now >= end)
             break;
@@ -550,12 +645,7 @@ static int observe(struct batch *batch, int fd, double start, double mono,
         if (result)
             return result;
     }
-    struct tpacket_stats stats;
-    socklen_t size = sizeof(stats);
-    if (getsockopt(fd, SOL_PACKET, PACKET_STATISTICS, &stats, &size) ||
-        size != sizeof(stats) || stats.tp_drops)
-        return DNS_DROPS;
-    return DNS_OK;
+    return packet_loss(fd);
 }
 
 #endif
@@ -617,7 +707,7 @@ static int publish(struct batch *batch, int directory, int (*check)(void), unsig
 #ifndef DNS_FIXTURE
 int dns_capture(const char *interface, const char *leases_path,
                 const char *output_path, int64_t end_epoch,
-                int (*check)(void), unsigned *row_count)
+                int (*check)(void), unsigned *row_count, struct dns_cut *cut)
 {
     *row_count = 0;
     if (strcmp(interface, "br0"))
@@ -640,7 +730,7 @@ int dns_capture(const char *interface, const char *leases_path,
         if (fd < 0) {
             result = DNS_SOCKET;
         } else {
-            result = observe(batch, fd, start, mono, end_epoch, check);
+            result = observe(batch, fd, start, mono, end_epoch, check, directory, cut);
             close(fd);
         }
     }

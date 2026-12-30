@@ -336,7 +336,7 @@ def v2_dns_handoff(now, publication):
 
 
 def prefix_handoff(now):
-    """Only a stopped ordinary reader may offer its earlier checkpoint."""
+    """Only a pressure stop may offer an earlier sealed checkpoint."""
     offset = (int(now) - 60) % 300
     epoch = int(now) - offset - 300
     path = PRODUCTION_EVIDENCE + "/lan-dns-guard.status.json"
@@ -360,11 +360,19 @@ def prefix_handoff(now):
         if (row["epoch"] != epoch or row["outcome"] != "skipped" or "planned_mode" in row
                 or row["reason"] not in ("memory", "iowait") or row.get("partial") is not True
                 or any(type(value) is not int for value in (row["epoch"], start, end, stop))
-                or not (0 <= start <= 25 and 150 <= end < 160 and end <= stop < 300)
+                or not (0 <= start <= 25 and start < end <= stop < 300)
                 or row.get("batch") is not None or row.get("candidate") is not None
                 or file_version(os.lstat(path)) != version):
             return None
-        return (epoch + start, epoch + end, row["prefix_pair"], version)
+        if "native_rss_kib" in row or "cut_s" in row:
+            if (not start or type(row["cut_s"]) is not int or row["cut_s"] != end
+                    or end not in range(30, 271, 30) or not 291 <= stop < 300
+                    or type(row["native_rss_kib"]) is not int or not 0 < row["native_rss_kib"] <= 5120
+                    or info.st_mtime < epoch + 291 or not native_plan(now, epoch, dns_opt_in())):
+                return None
+            return epoch + start, epoch + end, row["prefix_pair"], version, epoch + 291
+        if 150 <= end < 160:
+            return (epoch + start, epoch + end, row["prefix_pair"], version)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
@@ -387,8 +395,9 @@ def production_wire(path, now, peers, opt_in, *, handoff_at=None, checkpoint=Non
                 limit = 1024 if checkpoint else WIRE_LIMIT
                 if checkpoint:
                     pair = [[f.st_dev, f.st_ino, f.st_mtime_ns, f.st_size] for f in (publication, marker)]
+                    since, span = (checkpoint[4], 9) if len(checkpoint) == 5 else (checkpoint[1], 10)
                     if (not opt_in or checkpoint[2] != pair or not all(
-                            checkpoint[1] <= f.st_mtime < checkpoint[1] + 10 for f in (marker, publication))):
+                            since <= f.st_mtime < since + span for f in (marker, publication))):
                         return {}, {}
                 elif not all(recent_handoff(row, handoff_at) for row in (marker, publication)):
                     return {}, {}
@@ -415,7 +424,8 @@ def production_wire(path, now, peers, opt_in, *, handoff_at=None, checkpoint=Non
                     if row is None:
                         return {}, {}
                     peer, packet = row
-                    if packet[0] > publication.st_mtime or (checkpoint and packet[0] > checkpoint[1]):
+                    if (packet[0] > publication.st_mtime or (checkpoint and packet[0] > checkpoint[1])
+                            or (checkpoint and len(checkpoint) == 5 and packet[0] == checkpoint[1])):
                         return {}, {}
                     if peer in peers:
                         target = wire if peer[0] in owners else unowned
@@ -569,6 +579,30 @@ def v2_transition_veto(now, peers, opt_in):
 NATIVE_SHADOW = "/tmp/ghostroute-tcp-shadow"
 
 
+def native_plan(now, epoch, opt_in):
+    base = NATIVE_SHADOW
+    if not opt_in or path_present(base + "/stop") or path_present("/tmp/ghostroute-native-dns/stop"):
+        return None
+    try:
+        directory = os.lstat(base)
+        if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+            return None
+        with open(base + "/plan", "rb", opener=nofollow) as source:
+            plan_version = private_file_version(os.fstat(source.fileno()))
+            plan = source.read(97)
+            match = re.fullmatch(rb"native ([0-9]{1,10}) 288 0 ([0-9]{1,10})\n", plan)
+            if not match or plan_version[-2] < opt_in[-2]:
+                return None
+            first, boot = map(int, match.groups())
+        uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
+        if (first % 300 != 60 or not first <= epoch < first + 86400
+                or abs(uptime - boot - (now - first)) > 5):
+            return None
+        return plan_version
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def native_host_rows(now, witnessed, starts, opt_in, events, baseline):
     base = NATIVE_SHADOW
     offset = (int(now) - 60) % 300
@@ -585,21 +619,10 @@ def native_host_rows(now, witnessed, starts, opt_in, events, baseline):
 
         if not enabled() or not trusted_reader(DNS_READER):
             return []
-        directory = os.lstat(base)
-        if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+        plan_version = native_plan(now, slot - 300, opt_in)
+        if not plan_version:
             return []
-        with open(base + "/plan", "rb", opener=nofollow) as source:
-            plan_version = private_file_version(os.fstat(source.fileno()))
-            plan = source.read(97)
-            match = re.fullmatch(rb"native ([0-9]{1,10}) 288 0 ([0-9]{1,10})\n", plan)
-            if not match or plan_version[-2] < opt_in[-2]:
-                return []
-            first, boot = map(int, match.groups())
         epoch = slot - 300
-        uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
-        if (first % 300 != 60 or not first <= epoch < first + 86400
-                or abs(uptime - boot - (now - first)) > 5):
-            return []
         import json
         path = f"{base}/{epoch}.json"
         with open(path, "rb", opener=nofollow) as source:
@@ -610,8 +633,17 @@ def native_host_rows(now, witnessed, starts, opt_in, events, baseline):
                 return []
             receipt = json.loads(source.read(256 * 1024 + 1))
             if (receipt["version"] != 1 or receipt["epoch"] != epoch or receipt["api_reads"] != 0
-                    or receipt["status"] != "complete" or receipt["reason"] != "ok"
                     or not isinstance(receipt["records"], list) or len(receipt["records"]) > 512):
+                return []
+            partial = receipt["status"] == "partial"
+            if partial:
+                first_s, last_s = receipt["start_s"], receipt["cut_s"]
+                if (type(first_s) is not int or type(last_s) is not int or not 1 <= first_s <= 25
+                        or last_s not in range(30, 271, 30) or receipt["reason"] not in ("memory", "iowait")
+                        or path_present(STATE + "/dns.partial.disabled")):
+                    return []
+            elif (receipt["status"] != "complete" or receipt["reason"] != "ok"
+                  or "cut_s" in receipt or "start_s" in receipt):
                 return []
             records = {row["key"]: row for row in receipt["records"]}
             if not records or len(records) != len(receipt["records"]):
@@ -628,6 +660,7 @@ def native_host_rows(now, witnessed, starts, opt_in, events, baseline):
                 proof = hashlib.sha256("|".join((*key[:4], stream, str(born))).encode("ascii")).hexdigest()
                 if (stream in candidates or record["source"] != "tls" or record["proof"] != proof
                         or type(record["born"]) is not int or record["born"] != born
+                        or (partial and not epoch + first_s + 3 <= born < epoch + last_s - 3)
                         or type(at) is not int or not epoch <= at <= info.st_mtime or abs(at-born) > 3
                         or not isinstance(host, str) or not host or hostname(host) != host
                         or not re.fullmatch(r"[a-f0-9]{64}", lease)):

@@ -2,6 +2,8 @@
 #define DNS_FIXTURE
 #include "../native/lan-dns-answers.c"
 
+#include <assert.h>
+
 static int guard(void)
 {
     return 0;
@@ -19,6 +21,23 @@ int main(int argc, char **argv)
     struct batch *batch = calloc(1, sizeof(*batch));
     if (!batch)
         return 1;
+    int dir = open(".", O_RDONLY | O_DIRECTORY);
+    struct dns_cut cut = {.start = 1001};
+    struct answer a = {.name = "a.example.invalid", .ttl = 30};
+    assert(dir >= 0);
+    assert(!record(batch, 1, 2, 1030, &a) && !record(batch, 1, 2, 1010, &a));
+    assert(!record(batch, 1, 2, 1000, &a));
+    assert(!checkpoint(batch, dir, 1030, guard, &cut) && cut.rows == 1 && cut.end == 1030);
+    uint64_t inode = cut.inode;
+    assert(checkpoint(batch, dir, 1060, stopped, &cut) == DNS_GUARD && cut.inode == inode);
+    a.ttl = 0;
+    assert(!record(batch, 1, 2, 1010, &a) && batch->event_count == 3 && !batch->events[1].ttl);
+    assert(!checkpoint(batch, dir, 1060, guard, &cut) && cut.rows == 2 && cut.inode != inode);
+    batch->event_count = 1025;
+    assert(!checkpoint(batch, dir, 1090, guard, &cut) && cut.end == 1060);
+    assert(unlinkat(dir, "cut", 0) == 0);
+    close(dir);
+    memset(batch, 0, sizeof(*batch));
     int result = read_leases(&batch->initial, argv[1], 1000, 293, guard);
     unsigned char packet[PACKET], mac[6];
     double now;

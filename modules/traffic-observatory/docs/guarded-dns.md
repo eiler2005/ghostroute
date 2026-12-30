@@ -143,9 +143,21 @@ and the current owners, then uses the existing TTL, conflict, history and lease
 marker publisher after saving the connection counters. TLS runs in the same
 event loop with netlink priority. Only a verified start, stream identity,
 application server name and stable owner can contribute. A port alone gives no
-credit. There is no partial DNS checkpoint in this mode. The normal five-minute
-feed supplies the existing VPS analyzer and Console. Earlier statistics remain
-in the ledger. A rollback restores the original readers for subsequent polls.
+credit. The normal five-minute feed supplies the existing VPS analyzer and
+Console. A rollback restores the original readers for subsequent polls and
+preserves the ledger.
+
+While healthy, each reader seals a prefix every 30 seconds through second
+270. DNS keeps one private snapshot of at most 1,024 rows, including TTL
+vetoes. A larger set leaves the previous checkpoint intact. TLS retains
+only bounded metadata and requires the entire three-second matching margin
+inside the observed interval. Only memory or I/O pressure can offer a
+checkpoint. A failed drop check invalidates the slot. The next poll verifies
+the plan, lease ownership, publication and connection start. The end of the
+prefix is exclusive. A complete capture takes precedence. The aggregate RAM
+log records a DNS cut in seconds and a separate TLS partial status. Count
+neither as a complete observation. The existing partial-disable flag applies
+to both readers.
 
 Stage the reviewed files in root-only tmpfs under
 `/tmp/ghostroute-native-day`. The supervisor `native-day --day` checks the
@@ -160,8 +172,12 @@ native high-water mark separately from the listener RSS.
 
 Create `stop` in the supervisor directory for early rollback. An unexpected
 clock or storage change, a missing service, a lost primary poll, critical
-memory pressure, two successive worker faults or six pressure refusals trigger
-rollback. A missing heartbeat returns collection to the regular path on the
+memory pressure (below 100 MiB on a check or below 128 MiB for ten seconds)
+or two successive worker faults trigger rollback. Six consecutive resource
+refusals pause only supplemental DNS and TLS for three polls (15 minutes).
+Retry on the next poll under the same guards. The primary counters and
+health checks continue. Pauses never extend the 288-poll deadline.
+A missing heartbeat returns collection to the regular path on the
 next poll after 45 seconds. The supervisor restores the bind mounts, checks
 original hashes and keeps only aggregate status lines in a private RAM log.
 Check `restored=1`, normal publication, the channel checks and the next
@@ -229,9 +245,25 @@ DNS. Процессу нужны 180 МиБ для запуска, при сни
 идентификатор потока, имя сервера, отсутствие конфликта и владелец адреса.
 Результат попадает в штатный поток данных на VPS. Console читает готовые итоги.
 
+Пока ресурсы в норме, каждые 30 секунд до 270-й секунды включительно
+сборщики фиксируют проверенную часть интервала. DNS хранит в RAM один снимок
+до 1 024 строк с учётом запретов по TTL. При превышении лимита остаётся
+предыдущий снимок. Для TLS весь допуск в три секунды по обе стороны от
+начала соединения должен попасть в проверенный отрезок. Правая граница
+исключается. Использовать часть интервала можно только при остановке из-за
+памяти или ожидания ввода-вывода. Потеря пакетов при проверке отменяет
+выборку. При передаче снова проверяются план, владелец, файлы и начало
+соединения. Полная выборка имеет приоритет. В отчёте отдельно отмечаются
+длина отрезка DNS в секундах и частичная выборка TLS. Они не засчитываются
+как полные. Штатный флаг запрета частичных данных действует для обоих.
+
 Для досрочного возврата создайте `stop` в каталоге запуска. Автоматический
 возврат срабатывает при сбое времени, USB, служб, базового учёта, критической
-просадке памяти, двух ошибках подряд или шести отказах из-за нагрузки.
+просадке памяти (ниже 100 МиБ при проверке либо ниже 128 МиБ в течение
+десяти секунд) или двух ошибках сборщика подряд. После шести отказов
+по ресурсам подряд дополнительный сбор DNS и TLS пропускает три опроса
+(15 минут) и повторяет попытку с теми же порогами. Основной учёт и контроль
+состояния продолжаются. Паузы не продлевают срок в 288 опросов.
 Если сигнал наблюдателя устарел более чем на 45 секунд, очередной опрос
 использует прежний механизм. После возврата проверьте `restored=1` в закрытой
 сводке в RAM, целостность исходных файлов, каналы, следующий опрос и данные

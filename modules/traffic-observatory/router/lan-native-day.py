@@ -60,6 +60,24 @@ def receipt(line, epoch):
     return reason, n, ram, peak, wait
 
 
+def native_result(line, epoch):
+    header, marker, tail = line.partition(b" cut ")
+    if not marker:
+        return receipt(line, epoch), None
+    status = receipt(header + b"\n", epoch)
+    fields = tail.split()
+    if (len(line) > 128 or not line.endswith(b"\n") or line.count(b"\n") != 1
+            or status[0] not in ("memory", "iowait") or not 0 < status[3] <= 5120
+            or status[4] > 100 or len(fields) != 6
+            or any(not v.isdigit() or len(v) > 20 for v in fields)):
+        raise ValueError("cut receipt")
+    start, end, rows, inode, size, stamp = map(int, fields)
+    if (not 1 <= start <= 25 or end not in range(30, 271, 30) or not 1 <= rows <= 1024
+            or not inode or not 0 < size <= rows * 320 or not epoch + end <= stamp // 10**9 < epoch + end + 3):
+        raise ValueError("cut bounds")
+    return status, (start, end, rows, inode, size, stamp)
+
+
 def version(info):
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
 
@@ -111,6 +129,47 @@ class NativeDNS:
             os.close(write)
         self.guard.row["start_s"] = int(time.time()) - self.epoch
 
+    def prefix(self, path, cut):
+        # Only the existing event listener may turn the sealed, private
+        # snapshot into the normal lease-bound marker after pressure clears.
+        dns, guard = self.dns, self.guard
+        start, end, count, inode, size, stamp = cut
+        if os.path.lexists(dns["FACTS"] + "/dns.partial.disabled") or os.path.lexists(dns["NAME_V2"]):
+            return
+        saved = self.slot + "/cut"
+        with open(saved, "rb", opener=dns["private_file"]) as f:
+            info = os.fstat(f.fileno())
+            if not dns["private_info"](info) or (info.st_ino, info.st_size, info.st_mtime_ns) != (inode, size, stamp):
+                raise ValueError("unsealed cut")
+            rows = load_batch(f, count, self.epoch, self.leases, guard.check)
+            if (version(os.lstat(saved)) != version(info)
+                    or any(not self.epoch + start <= row[0] < self.epoch + end for row in rows)):
+                raise ValueError("changed cut")
+        final = dns["read_leases"](int(time.time()), 0)
+        stable = {ip: mac for ip, mac in self.leases.items() if final.get(ip) == mac}
+        clients = {row[1] for row in rows}
+        if not clients <= stable.keys():
+            return
+        positive = sum(row[4] > 0 for row in rows)
+        prefix = dns["STATE"] + "/lan-dns-prefix.tsv"
+        signature = dns["evidence_signature"]
+        if signature(prefix) is not None:
+            return
+        signature(prefix + ".lock")
+        if guard.batch:
+            if not guard.previous_complete or signature(path) != guard.batch:
+                return
+            with open(path + ".lock", "rb", opener=dns["private_file"]) as marker:
+                dns["carry_batch"](path, marker, rows, self.epoch + start, stable, guard.check, limit=1024)
+            if len(rows) > 1024:
+                return
+        self.verify()
+        guard.check(force=True)
+        dns["publish"](prefix, rows, self.epoch + start, stable, guard.check, prefix=True)
+        guard.prefix_pair = [signature(prefix), signature(prefix + ".lock")]
+        guard.row.update(start_s=start, cut_s=end, prefix=dict(end_s=end, clients=len(clients),
+                         positive=positive, zero=count - positive))
+
     def capture(self, path):
         dns = self.dns
         self.verify()
@@ -123,15 +182,19 @@ class NativeDNS:
         if status:
             raise ValueError("native reader")
         os.set_blocking(self.pipe, False)
-        reason, count, ram, peak, wait = receipt(os.read(self.pipe, 129), self.epoch)
+        result, cut = native_result(os.read(self.pipe, 129), self.epoch)
+        reason, count, ram, peak, wait = result
         guard = self.guard
         guard.row.update(min_ram_kib=ram, peak_rss_kib=peak, native_rss_kib=peak,
                          max_iowait_pct=wait)
-        if reason != "complete":
+        if reason != "complete" and not cut:
             raise dns["GuardStopped"](reason)
         guard.check(force=True)
         if version(os.fstat(self.src.fileno())) != self.generation:
             raise ValueError("leases changed in place")
+        if cut:
+            self.prefix(path, cut)
+            raise dns["GuardStopped"](reason)
         with open(self.tsv, "rb", opener=dns["private_file"]) as f:
             info = os.fstat(f.fileno())
             if not dns["private_info"](info) or not self.epoch + 291 <= info.st_mtime < self.epoch + 294:
@@ -160,7 +223,7 @@ class NativeDNS:
             self.src.close()
         if self.created:
             self.created = False
-            for path in (self.tsv, self.tsv + ".tmp"):
+            for path in (self.tsv, self.tsv + ".tmp", self.slot + "/cut", self.slot + "/cut.tmp"):
                 try:
                     os.unlink(path)
                 except FileNotFoundError:
