@@ -104,7 +104,9 @@ publish() {
 lease_snapshot() {
     awk -v now="$(date +%s)" '
         NF<3 || NR>1024 || $1!~/^[0-9]+$/ {bad=1; exit}
-        $1==0 || $1>now {
+        # Firmware can report remaining seconds instead of a Unix deadline.
+        # Match the native and Python readers at a snapshot (zero lookahead).
+        $1<1000000000 || $1>now {
             if ($2!~/^[a-fA-F0-9:]+$/ || length($2)!=17 || $3!~/^[0-9.]+$/ || seen[$3]++) {bad=1; exit}
             print $3,tolower($2); n++
         }

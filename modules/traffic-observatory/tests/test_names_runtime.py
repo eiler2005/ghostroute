@@ -86,6 +86,25 @@ class Runtime(unittest.TestCase):
     def test_daily_handoff(self):
         self.rolling(288, "names-v3")
 
+    def test_lease_clock_formats_and_ambiguous_owners(self):
+        shell = (OBS / "router/names-pilot").read_text()
+        body = shell[shell.index("lease_snapshot()"):shell.index("collect() {")]
+        body = body.replace("/var/lib/misc/dnsmasq.leases", "leases").replace("$(date +%s)", "1700000000")
+
+        def snapshot(value):
+            (self.base / "leases").write_text(value)
+            return subprocess.run(["sh", "-ec", body + "lease_snapshot"], cwd=self.base, capture_output=True)
+
+        client = "02:00:00:00:00:01 192.0.2.1"
+        for life in ("0", "86400", "999999999", "1700000001"):
+            result = snapshot(f"{life} {client} host *\n")
+            self.assertEqual(result.returncode, 0, (life, result.stderr))
+            self.assertEqual(result.stdout.strip(), b"192.0.2.1 02:00:00:00:00:01")
+        for bad in ("", "abc", "1000000000", "1700000000", "1699999999"):
+            self.assertNotEqual(snapshot(f"{bad} {client} * *\n").returncode, 0)
+        self.assertNotEqual(snapshot(f"0 {client}\n600 {client}\n").returncode, 0)
+        self.assertNotEqual(snapshot("3600 aa:bb:cc 192.0.2.1\n").returncode, 0)
+
     def test_paired_handoff(self):
         self.rolling(288, "names-v4")
 
@@ -118,7 +137,7 @@ idx=0
 while [ "$idx" -lt "$slots" ]; do
   epoch=$((first+idx*300))
   echo "$epoch|v|reason=sampled|facts=2|input_capped=0|dropped_groups=0" >status
-  if [ "$idx" = 286 ]; then echo "0 02:00:00:00:00:01 192.0.2.1" >leases; fi
+  if [ "$idx" = 286 ]; then echo "86400 02:00:00:00:00:01 192.0.2.1" >leases; fi
   if [ "$((idx % mod))" -eq "$rem" ]; then
     echo "$epoch complete 1 190000 500 1$extra" >>native.log
     mkdir "native/$epoch"

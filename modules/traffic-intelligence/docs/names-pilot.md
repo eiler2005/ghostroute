@@ -39,7 +39,8 @@ handoffs. An anchor can cover two subsequent five-minute windows. It must
 match the same channel, client, address pair, remote port, stream key and
 birth. Missing or unstable leases, ambiguous evidence, changed ownership,
 duplicates, gaps or a conflicting answer break the chain. The router sends
-only the lease stability bit. The diagnostic report stores aggregate counts
+only the lease stability bit. The snapshot accepts static leases, relative
+lifetimes and future Unix expiration times. The diagnostic report stores aggregate counts
 without flow identifiers. `mailCandidateBytes` describes a port,
 `mailConfirmedBytes` requires a name and `recurringPeerBytes` measures other
 nonstandard TCP destinations recurring in adjacent windows. These views can
@@ -187,7 +188,8 @@ or temporary USB journal is needed.
 совпадении канала, клиента, адресов, порта назначения, ключа и времени
 начала TCP-соединения. При смене аренды, неопределённости, конфликте,
 дубликате или разрыве перенос прекращается. О списке аренд передаётся
-только признак стабильности. В отчёте сохраняются агрегаты.
+только признак стабильности. Учитываются бессрочная аренда, оставшаяся
+длительность и абсолютное время окончания аренды. В отчёте сохраняются агрегаты.
 `mailCandidateBytes` отражает назначения по порту, `mailConfirmedBytes`
 требует имени. `recurringPeerBytes` показывает объём других нестандартных
 TCP-направлений, повторяющихся в соседних окнах. Эти величины могут
