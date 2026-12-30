@@ -157,7 +157,9 @@ the plan, lease ownership, publication and connection start. The end of the
 prefix is exclusive. A complete capture takes precedence. The aggregate RAM
 log records a DNS cut in seconds and a separate TLS partial status. Count
 neither as a complete observation. The existing partial-disable flag applies
-to both readers.
+to both readers. Test the consumer with the text timestamp from the
+snapshot command line. Check accepted source rows in the next poll as
+well as the capture receipt. A receipt alone cannot prove attribution.
 
 Stage the reviewed files in root-only tmpfs under
 `/tmp/ghostroute-native-day`. The supervisor `native-day --day` checks the
@@ -256,6 +258,9 @@ DNS. Процессу нужны 180 МиБ для запуска, при сни
 соединения. Полная выборка имеет приоритет. В отчёте отдельно отмечаются
 длина отрезка DNS в секундах и частичная выборка TLS. Они не засчитываются
 как полные. Штатный флаг запрета частичных данных действует для обоих.
+Проверяйте обработчик со строковой меткой времени из командной строки.
+Затем сверяйте принятые источники имён в следующем опросе. Статус сборщика
+сам по себе ещё не подтверждает, что имя удалось связать с потоком.
 
 Для досрочного возврата создайте `stop` в каталоге запуска. Автоматический
 возврат срабатывает при сбое времени, USB, служб, базового учёта, критической

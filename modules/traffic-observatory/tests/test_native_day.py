@@ -199,6 +199,17 @@ class Contract(unittest.TestCase):
         dns.write_text(f"{stamp}|{self.client}|other.example.invalid|A|8.8.8.8|answer||ok|source_seconds\n")
         self.assertEqual(result()[-4:-2], ("", "conflict"))
 
+    def cli_binding(self):
+        # The snapshot invokes --identities via argv. Even the clock is text.
+        context = [str(x) for x in (self.batch, self.root / "log", self.root / "hosts",
+                                    self.now, self.baseline)]
+        return list(events["optional_bindings"](context))[0][-4:-2]
+
+    def test_snapshot_argv_clock_preserves_tls_and_rejects_wrong_boot(self):
+        self.assertEqual(self.cli_binding(), (self.host, "flow_host"))
+        self.plan.write_text(f"native {self.epoch} 288 0 310\\n")
+        self.assertNotEqual(self.cli_binding(), (self.host, "flow_host"))
+
     def test_tls_rejects_reuse_conflicts_and_unrelated_owners(self):
         rec = self.doc["records"][0]
         for k, v in (("at", self.epoch+15), ("born", self.epoch+11), ("lease", "0"*64),
@@ -348,6 +359,8 @@ class Contract(unittest.TestCase):
         def wire():
             return events["production_wire"](str(saved), self.now, {self.key[:2]}, self.opt, checkpoint=check)
         self.assertEqual(wire()[0][self.key[:2]][0][1], "fixture.example.invalid")
+        self.history.unlink()
+        self.assertEqual(self.cli_binding(), ("fixture.example.invalid", "dns_answer"))
         os.utime(marker, (self.epoch+296, self.epoch+296))
         self.assertEqual(wire(), ({}, {}))
         (self.root / "stop").touch()

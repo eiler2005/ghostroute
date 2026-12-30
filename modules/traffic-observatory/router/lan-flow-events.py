@@ -596,7 +596,7 @@ def native_plan(now, epoch, opt_in):
             first, boot = map(int, match.groups())
         uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
         if (first % 300 != 60 or not first <= epoch < first + 86400
-                or abs(uptime - boot - (now - first)) > 5):
+                or abs(uptime - boot - (int(now) - first)) > 5):
             return None
         return plan_version
     except (OSError, ValueError, AttributeError):
