@@ -96,6 +96,16 @@ class MatchTests(unittest.TestCase):
                 schedule(cfg, EPOCH + offset, 5555 + offset + drift)
 
 
+    def test_paired_day_partitions_and_stops(self):
+        plan = f"paired {EPOCH} 288 0 5555".encode()
+        schedule = SHADOW["schedule"]
+        modes = [schedule(plan, EPOCH + 300*i, 5555 + 300*i)[3] for i in range(288)]
+        self.assertEqual(modes, ["dns", "tcp"] * 144)
+        for cfg, offset, drift in ((plan, 86400, 0), (plan.replace(b" 288 ", b" 60 "), 0, 0),
+                                   (plan, -300, 0), (plan, 300, 6)):
+            with self.assertRaises(ValueError):
+                schedule(cfg, EPOCH + offset, 5555 + offset + drift)
+
     def test_exact_stream_matches_real_bindings_and_netlink_parser(self):
         flows = {}
         observe = EVENTS["observe"]

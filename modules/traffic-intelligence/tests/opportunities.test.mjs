@@ -699,3 +699,184 @@ test("a full day survives rolling expiry only with the original independently ve
   retained.shift();
   assert.throws(() => compare(f, instant));
 });
+
+function rollover(count = 1) {
+  const midnight = Date.parse("2026-01-03T21:00:00Z");
+  const f = fixture(midnight + 65_000 + (count - 1) * period, count);
+  Object.assign(f.raw.window, { timezone: "Europe/Moscow", start_ts_utc: iso(midnight),
+    end_ts_utc: iso(midnight + 86400_000) });
+  const prior = fixture(midnight + 65_000 - period, 9 - count);
+  f.raw.flow_poll_counts.unshift(...prior.raw.flow_poll_counts);
+  f.ledger.recent.unshift(...prior.ledger.recent);
+  return f;
+}
+
+test("all eight midnight tails are reconciled without moving old receipts into today", () => {
+  for (let count = 1; count <= 9; count++) {
+    const f = rollover(count);
+    const before = JSON.stringify(f.raw);
+    assert.deepEqual(f.update().polls.map(p => p.time), f.ledger.recent.slice(-count).map(p => p.time));
+    assert.equal(JSON.stringify(f.raw), before);
+  }
+  const drift = rollover();
+  drift.ledger.recent[0].time += 1000;
+  drift.raw.flow_poll_counts[0].ts = iso(drift.ledger.recent[0].time);
+  assert.equal(drift.update().polls.length, 1);
+});
+
+test("rollover rejects duplicate, stale, unverified, misplaced and inconsistent receipts", () => {
+  for (const change of [
+    f => f.raw.flow_poll_counts[0].ts = f.raw.flow_poll_counts.at(-1).ts,
+    f => f.ledger.recent.shift(),
+    f => f.ledger.recent[0].verified = false,
+    f => f.ledger.recent[0].facts++,
+    f => f.ledger.recent[0].downloadBytes++,
+    f => f.ledger.recent.at(-1).facts++,
+    f => f.raw.flow_poll_counts.pop(),
+    f => f.raw.flow_poll_counts[2].facts = "1",
+    f => f.raw.window.start_ts_utc = iso(f.ledger.recent[0].time - 60_000),
+    f => { f.ledger.recent[0].time -= 3600_000; f.raw.flow_poll_counts[0].ts = iso(f.ledger.recent[0].time); },
+  ]) {
+    const f = rollover();
+    change(f);
+    assert.throws(f.update);
+  }
+});
+
+
+import { createHash } from "node:crypto";
+
+function pairedCase() {
+  const { f, config, run } = pilotCase();
+  const { first } = config;
+  const epoch = first + 300;
+  f.raw.observer_intervals = [{ epoch: epoch + 300, reason: "complete" }];
+  const born = epoch + 290, host = "www.youtube.com";
+  for (const i of [1,2,3,4]) {
+    const s = f.raw.flow_samples[i];
+    s.connection_start_utc = iso(born * 1000);
+    s.remote_port = 993;
+    f.facts.traffic_facts[i].destination_port = "993";
+  }
+  const sample = f.raw.flow_samples[1], key = sample.stream_key;
+  const proof = createHash("sha256").update([sample.client_ip, sample.remote_ip, 993, "tcp", key, born].join("|")).digest("hex");
+  const rec = { key, proof, host, born, at: born, source: "tls" };
+  const tcp = { version: 1, epoch, starts: 1, status: "complete", reason: "ok", records: [rec] };
+  const text = () => "names-v4 " + first + "\n@ " + (epoch + 600) + " 1 0 0 1\n" +
+    JSON.stringify({ ...tcp, epoch: epoch + 600, records: [] }) +
+    "\n@ " + epoch + " 1 0 0 1\n" + JSON.stringify(tcp) + "\n@ " + (epoch + 300) +
+    " 1 0 0 1\nD " + (epoch + 300) + " no_refusal 0 0 0 0 201000 184000\n";
+  function compare(previous = null, batch = text()) {
+    const evidence = parseEnvelope(batch, first, true, 288, true);
+    return run(previous, { evidence, interleaved: true, slots: 288, paired: true, quality: f.ledger });
+  }
+  return { f, compare, rec, config, text, epoch };
+}
+
+test("paired TLS credits only one proved stream and at most two contiguous subsequent polls", () => {
+  const { compare, f, rec } = pairedCase();
+  const snapshot = JSON.stringify(f.facts);
+  const a = compare();
+  assert.equal(a.total.flowBytes, 900);
+  assert.equal(a.total.additionalNames, 300);
+  assert.equal(a.comparison.mailCandidateBytes, 400);
+  assert.equal(a.comparison.mailConfirmedBytes, 300);
+  assert.equal(a.comparison.directNames, 100);
+  assert.equal(a.comparison.continuedNames, 200);
+  assert.equal(a.comparison.continuedApps, 200);
+  assert.equal(a.rows[2].entryRamKiB, 201000);
+  assert.equal(a.rows[2].exitRamKiB, 184000);
+  assert.deepEqual(Object.values(a.comparison.all).map(m => m.namedBytes), [0,0,100,300]);
+  assert.deepEqual(Object.values(a.comparison.withoutLargest).map(m => m.flowBytes), [800,800,800,800]);
+  assert.deepEqual(a.comparison, compare(a).comparison);
+  for (const sensitive of [rec.host, rec.key, rec.proof, f.raw.flow_samples[0].client_ip]) {
+    assert.ok(!JSON.stringify(a).includes(sensitive));
+  }
+  assert.equal(JSON.stringify(f.facts), snapshot);
+  a.rows[1].continuedApps++;
+  assert.throws(() => compare(a));
+});
+
+test("paired stream cannot cross changed owners, skipped intervals, DNS conflicts or a bad proof", () => {
+  for (const change of [h => h.proof = "0".repeat(64), h => h.source = "both"]) {
+    const f = pairedCase();
+    change(f.rec);
+    assert.equal(f.compare().total.additionalNames, 0);
+  }
+  const { compare, text, f, epoch } = pairedCase();
+  const broken = text().replace("@ " + (epoch + 300) + " 1 0 0 1", "@ " + (epoch + 300) + " 1 0 0 0");
+  assert.equal(compare(null, broken).total.additionalNames, 100);
+  assert.equal(compare(null, text().replace("no_refusal","memory")).total.additionalNames, 100);
+  f.raw.observer_intervals[0].reason = "memory";
+  assert.equal(compare().total.additionalNames, 100);
+  f.raw.observer_intervals[0].reason = "complete";
+  f.facts.traffic_facts[2].dns_candidate_domains = ["ambiguous.example.invalid"];
+  assert.equal(compare().total.additionalNames, 100);
+  delete f.facts.traffic_facts[2].dns_candidate_domains;
+  f.answer(2, -50000, "other.example.invalid");
+  assert.equal(compare().total.additionalNames, 100);
+});
+
+test("paired evidence version, schedule, expiry and resource fields stay explicit", () => {
+  const { config: { first }, text, compare } = pairedCase();
+  assert.deepEqual(Array.from({ length: 288 }, (_,i) => phase(first, first + i*300, true, true)),
+    Array(144).fill(["dns","tcp"]).flat());
+  assert.throws(() => parseEnvelope(text(), first, true, 288));
+  assert.throws(() => parseEnvelope(text(), first, true, 60, true));
+  for (const batch of [text().replace("names-v4","names-v3"), text().replace("201000","-1"),
+    text().replace(" 1 0 0 1\n", " 1 0 0 2\n"), text().replace("201000 184000",""),
+    text().replace(String(first + 900), String(first + 86400))]) assert.throws(() => compare(null, batch));
+  const result = compare(null, "names-v4 " + first + "\n");
+  assert.equal(result.verifiedMain, 9);
+  assert.equal(result.missingShadow, 9);
+  assert.equal(result.total.additionalNames, 0);
+  assert.equal(compare(result).total.additionalNames, 300);
+});
+
+test("paired recurring TCP destinations explain volume but earn no credit", () => {
+  const { f, compare } = pairedCase();
+  for (const i of [1,2]) {
+    f.raw.flow_samples[i].remote_port = 8443;
+    f.facts.traffic_facts[i].destination_port = 8443;
+  }
+  const report = compare();
+  assert.equal(report.comparison.recurringPeerBytes, 100);
+  assert.equal(report.total.additionalNames, 0);
+  assert.equal(report.total.combinedGain, 0);
+});
+
+
+test("paired day closes all 288 controls, including overnight, after the oldest inputs expire", () => {
+  const { config } = pilotCase(), { first } = config;
+  const bytes = 11 * 1024 * 1024;
+  const retained = [];
+  let previous, running;
+  for (let i = 3; i <= 291; i += 3) {
+    const at = first * 1000 + i * period + 5000;
+    const f = fixture(at, Math.min(i, 9));
+    for (const sample of f.raw.flow_samples) sample.in_bytes = sample.total_bytes = bytes;
+    for (const row of f.facts.traffic_facts) row.bytes = row.bytes_down = row.direct_bytes = bytes;
+    for (const row of f.ledger.recent) row.downloadBytes = row.tcpBytes = row.flowBytes = bytes;
+    const last = retained.at(-1)?.time ?? 0;
+    retained.push(...f.ledger.recent.filter(row => row.time > last));
+    f.ledger.recent = retained;
+    running = updateOpportunities(f.facts, f.ledger, running, at, 0);
+    let text = "names-v4 " + first + "\n";
+    for (let k = i - 3; k < Math.min(i, 288); k++) {
+      const epoch = first + k*300;
+      text += "@ " + epoch + " 1 0 0 1\n";
+      text += (k % 2 ? JSON.stringify({ version: 1, epoch, starts: 1, status: "complete", reason: "ok", records: [] })
+        : "D " + epoch + " complete 0 190000 1100 5 210000 192000") + "\n";
+    }
+    previous = comparePilot(f.facts, running, previous, { ...config, interleaved: true, slots: 288, paired: true,
+      evidence: parseEnvelope(text, first, true, 288, true), quality: f.ledger, now: at + 31000,
+      media: { ...config.media, expiresAt: first * 1000 + 2 * 86400_000 } });
+  }
+  assert.equal(previous.verifiedMain, 288);
+  assert.equal(previous.total.flowBytes, 288*bytes);
+  assert.equal(previous.status, "closed");
+  assert.equal(previous.missingShadow, 0);
+  assert.equal(previous.final, true);
+  assert.deepEqual(Object.values(previous.byPhase).map(p => p.completed), [144,144]);
+  assert.equal(previous.comparison.withoutLargest.baseline.flowBytes, 287*bytes);
+});

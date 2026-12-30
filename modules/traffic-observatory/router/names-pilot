@@ -99,15 +99,39 @@ publish() {
     [ "$(wc -c <new)" -le 1048576 ]
     mv -f new export
 }
+# Only one bit crosses the boundary. Any change in the lease set breaks
+# continuation for everyone. Missing or malformed snapshots never match.
+lease_snapshot() {
+    awk -v now="$(date +%s)" '
+        NF<3 || NR>1024 || $1!~/^[0-9]+$/ {bad=1; exit}
+        $1==0 || $1>now {
+            if ($2!~/^[a-fA-F0-9:]+$/ || length($2)!=17 || $3!~/^[0-9.]+$/ || seen[$3]++) {bad=1; exit}
+            print $3,tolower($2); n++
+        }
+        END {if (bad || !n) exit 1}' /var/lib/misc/dnsmasq.leases 2>/dev/null || return 1
+}
 collect() {
     # The *following* facts poll confirms this interval. Never use a stale receipt.
     set -- $(receipt)
     [ "$#" = 4 ] && [ "$3" = 0 ] && [ "$4" = 0 ] || return 1
     stamp=$1
-    printf '@ %s %s %s %s\n' "$epoch" "$2" "$3" "$4" >batch.new
-    if [ "$((idx % 5))" -eq 2 ]; then
-        line=$(awk -v epoch="$epoch" '$1==epoch && NF==6 {print "D",$0}' native.log)
-        [ -n "$line" ] || line="D $epoch missed 0 0 0 0"
+    if [ "$header" = names-v4 ]; then
+        current_leases=$(lease_snapshot) || current_leases=
+        stable=0
+        if [ -n "$current_leases" ] && [ "$current_leases" = "${prior_leases:-}" ]; then stable=1; fi
+        prior_leases=$current_leases
+        printf '@ %s %s %s %s %s\n' "$epoch" "$2" "$3" "$4" "$stable" >batch.new
+        dns_index=$((idx % 2)) fields=8
+    else
+        printf '@ %s %s %s %s\n' "$epoch" "$2" "$3" "$4" >batch.new
+        dns_index=$((idx % 5 - 2)) fields=6
+    fi
+    if [ "$dns_index" -eq 0 ]; then
+        line=$(awk -v epoch="$epoch" -v fields="$fields" '$1==epoch && NF==fields {print "D",$0}' native.log)
+        if [ -z "$line" ]; then
+            line="D $epoch missed 0 0 0 0"
+            if [ "$fields" = 8 ]; then line="$line 0 0"; fi
+        fi
         printf '%s\n' "$line" >>batch.new
         case "$line" in
             "D $epoch complete "*)
@@ -153,8 +177,8 @@ run() {
         [ lan-tcp-shadow.py -ef "$scripts/lan-tcp-shadow.py" ] || exit 1
     mkdir "$shadow"
     : >own-shadow
-    printf 'cycle %s %s %s %s\n' "$first" "$slots" "$errors" "$boot" >"$shadow/plan"
-    ./dns-shadow --pilot-cycle >native.log 2>/dev/null &
+    printf '%s %s %s %s %s\n' "$pattern" "$first" "$slots" "$errors" "$boot" >"$shadow/plan"
+    ./dns-shadow "--pilot-$pattern" >native.log 2>/dev/null &
     sleep 1
     grep -qx "start $first $((first+duration))" native.log
     set -- $(counters)
@@ -162,6 +186,7 @@ run() {
     publish
     before=$(cut -d'|' -f1 "$facts")
     : >ready
+    if [ "$header" = names-v4 ]; then prior_leases=$(lease_snapshot) || prior_leases=; fi
     wait_to "$first"
     set -- $(counters)
     read0=$1 write0=$2 ops0=$3
@@ -179,10 +204,13 @@ run() {
     done
     wait_to "$((first+lifetime))" || :
 }
+pattern=cycle
 if [ "$#" = 0 ]; then
     slots=60 header=names-v2
 elif [ "$#" = 1 ] && [ "$1" = --day ]; then
     slots=288 header=names-v3
+elif [ "$#" = 1 ] && [ "$1" = --paired ]; then
+    slots=288 header=names-v4 pattern=paired
 else
     exit 64
 fi

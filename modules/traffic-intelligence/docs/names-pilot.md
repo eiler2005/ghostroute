@@ -6,7 +6,58 @@ The router records short-lived metadata. The private analysis worker on the VPS
 compares that evidence with the same verified flow bytes. Console, production DNS,
 routing and the production application catalog have no input from this experiment.
 
-## Sampling schedule
+## Traffic Intelligence 2.3 · Paired day
+
+Select one pattern per run. Use `--paired`, `overlay(..., slots=288)`,
+`pilot/slots` containing `288` and `pilot/pattern` containing `paired`. The
+wrapper passes `NAMES_PILOT_PATTERN=paired`. Only `names-v4` is valid.
+The other patterns below retain their original contracts.
+
+| Window | Router RAM | VPS diagnostic worker |
+| --- | --- | --- |
+| Even, starting at zero | Native DNS only on a confirmed primary startup refusal | Check TTL, client, address and connection birth |
+| Odd | TLS ClientHello on HTTPS or IMAPS within the existing listener | Check SNI, exact stream proof and DNS consistency |
+| Every poll | Normal flow counters, resource readings and lease stability | Reconcile against release history and compare on the same bytes |
+
+There are 144 opportunities per method. No optional QUIC or Clash reader runs in
+this pattern. The primary scheduler, DNS, production catalog and Console stay
+unchanged. Only a confirmed successful primary interval can bridge an unused DNS fallback.
+A refusal to start, a resource stop, no need for fallback and a lost
+receipt have different meanings. Compare `entryRamKiB`, `exitRamKiB` and the
+peak process RSS separately. Zero means no reading. The native process peak
+covers its lifetime. TLS runs in the existing listener, whose RSS includes
+normal collection.
+
+`comparison.all` contains baseline, DNS only, TLS only and combined results.
+The last includes continued TCP streams. `comparison.withoutLargest` removes
+the largest **traffic** poll from all four. Keep quiet hours in totals and
+also compare busy periods. Each method sees different connections. These
+are observed gains across the day, not projections to unobserved slots.
+
+The worker reconstructs at most 1,024 anchors from the three available
+handoffs. An anchor can cover two subsequent five-minute windows. It must
+match the same channel, client, address pair, remote port, stream key and
+birth. Missing or unstable leases, ambiguous evidence, changed ownership,
+duplicates, gaps or a conflicting answer break the chain. The router sends
+only the lease stability bit. The diagnostic report stores aggregate counts
+without flow identifiers. `mailCandidateBytes` describes a port,
+`mailConfirmedBytes` requires a name and `recurringPeerBytes` measures other
+nonstandard TCP destinations recurring in adjacent windows. These views can
+overlap evidence totals. Neither port nor recurrence identifies an application.
+
+Before staging, inspect free space, remove only unused project build cache
+by exact ID and preserve active releases, rollback images, databases and
+history. The worker needs 1 GiB available memory and 1 GiB free disk.
+Keep a 15% disk reserve for production promotion, with 20% preferred.
+A temporary router launcher must wait for the preceding overlay to disappear,
+verify boot, clock, service health, free memory, storage and baseline checksums,
+then start before the chosen boundary or skip the run. On the VPS verify the
+previous report and the new bounded export before switching the diagnostic
+link. Retain the former link target for rollback. Require 288 verified polls,
+no missing handoffs, adequate evidence in both phases, review of concentration
+and successful release checks. No automatic promotion.
+
+## Earlier sampling schedules
 
 The supervisor repeats a 25-minute cycle. A short run has 60 five-minute
 slots. A full day has 288 slots and ends after the DNS slot of the last cycle. Comparing each method with its own control reduces the effect of
@@ -32,7 +83,7 @@ The TCP and UDP observer runs inside the existing flow reader. Netlink takes
 priority. Only the optional socket requests a 64 KiB receive buffer. Kernel
 drops invalidate the observation and a stop releases the parser buffers.
 The name observer checks the lease at both ends, stream identity and
-connection start. The experiment credits only the birth interval. Replies must
+connection start. These earlier patterns credit only the birth interval. Replies must
 precede or coincide with birth and still be valid under the observed TTL, capped
 at ten minutes. A name from another device, a conflict or a provider range earns
 no credit. Missing metadata and invisible names remain unknown. No packet archive
@@ -64,7 +115,7 @@ or temporary USB journal is needed.
    `ready` and the bounded read via the restricted Console key before switching
    the diagnostic release. Record the start in `pilot/first`. Preserve the old
    aggregate report privately. Set the duration once before starting. Use
-   `NAMES_PILOT_PATTERN=cycle` for both runs. The five-hour default uses
+   `NAMES_PILOT_PATTERN=cycle` for both earlier patterns. The five-hour default uses
    `names-v2`. For one full day, call `overlay(..., slots=288)`, run the
    supervisor with `--day` and set `pilot/slots` to `288` in the staged VPS
    release. The wrapper passes `NAMES_PILOT_SLOTS=288` and requires
@@ -105,6 +156,57 @@ or temporary USB journal is needed.
 Роутер хранит в RAM только данные для сопоставления. VPS проверяет их на тех
 же потоках, которые попали в основную статистику. Console продолжает читать
 рабочие сводки. Эксперимент не меняет DNS, маршруты и каталог приложений в проде.
+
+### Traffic Intelligence 2.3 · Суточное сравнение DNS и TLS
+
+Выберите `--paired`, передайте `slots=288` в `overlay`. На VPS задайте
+`288` в `pilot/slots` и `paired` в `pilot/pattern`. Ожидается формат
+`names-v4`. Старые протоколы сохраняют свои расписания.
+
+| Окно | Что делает роутер | Что проверяет VPS |
+| --- | --- | --- |
+| Чётное, начиная с нуля | Нативный DNS после подтверждённого отказа основного процесса на старте | Клиента, адрес, срок ответа и начало потока |
+| Нечётное | TLS ClientHello для HTTPS и IMAPS в текущем обработчике | Имя сервера, доказательство связи с потоком и конфликты DNS |
+| Каждое | Передаёт счётчики, замеры ресурсов и признак стабильности аренды | Сверяет журнал качества и сравнивает варианты на одинаковом объёме |
+
+У каждого метода по 144 возможности. Дополнительные QUIC и Clash отключены.
+Штатные сборщики, DNS, каталог и Console остаются прежними. Если резерв не понадобился, для продолжения потока нужно подтверждение успешной работы основного DNS-сборщика. Различайте
+отказ на старте, остановку по нагрузке, отсутствие необходимости в резерве
+и пропуск данных. В `entryRamKiB` и `exitRamKiB` приходит доступная память,
+ноль означает отсутствие замера. Пик RSS нативного процесса берётся за время
+его жизни. Для TLS это память всего обработчика вместе с основным сбором.
+
+В `comparison.all` сравниваются базовый вариант, DNS, TLS и оба источника
+с продолжением TCP. В `comparison.withoutLargest` у всех четырёх вариантов
+исключён интервал с наибольшим объёмом трафика. Учитывайте ночные часы в
+общем объёме и отдельно проверяйте активные периоды. У методов разные окна.
+Оценка показывает фактический прирост без экстраполяции.
+
+На VPS из трёх последних подтверждений в памяти восстанавливается до 1 024
+привязок. Имя можно использовать в двух следующих пятиминутных окнах при
+совпадении канала, клиента, адресов, порта назначения, ключа и времени
+начала TCP-соединения. При смене аренды, неопределённости, конфликте,
+дубликате или разрыве перенос прекращается. О списке аренд передаётся
+только признак стабильности. В отчёте сохраняются агрегаты.
+`mailCandidateBytes` отражает назначения по порту, `mailConfirmedBytes`
+требует имени. `recurringPeerBytes` показывает объём других нестандартных
+TCP-направлений, повторяющихся в соседних окнах. Эти величины могут
+пересекаться с другими срезами. Порт и повторяемость не определяют приложение.
+
+Перед установкой проверьте свободное место. По точным идентификаторам
+удаляйте только ненужный кэш сборки проекта. Сохраните рабочие образы,
+откат, базы и историю. Для диагностики нужны 1 ГиБ доступной памяти и
+1 ГиБ свободного места. Для основного выпуска оставьте 15% диска, желательно
+20%. Перед отложенным стартом дождитесь снятия прежних временных привязок.
+Проверьте загрузку системы, часы, службы, память, диск и хеши исходных
+файлов. При опоздании пропустите запуск. До переключения диагностической
+ссылки проверьте предыдущий отчёт и ограниченное чтение нового экспорта.
+Оставьте прежний каталог для отката. Для оценки нужны 288 сверенных
+интервалов без потери подтверждений, достаточная нагрузка в обеих группах,
+проверка вклада крупных интервалов и критериев качества. Решение о выпуске
+принимает оператор.
+
+### Прежние расписания
 
 За пять часов проходят 12 циклов по 25 минут. В сутки входят 57 полных циклов
 и первые три интервала следующего. Из 288 пятиминуток 115 отведены под QUIC,

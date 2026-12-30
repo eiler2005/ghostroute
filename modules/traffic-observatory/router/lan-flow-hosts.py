@@ -230,7 +230,7 @@ class TcpHellos:
         return stamp, name
 
 
-def host_event(packet, leases, now, quic=None, tcp=None):
+def host_event(packet, leases, now, quic=None, tcp=None, *, mail_tls=False):
     if (len(packet) < 41 or packet[0] != 0x45 or packet[9] not in (6, 17)
             or int.from_bytes(packet[6:8], "big") & 0x3fff):
         return
@@ -252,7 +252,7 @@ def host_event(packet, leases, now, quic=None, tcp=None):
             name = server_name(record) if record else None
         else:
             offset = 20 + (packet[32] >> 4) * 4
-            if dport != 443 or not 40 <= offset < end or packet[33] & 7:
+            if (dport != 443 and not (mail_tls and dport == 993)) or not 40 <= offset < end or packet[33] & 7:
                 return
             if tcp:
                 now, name = tcp.read(packet, packet[offset:end], now)
@@ -273,7 +273,7 @@ class Filter(ctypes.Structure):
     _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.POINTER(Instruction))]
 
 
-def hello_filter(sock, udp=False, pending=None, *, selected=None, https_only=False):
+def hello_filter(sock, udp=False, pending=None, *, selected=None, https_only=False, mail_tls=False):
     # Never open a general TCP capture. For each partial hello admit only
     # its exact next sequence, ACK and endpoint tuple. Cap the copied bytes
     # at IP + variable TCP header + the remaining handshake length.
@@ -288,7 +288,12 @@ def hello_filter(sock, udp=False, pending=None, *, selected=None, https_only=Fal
             (0x30, 0, 0, 32), (0x54, 0, 0, 0xf0), (0x74, 0, 0, 2),
             (0x04, 0, 0, 20 + part.remaining), (0x16, 0, 0, 0),
         ])
-    n = len(follow)
+    # The paired trial is TCP-only. The extra comparison jumps over the
+    # IMAPS check for HTTPS. All pre-port reject offsets include its length.
+    if mail_tls and (udp or selected is not None):
+        raise ValueError("mail TLS needs a TCP-only socket")
+    extra = [(0x15, 1, 0, 443)] if mail_tls else []
+    n = len(follow) + len(extra)
 
     # QUIC may use any nonzero port. Check the version and Initial type,
     # ignoring only the greasable 0x40 bit and protected low bits.
@@ -302,7 +307,7 @@ def hello_filter(sock, udp=False, pending=None, *, selected=None, https_only=Fal
         (0x30, 0, 0, 0), (0x15, 0, 15 + n, 0x45),   # version & IPv4 header length
         (0x28, 0, 0, 6), (0x45, 13 + n, 0, 0x3fff),  # drop fragments
         (0x30, 0, 0, 9), (0x15, 0, n + (12 if udp else 11), 6),
-        (0x28, 0, 0, 22), (0x15, 0, 9 + n, 443),      # TCP destination port
+        (0x28, 0, 0, 22), *extra, (0x15, 0, 9 + len(follow), 993 if mail_tls else 443),
         *follow,
         (0x30, 0, 0, 32), (0x54, 0, 0, 0xf0),
         (0x74, 0, 0, 2), (0x07, 0, 0, 0),        # X = TCP header length

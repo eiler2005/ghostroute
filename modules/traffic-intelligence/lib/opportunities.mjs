@@ -91,9 +91,34 @@ function trackName(point, row, sample, matched, app, key, earlier) {
   point.names.set(name, item);
 }
 
+// The sampler exports a rolling tail across midnight. Replay today's rows
+// only after checking each older receipt against the same immutable ledger.
+function currentReceipts(facts, verified) {
+  const rows = facts.traffic_evidence.flow_poll_counts;
+  const start = Date.parse(facts.window.start_ts_utc);
+  const elapsed = Date.parse(facts.generated_at) - start;
+  if (!Array.isArray(rows) || !rows.length || rows.length > 9 || !Number.isSafeInteger(start)) throw new Error();
+  const receipts = new Map(), seen = new Set();
+  for (const x of rows) {
+    const time = Date.parse(x.ts);
+    if (!Number.isSafeInteger(time) || seen.has(slot(time)) ||
+        !Number.isSafeInteger(x.facts) || x.facts <= 0 || x.facts > 2400) throw new Error();
+    seen.add(slot(time));
+    if (time >= start) {
+      receipts.set(time, x.facts);
+      continue;
+    }
+    const proof = verified.get(slot(time));
+    if (facts.window.period !== "today" || elapsed < 0 || elapsed >= 3600_000 ||
+        start - time > 3600_000 || !proof || proof.time !== time || proof.facts !== x.facts ||
+        !balanced(proof)) throw new Error();
+  }
+  return receipts;
+}
+
 // Reuse production's qualified rows and byte buckets. Never trust a copied name
 // on a raw fact or compare observations made at different times.
-function replay(facts, now, stopHintsAt) {
+function replay(facts, now, stopHintsAt, verified) {
   const raw = facts.traffic_evidence;
   const samples = new Map(raw.flow_samples.map(s => [s.sample_id, s]));
   const index = indexTrafficNames(facts.dns_links, raw.dns_queries);
@@ -127,8 +152,8 @@ function replay(facts, now, stopHintsAt) {
   });
   if (!result.coverage || result.reasons.some(r => !["low_volume", "poll_gap"].includes(r))) throw new Error();
   const { polls } = details.finish(result.coverage, raw.observer_intervals, facts.generated_at);
-  const receipts = new Map(raw.flow_poll_counts.map(x => [Date.parse(x.ts), x.facts]));
-  if (receipts.size !== polls.length || receipts.size !== raw.flow_poll_counts.length || polls.length > 9) throw new Error();
+  const receipts = currentReceipts(facts, verified);
+  if (receipts.size !== polls.length) throw new Error();
   return polls.map(poll => {
     if (receipts.get(poll.time) !== poll.facts) throw new Error();
     const { reasons, signals, names, byTransport } = points.get(poll.time);
@@ -230,7 +255,7 @@ export function updateOpportunities(facts, ledger, previous, now = Date.now(), s
       quarantine.set(id, Object.fromEntries(measured.map(k => [k, p[k]])));
     } else slots.set(id, p);
   }
-  const fresh = replay(facts, now, stopHintsAt);
+  const fresh = replay(facts, now, stopHintsAt, verified);
   for (const p of fresh) {
     if (p.time <= now - day || p.time < ledger.since) continue;
     checkPoint(p);

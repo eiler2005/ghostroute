@@ -13,7 +13,7 @@ on the VPS and supplies [Console](../ghostroute-console/README.md) and the CLI.
 | [Accounting](lib/accounting/) | Counters and facts → client totals, attribution and history | Библиотека работает внутри сборщика. Только сборщик записывает итоги в SQLite |
 | [Quality](bin/release-quality.mjs) · [catalog review](bin/catalog-gaps.mjs) | Private results → checks and proposals | Отчёты и предложения. Для изменения каталога требуется отдельное решение оператора |
 | [Recognition diagnostics](docs/opportunities.md) · [Разбор пропусков](docs/opportunities.md#ru) | Matched polls → private CLI with reasons, mail estimates and shared UDP endpoints | Каждые пять минут оценивает почтовый трафик и совпадения UDP без изменения каталога и показателей качества |
-| [Five-hour or daily pilot](docs/names-pilot.md) · [Проверка имён](docs/names-pilot.md#ru) | Matched flow bytes and pinned public catalogs → private comparison | Раздельная оценка DNS, UDP и TCP на VPS без изменения рабочего каталога |
+| [DNS and TLS comparison](docs/names-pilot.md) · [Проверка имён](docs/names-pilot.md#ru) | Paired day or earlier cycles → private baseline, DNS, TLS and combined results | Суточное сравнение DNS и TLS на VPS без изменения рабочего каталога |
 
 [Publication](../../docs/traffic-publication.md) · [Два цикла и пример расчёта](../../docs/traffic-publication.md#ru) · [Release Quality](../../docs/release-quality.md) · [Качество релиза](../../docs/release-quality-ru.md) · [ADR 0013](../../docs/adr/0013-release-quality.md)
 

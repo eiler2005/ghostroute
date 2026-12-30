@@ -130,6 +130,12 @@ before enabling partial handoffs again.
 
 ## Native observer qualification
 
+The [paired day](../../traffic-intelligence/docs/names-pilot.md) gives the
+native fallback every other interval after a verified refusal. It uses a
+6 MiB address-space limit and the existing 5 MiB peak RSS ceiling. It
+does not replace the ordinary collector. Check entry and exit memory against
+the minimum during capture. Skips never publish partial answers.
+
 For the coordinated [five-hour or daily comparison](../../traffic-intelligence/docs/names-pilot.md)
 the supervisor uses `--pilot-cycle` and reserves every third slot in a group
 of five for DNS. This mode also accepts a confirmed Python startup refusal
@@ -223,6 +229,12 @@ refusals and idle slots from quality comparisons and report them separately.
   Сохраните курсор штатного журнала, счётчики байтов и историю.
 
 ## Проверка нативного сборщика
+
+В [суточном сравнении](../../traffic-intelligence/docs/names-pilot.md#ru) у
+резервного сборщика есть возможность запуска через интервал после подтверждённого
+отказа основного. Адресное пространство ограничено 6 МиБ, пик RSS ограничен
+5 МиБ. Сопоставьте доступную память до и после работы с минимумом за интервал.
+При остановке частичные ответы не публикуются.
 
 Для [проверки за пять часов или сутки](../../traffic-intelligence/docs/names-pilot.md#ru)
 режим `--pilot-cycle` отводит под DNS третий интервал каждой пятёрки.

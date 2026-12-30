@@ -41,10 +41,12 @@ def parse_plan(data):
 
 
 def schedule(data, epoch, uptime):
-    if not data.startswith((b"names ", b"cycle ")):
+    if not data.startswith((b"names ", b"cycle ", b"paired ")):
         return (*parse_plan(data), "tcp")
     kind, first, count, errors, boot = data.split()
-    rotating = kind == b"cycle"
+    rotating = kind in (b"cycle", b"paired")
+    if kind == b"paired" and count != b"288":
+        raise ValueError("invalid paired length")
     if count not in ((b"60", b"288") if rotating else (b"48",)) or not all(n.isdigit() for n in (first, errors, boot)):
         raise ValueError("invalid pilot")
     start, _, faults = parse_plan(first + b" 24 " + errors)
@@ -53,6 +55,8 @@ def schedule(data, epoch, uptime):
     if not (0 <= offset < duration and offset % SLOT == 0 and
             abs(uptime - int(boot) - offset) <= 5):
         raise ValueError("outside pilot")
+    if kind == b"paired":
+        return start, start + duration, faults, ("dns", "tcp")[offset // SLOT % 2]
     if rotating:
         return start, start + duration, faults, ("udp", "tcp", "dns", "udp", "tcp")[offset // SLOT % 5]
     return start, start + duration, faults, "udp" if offset < 24 * SLOT else "tcp"
@@ -101,6 +105,7 @@ class Trial:
     def __init__(self, epoch, finish, errors, dns, plan):
         self.epoch, self.finish_at, self.errors, self.dns, self.plan = epoch, finish, errors, dns, plan
         self.protocol = "tcp"
+        self.mail_tls = False
         self.sock = None
         self.records = set()
         self.status = dict(version=1, epoch=epoch, starts=0, records=[], status="skipped", reason="unavailable",
@@ -134,6 +139,9 @@ class Trial:
             return True
         ram, swap, rss, load, total, wait = self.dns["guard_resources"]()
         row = self.status
+        if self.mail_tls:
+            row.setdefault("entry_ram_kib", ram)
+            row["exit_ram_kib"] = ram
         row["min_ram_kib"] = min(row["min_ram_kib"] or ram, ram)
         row["peak_rss_kib"] = max(row["peak_rss_kib"], rss)
         reason = None
@@ -210,7 +218,7 @@ class Trial:
         if udp:
             self.hosts["hello_filter"](self.sock, True, selected=self.leases, https_only=True)
         else:
-            self.hosts["hello_filter"](self.sock)
+            self.hosts["hello_filter"](self.sock, mail_tls=self.mail_tls)
         self.sock.bind(("br0", 0x0800))
         self.sock.setblocking(False)
         self.admitted = True
@@ -239,7 +247,7 @@ class Trial:
                         and self.leases.get(socket.inet_ntoa(packet[12:16])) == addr[4]):
                     udp = self.protocol == "udp"
                     if (udp and packet[9] == 17 and packet[22:24] == b"\x01\xbb") or (not udp and packet[9] == 6):
-                        options = {"quic": self.quic} if udp else {"tcp": self.tcp}
+                        options = {"quic": self.quic} if udp else {"tcp": self.tcp, "mail_tls": self.mail_tls}
                         event = self.hosts["host_event"](packet, self.leases, int(time.time()), **options)
                         if event:
                             self.records.add((*event, "quic" if udp else "tls"))
@@ -252,7 +260,7 @@ class Trial:
             if self.tcp.pending:
                 self.tcp.expire()
             if self.tcp.changed:
-                self.hosts["hello_filter"](self.sock, pending=self.tcp.pending)
+                self.hosts["hello_filter"](self.sock, pending=self.tcp.pending, mail_tls=self.mail_tls)
                 self.tcp.changed = False
         except Exception:
             self.stop("unavailable")
@@ -277,7 +285,7 @@ class Trial:
                     # The optional read must never stall netlink accounting.
                     # A final snapshot misses short flows, so report its hits separately.
                     config = ROOT + "/clash.json"
-                    if (self.protocol == "tcp" and os.path.exists(config) and self.status["min_ram_kib"] >= 200 * 1024
+                    if (self.protocol == "tcp" and not self.mail_tls and os.path.exists(config) and self.status["min_ram_kib"] >= 200 * 1024
                             and time.time() < self.epoch + 297):
                         fetch = module("lan-clash-names.py")["fetch"]
                         self.status["api_reads"] = 1
@@ -317,7 +325,7 @@ def start_trial(start):
         return
     epoch = int(start) - (int(start) - 60) % SLOT
     first, end, errors, protocol = schedule(data, epoch, time.clock_gettime(time.CLOCK_BOOTTIME) - (time.time() - epoch)
-                                           if data.startswith((b"names ", b"cycle ")) else 0)
+                                           if data.startswith((b"names ", b"cycle ", b"paired ")) else 0)
     if protocol == "dns":
         return
     if epoch >= end:
@@ -331,6 +339,7 @@ def start_trial(start):
         return
     trial = Trial(epoch, end, errors, dns, info)
     trial.protocol = protocol
+    trial.mail_tls = data.startswith(b"paired ")
     policy = dns["GuardedDNS"](epoch)
 
     def enabled():

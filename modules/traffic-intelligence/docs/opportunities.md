@@ -78,6 +78,12 @@ the reported totals with and without matching answers before changing a rule.
 
 ## Data path and operations
 
+At local midnight the router can still report up to eight receipts from the
+previous day. During the first hour, the worker requires an exact time and
+row-count match in verified history for each older receipt. It replays only
+current-day facts. Duplicate slots, bad totals, stale entries and unknown
+proofs fail the check. The feed and release ledger remain independent.
+
 ```text
 RAM → feed → release watcher → verified polls → Console
         │                          │
@@ -207,6 +213,12 @@ remain independent.
 и сравните итоги с подходящими DNS-ответами и без них.
 
 ## Работа и откат
+
+При переходе через полночь остаётся до восьми подтверждений за предыдущий день.
+В первый час VPS сверяет время и число строк каждого из них с проверенным
+журналом. Повторно обрабатываются только факты новых суток. Дубликат интервала,
+ошибка суммы, устаревшие данные или отсутствие подтверждения блокируют расчёт
+диагностики. Основная публикация и журнал качества независимы.
 
 После каждой пятиминутной выгрузки отдельное задание читает ту же пару
 фактов и свидетельств и сверяет её с журналом качества. Дополнительных

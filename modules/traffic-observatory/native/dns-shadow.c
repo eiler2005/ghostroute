@@ -96,9 +96,26 @@ static bool terminal_refusal(const char *text, int64_t slot_time, bool rotating)
                           !strcmp(end + len - (sizeof(tail)-1), tail)));
 }
 
+/* Keep the opt-in paired clock separate from existing hourly and daily plans. */
+static bool pilot_schedule(const char *plan, bool paired, int64_t first, int64_t *slots, int64_t *boot)
+{
+    char kind[8], extra;
+    int64_t expected;
+    return sscanf(plan, "%7s %" SCNd64 " %" SCNd64 " 0 %" SCNd64 " %c",
+                  kind, &expected, slots, boot, &extra) == 4 &&
+           !strcmp(kind, paired ? "paired" : "cycle") &&
+           (*slots == 288 || (!paired && *slots == 60)) && expected == first &&
+           *boot > 0 && *boot <= INT32_MAX;
+}
+
+static bool dns_slot(int64_t index, bool paired)
+{
+    return paired ? index % 2 == 0 : index % 5 == 2;
+}
+
 #ifndef SHADOW_FIXTURE
 static volatile sig_atomic_t stopped;
-static bool pilot, rotating;
+static bool pilot, rotating, paired;
 static char cycle_plan[96];
 static int64_t epoch, wall;
 static double mono, last;
@@ -285,6 +302,8 @@ static void slot(int lock)
     state = (struct pressure){0};
     reason = NULL;
     unsigned rows = 0;
+    struct usage before, after;
+    unsigned entry_ram = paired && resources(&before) ? before.ram : 0;
     /* Production retains its entire 25 s admission window. A refusal is
      * final only after the observer directory lock has been released. */
     const int64_t wait_until = epoch + (rotating ? 29 : 23);
@@ -341,7 +360,9 @@ static void slot(int lock)
         flock(lock, LOCK_UN);
     }
     if (strcmp(reason, "complete")) rows = 0;
-    printf("%" PRId64 " %s %u %u %u %u\n", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
+    printf("%" PRId64 " %s %u %u %u %u", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
+    if (paired) printf(" %u %u", entry_ram, resources(&after) ? after.ram : 0);
+    putchar('\n');
     fflush(stdout);
 }
 
@@ -349,7 +370,8 @@ int main(int argc, char **argv)
 {
     umask(077);
     if (geteuid() || argc != 2) return 2;
-    rotating = !strcmp(argv[1], "--pilot-cycle");
+    paired = !strcmp(argv[1], "--pilot-paired");
+    rotating = paired || !strcmp(argv[1], "--pilot-cycle");
     pilot = rotating || !strcmp(argv[1], "--pilot-hour");
     if (!pilot && strcmp(argv[1], "--hour")) return 2;
     signal(SIGTERM, stop);
@@ -361,14 +383,11 @@ int main(int argc, char **argv)
     int64_t slots = 12;
     if (rotating) {
         int dir = directory(SHADOW);
-        int64_t expected, boot;
-        char extra;
+        int64_t boot;
         if (dir < 0) return 3;
         close(dir);
         if (!read_private(SHADOW "/plan", cycle_plan, sizeof(cycle_plan), 0) ||
-            sscanf(cycle_plan, "cycle %" SCNd64 " %" SCNd64 " 0 %" SCNd64 " %c",
-                   &expected, &slots, &boot, &extra) != 3 || (slots != 60 && slots != 288) ||
-            expected != first || boot < 1 || boot > INT32_MAX ||
+            !pilot_schedule(cycle_plan, paired, first, &slots, &boot) ||
             llabs(boot - (int64_t)mono - (first - wall)) > 5) return 3;
     }
     int own = directory(ROOT), lock = directory(STATE), facts = directory(FACTS);
@@ -383,7 +402,7 @@ int main(int argc, char **argv)
     printf("start %" PRId64 " %" PRId64 "\n", first, end);
     fflush(stdout);
     for (epoch = first; epoch < end; epoch += 300) {
-        if (rotating && (epoch - first) / 300 % 5 != 2) continue;
+        if (rotating && !dns_slot((epoch - first) / 300, paired)) continue;
         while (!stopped && time(NULL) < epoch && clock_ok(monotonic())) {
             if (rotating && !enabled()) return 4;
             sleep(rotating && epoch - time(NULL) > 5 ? 5 : 1);

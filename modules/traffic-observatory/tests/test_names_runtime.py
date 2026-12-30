@@ -86,7 +86,12 @@ class Runtime(unittest.TestCase):
     def test_daily_handoff(self):
         self.rolling(288, "names-v3")
 
+    def test_paired_handoff(self):
+        self.rolling(288, "names-v4")
+
     def rolling(self, count, header):
+        paired = header == "names-v4"
+        mod, rem = (2, 0) if paired else (5, 2)
         f = self.base / "status"
         f.touch(mode=0o600)
         shell = (OBS / "router/names-pilot").read_text()
@@ -105,14 +110,17 @@ read0=1 write0=2 ops0=3
 counters() { echo 13 14 15; }
 stamp=initial
 """
-        pre += f"slots={count} header={header}\n"
+        lib = lib.replace("/var/lib/misc/dnsmasq.leases", "leases")
+        pre += f"slots={count} header={header} mod={mod} rem={rem}\n"
+        pre += 'extra=" 208000 196000"\n' if paired else 'extra=""\n'
         script = pre + r'''
 idx=0
 while [ "$idx" -lt "$slots" ]; do
   epoch=$((first+idx*300))
   echo "$epoch|v|reason=sampled|facts=2|input_capped=0|dropped_groups=0" >status
-  if [ "$((idx % 5))" -eq 2 ]; then
-    echo "$epoch complete 1 190000 500 1" >>native.log
+  if [ "$idx" = 286 ]; then echo "0 02:00:00:00:00:01 192.0.2.1" >leases; fi
+  if [ "$((idx % mod))" -eq "$rem" ]; then
+    echo "$epoch complete 1 190000 500 1$extra" >>native.log
     mkdir "native/$epoch"
     echo "$epoch|192.0.2.1|198.51.100.1|app.example.invalid|30" >"native/$epoch/lan-dns-shadow.tsv"
   else
@@ -131,8 +139,12 @@ cat export
         self.assertEqual(len(lines), 9)
         epochs = [int(s.split()[1]) for s in lines if s.startswith("@ ")]
         self.assertEqual(epochs, [FIRST + i * 300 for i in range(count - 3, count)])
-        dns = next(i for i in range(count - 3, count) if i % 5 == 2)
+        dns = next(i for i in range(count - 3, count) if i % mod == rem)
         self.assertTrue(any(s.startswith(f"D {FIRST + dns * 300} complete 1 ") for s in lines))
+        if paired:
+            self.assertTrue(any(s.startswith("D ") and s.endswith(" 208000 196000") for s in lines))
+            self.assertEqual([s.split()[-1] for s in lines if s.startswith("@ ")], ["0", "0", "1"])
+            self.assertNotIn("02:00:", result.stdout)
         self.assertTrue(any("app.example.invalid" in s for s in lines))
         self.assertEqual([json.loads(s)["epoch"] for s in lines if s.startswith("{")],
                          [e for e in epochs if e != FIRST + dns * 300])

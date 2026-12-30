@@ -362,6 +362,49 @@ class HostTests(unittest.TestCase):
                 for extra in (tail + other, other + tail):
                     self.assertIsNone(hosts.tcp_hello(packet(extra=extra)[40:-12])[0])
 
+    def test_mail_tls_opt_in_admits_tcp_993_only_and_keeps_443(self):
+        data = packet()[40:]
+        def seg(payload, seq, port=993, sport=23456):
+            frame = bytearray(segment(payload, seq, sport=sport))
+            struct.pack_into("!H", frame, 22, port)
+            return bytes(frame)
+        first, tail = seg(data[:40], 500), seg(data[40:], 540)
+        udp = first[:9] + b"\x11" + first[10:24] + struct.pack("!HHBI", 1208, 0, 0xc3, 1)
+        filt, tcp = Filter(), hosts.TcpHellos()
+        hosts.hello_filter(filt, True, tcp.pending)
+        self.assertEqual(filt.run(first), 0)
+        self.assertIsNone(hosts.host_event(first, {client}, stamp, tcp=tcp))
+        self.assertFalse(tcp.pending)
+        hosts.hello_filter(filt, False, tcp.pending, mail_tls=True)
+        with self.assertRaises(ValueError):
+            hosts.hello_filter(filt, True, mail_tls=True)
+        self.assertEqual(filt.run(udp), 0)
+        self.assertNotEqual(filt.run(first), 0)
+        for port in (465, 8443):
+            self.assertEqual(filt.run(seg(data[:40], 500, port=port)), 0)
+        for pos in (6, 7):
+            frag = bytearray(first)
+            frag[pos] = 1
+            self.assertEqual(filt.run(frag), 0)
+        self.assertIsNone(hosts.host_event(first, {client}, stamp, tcp=tcp, mail_tls=True))
+        hosts.hello_filter(filt, False, tcp.pending, mail_tls=True)
+        self.assertEqual(filt.run(tail + bytes(300)), len(tail))
+        self.assertEqual(filt.run(seg(data[40:], 540, port=443)), 0)
+        self.assertEqual(filt.run(seg(data[40:], 541)), 0)
+        self.assertEqual(filt.run(seg(data[40:], 540, sport=23457)), 0)
+        for pos in (6, 7, 20, 22, 24, 28):
+            wrong = bytearray(tail)
+            wrong[pos] ^= 0x20
+            self.assertEqual(filt.run(wrong), 0)
+        event = hosts.host_event(tail, {client}, stamp + 1, tcp=tcp, mail_tls=True)
+        self.assertEqual(event, (stamp, client, remote, 993, "tcp", 23456, "cdn.example.invalid"))
+        self.assertFalse(tcp.pending)
+        hosts.hello_filter(filt, False, tcp.pending, mail_tls=True)
+        self.assertEqual(filt.run(tail), 0)
+        self.assertNotEqual(filt.run(segment(data[:40], 500)), 0)
+        self.assertEqual(hosts.host_event(packet(), {client}, stamp, mail_tls=True),
+                         (stamp, client, remote, 443, "tcp", 23456, "cdn.example.invalid"))
+
     def test_filter_admits_only_the_next_tcp_segment_and_bounds_its_length(self):
         tcp, filt = hosts.TcpHellos(), Filter()
         data = packet()[40:]

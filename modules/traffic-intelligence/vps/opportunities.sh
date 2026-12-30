@@ -47,9 +47,14 @@ case "$*" in
                 slots=$(cat "$here/pilot/slots")
                 case "$slots" in 60|288) ;; *) exit 1 ;; esac
             fi
+            pattern=cycle
+            if [ -f "$here/pilot/pattern" ]; then
+                pattern=$(cat "$here/pilot/pattern")
+                [ "$pattern" = paired ] && [ "$slots" = 288 ] || exit 1
+            fi
             end=$((first + slots * 300))
             # Keep the mail/UDP cutoff even once the temporary permission expires.
-            set -- --env NAMES_PILOT_PATTERN=cycle --env "NAMES_PILOT_SLOTS=$slots" --env "NAMES_PILOT_FIRST=$first" "$@"
+            set -- --env "NAMES_PILOT_PATTERN=$pattern" --env "NAMES_PILOT_SLOTS=$slots" --env "NAMES_PILOT_FIRST=$first" "$@"
             if [ "$now" -ge "$first" ] && [ "$now" -lt "$((end + 1800))" ]; then
                 staging=$(mktemp -d /run/ghostroute-names.XXXXXXXX)
                 trap 'rm -f "$staging/batch"; rmdir "$staging"' EXIT

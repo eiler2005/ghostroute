@@ -39,6 +39,23 @@ static void test_deadlines(void)
 
 int main(void)
 {
+    int64_t slots, boot;
+    assert(pilot_schedule("paired 360 288 0 90\n", true, 360, &slots, &boot));
+    assert(slots == 288 && boot == 90);
+    assert(pilot_schedule("cycle 360 60 0 91", false, 360, &slots, &boot));
+    assert(pilot_schedule("cycle 360 288 0 91", false, 360, &slots, &boot));
+    assert(!pilot_schedule("paired 360 60 0 90", true, 360, &slots, &boot));
+    assert(!pilot_schedule("cycle 360 288 0 90", true, 360, &slots, &boot));
+    assert(!pilot_schedule("paired 361 288 0 90", true, 360, &slots, &boot));
+    assert(!pilot_schedule("paired 360 288 0 90 x", true, 360, &slots, &boot));
+    assert(!pilot_schedule("paired 360 288 1 90", true, 360, &slots, &boot));
+    int count = 0, old = 0;
+    for (int i = 0; i < 288; i++) {
+        assert(dns_slot(i, true) == !(i & 1));
+        count += dns_slot(i, true);
+        old += dns_slot(i, false);
+    }
+    assert(count == 144 && old == 58);
     test_deadlines();
     assert(refused("360:start_memory\n", 360));
     assert(!refused("60:start_memory\n", 360));
