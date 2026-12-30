@@ -6,6 +6,21 @@ The router records short-lived metadata. The private analysis worker on the VPS
 compares that evidence with the same verified flow bytes. Console, production DNS,
 routing and the production application catalog have no input from this experiment.
 
+The [native primary day](../../traffic-observatory/docs/guarded-dns.md#native-primary-day)
+is a separate, mutually exclusive production experiment. Its verified evidence
+enters the ordinary feed. Compare its clock window with the preceding release
+history, including unanswered starts and the largest flows. To end an
+interrupted comparison, preserve its report and select a checked release
+with `pilot/retired` containing `closed` and no `pilot/first`.
+This keeps earlier service estimates closed without pulling a pilot batch.
+
+[Суточная замена сборщика](../../traffic-observatory/docs/guarded-dns.md#нативный-сборщик-на-сутки)
+работает отдельно от диагностических пилотов. Её результаты проверяют по
+штатной истории выпуска с учётом времени, пропусков и состава трафика.
+При досрочном завершении сохраните отчёт и выберите проверенную сборку
+с отметкой `closed` в `pilot/retired` без `pilot/first`. Сборка не читает
+временные данные и сохраняет ограничение прежних оценок по сервисам.
+
 ## Traffic Intelligence 2.3 · Paired day
 
 Select one pattern per run. Use `--paired`, `overlay(..., slots=288)`,

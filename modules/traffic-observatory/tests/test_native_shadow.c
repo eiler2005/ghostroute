@@ -5,6 +5,13 @@
 
 static void test_deadlines(void)
 {
+    assert(primary_schedule("native 360 288 0 120\n", 360, 120));
+    assert(primary_schedule("native 360 288 0 120\n", 360 + 86399, 120 + 86399));
+    assert(!primary_schedule("native 360 288 0 120\n", 360 + 86400, 120 + 86400));
+    assert(!primary_schedule("native 360 288 0 120\n", 360, 150));
+    assert(!primary_schedule("native 360 288 0 120\n", 359, 119));
+    assert(!primary_schedule("native 360 288 0 120\nx", 360, 120));
+    assert(!primary_schedule("paired 360 288 0 120\n", 360, 120));
     const char *fmt = "{\"epoch\":%ld,\"outcome\":\"skipped\",\"reason\":\"start_memory\","
         "\"rows\":null,\"handoff\":{},\"start_s\":%s,\"stop_s\":%s,\"admission\":{},"
         "\"batch\":null,\"candidate\":null}\n";

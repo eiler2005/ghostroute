@@ -1,0 +1,181 @@
+"""Temporary DNS primary. Imported only by the already running event listener."""
+import fcntl
+import os
+import signal
+import stat
+import time
+
+ROOT = "/tmp/ghostroute-native-dns"
+SHADOW = "/tmp/ghostroute-tcp-shadow"
+LEASES = "/var/lib/misc/dnsmasq.leases"
+BINARY = ROOT + "/dns-shadow"
+
+
+def load_batch(src, count, epoch, leases, check):
+    import ipaddress
+    import re
+
+    if type(count) is not int or not 0 <= count <= 6000:
+        raise ValueError("count")
+    rows = set()
+    previous = None
+    for index in range(count):
+        if not index % 64:
+            check()
+        line = src.readline(321)
+        if len(line) > 320 or not line.endswith(b"\n"):
+            raise ValueError("truncated")
+        ts, client, remote, name, ttl = line[:-1].decode("ascii").split("|")
+        if (not ts.isdigit() or len(ts) > 10 or not epoch <= int(ts) < epoch + 291
+                or not ttl.isdigit() or len(ttl) > 3 or int(ttl) > 600 or client not in leases
+                or len(name) > 253 or "." not in name or not name.rsplit(".", 1)[1][:1].isalpha()
+                or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                           for part in name.split("."))):
+            raise ValueError("bad row")
+        address = ipaddress.IPv4Address(remote)
+        key = int(ts), client, remote, name
+        if not address.is_global or address.is_multicast or (previous and key <= previous):
+            raise ValueError("destination or order")
+        previous = key
+        rows.add((*key, int(ttl)))
+    if src.read(1):
+        raise ValueError("unaccounted data")
+    return rows
+
+
+def receipt(line, epoch):
+    if not line.endswith(b"\n") or line.count(b"\n") != 1 or len(line) > 128:
+        raise ValueError("missing receipt")
+    stamp, reason, *numbers = line.decode("ascii").split()
+    if (stamp != str(epoch) or len(numbers) != 4 or
+            not all(v.isdigit() and len(v) <= 10 for v in numbers)):
+        raise ValueError("bad receipt")
+    n, ram, peak, wait = map(int, numbers)
+    if reason == "complete":
+        if not (0 <= n <= 6000 and ram >= 150 * 1024 and 0 < peak <= 5120 and wait <= 100):
+            raise ValueError("unsafe capture")
+    elif n or reason not in ("start_memory", "memory", "load", "rss_limit", "iowait",
+                             "kernel_drops", "no_leases", "capture_limit", "observer_error"):
+        raise ValueError("capture failed")
+    return reason, n, ram, peak, wait
+
+
+def version(info):
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
+class NativeDNS:
+    """The native process sees the same open lease generation as the parent."""
+    pid = None
+    pipe = None
+    src = None
+
+    def __init__(self, epoch, dns, plan):
+        self.epoch, self.dns, self.plan = epoch, dns, plan
+        self.slot = ROOT + "/" + str(epoch)
+        self.tsv = self.slot + "/lan-dns-shadow.tsv"
+        self.guard = dns["GuardedDNS"](epoch)
+
+    def verify(self):
+        self.guard.configuration()
+        if (not os.path.samestat(self.plan, os.lstat(SHADOW + "/plan"))
+                or self.plan.st_ctime_ns != os.lstat(SHADOW + "/plan").st_ctime_ns
+                or os.path.lexists(SHADOW + "/stop") or os.path.lexists(ROOT + "/stop")):
+            raise ValueError("inactive")
+
+    def start(self):
+        dns = self.dns
+        self.verify()
+        self.guard.confirm_facts()
+        os.close(dns["directory_fd"](ROOT))
+        binary = os.lstat(BINARY)
+        if binary.st_uid or binary.st_mode != (stat.S_IFREG | 0o700) or binary.st_nlink != 1:
+            raise ValueError("binary")
+        self.src = open(LEASES, encoding="ascii", errors="replace")
+        info = os.fstat(self.src.fileno())
+        self.generation = version(info)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+            raise ValueError("leases")
+        self.leases = dns["lease_map"](self.src, self.epoch, 291)
+        os.mkdir(self.slot, 0o700)
+        self.created = True
+        self.pipe, write = os.pipe()
+        try:
+            # stdout is one bounded status line. The leases must stay open in
+            # the parent until publication. Its other fds are close-on-exec.
+            actions = [(os.POSIX_SPAWN_DUP2, self.src.fileno(), 3),
+                       (os.POSIX_SPAWN_DUP2, write, 1)]
+            self.pid = os.posix_spawn(BINARY, [BINARY, "--primary"], {"LC_ALL": "C"},
+                                      file_actions=actions)
+        finally:
+            os.close(write)
+        self.guard.row["start_s"] = int(time.time()) - self.epoch
+
+    def capture(self, path):
+        dns = self.dns
+        self.verify()
+        if not self.pid or not self.epoch + 291 <= time.time() < self.epoch + 298:
+            raise ValueError("incomplete")
+        done, status = os.waitpid(self.pid, os.WNOHANG)
+        if not done:
+            raise ValueError("late")
+        self.pid = None
+        if status:
+            raise ValueError("native reader")
+        os.set_blocking(self.pipe, False)
+        reason, count, ram, peak, wait = receipt(os.read(self.pipe, 129), self.epoch)
+        guard = self.guard
+        guard.row.update(min_ram_kib=ram, peak_rss_kib=peak, native_rss_kib=peak,
+                         max_iowait_pct=wait)
+        if reason != "complete":
+            raise dns["GuardStopped"](reason)
+        guard.check(force=True)
+        if version(os.fstat(self.src.fileno())) != self.generation:
+            raise ValueError("leases changed in place")
+        with open(self.tsv, "rb", opener=dns["private_file"]) as f:
+            info = os.fstat(f.fileno())
+            if not dns["private_info"](info) or not self.epoch + 291 <= info.st_mtime < self.epoch + 294:
+                raise ValueError("stale capture")
+            rows = load_batch(f, count, self.epoch, self.leases, guard.check)
+        now = int(time.time())
+        final = dns["read_leases"](now, 0)
+        self.verify()
+        guard.check(force=True)
+        return dns["publish_observations"](path, rows, self.epoch, now, self.leases, final,
+                                           guard.check, guard.prepare_commit)
+
+    def close(self):
+        if self.pid:
+            try:
+                if not os.waitpid(self.pid, os.WNOHANG)[0]:
+                    os.kill(self.pid, signal.SIGKILL)
+                    os.waitpid(self.pid, 0)
+            except (ChildProcessError, ProcessLookupError):
+                pass
+            self.pid = None
+        if self.pipe is not None:
+            os.close(self.pipe)
+            self.pipe = None
+        if self.src:
+            self.src.close()
+        if self.created:
+            self.created = False
+            for path in (self.tsv, self.tsv + ".tmp"):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+            os.rmdir(self.slot)
+
+    created = False
+
+    def finish(self):
+        # The child has a hard deadline before the listener finishes. Do not
+        # wait on an incomplete capture under the production publisher lock.
+        lock = self.dns["directory_fd"](self.dns["STATE"])
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.guard.capture = self.capture
+            self.guard.run()
+        finally:
+            os.close(lock)

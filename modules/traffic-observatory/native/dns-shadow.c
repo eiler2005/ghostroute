@@ -1,5 +1,5 @@
-/* RAM-only diagnostic with a fixed deadline. Never starts the production DNS reader
- * or publishes its evidence. Only a fresh startup refusal opens a slot. */
+/* Fixed-deadline RAM capture. Diagnostic modes require a refusal. In the
+ * opt-in native day the existing event listener owns publication. */
 #define _GNU_SOURCE
 #include "lan-dns-answers.h"
 #include <errno.h>
@@ -15,6 +15,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #ifndef SHADOW_FIXTURE
+#include <sys/prctl.h>
 #include <sys/sysmacros.h>
 #include <sys/vfs.h>
 #endif
@@ -108,6 +109,16 @@ static bool pilot_schedule(const char *plan, bool paired, int64_t first, int64_t
            *boot > 0 && *boot <= INT32_MAX;
 }
 
+static bool primary_schedule(const char *plan, int64_t at, int64_t uptime)
+{
+    int64_t first, boot;
+    int n = 0;
+    if (sscanf(plan, "native %" SCNd64 " 288 0 %" SCNd64 "%n", &first, &boot, &n) != 2 ||
+        !n || strcmp(plan + n, "\n") || first <= 0 || first > at || first % 300 != 60 ||
+        at - first >= 86400 || boot < 0 || boot > uptime) return false;
+    return llabs(uptime - boot - (at - first)) <= 5;
+}
+
 static bool dns_slot(int64_t index, bool paired)
 {
     return paired ? index % 2 == 0 : index % 5 == 2;
@@ -115,7 +126,7 @@ static bool dns_slot(int64_t index, bool paired)
 
 #ifndef SHADOW_FIXTURE
 static volatile sig_atomic_t stopped;
-static bool pilot, rotating, paired;
+static bool pilot, rotating, paired, primary;
 static char cycle_plan[96];
 static int64_t epoch, wall;
 static double mono, last;
@@ -186,6 +197,13 @@ static bool enabled(void)
         if (!missing(SHADOW "/stop") || !read_private(SHADOW "/plan", plan, sizeof(plan), 0) ||
             strcmp(plan, cycle_plan)) return false;
     } else if (!missing(SHADOW)) return false;
+    if (primary) {
+        char beat[32];
+        long long at;
+        if (!read_private(SHADOW "/alive", beat, sizeof(beat), 0) ||
+            sscanf(beat, "%lld", &at) != 1 || at <= 0 ||
+            monotonic() < at || monotonic() - at > 45) return false;
+    }
     if (stopped || !read_private(MODE, mode, sizeof(mode), 0) || strcmp(mode, "dns\n")) return false;
     for (size_t i = 0; i < sizeof(blocks) / sizeof(*blocks); i++)
         if (!missing(blocks[i])) return false;
@@ -251,6 +269,17 @@ static bool resources(struct usage *u)
     if (getloadavg(load, 2) != 2 || getrusage(RUSAGE_SELF, &ru) ||
         ru.ru_maxrss < 0 || ru.ru_maxrss > UINT_MAX) return false;
     u->peak = (unsigned)ru.ru_maxrss;
+    if (primary) {
+        /* On Linux ru_maxrss includes the Python image before exec. VmHWM
+         * belongs to this image and still captures its transient peaks. */
+        f = fopen("/proc/self/status", "r");
+        if (!f) return false;
+        u->peak = 0;
+        while (fgets(line, sizeof(line), f))
+            if (sscanf(line, "VmHWM: %u kB", &u->peak) == 1) break;
+        fclose(f);
+        if (!u->peak) return false;
+    }
     u->load = load[0] > load[1] ? load[0] : load[1];
     return true;
 }
@@ -366,6 +395,51 @@ static void slot(int lock)
     fflush(stdout);
 }
 
+/* The parent passes one open lease file on fd 3. It checks its version
+ * afterwards, then independently re-reads current ownership by pathname.
+ * No DNS traffic, token or lease identifier crosses the receipt pipe. */
+static int primary_slot(void)
+{
+    pid_t parent = getppid();
+    if (parent <= 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) return 3;
+    epoch = wall - (wall - 60) % 300;
+    if (wall - epoch > 23) return 3;
+    alarm((unsigned)(epoch + 294 - wall));
+    rotating = true;
+    int dir = directory(SHADOW), lock = directory(STATE), root = directory(ROOT);
+    struct rlimit mem = {6 * 1024 * 1024, 6 * 1024 * 1024}, core = {0, 0};
+    struct stat input;
+    if (dir < 0 || lock < 0 || root < 0 || fstat(3, &input) || !S_ISREG(input.st_mode) ||
+        setrlimit(RLIMIT_CORE, &core) || setrlimit(RLIMIT_AS, &mem) ||
+        !read_private(SHADOW "/plan", cycle_plan, sizeof(cycle_plan), 0) ||
+        !primary_schedule(cycle_plan, wall, (int64_t)mono) ||
+        !enabled() || !storage_ok(true) || errors || flock(lock, LOCK_EX | LOCK_NB)) return 3;
+    char data[4096], out[192];
+    if (!read_private(FACTS "/lan-flow-facts.status", data, sizeof(data), epoch) ||
+        (!strstr(data, "|reason=sampled|") && !strstr(data, "|reason=no_new_deltas|"))) return 3;
+    snprintf(out, sizeof(out), ROOT "/%" PRId64 DNS_FILE, epoch);
+    last = monotonic();
+    if (!resources(&prev)) return 3;
+    unsigned rows = 0;
+    usleep(1050000);
+    if (!check()) {
+        if (time(NULL) >= epoch + 25) return 3;
+        int rc = dns_capture("br0", "/proc/self/fd/3", out, epoch + 291, check, &rows);
+        if (!reason) {
+            if (rc == DNS_OK && time(NULL) >= epoch + 291 && time(NULL) < epoch + 294 &&
+                enabled() && clock_ok(monotonic()) && storage_ok(false)) reason = "complete";
+            else if (rc == DNS_DROPS) reason = "kernel_drops";
+            else if (rc == DNS_LEASES) reason = "no_leases";
+            else if (rc == DNS_LIMIT) reason = "capture_limit";
+            else reason = "observer_error";
+        }
+    }
+    if (!reason) return 3;
+    if (strcmp(reason, "complete")) rows = 0;
+    printf("%" PRId64 " %s %u %u %u %u\n", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
+    return fflush(stdout) ? 3 : 0;
+}
+
 int main(int argc, char **argv)
 {
     umask(077);
@@ -373,12 +447,14 @@ int main(int argc, char **argv)
     paired = !strcmp(argv[1], "--pilot-paired");
     rotating = paired || !strcmp(argv[1], "--pilot-cycle");
     pilot = rotating || !strcmp(argv[1], "--pilot-hour");
-    if (!pilot && strcmp(argv[1], "--hour")) return 2;
+    primary = !strcmp(argv[1], "--primary");
+    if (!primary && !pilot && strcmp(argv[1], "--hour")) return 2;
     signal(SIGTERM, stop);
     signal(SIGINT, stop);
     mono = monotonic();
     wall = time(NULL);
     if (mono < 0 || wall < 1) return 3;
+    if (primary) return primary_slot();
     int64_t first = wall - (wall - 60) % 300 + 300;
     int64_t slots = 12;
     if (rotating) {

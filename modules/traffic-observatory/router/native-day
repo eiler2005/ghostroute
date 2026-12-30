@@ -1,0 +1,189 @@
+#!/bin/sh
+# One production observation day. A lost heartbeat falls back on the next poll.
+set -eu
+umask 077
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH
+root=/tmp/ghostroute-native-day
+native=/tmp/ghostroute-native-dns
+shadow=/tmp/ghostroute-tcp-shadow
+state=/tmp/ghostroute-lan-flow
+evidence=/tmp/ghostroute-traffic-evidence
+scripts=/jffs/scripts
+files="lan-flow-hosts.py lan-tcp-shadow.py lan-flow-events.py cron-traffic-evidence"
+
+private() {
+    [ ! -L "$1" ] && ls -ldn "$1" | awk 'NR==1 && $1=="drwx------" && $3==0 {ok=1} END{exit !ok}'
+}
+release() {
+    if [ "$1" -ef "$2" ]; then umount "$2" || return 1; fi
+    [ ! "$1" -ef "$2" ]
+}
+cleanup() {
+    trap - EXIT INT TERM
+    set +e
+    : >stop
+    [ ! -e own-shadow ] || ! private "$shadow" || : >"$shadow/stop"
+    [ ! -e own-native ] || ! private "$native" || : >"$native/stop"
+    ok=1
+    for name in cron-traffic-evidence lan-flow-events.py lan-tcp-shadow.py lan-flow-hosts.py; do
+        release "$name" "$scripts/$name" || ok=0
+    done
+    sha256sum -c original.sha >/dev/null 2>&1 || ok=0
+    printf 'end %s %s restored=%s\n' "$(date +%s)" "$why" "$ok" >>report
+    if [ "$ok" != 1 ]; then exit 1; fi
+    sleep 3
+    if [ -e own-shadow ] && private "$shadow"; then
+        rm -f "$shadow"/[0-9]*.json "$shadow"/[0-9]*.json.tmp "$shadow"/alive "$shadow"/new \
+            "$shadow"/stop "$shadow"/plan "$shadow"/lan-native-day.py
+        rmdir "$shadow"
+    fi
+    if [ -e own-native ] && private "$native"; then
+        for slot in "$native"/[0-9]*; do
+            if private "$slot" 2>/dev/null; then
+                rm -f "$slot/lan-dns-shadow.tsv" "$slot/lan-dns-shadow.tsv.tmp"
+                rmdir "$slot"
+            fi
+        done
+        rm -f "$native/stop" "$native/dns-shadow"
+        rmdir "$native"
+    fi
+    # Retain only a small private summary of result codes and resource counts.
+    mv report "/tmp/ghostroute-native-day-$first.log"
+    rm -f ready start stop own-native own-shadow dns-shadow lan-native-day.py $files original.sha payload.sha native-day
+    rmdir "$root"
+}
+check_health() {
+    now=$(date +%s)
+    IFS=' .' read -r up rest </proc/uptime
+    skew=$((now-first-(up-boot)))
+    [ "$skew" -ge -5 ] && [ "$skew" -le 5 ] && [ "$up" -lt "$((boot+86490))" ] || return 1
+    [ ! -e stop ] && [ ! -L stop ] && [ "$root" -ef . ] || return 1
+    [ "$(cat /sys/fs/ext4/sda1/errors_count)" = 0 ] || return 1
+    [ "$(cat /jffs/configs/traffic-name-observer)" = dns ] || return 1
+    for name in dnsmasq dnscrypt-proxy sing-box sing-box-atls xray caddy-channel-d-naiveproxy; do
+        pidof "$name" >/dev/null || {
+            [ "$name" = caddy-channel-d-naiveproxy ] && grep -qx caddy-channel-d /proc/[0-9]*/comm 2>/dev/null || return 1
+        }
+    done
+    ram=$(awk '/^MemAvailable:/{ram=$2} /^SwapTotal:/{ok=$2==0} END{if (!ok || ram<102400) exit 1; print ram}' /proc/meminfo) || return 1
+    if [ "$ram" -lt 131072 ]; then
+        [ "$low" != 0 ] || low=$up
+        [ "$((up-low))" -lt 10 ] || return 1
+    else
+        low=0
+    fi
+}
+beat() {
+    check_health || return 1
+    printf '%s\n' "$up" >"$shadow/new" && mv -f "$shadow/new" "$shadow/alive"
+}
+wait_to() {
+    while :; do
+        beat || return 1
+        left=$(($1-now))
+        [ "$left" -gt 0 ] || break
+        [ "$left" -le 15 ] || left=15
+        [ "$low" = 0 ] || left=2
+        sleep "$left"
+    done
+}
+# One primary poll must be fresh. No partial or clipped handoff is a success.
+poll() {
+    sample=$(awk -F'|' -v previous="$stamp" '
+        NR==1 && $1!=previous && $3~/^reason=(sampled|no_new_deltas)$/ {
+            for(i=4;i<=NF;i++) {
+                if ($i=="input_capped=0") a++
+                if ($i=="dropped_groups=0") b++
+            }
+            if (a==1 && b==1) print $1
+        }' "$state/lan-flow-facts.status")
+    [ -n "$sample" ] || return 1
+    stamp=$sample
+}
+summary() {
+    awk -v epoch="$epoch" '
+        function field(k,v) {
+            if (!match($0,"\"" k "\":\"?[a-z0-9_]+")) return "-"
+            v=substr($0,RSTART,RLENGTH)
+            sub(/^[^:]*:"?/, "", v)
+            return v
+        }
+        NR==1 && length($0)<=2048 && field("epoch")==epoch && field("native_rss_kib")~/^[0-9]+$/ {
+            reason=field("reason")
+            if (field("outcome")=="complete") reason="complete"
+            if (reason!~/^(complete|start_memory|memory|iowait|load|kernel_drops|capture_limit|no_leases|observer_error)$/) reason="failure"
+            print reason,field("native_rss_kib"),field("peak_rss_kib"),field("min_ram_kib"),field("rows")
+            ok=1
+        }
+        END{if(!ok) print "missing 0 0 0 0"}
+    ' "$evidence/lan-dns-guard.status.json" 2>/dev/null || :
+}
+grade() {
+    case "$1" in
+        complete) faults=0; pressure=0 ;;
+        start_memory|memory|iowait|load) faults=0; pressure=$((pressure+1)) ;;
+        *) faults=$((faults+1)) ;;
+    esac
+    [ "$faults" -lt 2 ] && [ "$pressure" -lt 6 ]
+}
+# No second interpreter is started here. The native worker rechecks
+# its own admission after the event listener has loaded.
+admit() {
+    [ "$ram" -ge 184320 ] && awk '$1<=6 && $2<=6{ok=1} END{exit !ok}' /proc/loadavg
+}
+run() {
+    cd "$root"
+    private . && [ "$(pwd -P)" = "$root" ] && [ ! -e stop ] || exit 1
+    read -r first boot expected <start
+    [ "$((first%300))" = 60 ] && [ "$expected" = "$(cat /proc/sys/kernel/random/boot_id)" ] || exit 1
+    low=0 faults=0 pressure=0
+    check_health && [ "$now" -ge "$((first-290))" ] && [ "$now" -lt "$((first-35))" ] || exit 1
+    admit || exit 1
+    for path in "$native" "$shadow" /tmp/ghostroute-name-trial /tmp/ghostroute-name-v2 /tmp/ghostroute-names-pilot /tmp/ghostroute-paired-next "/tmp/ghostroute-native-day-$first.log"; do
+        [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
+    done
+    sha256sum -c original.sha >/dev/null
+    sha256sum -c payload.sha >/dev/null
+    why=setup
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
+    printf 'start %s %s\n' "$first" "$((first+86400))" >report
+    mkdir "$native"
+    : >own-native
+    mkdir "$shadow"
+    : >own-shadow
+    mv dns-shadow "$native/"
+    mv lan-native-day.py "$shadow/"
+    for name in $files; do
+        mount -o bind "$name" "$scripts/$name"
+        [ "$name" -ef "$scripts/$name" ] || exit 1
+    done
+    beat
+    printf 'native %s 288 0 %s\n' "$first" "$boot" >"$shadow/plan"
+    stamp=$(cut -d'|' -f1 "$state/lan-flow-facts.status")
+    : >ready
+    why=health
+    wait_to "$((first+40))"
+    poll || { why=accounting; exit 1; }
+    idx=0
+    while [ "$idx" -lt 288 ]; do
+        epoch=$((first+idx*300))
+        wait_to "$((epoch+340))"
+        poll || { why=accounting; exit 1; }
+        set -- $(summary)
+        [ "$#" = 5 ] || set -- missing 0 0 0 0
+        tls=missing
+        file="$shadow/$epoch.json"
+        if [ -f "$file" ] && [ ! -L "$file" ]; then
+            tls=$(awk 'NR==1 && match($0,/"reason":"[a-z_]+"/) {print substr($0,RSTART+10,RLENGTH-11)}' "$file")
+            rm -f "$file"
+        fi
+        printf '%s %s %s %s %s %s %s\n' "$epoch" "$1" "$2" "$3" "$4" "$5" "$tls" >>report
+        grade "$1" || { why=reader; exit 1; }
+        idx=$((idx+1))
+    done
+    why=finished
+}
+[ "$#" = 1 ] && [ "$1" = --day ] || exit 64
+run

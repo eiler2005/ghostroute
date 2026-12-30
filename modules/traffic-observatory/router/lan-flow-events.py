@@ -566,6 +566,86 @@ def v2_transition_veto(now, peers, opt_in):
         return {}, {}
 
 
+NATIVE_SHADOW = "/tmp/ghostroute-tcp-shadow"
+
+
+def native_host_rows(now, witnessed, starts, opt_in, events, baseline):
+    base = NATIVE_SHADOW
+    offset = (int(now) - 60) % 300
+    slot = int(now) - offset
+    if not opt_in or offset > 30 or not witnessed or not path_present(base + "/plan"):
+        return []
+    try:
+        if not complete_batch(events, baseline, now):
+            return []
+
+        def enabled():
+            return (dns_opt_in() == opt_in and not observers_disabled(PRODUCTION_EVIDENCE)
+                    and not path_present(NAME_TRIAL) and not path_present(NAME_V2) and not path_present(base + "/stop"))
+
+        if not enabled() or not trusted_reader(DNS_READER):
+            return []
+        directory = os.lstat(base)
+        if directory.st_uid or directory.st_mode != (stat.S_IFDIR | 0o700):
+            return []
+        with open(base + "/plan", "rb", opener=nofollow) as source:
+            plan_version = private_file_version(os.fstat(source.fileno()))
+            plan = source.read(97)
+            match = re.fullmatch(rb"native ([0-9]{1,10}) 288 0 ([0-9]{1,10})\n", plan)
+            if not match or plan_version[-2] < opt_in[-2]:
+                return []
+            first, boot = map(int, match.groups())
+        epoch = slot - 300
+        uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
+        if (first % 300 != 60 or not first <= epoch < first + 86400
+                or abs(uptime - boot - (now - first)) > 5):
+            return []
+        import json
+        path = f"{base}/{epoch}.json"
+        with open(path, "rb", opener=nofollow) as source:
+            info = os.fstat(source.fileno())
+            version = private_file_version(info)
+            if (not recent_handoff(info, now) or info.st_size > 256 * 1024
+                    or info.st_mtime_ns < opt_in[-2]):
+                return []
+            receipt = json.loads(source.read(256 * 1024 + 1))
+            if (receipt["version"] != 1 or receipt["epoch"] != epoch or receipt["api_reads"] != 0
+                    or receipt["status"] != "complete" or receipt["reason"] != "ok"
+                    or not isinstance(receipt["records"], list) or len(receipt["records"]) > 512):
+                return []
+            records = {row["key"]: row for row in receipt["records"]}
+            if not records or len(records) != len(receipt["records"]):
+                return []
+            candidates, tokens = {}, {}
+            for key, born in witnessed.items():
+                if key[3] != "tcp" or key[2] not in ("443", "993") or not epoch <= born < slot:
+                    continue
+                stream = hashlib.sha256("|".join((*key, starts[key][0], str(born))).encode("ascii")).hexdigest()[:16]
+                if stream not in records:
+                    continue
+                record = records[stream]
+                at, host, lease = record["at"], record["host"], record["lease"]
+                proof = hashlib.sha256("|".join((*key[:4], stream, str(born))).encode("ascii")).hexdigest()
+                if (stream in candidates or record["source"] != "tls" or record["proof"] != proof
+                        or type(record["born"]) is not int or record["born"] != born
+                        or type(at) is not int or not epoch <= at <= info.st_mtime or abs(at-born) > 3
+                        or not isinstance(host, str) or not host or hostname(host) != host
+                        or not re.fullmatch(r"[a-f0-9]{64}", lease)):
+                    return []
+                tokens.setdefault(key[0], set()).add(bytes.fromhex(lease))
+                candidates[stream] = [str(at), *key, host]
+            prefix = f"{epoch}|".encode()
+            owners = current_wire_owners(prefix, tokens, now, DHCP_LEASES, per_ip=True)
+            owners.intersection_update(current_wire_owners(prefix, tokens, now, DHCP_LEASES, per_ip=True))
+            if (file_version(os.fstat(source.fileno())) == version and
+                    file_version(os.lstat(path)) == version and
+                    file_version(os.lstat(base + "/plan")) == plan_version and enabled()):
+                return [row for row in candidates.values() if row[1] in owners and len(tokens[row[1]]) == 1]
+    except (OSError, ValueError, OverflowError, KeyError, TypeError, RecursionError):
+        pass
+    return []
+
+
 def transition_veto(answers, expired, unavailable, born):
     blocked = {(int(ts), name) for ts, name, ttl in expired if ttl <= born - ts <= 600}
     blocked.update((int(ts), name) for ts, name, _ in unavailable)
@@ -692,6 +772,8 @@ def bindings(events, dns_path, hosts_path, now, baseline=""):
     host_rows = ([] if opt_in else trial_host_rows(now, starts)) if production else rows(hosts_path, WIRE_LIMIT)
     if production and opt_in:
         host_rows = v2_host_rows(now, witnessed, opt_in, events, baseline)
+        if not host_rows:
+            host_rows = native_host_rows(now, witnessed, starts, opt_in, events, baseline)
     for row in host_rows:
         key = tuple(row[1:6])
         if len(row) != 7 or key not in starts or not row[0].isdigit():

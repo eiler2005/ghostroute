@@ -165,9 +165,31 @@ if [ "$v2_private" = 1 ] &&
   fi
 fi
 
+# The temporary native primary is owned by the event listener. A dead
+# supervisor or an expired day must fall back even if a bind mount remains.
+native_day() {
+  local root=/tmp/ghostroute-tcp-shadow
+  [ "$facts_ready" = 1 ] && private_directory "$root" &&
+    [ ! -e "$root/stop" ] && [ ! -L "$root/stop" ] &&
+    [ -x /tmp/ghostroute-native-dns/dns-shadow ] &&
+    [ -f "$root/plan" ] && [ ! -L "$root/plan" ] &&
+    [ -f "$root/alive" ] && [ ! -L "$root/alive" ] || return 1
+  awk -v epoch="$epoch" '
+    NR==1 && NF==5 && $1=="native" && $2~/^[0-9]+$/ && $3=="288" &&
+        $4=="0" && $5~/^[0-9]+$/ {first=$2; boot=$5}
+    NR==2 && NF==1 && $1~/^[0-9]+$/ {beat=$1}
+    NR==3 {up=int($1)}
+    END {skew=up-boot-epoch+first
+         exit !(NR==3 && first>0 && first%300==60 && epoch>=first &&
+                epoch-first<86400 && up>=beat && beat>0 && up-beat<=45 &&
+                skew>=-5 && skew<=30)}' "$root/plan" "$root/alive" /proc/uptime 2>/dev/null
+}
+
 # Full deployments also ship the lab readers. Presence alone never opts in.
 if [ "$v2_launch" = 1 ]; then
   GHOSTROUTE_EVIDENCE_DEADLINE=$((epoch + 293)) /opt/bin/python3 -I -S -B "$dns" --guarded-v2 </dev/null >/dev/null 2>&1 &
+elif [ "$v2_active" = 0 ] && native_day; then
+  :
 elif [ "$v2_active" = 0 ] && [ -f "$mode" ] && [ ! -L "$mode" ] &&
      printf 'dns\n' | cmp -s - "$mode"; then
   reason=

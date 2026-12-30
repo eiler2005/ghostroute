@@ -35,6 +35,7 @@ case "${1:-}" in
   --native-dns)
     echo '[traffic/native-dns] Offline DNS differential fixtures and admission limits'
     python3 "$ROOT/modules/traffic-observatory/tests/test_native_dns.py"
+    python3 "$ROOT/modules/traffic-observatory/tests/test_native_day.py"
     ;;
   --dns)
     echo '[traffic/dns] DNS logs, correlation and raw report compatibility'

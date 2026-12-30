@@ -128,6 +128,45 @@ For rollback, pause partial handoffs, wait for the active capture to finish
 and restore the two files in reverse order. Check for orphaned checkpoints
 before enabling partial handoffs again.
 
+## Native primary day
+
+Use this opt-in experiment only after approval and the local native DNS,
+TCP, DNS, accounting and Traffic Intelligence checks. Build the static ARM64
+binary as below. Preserve the active release, the production marker and the
+scheduled job. Stop the diagnostic supervisor and cancel any queued pilot
+before starting the replacement. No diagnostic export or new key is required.
+
+For 288 polls the event listener starts one bounded native DNS worker and
+receives its final status through a pipe. The child reads the inherited lease
+generation and writes only to private tmpfs. The parent rechecks the generation
+and the current owners, then uses the existing TTL, conflict, history and lease
+marker publisher after saving the connection counters. TLS runs in the same
+event loop with netlink priority. Only a verified start, stream identity,
+application server name and stable owner can contribute. A port alone gives no
+credit. There is no partial DNS checkpoint in this mode. The normal five-minute
+feed supplies the existing VPS analyzer and Console. Earlier statistics remain
+in the ledger. A rollback restores the original readers for subsequent polls.
+
+Stage the reviewed files in root-only tmpfs under
+`/tmp/ghostroute-native-day`. The supervisor `native-day --day` checks the
+source and payload manifests and a `start` record containing the first epoch,
+projected boot uptime and boot ID. Use a five-minute sampler boundary and
+180 MiB available for the shell supervisor. The regular additional Python
+reader retains its separate 200 MiB admission. The supervisor temporarily binds the cron script and
+the three listener helpers. The cron schedule and persistent scripts stay
+unchanged. The native worker requires 180 MiB to start, stops below 150 MiB
+or on sustained pressure, and limits its own peak RSS to 5 MiB. Check the
+native high-water mark separately from the listener RSS.
+
+Create `stop` in the supervisor directory for early rollback. An unexpected
+clock or storage change, a missing service, a lost primary poll, critical
+memory pressure, two successive worker faults or six pressure refusals trigger
+rollback. A missing heartbeat returns collection to the regular path on the
+next poll after 45 seconds. The supervisor restores the bind mounts, checks
+original hashes and keeps only aggregate status lines in a private RAM log.
+Check `restored=1`, normal publication, the channel checks and the next
+regular receipt. Never leave the diagnostic and replacement modes armed together.
+
 ## Native observer qualification
 
 The [paired day](../../traffic-intelligence/docs/names-pilot.md) gives the
@@ -167,6 +206,36 @@ opportunity only. They do not prove additional domain coverage. Exclude
 refusals and idle slots from quality comparisons and report them separately.
 
 # Дополнительный сбор DNS
+
+## Нативный сборщик на сутки
+
+Только после согласования и локальных проверок DNS, TCP, учёта и Traffic
+Intelligence. Сохраните прежний выпуск и исходные хеши, остановите
+диагностический пилот и отмените отложенный запуск. Подготовьте статическую
+сборку ARM64 и проверенные файлы в закрытом каталоге tmpfs
+`/tmp/ghostroute-native-day`. Файл `start` содержит первую границу опроса,
+ожидаемое время работы с загрузки и идентификатор загрузки. Перед стартом
+`native-day --day` нужны 180 МиБ доступной памяти. Порог отдельного штатного
+процесса Python остаётся 200 МиБ. Скрипт проверяет контрольные
+суммы и временно подменяет четыре файла через bind mount. Расписание,
+маршруты, настройки DNS и постоянные файлы сохраняются.
+
+В течение 288 опросов обработчик соединений запускает один нативный сборщик
+DNS. Процессу нужны 180 МиБ для запуска, при снижении ниже 150 МиБ или
+длительной нагрузке он завершает наблюдение. Пик его собственной памяти
+ограничен 5 МиБ. Обработчик сначала сохраняет счётчики, затем проверяет
+актуальность аренды и передаёт полную выборку штатному механизму публикации.
+Неполные ответы исключаются. Для TLS проверяются начало соединения,
+идентификатор потока, имя сервера, отсутствие конфликта и владелец адреса.
+Результат попадает в штатный поток данных на VPS. Console читает готовые итоги.
+
+Для досрочного возврата создайте `stop` в каталоге запуска. Автоматический
+возврат срабатывает при сбое времени, USB, служб, базового учёта, критической
+просадке памяти, двух ошибках подряд или шести отказах из-за нагрузки.
+Если сигнал наблюдателя устарел более чем на 45 секунд, очередной опрос
+использует прежний механизм. После возврата проверьте `restored=1` в закрытой
+сводке в RAM, целостность исходных файлов, каналы, следующий опрос и данные
+VPS. Уже опубликованная история сохраняется.
 
 [Пилот v2](traffic-intelligence-v2.md#русский) на время меняет запуск
 дополнительного сборщика. Вне окна действуют описанные ниже пороги.

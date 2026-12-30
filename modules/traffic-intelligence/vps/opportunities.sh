@@ -38,7 +38,13 @@ case "$*" in
             --mount "type=bind,src=$quality,dst=/quality,readonly" \
             --mount "type=bind,src=$store,dst=/out" \
             "ghostroute-traffic-intelligence:$rev" --max-old-space-size=256 "$entry" collect /out /in /quality
-        if [ -f "$here/pilot/first" ]; then
+        # Close an interrupted comparison without reviving the earlier
+        # service-hint experiment or contacting the retired router export.
+        if [ -f "$here/pilot/retired" ]; then
+            test ! -L "$here/pilot/retired" && test ! -e "$here/pilot/first" || exit 1
+            test "$(cat "$here/pilot/retired")" = closed || exit 1
+            set -- --env NAMES_PILOT_PATTERN=cycle "$@"
+        elif [ -f "$here/pilot/first" ]; then
             first=$(cat "$here/pilot/first")
             printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'
             now=$(date +%s)

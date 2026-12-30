@@ -41,10 +41,12 @@ def parse_plan(data):
 
 
 def schedule(data, epoch, uptime):
-    if not data.startswith((b"names ", b"cycle ", b"paired ")):
+    if not data.startswith((b"names ", b"cycle ", b"paired ", b"native ")):
         return (*parse_plan(data), "tcp")
     kind, first, count, errors, boot = data.split()
-    rotating = kind in (b"cycle", b"paired")
+    rotating = kind in (b"cycle", b"paired", b"native")
+    if kind == b"native" and (count != b"288" or errors != b"0"):
+        raise ValueError("invalid native day")
     if kind == b"paired" and count != b"288":
         raise ValueError("invalid paired length")
     if count not in ((b"60", b"288") if rotating else (b"48",)) or not all(n.isdigit() for n in (first, errors, boot)):
@@ -55,6 +57,8 @@ def schedule(data, epoch, uptime):
     if not (0 <= offset < duration and offset % SLOT == 0 and
             abs(uptime - int(boot) - offset) <= 5):
         raise ValueError("outside pilot")
+    if kind == b"native":
+        return start, start + duration, faults, "tcp"
     if kind == b"paired":
         return start, start + duration, faults, ("dns", "tcp")[offset // SLOT % 2]
     if rotating:
@@ -68,7 +72,7 @@ def unchanged(plan):
             info.st_mtime_ns == plan.st_mtime_ns and info.st_size == plan.st_size)
 
 
-def matched(flows, observations, leases, final, epoch, end, protocol="tcp"):
+def matched(flows, observations, leases, final, epoch, end, protocol="tcp", *, owners=False):
     # The key includes the client port, kernel ID and witnessed birth.
     # Neither the local port nor a kernel ID leaves the router.
     matches = {}
@@ -98,6 +102,9 @@ def matched(flows, observations, leases, final, epoch, end, protocol="tcp"):
                     old["at"] = at
         else:
             matches[stream] = dict(key=stream, born=born, at=at, host=name, source=source, proof=proof)
+            if owners:
+                lease_digest = hashlib.sha256(f"{epoch}|{client}|".encode("ascii") + leases[client])
+                matches[stream]["lease"] = lease_digest.hexdigest()
     return [r for k, r in matches.items() if k not in conflicts], len(conflicts)
 
 
@@ -106,6 +113,8 @@ class Trial:
         self.epoch, self.finish_at, self.errors, self.dns, self.plan = epoch, finish, errors, dns, plan
         self.protocol = "tcp"
         self.mail_tls = False
+        self.primary = False
+        self.native = None
         self.sock = None
         self.records = set()
         self.status = dict(version=1, epoch=epoch, starts=0, records=[], status="skipped", reason="unavailable",
@@ -267,6 +276,16 @@ class Trial:
         return False
 
     def finish(self, flows, end):
+        try:
+            self.finish_names(flows, end)
+        finally:
+            if self.native is not None:
+                try:
+                    self.native.finish()
+                finally:
+                    self.native.close()
+
+    def finish_names(self, flows, end):
         # Runs only after the parent has atomically published its normal batch.
         try:
             if self.active and not self.admitted:
@@ -299,7 +318,7 @@ class Trial:
                         chosen = self.selected()
                         final = {ip: mac for ip, mac in final.items() if ip in chosen}
                     if self.active and self.guard(force=True):
-                        records, conflicts = matched(flows, self.records, self.leases, final, self.epoch, int(end), self.protocol)
+                        records, conflicts = matched(flows, self.records, self.leases, final, self.epoch, int(end), self.protocol, owners=self.primary)
                         self.status.update(status="complete", reason="ok", records=records, conflicts=conflicts)
             self.status["starts"] = sum(1 for k, f in flows.items() if k[3] == self.protocol and (self.protocol != "udp" or
                                          (k[0] in getattr(self, "leases", {}) and k[2] == 443)) and f and f[0] in ("open", "close"))
@@ -310,7 +329,7 @@ class Trial:
             with open(path + ".tmp", "xb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as f:
                 f.write(body)
             os.replace(path + ".tmp", path)
-            if self.epoch + SLOT >= self.finish_at and unchanged(self.plan):
+            if not self.primary and self.epoch + SLOT >= self.finish_at and unchanged(self.plan):
                 os.replace(PLAN, ROOT + "/expired")
         except Exception:
             # Missing is a separate outcome. Never emit a partial record.
@@ -325,7 +344,7 @@ def start_trial(start):
         return
     epoch = int(start) - (int(start) - 60) % SLOT
     first, end, errors, protocol = schedule(data, epoch, time.clock_gettime(time.CLOCK_BOOTTIME) - (time.time() - epoch)
-                                           if data.startswith((b"names ", b"cycle ", b"paired ")) else 0)
+                                           if data.startswith((b"names ", b"cycle ", b"paired ", b"native ")) else 0)
     if protocol == "dns":
         return
     if epoch >= end:
@@ -339,7 +358,8 @@ def start_trial(start):
         return
     trial = Trial(epoch, end, errors, dns, info)
     trial.protocol = protocol
-    trial.mail_tls = data.startswith(b"paired ")
+    trial.primary = data.startswith(b"native ")
+    trial.mail_tls = trial.primary or data.startswith(b"paired ")
     policy = dns["GuardedDNS"](epoch)
 
     def enabled():
@@ -350,6 +370,21 @@ def start_trial(start):
             return False
 
     trial.allowed = enabled
+    if trial.primary:
+        # Keep a single interpreter. Even if the TLS socket is stopped, the
+        # DNS worker and its independent pressure checks remain available.
+        beat, _ = dns["read_private"](ROOT + "/alive", 32)
+        if not 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - int(beat) <= 45:
+            return
+        source = ROOT + "/lan-native-day.py"
+        if not dns["private_info"](os.lstat(source)):
+            return
+        trial.native = runpy.run_path(source)["NativeDNS"](epoch, dns, info)
+        try:
+            trial.native.start()
+        except Exception:
+            trial.native.close()
+            return
     try:
         trial.begin()
     except Exception:
