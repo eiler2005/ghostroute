@@ -16,6 +16,7 @@ enum dns_result {
 
 /* Optional, private generation sealed before a resource stop. */
 struct dns_cut {
+    const char *stage;
     int64_t start, end;
     unsigned rows;
     uint64_t inode, size, mtime_ns;

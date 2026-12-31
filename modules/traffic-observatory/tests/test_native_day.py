@@ -20,6 +20,18 @@ shadow = runpy.run_path(str(ROUTER / "lan-tcp-shadow.py"))
 class Batch(unittest.TestCase):
     load = staticmethod(native["load_batch"])
 
+    def test_diagnostic_receipt(self):
+        epoch = 1800000060
+        raw = b"1800000060 observer_error 0 160000 420 1 diag 6 checkpoint 105\n"
+        info = {}
+        result, cut = native["native_result"](raw, epoch, info)
+        self.assertEqual(result[0], "observer_error")
+        self.assertIsNone(cut)
+        self.assertEqual(info, {"dns_code": 6, "dns_stage": "checkpoint", "dns_end_s": 105})
+        for bad in (b"7 checkpoint 105", b"6 checkpoint 300", b"6 unknown 105", b"6 checkpoint 105 extra"):
+            with self.assertRaises(ValueError):
+                native["native_result"](raw.split(b"diag ")[0] + b"diag " + bad + b"\n", epoch, {})
+
     def test_cut_boundaries_are_exact_and_only_pressure_can_offer_one(self):
         for end in range(30, 271, 30):
             data = f"360 iowait 0 165000 2133 20 cut 9 {end} 1 77 41 {360+end}000000000\n".encode()
@@ -341,6 +353,7 @@ class Contract(unittest.TestCase):
     def test_cut_binds_only_to_a_verified_start_and_current_lease(self):
         worker, saved, status = self.run_cut()
         row = json.loads(status.read_text())
+        self.assertEqual((row["dns_origin"], row["dns_stage"]), ("memory", "prefix"))
         self.assertEqual((row["outcome"], row["partial"], row["cut_s"], row["rows"]),
                          ("skipped", True, 60, None))
         self.assertEqual(saved.read_text(), f"{self.epoch+9}|{self.client}|8.8.8.8|fixture.example.invalid|45\n")
@@ -439,6 +452,11 @@ class Contract(unittest.TestCase):
         kill.assert_called_once()
         self.assertFalse(path.exists())
 
+    def test_bad_failure_counters(self):
+        for counters in ("160000 100 101", "160000 999999 3", "0 120 3"):
+            with self.assertRaises(ValueError):
+                native["receipt"](f"{self.epoch} memory 0 {counters}\n".encode(), self.epoch)
+
     def test_terminal_receipt(self):
         line = f"{self.epoch} complete 4 196608 1200 6\n".encode()
         self.assertEqual(native["receipt"](line, self.epoch), ("complete", 4, 196608, 1200, 6))
@@ -516,6 +534,10 @@ wait_to() {
     if [ "$model" != "accounting" ]; then
         printf '%s|ok|reason=sampled|input_capped=0|dropped_groups=0\n' "$now" >"$state/lan-flow-facts.status"
     fi
+    if [ "$model" = hour ]; then
+        printf '{"epoch":%s,"outcome":"complete","reason":"","native_rss_kib":1112,"peak_rss_kib":22444,"min_ram_kib":201000,"rows":4,"dns_stage":"handoff","native_min_kib":205000}\n' "$epoch" >"$evidence/lan-dns-guard.status.json"
+        return
+    fi
     printf '{"epoch":%s,"outcome":"complete","reason":"","native_rss_kib":1112,"peak_rss_kib":22444,"min_ram_kib":201000,"rows":4}\n' "$epoch" >"$evidence/lan-dns-guard.status.json"
     printf '{"reason":"ok"}\n' >"$shadow/$epoch.json"
     if [ "$model" = "late" ] && [ "$idx" = 6 ]; then
@@ -537,7 +559,7 @@ wait_to() {
         if not shutil.which("sha256sum", path="/sbin:/bin:/usr/sbin:/usr/bin"):
             fixtures += '\nsha256sum() { shasum -a 256 "$@"; }\n'
         fixtures += '\nprivate() { [ -d "$1" ] && [ ! -L "$1" ]; }\n'
-        for model, result, slots in (("normal", "finished", 288), ("pressure", "finished", 288), ("health", "health", 0),
+        for model, result, slots in (("hour", "finished", 12), ("normal", "finished", 288), ("pressure", "finished", 288), ("health", "health", 0),
                                      ("late", "health", 6), ("paused_loss", "accounting", 6), ("accounting", "accounting", 0), ("missing", "reader", 2)):
             with self.subTest(model=model):
                 d = self.root.resolve() / model
@@ -564,11 +586,14 @@ wait_to() {
                 import hashlib
                 for folder, target in ((scripts, "original.sha"), (root, "payload.sha")):
                     (root/target).write_text("".join(f"{hashlib.sha256((folder/n).read_bytes()).hexdigest()}  {folder/n}\n" for n in files))
-                run = subprocess.run(["sh", str(root/"native-day"), "--day"], capture_output=True)
+                run = subprocess.run(["sh", str(root/"native-day"), "--hour" if model == "hour" else "--day"], capture_output=True)
                 self.assertEqual(run.returncode, int(result != "finished"), run.stderr[-300:])
                 log = (d/f"ghostroute-native-day-{self.epoch}.log").read_text().splitlines()
                 self.assertTrue(log[-1].endswith(f" {result} restored=1"), log[-1])
                 self.assertEqual(len(log), slots+2)
+                if model == "hour":
+                    self.assertEqual(log[0], f"start {self.epoch} {self.epoch + 3600}")
+                    self.assertTrue(log[1].endswith("handoff - - 205000 -"), log[1])
                 if model == "pressure":
                     self.assertEqual([x.split()[1] for x in log[1:11]], ["memory"]*6 + ["paused"]*3 + ["complete"])
                     self.assertEqual(sum(" paused " in x for x in log), 3)

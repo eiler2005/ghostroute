@@ -161,6 +161,18 @@ to both readers. Test the consumer with the text timestamp from the
 snapshot command line. Check accepted source rows in the next poll as
 well as the capture receipt. A receipt alone cannot prove attribution.
 
+Use the supervisor with `native-day --hour` for a 12-poll diagnostic or
+`native-day --day` for 288 polls. Both use the same resource guards and
+restore the original files after the final accounting check. The private
+summary may append five fields after the DNS cut. They record stage, native
+error code, seconds from the slot start to capture exit, native minimum
+available KiB and original DNS outcome. A dash means unavailable. Code 3
+means socket, 6 output and 7 clock. Code 0 with a failure identifies a
+failed final check. The stage distinguishes checkpoint writes from final
+publication and the Python handoff. The combined minimum includes listener
+checks. An original memory stop can precede a later failure in prefix validation.
+Treat RSS limit violations as worker faults.
+
 Stage the reviewed files in root-only tmpfs under
 `/tmp/ghostroute-native-day`. The supervisor `native-day --day` checks the
 source and payload manifests and a `start` record containing the first epoch,
@@ -234,7 +246,18 @@ Intelligence. Сохраните прежний выпуск и исходные
 `/tmp/ghostroute-native-day`. Файл `start` содержит первую границу опроса,
 ожидаемое время работы с загрузки и идентификатор загрузки. Перед стартом
 `native-day --day` нужны 180 МиБ доступной памяти. Порог отдельного штатного
-процесса Python остаётся 200 МиБ. Скрипт проверяет контрольные
+процесса Python остаётся 200 МиБ. Для диагностики используйте `native-day --hour` на 12 опросов.
+Оба режима возвращают исходные файлы после последней сверки. В закрытой
+сводке после границы DNS могут стоять пять полей. По порядку это этап, код
+нативной ошибки, секунда завершения захвата, минимум доступной памяти в КиБ
+по замерам нативного процесса и его исходный результат. Прочерк означает
+отсутствие значения. Код 3 указывает на сокет, 6 на запись, 7 на часы.
+Код 0 при ошибке означает сбой финальной проверки. Этап позволяет отличить
+запись снимка от публикации и передачи в Python. Общий минимум включает
+замеры обработчика. После остановки по памяти возможна отдельная ошибка
+проверки фрагмента. Превышение лимита RSS считается ошибкой сборщика.
+
+Скрипт проверяет контрольные
 суммы и временно подменяет четыре файла через bind mount. Расписание,
 маршруты, настройки DNS и постоянные файлы сохраняются.
 

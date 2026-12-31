@@ -51,6 +51,8 @@ def receipt(line, epoch):
             not all(v.isdigit() and len(v) <= 10 for v in numbers)):
         raise ValueError("bad receipt")
     n, ram, peak, wait = map(int, numbers)
+    if wait > 100 or peak > 6144 or (not ram and reason not in ("no_leases", "capture_limit", "observer_error")):
+        raise ValueError("invalid resource counters")
     if reason == "complete":
         if not (0 <= n <= 6000 and ram >= 150 * 1024 and 0 < peak <= 5120 and wait <= 100):
             raise ValueError("unsafe capture")
@@ -60,7 +62,25 @@ def receipt(line, epoch):
     return reason, n, ram, peak, wait
 
 
-def native_result(line, epoch):
+def native_result(line, epoch, diagnostics=None):
+    if b" diag " in line:
+        header, _, tail = line.partition(b" diag ")
+        status = receipt(header + b"\n", epoch)
+        fields = tail.split()
+        if (len(line) > 128 or not line.endswith(b"\n") or line.count(b"\n") != 1
+                or status[0] != "observer_error" or len(fields) != 3
+                or fields[0] not in (b"0", b"3", b"6", b"7")
+                or fields[1] not in (b"setup", b"capture", b"checkpoint", b"publish",
+                                     b"deadline", b"disabled", b"clock", b"storage")
+                or not fields[2].isdigit() or len(fields[2]) > 3 or int(fields[2]) >= 298):
+            raise ValueError("diagnostic receipt")
+        code, stage, end = fields
+        if ((code == b"0") != (stage in (b"deadline", b"disabled", b"clock", b"storage"))
+                or (stage in (b"checkpoint", b"publish") and code != b"6")):
+            raise ValueError("diagnostic stage")
+        if diagnostics is not None:
+            diagnostics.update(dns_code=int(code), dns_stage=stage.decode("ascii"), dns_end_s=int(end))
+        return status, None
     header, marker, tail = line.partition(b" cut ")
     if not marker:
         return receipt(line, epoch), None
@@ -128,6 +148,7 @@ class NativeDNS:
         finally:
             os.close(write)
         self.guard.row["start_s"] = int(time.time()) - self.epoch
+        self.guard.row["dns_stage"] = "wait"
 
     def prefix(self, path, cut):
         # Only the existing event listener may turn the sealed, private
@@ -173,6 +194,7 @@ class NativeDNS:
     def capture(self, path):
         dns = self.dns
         self.verify()
+        self.guard.row["dns_stage"] = "wait"
         if not self.pid or not self.epoch + 291 <= time.time() < self.epoch + 298:
             raise ValueError("incomplete")
         done, status = os.waitpid(self.pid, os.WNOHANG)
@@ -182,17 +204,23 @@ class NativeDNS:
         if status:
             raise ValueError("native reader")
         os.set_blocking(self.pipe, False)
-        result, cut = native_result(os.read(self.pipe, 129), self.epoch)
+        self.guard.row["dns_stage"] = "receipt"
+        result, cut = native_result(os.read(self.pipe, 129), self.epoch, self.guard.row)
         reason, count, ram, peak, wait = result
         guard = self.guard
-        guard.row.update(min_ram_kib=ram, peak_rss_kib=peak, native_rss_kib=peak,
-                         max_iowait_pct=wait)
+        previous = guard.row["min_ram_kib"]
+        guard.row.update(dns_origin=reason, native_min_kib=ram, native_rss_kib=peak,
+                         max_iowait_pct=max(guard.row["max_iowait_pct"], wait))
+        if ram:
+            guard.row["min_ram_kib"] = min(previous, ram) if previous is not None else ram
         if reason != "complete" and not cut:
             raise dns["GuardStopped"](reason)
+        guard.row["dns_stage"] = "verify"
         guard.check(force=True)
         if version(os.fstat(self.src.fileno())) != self.generation:
             raise ValueError("leases changed in place")
         if cut:
+            guard.row["dns_stage"] = "prefix"
             self.prefix(path, cut)
             raise dns["GuardStopped"](reason)
         with open(self.tsv, "rb", opener=dns["private_file"]) as f:
@@ -204,6 +232,7 @@ class NativeDNS:
         final = dns["read_leases"](now, 0)
         self.verify()
         guard.check(force=True)
+        guard.row["dns_stage"] = "handoff"
         return dns["publish_observations"](path, rows, self.epoch, now, self.leases, final,
                                            guard.check, guard.prepare_commit)
 

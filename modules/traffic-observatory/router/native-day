@@ -1,5 +1,5 @@
 #!/bin/sh
-# One production observation day. A lost heartbeat falls back on the next poll.
+# One production observation hour or day. A lost heartbeat falls back on the next poll.
 set -eu
 umask 077
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
@@ -114,8 +114,11 @@ summary() {
             if (field("outcome")=="complete" && reason=="-" && field("rows")~/^[0-9]+$/)
                 reason="complete"
             else if (field("outcome")!="skipped" || reason=="complete") reason="failure"
-            if (reason!~/^(complete|start_memory|memory|iowait|load|kernel_drops|capture_limit|no_leases|observer_error)$/) reason="failure"
-            print reason,field("native_rss_kib"),field("peak_rss_kib"),field("min_ram_kib"),field("rows"),field("cut_s")
+            if (reason!~/^(complete|start_memory|memory|iowait|load|kernel_drops|capture_limit|no_leases|rss_limit|observer_error)$/) reason="failure"
+            printf "%s %s %s %s %s %s",reason,field("native_rss_kib"),field("peak_rss_kib"),field("min_ram_kib"),field("rows"),field("cut_s")
+            if (field("dns_stage")~/^[a-z_]+$/)
+                printf " %s %s %s %s %s",field("dns_stage"),field("dns_code"),field("dns_end_s"),field("native_min_kib"),field("dns_origin")
+            print ""
             ok=1
         }
         END{if(!ok) print "missing 0 0 0 0 -"}
@@ -150,7 +153,7 @@ run() {
     why=setup
     trap cleanup EXIT
     trap 'exit 1' INT TERM
-    printf 'start %s %s\n' "$first" "$((first+86400))" >report
+    printf 'start %s %s\n' "$first" "$((first+slots*300))" >report
     mkdir "$native"
     : >own-native
     mkdir "$shadow"
@@ -169,7 +172,7 @@ run() {
     wait_to "$((first+40))"
     poll || { why=accounting; exit 1; }
     idx=0 resume=0
-    while [ "$idx" -lt 288 ]; do
+    while [ "$idx" -lt "$slots" ]; do
         epoch=$((first+idx*300))
         # Decide before the next listener starts. The primary snapshot
         # and the event listener run even in the three quiet intervals.
@@ -179,7 +182,7 @@ run() {
         else
             wait_to "$((epoch+298))"
             set -- $(summary)
-            [ "$#" = 6 ] || set -- missing 0 0 0 0 -
+            [ "$#" = 6 ] || [ "$#" = 11 ] || set -- missing 0 0 0 0 -
             tls=missing
             grade "$1" || why=reader
             if [ "$pressure" -ge 6 ]; then
@@ -200,11 +203,20 @@ run() {
             tls=$(awk 'NR==1 && /"status":"partial"/ {print "partial";exit} NR==1 && match($0,/"reason":"[a-z_]+"/) {print substr($0,RSTART+10,RLENGTH-11)}' "$file")
             rm -f "$file"
         fi
-        printf '%s %s %s %s %s %s %s %s\n' "$epoch" "$1" "$2" "$3" "$4" "$5" "$tls" "$6" >>report
+        printf '%s %s %s %s %s %s %s %s' "$epoch" "$1" "$2" "$3" "$4" "$5" "$tls" "$6" >>report
+        if [ "$#" = 11 ]; then
+            printf ' %s %s %s %s %s' "$7" "$8" "$9" "${10}" "${11}" >>report
+        fi
+        printf '\n' >>report
         [ "$why" != reader ] || exit 1
         idx=$((idx+1))
     done
     why=finished
 }
-[ "$#" = 1 ] && [ "$1" = --day ] || exit 64
+[ "$#" = 1 ] || exit 64
+case "$1" in
+    --hour) slots=12 ;;
+    --day) slots=288 ;;
+    *) exit 64 ;;
+esac
 run

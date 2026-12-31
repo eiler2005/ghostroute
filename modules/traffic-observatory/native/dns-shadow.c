@@ -421,15 +421,25 @@ static int primary_slot(void)
     last = monotonic();
     if (!resources(&prev)) return 3;
     unsigned rows = 0;
-    struct dns_cut cut = {0};
+    struct dns_cut cut = {.stage = "setup"};
+    int rc = DNS_GUARD;
+    int64_t finished = 0;
     usleep(1050000);
     if (!check()) {
         if (time(NULL) >= epoch + 25) return 3;
-        int rc = dns_capture("br0", "/proc/self/fd/3", out, epoch + 291, check, &rows, &cut);
+        rc = dns_capture("br0", "/proc/self/fd/3", out, epoch + 291, check, &rows, &cut);
+        finished = time(NULL) - epoch;
+        if (finished < 0 || finished >= 298) return 3;
         if (rc != DNS_GUARD) cut.rows = 0;
         if (!reason) {
-            if (rc == DNS_OK && time(NULL) >= epoch + 291 && time(NULL) < epoch + 294 &&
-                enabled() && clock_ok(monotonic()) && storage_ok(false)) reason = "complete";
+            if (rc == DNS_OK) {
+                if (finished < 291 || finished >= 294) cut.stage = "deadline";
+                else if (!enabled()) cut.stage = "disabled";
+                else if (!clock_ok(monotonic())) cut.stage = "clock";
+                else if (!storage_ok(false)) cut.stage = "storage";
+                else reason = "complete";
+                if (!reason) reason = "observer_error";
+            }
             else if (rc == DNS_DROPS) reason = "kernel_drops";
             else if (rc == DNS_LEASES) reason = "no_leases";
             else if (rc == DNS_LIMIT) reason = "capture_limit";
@@ -439,6 +449,8 @@ static int primary_slot(void)
     if (!reason) return 3;
     if (strcmp(reason, "complete")) rows = 0;
     printf("%" PRId64 " %s %u %u %u %u", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
+    if (!strcmp(reason, "observer_error"))
+        printf(" diag %d %s %" PRId64, rc, cut.stage, finished);
     if (cut.rows && (!strcmp(reason, "memory") || !strcmp(reason, "iowait")) &&
         !stopped && enabled() && clock_ok(monotonic()) && storage_ok(false))
         printf(" cut %" PRId64 " %" PRId64 " %u %" PRIu64 " %" PRIu64 " %" PRIu64,

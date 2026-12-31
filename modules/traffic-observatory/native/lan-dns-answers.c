@@ -616,9 +616,11 @@ static int observe(struct batch *batch, int fd, double start, double mono,
             if (now < boundary + 2) {
                 if (packet_loss(fd))
                     return DNS_DROPS;
+                cut->stage = "checkpoint";
                 int rc = checkpoint(batch, directory, boundary, check, cut);
                 if (rc)
                     return rc;
+                cut->stage = "capture";
             }
             boundary += 30;
         }
@@ -710,6 +712,7 @@ int dns_capture(const char *interface, const char *leases_path,
                 int (*check)(void), unsigned *row_count, struct dns_cut *cut)
 {
     *row_count = 0;
+    if (cut) cut->stage = "setup";
     if (strcmp(interface, "br0"))
         return DNS_SOCKET;
     if (check())
@@ -730,6 +733,7 @@ int dns_capture(const char *interface, const char *leases_path,
         if (fd < 0) {
             result = DNS_SOCKET;
         } else {
+            if (cut) cut->stage = "capture";
             result = observe(batch, fd, start, mono, end_epoch, check, directory, cut);
             close(fd);
         }
@@ -739,8 +743,10 @@ int dns_capture(const char *interface, const char *leases_path,
     if (!result)
         result = read_leases(&batch->final, leases_path, end_epoch, 0, check);
     unsigned rows = 0;
-    if (!result)
+    if (!result) {
+        if (cut) cut->stage = "publish";
         result = publish(batch, directory, check, &rows);
+    }
     if (!result)
         *row_count = rows;
     free(batch);

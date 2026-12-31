@@ -30,6 +30,10 @@ int main(int argc, char **argv)
     assert(!checkpoint(batch, dir, 1030, guard, &cut) && cut.rows == 1 && cut.end == 1030);
     uint64_t inode = cut.inode;
     assert(checkpoint(batch, dir, 1060, stopped, &cut) == DNS_GUARD && cut.inode == inode);
+    int conflict = openat(dir, "cut.tmp", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    assert(conflict >= 0 && !close(conflict));
+    assert(checkpoint(batch, dir, 1060, guard, &cut) == DNS_OUTPUT);
+    assert(cut.inode == inode && cut.end == 1030 && !unlinkat(dir, "cut.tmp", 0));
     a.ttl = 0;
     assert(!record(batch, 1, 2, 1010, &a) && batch->event_count == 3 && !batch->events[1].ttl);
     assert(!checkpoint(batch, dir, 1060, guard, &cut) && cut.rows == 2 && cut.inode != inode);
