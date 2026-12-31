@@ -1150,6 +1150,10 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
     collector: { slots: 9, complete: 9, skipped: 0, missing: 0, reasons: {} },
   },
 }), { mode: 0o600 });
+fs.writeFileSync(path.join(trafficTypesDir, "native-hour.json"), JSON.stringify({
+  version: 1, revision: "abcd1234", outcome: "finished", verified: 12, dnsPartial: 2, tlsPartial: 1,
+  first: Math.floor((Date.now() - 3_900_000) / 300_000) * 300_000 + 60_000, checkedAt: Date.now(),
+}), { mode: 0o600 });
 fs.writeFileSync(path.join(trafficTypesDir, "release-quality.json"), JSON.stringify({
   qualitySchemaVersion: 1, generatedAt, observedAt: windowEnd, freshness: "fresh", failure: null,
   events: [

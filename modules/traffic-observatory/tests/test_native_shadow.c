@@ -5,6 +5,10 @@
 
 static void test_deadlines(void)
 {
+    assert(primary_schedule("native 360 12 0 120\n", 360 + 3599, 120 + 3599));
+    assert(!primary_schedule("native 360 12 0 120\n", 360 + 3600, 120 + 3600));
+    assert(!primary_schedule("native 360 13 0 120\n", 360, 120));
+    assert(!primary_schedule("native 360 012 0 120\n", 360, 120));
     assert(primary_schedule("native 360 288 0 120\n", 360, 120));
     assert(primary_schedule("native 360 288 0 120\n", 360 + 86399, 120 + 86399));
     assert(!primary_schedule("native 360 288 0 120\n", 360 + 86400, 120 + 86400));

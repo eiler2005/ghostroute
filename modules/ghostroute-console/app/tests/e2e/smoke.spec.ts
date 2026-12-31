@@ -75,6 +75,11 @@ test.describe("Release Quality", () => {
     await page.goto(`${isMobile ? "/m/traffic" : "/traffic"}?search=unmatched-traffic-fixture`);
     const report = page.getByRole("region", { name: "Release Quality" });
     await expect(report.getByRole("status")).toContainText("Apps · Confirmed drop · Warning · Drop 11 pp · Traffic mix changed");
+    const hour = report.locator('[data-native-hour="finished"]');
+    await expect(hour).toBeVisible();
+    await expect(hour).toContainText("DNS + TLS trial · abcd1234");
+    await expect(hour).toContainText("standard collection restored · Verified 12/12");
+    await expect(hour).toContainText("Partial observations · DNS 2 · TLS 1");
     await expect(report.locator("header")).toContainText("Below minimum");
     await expect(report.locator("header")).toContainText("Fresh");
     const summary = report.locator("summary").first();
@@ -127,6 +132,8 @@ test.describe("Release Quality in Russian", () => {
     await page.goto("/m/traffic");
     const report = page.getByRole("region", { name: "Качество релиза" });
     await expect(report).toHaveAttribute("lang", "ru");
+    await expect(report.locator('[data-native-hour="finished"]')).toContainText(
+      "штатный сбор восстановлен · Подтверждено 12/12");
     await expect(report.getByRole("status")).toContainText("Падение подтверждено");
     await report.locator("summary").first().click();
     await expect(report.locator(".quality-checks")).toHaveCSS("display", "grid");

@@ -136,10 +136,13 @@ binary as below. Preserve the active release, the production marker and the
 scheduled job. Stop the diagnostic supervisor and cancel any queued pilot
 before starting the replacement. No diagnostic export or new key is required.
 
-For 288 polls the event listener starts one bounded native DNS worker and
-receives its final status through a pipe. The child reads the inherited lease
-generation and writes only to private tmpfs. The parent rechecks the generation
-and the current owners, then uses the existing TTL, conflict, history and lease
+For 12 or 288 polls the event listener starts one bounded native DNS worker and
+receives its final status through a pipe. Both readers use one read-only,
+unlinked lease snapshot in private tmpfs (up to 256 KiB). The publisher reads
+the live mapping again. It rejects a torn read and excludes missing, expired,
+ambiguous or reassigned owners. An unrelated renewal between the two reads
+preserves the other clients. The consumer checks ownership again.
+The publisher uses the existing TTL, conflict, history and lease
 marker publisher after saving the connection counters. TLS runs in the same
 event loop with netlink priority. Only a verified start, stream identity,
 application server name and stable owner can contribute. A port alone gives no
@@ -162,8 +165,13 @@ snapshot command line. Check accepted source rows in the next poll as
 well as the capture receipt. A receipt alone cannot prove attribution.
 
 Use the supervisor with `native-day --hour` for a 12-poll diagnostic or
-`native-day --day` for 288 polls. Both use the same resource guards and
-restore the original files after the final accounting check. The private
+`native-day --day` for 288 polls. The shell, Python and C readers enforce
+the same length. At the hour boundary the next capture is already back on
+the ordinary path. Allow 40 seconds to confirm the final poll and restore
+the original files. Count the 12 polls ending at minutes 5 through 60.
+The opening poll belongs to the preceding window. Neither a pause nor a
+successful hour authorizes another slot or a daily run. See the
+[Console and CLI status](../../../docs/release-quality.md#primary-observation-hour). The private
 summary may append five fields after the DNS cut. They record stage, native
 error code, seconds from the slot start to capture exit, native minimum
 available KiB and original DNS outcome. A dash means unavailable. Code 3
@@ -187,10 +195,10 @@ native high-water mark separately from the listener RSS.
 Create `stop` in the supervisor directory for early rollback. An unexpected
 clock or storage change, a missing service, a lost primary poll, critical
 memory pressure (below 100 MiB on a check or below 128 MiB for ten seconds)
-or two successive worker faults trigger rollback. Six consecutive resource
+or two successive technical faults in either DNS or TLS trigger rollback. Six consecutive resource
 refusals pause only supplemental DNS and TLS for three polls (15 minutes).
 Retry on the next poll under the same guards. The primary counters and
-health checks continue. Pauses never extend the 288-poll deadline.
+health checks continue. Pauses never extend the selected deadline.
 A missing heartbeat returns collection to the regular path on the
 next poll after 45 seconds. The supervisor restores the bind mounts, checks
 original hashes and keeps only aggregate status lines in a private RAM log.
@@ -247,7 +255,15 @@ Intelligence. Сохраните прежний выпуск и исходные
 ожидаемое время работы с загрузки и идентификатор загрузки. Перед стартом
 `native-day --day` нужны 180 МиБ доступной памяти. Порог отдельного штатного
 процесса Python остаётся 200 МиБ. Для диагностики используйте `native-day --hour` на 12 опросов.
-Оба режима возвращают исходные файлы после последней сверки. В закрытой
+Сценарии shell, Python и C ограничивают час двенадцатью интервалами.
+Сверяются опросы с пятой по шестидесятую минуту. Первый опрос на входе
+относится к предыдущему окну. Через час начинается штатный сбор, ещё до
+40 секунд занимает последняя сверка и возврат файлов. Два технических
+сбоя подряд у одного из источников DNS или TLS вызывают досрочный откат.
+Пауза не продлевает час. Для суток нужно отдельное решение.
+[Статус в Console и CLI](../../../docs/release-quality-ru.md#часовой-замер-в-основной-статистике).
+
+В закрытой
 сводке после границы DNS могут стоять пять полей. По порядку это этап, код
 нативной ошибки, секунда завершения захвата, минимум доступной памяти в КиБ
 по замерам нативного процесса и его исходный результат. Прочерк означает
@@ -261,12 +277,15 @@ Intelligence. Сохраните прежний выпуск и исходные
 суммы и временно подменяет четыре файла через bind mount. Расписание,
 маршруты, настройки DNS и постоянные файлы сохраняются.
 
-В течение 288 опросов обработчик соединений запускает один нативный сборщик
+В течение 12 или 288 опросов обработчик соединений запускает один нативный сборщик
 DNS. Процессу нужны 180 МиБ для запуска, при снижении ниже 150 МиБ или
 длительной нагрузке он завершает наблюдение. Пик его собственной памяти
-ограничен 5 МиБ. Обработчик сначала сохраняет счётчики, затем проверяет
-актуальность аренды и передаёт полную выборку штатному механизму публикации.
-Неполные ответы исключаются. Для TLS проверяются начало соединения,
+ограничен 5 МиБ. Оба процесса читают один снимок аренд до 256 КиБ в tmpfs.
+После открытия на чтение файл удаляется из каталога. Обработчик сохраняет
+счётчики и заново читает действующие аренды. Изменение файла в процессе
+чтения отменяет публикацию. Между чтениями допускается продление аренды.
+Исчезнувшие, просроченные, спорные и сменившие владельца адреса исключаются.
+При получении результатов владелец проверяется ещё раз. Для TLS проверяются начало соединения,
 идентификатор потока, имя сервера, отсутствие конфликта и владелец адреса.
 Результат попадает в штатный поток данных на VPS. Console читает готовые итоги.
 

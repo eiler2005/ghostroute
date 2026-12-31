@@ -45,11 +45,11 @@ def schedule(data, epoch, uptime):
         return (*parse_plan(data), "tcp")
     kind, first, count, errors, boot = data.split()
     rotating = kind in (b"cycle", b"paired", b"native")
-    if kind == b"native" and (count != b"288" or errors != b"0"):
-        raise ValueError("invalid native day")
-    if kind == b"paired" and count != b"288":
-        raise ValueError("invalid paired length")
-    if count not in ((b"60", b"288") if rotating else (b"48",)) or not all(n.isdigit() for n in (first, errors, boot)):
+    lengths = {b"native": (b"12", b"288"), b"paired": (b"288",),
+               b"cycle": (b"60", b"288"), b"names": (b"48",)}
+    if kind == b"native" and errors != b"0":
+        raise ValueError("invalid native schedule")
+    if count not in lengths[kind] or not all(n.isdigit() for n in (first, errors, boot)):
         raise ValueError("invalid pilot")
     start, _, faults = parse_plan(first + b" 24 " + errors)
     offset = epoch - start

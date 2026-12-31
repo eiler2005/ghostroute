@@ -99,7 +99,45 @@ def native_result(line, epoch, diagnostics=None):
 
 
 def version(info):
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+LEASE_LIMIT = 256 * 1024
+
+
+def read_generation():
+    """Never combine two generations when dnsmasq rewrites the file."""
+    with open(LEASES, "rb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > LEASE_LIMIT:
+            raise ValueError("leases")
+        data = source.read(LEASE_LIMIT + 1)
+        if (len(data) != before.st_size or version(os.fstat(source.fileno())) != version(before)
+                or version(os.lstat(LEASES)) != version(before)):
+            raise ValueError("unstable leases")
+    return data
+
+
+def lease_snapshot(slot):
+    """Both parsers use the same unlinked, read-only tmpfs file for this slot."""
+    data = read_generation()
+    path = slot + "/leases"
+    with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as dst:
+        try:
+            dst.write(data)
+            dst.flush()
+            return open(path, encoding="ascii", errors="replace")
+        finally:
+            os.unlink(path)
+
+
+def live_owners(dns, now):
+    # A renewal between snapshots is normal. A torn final read is not proof.
+    import io
+    with io.BytesIO(read_generation()) as raw:
+        lines = (row.decode("ascii", errors="replace") for row in raw)
+        return dns["lease_map"](lines, now, 0)
 
 
 class NativeDNS:
@@ -129,14 +167,11 @@ class NativeDNS:
         binary = os.lstat(BINARY)
         if binary.st_uid or binary.st_mode != (stat.S_IFREG | 0o700) or binary.st_nlink != 1:
             raise ValueError("binary")
-        self.src = open(LEASES, encoding="ascii", errors="replace")
-        info = os.fstat(self.src.fileno())
-        self.generation = version(info)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
-            raise ValueError("leases")
-        self.leases = dns["lease_map"](self.src, self.epoch, 291)
         os.mkdir(self.slot, 0o700)
         self.created = True
+        self.src = lease_snapshot(self.slot)
+        self.generation = version(os.fstat(self.src.fileno()))
+        self.leases = dns["lease_map"](self.src, self.epoch, 291)
         self.pipe, write = os.pipe()
         try:
             # stdout is one bounded status line. The leases must stay open in
@@ -166,11 +201,15 @@ class NativeDNS:
             if (version(os.lstat(saved)) != version(info)
                     or any(not self.epoch + start <= row[0] < self.epoch + end for row in rows)):
                 raise ValueError("changed cut")
-        final = dns["read_leases"](int(time.time()), 0)
+        final = live_owners(dns, int(time.time()))
         stable = {ip: mac for ip, mac in self.leases.items() if final.get(ip) == mac}
         clients = {row[1] for row in rows}
         if not clients <= stable.keys():
-            return
+            rows = {row for row in rows if row[1] in stable}
+            if not rows:
+                return
+            clients = {row[1] for row in rows}
+            count = len(rows)
         positive = sum(row[4] > 0 for row in rows)
         prefix = dns["STATE"] + "/lan-dns-prefix.tsv"
         signature = dns["evidence_signature"]
@@ -229,7 +268,7 @@ class NativeDNS:
                 raise ValueError("stale capture")
             rows = load_batch(f, count, self.epoch, self.leases, guard.check)
         now = int(time.time())
-        final = dns["read_leases"](now, 0)
+        final = live_owners(dns, now)
         self.verify()
         guard.check(force=True)
         guard.row["dns_stage"] = "handoff"

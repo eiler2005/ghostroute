@@ -304,6 +304,48 @@ function workspace(t) {
   return { dir, out, watch, run, path: join(out, "release-quality.json"), history: join(out, "release-history.json") };
 }
 
+test("the optional primary hour is bounded, advisory and identical for the GUI and CLI", t => {
+  const { dir, out, watch, run } = workspace(t);
+  const time = Date.now() - 10_000;
+  watch(fixture(time).report, time);
+  const before = loadReleaseQuality(dir, time);
+  const path = join(out, "native-hour.json");
+  const first = Math.floor((time - minute) / 300_000) * 300_000 + minute - 15 * minute;
+  const row = { version: 1, revision: "abcdef12", first, checkedAt: time,
+    outcome: "open", verified: 2, dnsPartial: 1, tlsPartial: 0 };
+  const publish = patch => writeFileSync(path, JSON.stringify({ ...row, ...patch }), { mode: 0o600 });
+  const hour = (at = time) => loadReleaseQuality(dir, at).nativeHour;
+  assert.equal(before.nativeHour, undefined);
+  publish({ extra: "private" });
+  assert.equal(hour().phase, "observing");
+  assert.equal(hour().extra, undefined);
+  assert.deepEqual(JSON.parse(run("status", "--json").stdout).nativeHour, hour());
+  assert.match(run("status", "--lang", "ru").stdout, /DNS \+ TLS.*2\/12/);
+  assert.equal(hour(time + 11 * minute).phase, "pending");
+  assert.equal(hour(first + 60 * minute).phase, "pending");
+  assert.equal(hour(first + 25 * 60 * minute), undefined);
+  publish({ first: first + 20 * minute, verified: 0, dnsPartial: 0 });
+  assert.equal(hour().phase, "scheduled");
+  publish({ outcome: "interrupted" });
+  assert.equal(hour().phase, "interrupted");
+  publish({ outcome: "finished", verified: 12, checkedAt: first + 61 * minute });
+  assert.equal(hour(first + 62 * minute).phase, "finished");
+  for (const patch of [{ outcome: "finished" }, { outcome: "other" }, { revision: "private" },
+    { verified: 4 }, { verified: 13 }, { tlsPartial: 3 }, { first: first + 1 }, { version: 2 },
+    { checkedAt: time + minute }, { checkedAt: first - 6 * minute }, { dnsPartial: -1 }]) {
+    publish(patch);
+    assert.deepEqual(loadReleaseQuality(dir, time), before);
+  }
+  writeFileSync(path, "{");
+  assert.deepEqual(loadReleaseQuality(dir, time), before);
+  publish({});
+  chmodSync(path, 0o644);
+  assert.deepEqual(loadReleaseQuality(dir, time), before);
+  rmSync(path);
+  symlinkSync("release-quality.json", path);
+  assert.deepEqual(loadReleaseQuality(dir, time), before);
+});
+
 test("standalone reader only sees read-only inputs from its active analyzer", t => {
   const { dir, out } = workspace(t);
   const revision = "a".repeat(40);

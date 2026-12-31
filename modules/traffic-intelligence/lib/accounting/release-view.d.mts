@@ -7,6 +7,9 @@ type Activity = { completeness: number | null; collectorShare: number | null; pr
 type Component = "collector" | "nameEvidence" | "applicationCatalog" | "classifier" | "qualityPolicy";
 export type ReleaseQualityModel = {
   generatedAt: string;
+  nativeHour?: { revision: string; first: number; checkedAt: number; verified: number;
+    dnsPartial: number; tlsPartial: number;
+    phase: "scheduled" | "observing" | "pending" | "finished" | "interrupted" };
   events: { time: number; kind: "activation" | "catalog" | "invalid" | "snapshot" | "timeout" | "worker" | "io" |
     "normal" | "provisional" | "confirmed" | "recovering" | "recovered" | "insufficient";
     release?: string; field?: keyof Coverage; activatedAt?: number; changed?: Component[]; rollback?: string;

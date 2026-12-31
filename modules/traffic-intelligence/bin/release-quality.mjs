@@ -39,6 +39,14 @@ function format(model, cmd, language, selection) {
       t("Different samples. Check the traffic mix.", "Разные выборки. Учитывайте состав трафика."));
   } else {
     if (cmd === "status") {
+      const hour = model.nativeHour;
+      if (hour) {
+        const phase = { scheduled: "ожидается запуск", observing: "идёт замер", pending: "ожидается сверка",
+          finished: "завершён, штатный сбор восстановлен", interrupted: "прерван, штатный сбор восстановлен" };
+        lines.push("DNS + TLS · " + hour.revision + " · " + t(hour.phase, phase[hour.phase]) +
+          " · " + hour.verified + "/12 · " + t("partial", "частичные") +
+          " DNS " + hour.dnsPartial + " · TLS " + hour.tlsPartial + " · " + new Date(hour.checkedAt).toISOString());
+      }
       lines.push(t("Overall", "Итог") + " · " + status(model.quality.overall),
         t("Integrity", "Целостность") + " · " + status(model.quality.integrity) + " · " + model.polls + "/9",
         "A/F " + pct(model.current.appTotal) + " · " + status(model.appTotalStatus) + " · UDP " + pct(model.current.udpShare),

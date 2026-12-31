@@ -590,12 +590,12 @@ def native_plan(now, epoch, opt_in):
         with open(base + "/plan", "rb", opener=nofollow) as source:
             plan_version = private_file_version(os.fstat(source.fileno()))
             plan = source.read(97)
-            match = re.fullmatch(rb"native ([0-9]{1,10}) 288 0 ([0-9]{1,10})\n", plan)
+            match = re.fullmatch(rb"native ([0-9]{1,10}) (12|288) 0 ([0-9]{1,10})\n", plan)
             if not match or plan_version[-2] < opt_in[-2]:
                 return None
-            first, boot = map(int, match.groups())
+            first, slots, boot = map(int, match.groups())
         uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
-        if (first % 300 != 60 or not first <= epoch < first + 86400
+        if (first % 300 != 60 or not first <= epoch < first + slots * 300 or (epoch - first) % 300
                 or abs(uptime - boot - (int(now) - first)) > 5):
             return None
         return plan_version

@@ -318,11 +318,11 @@ class Contract(unittest.TestCase):
         worker.close()
         self.assertFalse(tsv.exists())
 
-    def run_cut(self, *, changed=False, disabled=False, shift=9, swapped=False):
+    def run_cut(self, *, changed=False, disabled=False, shift=9, swapped=False, update=None):
         worker, path = self.dns_worker()
         Path(worker.slot).mkdir(mode=0o700)
         worker.created = True
-        worker.src = open(self.leases)
+        worker.src = native["lease_snapshot"](worker.slot)
         worker.generation = native["version"](os.fstat(worker.src.fileno()))
         worker.leases = {self.client: self.owner}
         line = f"{self.epoch+shift}|{self.client}|8.8.8.8|fixture.example.invalid|45\n"
@@ -335,8 +335,12 @@ class Contract(unittest.TestCase):
             os.utime(saved, (self.epoch+61, self.epoch+61))
         if disabled:
             (self.root / "dns.partial.disabled").touch()
+        if update is not None:
+            self.leases.write_text(update)
         if swapped:
-            worker.dns["read_leases"] = lambda *_: {self.client: b"xyzxyz"}
+            replacement = self.root / "replacement"
+            replacement.write_text(f"0 02:00:00:00:00:02 {self.client} * *\n")
+            os.replace(replacement, self.leases)
         worker.pipe, write = os.pipe()
         os.write(write, (f"{self.epoch} memory 0 165000 1132 3 cut 5 60 1 "
                          f"{st.st_ino} {st.st_size} {st.st_mtime_ns}\n").encode())
@@ -378,6 +382,36 @@ class Contract(unittest.TestCase):
         self.assertEqual(wire(), ({}, {}))
         (self.root / "stop").touch()
         self.assertIsNone(events["prefix_handoff"](self.now))
+
+    def test_equivalent_rewrite_keeps_verified_cut(self):
+        same_owner = f"3600 {self.mac} {self.client} * *\n"
+        _, prefix, status = self.run_cut(update=same_owner + "0 02:00:00:00:00:02 192.0.2.2 * *\n")
+        self.assertTrue(prefix.exists())
+        self.assertEqual(json.loads(status.read_text())["reason"], "memory")
+
+    def test_duplicate_lease_invalidates_cut(self):
+        self.assertFalse(self.run_cut(update=self.leases.read_text() * 2)[1].exists())
+
+    def test_expired_lease_invalidates_cut(self):
+        self.assertFalse(self.run_cut(update=f"{self.epoch+294} {self.mac} {self.client} * *\n")[1].exists())
+
+    def test_missing_lease_invalidates_cut(self):
+        self.assertFalse(self.run_cut(update="")[1].exists())
+
+    def test_new_owner_invalidates_cut(self):
+        self.assertFalse(self.run_cut(update=f"0 02:00:00:00:00:02 {self.client} * *\n")[1].exists())
+
+    def test_snapshot_is_bounded_and_rejects_links(self):
+        worker, _ = self.dns_worker()
+        Path(worker.slot).mkdir(mode=0o700)
+        self.leases.write_bytes(b"x" * (256 * 1024 + 1))
+        with self.assertRaises(ValueError):
+            native["lease_snapshot"](worker.slot)
+        self.leases.unlink()
+        self.leases.symlink_to(self.plan)
+        with self.assertRaises((OSError, ValueError)):
+            native["lease_snapshot"](worker.slot)
+        self.assertFalse(list(Path(worker.slot).iterdir()))
 
     def test_reject_changed_cut(self):
         self.assertFalse(self.run_cut(changed=True)[1].exists())
@@ -445,12 +479,28 @@ class Contract(unittest.TestCase):
         with patch.object(os, "lstat", side_effect=binary_stat), patch.object(os, "posix_spawn", return_value=48) as spawn:
             worker.start()
         self.assertIn((os.POSIX_SPAWN_DUP2, worker.src.fileno(), 3), spawn.call_args.kwargs["file_actions"])
-        self.assertIn("--primary", spawn.call_args.args[1])
+        self.assertEqual(spawn.call_args.args[1], [str(stub), "--primary"])
+        self.assertFalse(worker.src.writable())
+        self.assertEqual(0, os.fstat(worker.src.fileno()).st_nlink)
+        expected = self.leases.read_text()
+        self.leases.write_text("\n")
+        worker.src.seek(0)
+        self.assertEqual(worker.src.read(), expected)
         self.assertEqual(worker.leases, {self.client: self.owner})
         with patch.object(os, "waitpid", side_effect=[(0, 0), (48, 9)]), patch.object(os, "kill") as kill:
             worker.close()
         kill.assert_called_once()
         self.assertFalse(path.exists())
+
+    def test_reject_torn_live_read(self):
+        worker, _ = self.dns_worker()
+        before = os.lstat
+        changed = self.root / "changed"
+        changed.write_text(self.leases.read_text() + "\n")
+        # A concurrent replacement invalidates the read, even for the same owner.
+        with patch.object(os, "lstat", return_value=before(changed)):
+            with self.assertRaises(ValueError):
+                native["live_owners"](worker.dns, self.epoch + 291)
 
     def test_bad_failure_counters(self):
         for counters in ("160000 100 101", "160000 999999 3", "0 120 3"):
@@ -472,6 +522,41 @@ class Contract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 shadow["schedule"](self.plan.read_bytes(), self.epoch+offset, 300+offset)
 
+    def test_native_hour_schedule_last_slot_and_final_handoff(self):
+        first = self.epoch
+        data = f"native {first} 12 0 300\n".encode()
+        for slot in range(12):
+            offset = slot * 300
+            with self.subTest(slot=slot):
+                self.assertEqual(shadow["schedule"](data, first + offset, 300 + offset),
+                                 (first, first + 3600, 0, "tcp"))
+        for offset in (-300, 11 * 300 + 40, 12 * 300, 13 * 300):
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                shadow["schedule"](data, first + offset, 300 + offset)
+        for mode in ("paired", "cycle"):
+            with self.assertRaises(ValueError):
+                shadow["schedule"](data.replace(b"native", mode.encode()), first, 300)
+
+        # The consumer validates the preceding slot, even after the clock
+        # has moved past the hour. It may never consume a thirteenth slot.
+        self.plan.write_bytes(data)
+        time.clock_gettime.return_value = 300 + 3640
+        check = events["native_plan"]
+        self.assertTrue(check(first + 3640, first + 3300, self.opt))
+        self.assertIsNone(check(first + 3640, first + 3600, self.opt))
+        time.clock_gettime.return_value += 6
+        self.assertIsNone(check(first + 3640, first + 3300, self.opt))
+
+    def test_native_bogus_lengths_and_errors_rejected(self):
+        first = self.epoch
+        for count in ("13", "012", "60", "0", "48", "289", "0288", "2880"):
+            data = f"native {first} {count} 0 300\n".encode()
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                shadow["schedule"](data, first, 300)
+        for errors in ("1", "00", "-0"):
+            data = f"native {first} 12 {errors} 300\n".encode()
+            with self.subTest(errors=errors), self.assertRaises(ValueError):
+                shadow["schedule"](data, first, 300)
     def test_rollback_thresholds(self):
         code = (ROUTER / "native-day").read_text().split("run() {")[0]
         script = code + """
@@ -535,6 +620,8 @@ wait_to() {
         printf '%s|ok|reason=sampled|input_capped=0|dropped_groups=0\n' "$now" >"$state/lan-flow-facts.status"
     fi
     if [ "$model" = hour ]; then
+        [ "$(cut -d' ' -f3 "$shadow/plan")" = 12 ] || exit 1
+        printf '{"reason":"ok"}\n' >"$shadow/$epoch.json"
         printf '{"epoch":%s,"outcome":"complete","reason":"","native_rss_kib":1112,"peak_rss_kib":22444,"min_ram_kib":201000,"rows":4,"dns_stage":"handoff","native_min_kib":205000}\n' "$epoch" >"$evidence/lan-dns-guard.status.json"
         return
     fi
@@ -553,6 +640,7 @@ wait_to() {
         fi
     fi
     [ "$model" != "missing" ] || rm -f "$evidence/lan-dns-guard.status.json"
+    [ "$model" != "tls_lost" ] || rm -f "$shadow/$epoch.json"
 }
 """
         import shutil
@@ -560,7 +648,8 @@ wait_to() {
             fixtures += '\nsha256sum() { shasum -a 256 "$@"; }\n'
         fixtures += '\nprivate() { [ -d "$1" ] && [ ! -L "$1" ]; }\n'
         for model, result, slots in (("hour", "finished", 12), ("normal", "finished", 288), ("pressure", "finished", 288), ("health", "health", 0),
-                                     ("late", "health", 6), ("paused_loss", "accounting", 6), ("accounting", "accounting", 0), ("missing", "reader", 2)):
+                                     ("late", "health", 6), ("paused_loss", "accounting", 6), ("accounting", "accounting", 0),
+                                     ("tls_lost", "reader", 2), ("missing", "reader", 2)):
             with self.subTest(model=model):
                 d = self.root.resolve() / model
                 root = d / "ghostroute-native-day"
@@ -613,6 +702,14 @@ wait_to() {
         for beat, valid in ((300, True), (200, False), (309, False)):
             (self.root / "alive").write_text(f"{beat}\n")
             self.assertEqual(subprocess.run(["sh", "-ec", code]).returncode == 0, valid)
+        for duration, delta, valid in (("12", 3300, True), ("12", 3600, False),
+                                       ("012", 0, False), ("13", 0, False), ("288", 3600, True)):
+            self.plan.write_text(f"native {self.epoch} {duration} 0 300\n")
+            (self.root / "up").write_text(f"{300 + delta}.71 124.00\n")
+            (self.root / "alive").write_text(f"{300 + delta}\n")
+            trial = code.replace(f"epoch={self.epoch}", f"epoch={self.epoch + delta}")
+            with self.subTest(duration=duration, delta=delta):
+                self.assertEqual(subprocess.run(["sh", "-ec", trial]).returncode == 0, valid)
 
 
 if __name__ == "__main__":

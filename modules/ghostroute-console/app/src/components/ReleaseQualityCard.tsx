@@ -71,7 +71,7 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
       <p>{t("Release report unavailable. Waiting for verified observations.", "Отчёт недоступен. Ожидаются проверенные наблюдения.")}</p>
     </section>
   );
-  const { quality, current, freshness, failure, versions, trend, comparison } = model;
+  const { quality, current, freshness, failure, versions, trend, comparison, nativeHour } = model;
   const status = {
     pass: t("Pass", "Норма"), below_minimum: t("Below minimum", "Ниже минимума"),
     insufficient: t("Insufficient data", "Мало данных"), invalid: t("Invalid", "Ошибка данных"),
@@ -109,6 +109,13 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
     insufficient: t("Limited sample", "Неполная выборка"), unavailable: t("No comparison", "Нет сравнения") };
   const directions = { stable: states.normal, improving: t("Improving", "Рост"), declining: t("Declining", "Снижение"),
     regression: t("Regression", "Регрессия"), unknown: states.insufficient };
+  const hourPhases = {
+    scheduled: t("Scheduled", "Запланировано"),
+    observing: t("Observing", "Идёт замер"),
+    pending: t("Awaiting confirmation", "Ожидается сверка"),
+    finished: t("Finished · standard collection restored", "Завершён · штатный сбор восстановлен"),
+    interrupted: t("Interrupted · standard collection restored", "Прерван · штатный сбор восстановлен"),
+  };
   const stamp = (iso: string) => <time dateTime={iso}>{iso.slice(0, 16).replace("T", " ")}</time>;
   const interval = (first?: number | null, last?: number | null) => first && last ?
     <> · {stamp(new Date(first).toISOString())} – {stamp(new Date(last).toISOString())} UTC</> : null;
@@ -120,6 +127,15 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
         <span data-quality={freshness}>{age[freshness]}{failure && ` · ${failureText[failure]}`}</span>
         <span>{versions.release} · {stamp(model.generatedAt)} UTC</span>
       </header>
+      {nativeHour && (
+        <p data-native-hour={nativeHour.phase}>
+          <b>{t("DNS + TLS trial", "Эксперимент DNS + TLS")} · {nativeHour.revision}</b>
+          {" · "}{hourPhases[nativeHour.phase]}{" · "}{t("Verified", "Подтверждено")} {nativeHour.verified}/12
+          {" · "}{t("Partial observations", "Частичные наблюдения")} · DNS {nativeHour.dnsPartial} · TLS {nativeHour.tlsPartial}
+          <br />{t("Start", "Начало")} {stamp(new Date(nativeHour.first).toISOString())} UTC
+          {" · "}{t("Last check", "Последняя проверка")} {stamp(new Date(nativeHour.checkedAt).toISOString())} UTC
+        </p>
+      )}
       {(freshness === "stale" || freshness === "failed") && (
         <p>{t("Last report only. Current quality is unknown.", "Показан последний отчёт. Текущее качество неизвестно.")}</p>
       )}

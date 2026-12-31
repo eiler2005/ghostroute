@@ -69,6 +69,27 @@ Regression peers must also match the collector revision. A difference within one
 
 The last check belongs to each activation. `observed` means both revisions have at least one independently verified window under a compatible policy and collector. `insufficient` means the displayed differences lack that proof. `unavailable` means the pair cannot be compared, including when a revision combines inconsistent component fingerprints. Only paired replay on the same facts can isolate a catalog effect. The shared history retains numeric byte counters, times, revisions and bounded diagnostic fields. It omits sample identities and destination details.
 
+### Primary observation hour
+
+The optional DNS + TLS collector supplies the main five-minute feed for
+[one hour](../modules/traffic-observatory/docs/guarded-dns.md#native-primary-day).
+Desktop, mobile and CLI status use the same Traffic Intelligence projection.
+The marker never changes counters, coverage thresholds or the application catalog.
+Ordinary and experimental observations remain in history. Compare the traffic
+mix and the volume excluding the largest poll. Consecutive hours may contain
+different flows.
+
+The trusted controller atomically replaces a private (0600) file
+`traffic-types/native-hour.json` next to the quality report. Version 1 accepts
+`revision` (7–12 hex digits), `first` and `checkedAt` (epoch milliseconds),
+`version`, `outcome` (open, finished or interrupted), `verified`, `dnsPartial`
+and `tlsPartial`. Count a poll once after matching the router log to a verified
+receipt for the closing boundary. Count partial observations per source within
+that subset. Only attest to restoration after checking the original hashes.
+After ten minutes without a check or at expiry, an open window awaits verification.
+The marker expires 24 hours after the planned end. An absent or invalid marker
+leaves the normal report available. No raw leases or destination names belong here.
+
 ## Operator commands
 
 For a display-only upgrade, the versioned reader can run independently

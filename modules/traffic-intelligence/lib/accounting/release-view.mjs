@@ -103,10 +103,33 @@ function read(base, file) {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 512 * 1024 ||
-        (file === "release-quality.json" && (stat.mode & 0o077))) throw new Error();
+        (["release-quality.json", "native-hour.json"].includes(file) && (stat.mode & 0o077))) throw new Error();
     return JSON.parse(readFileSync(fd, "utf8"));
   } finally {
     closeSync(fd);
+  }
+}
+
+// Only the trusted control checkout can attest to the router's temporary
+// overlays and restoration. A timer or a normal feed receipt cannot do that.
+function nativeHour(base, now) {
+  try {
+    const { version, revision, first, checkedAt, outcome, verified, dnsPartial, tlsPartial } =
+      read(base, "native-hour.json");
+    const end = first + 3_600_000;
+    if (version !== 1 || typeof revision !== "string" || !/^[0-9a-f]{7,12}$/.test(revision) ||
+        !timestamp(first) || first % 300_000 !== 60_000 || !timestamp(checkedAt) ||
+        checkedAt < first - 300_000 || checkedAt > now + 30_000 || now >= end + 86_400_000 ||
+        !["open", "finished", "interrupted"].includes(outcome) ||
+        ![verified, dnsPartial, tlsPartial].every(count) || verified > 12 ||
+        (verified && first + verified * 300_000 > checkedAt) || dnsPartial > verified || tlsPartial > verified ||
+        (outcome === "finished" && verified !== 12)) return;
+    const phase = outcome !== "open" ? outcome : now < first ? "scheduled" :
+      now >= end || now - checkedAt > 600_000 ? "pending" : "observing";
+    return { revision, first, checkedAt, verified, dnsPartial, tlsPartial, phase };
+  } catch {
+    // Older releases and installations without an experiment have no marker.
+    return;
   }
 }
 
@@ -167,7 +190,8 @@ export function readReleaseQuality(base, now = Date.now()) {
       const firstSeen = now - age + 600_000;
       view.alerts.push({ field: "freshness", severity: freshness === "stale" ? "critical" : "warning", firstSeen, lastSeen: now });
     }
-    return { ...view, freshness, failure };
+    const hour = nativeHour(base, now);
+    return { ...view, freshness, failure, ...(hour && { nativeHour: hour }) };
   } catch {
     return null;
   }

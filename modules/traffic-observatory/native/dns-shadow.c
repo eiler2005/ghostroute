@@ -113,9 +113,11 @@ static bool primary_schedule(const char *plan, int64_t at, int64_t uptime)
 {
     int64_t first, boot;
     int n = 0;
-    if (sscanf(plan, "native %" SCNd64 " 288 0 %" SCNd64 "%n", &first, &boot, &n) != 2 ||
+    char slots[4];
+    if (sscanf(plan, "native %" SCNd64 " %3[0-9] 0 %" SCNd64 "%n", &first, slots, &boot, &n) != 3 ||
         !n || strcmp(plan + n, "\n") || first <= 0 || first > at || first % 300 != 60 ||
-        at - first >= 86400 || boot < 0 || boot > uptime) return false;
+        (strcmp(slots, "12") && strcmp(slots, "288")) ||
+        at - first >= (!strcmp(slots, "12") ? 3600 : 86400) || boot < 0 || boot > uptime) return false;
     return llabs(uptime - boot - (at - first)) <= 5;
 }
 
