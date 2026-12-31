@@ -121,6 +121,14 @@ static bool primary_schedule(const char *plan, int64_t at, int64_t uptime)
     return llabs(uptime - boot - (at - first)) <= 5;
 }
 
+/* Only remeasure a soft RAM refusal, before opening the primary socket.
+ * Keep enough time for another measured second and the first sealed span. */
+static bool can_recheck(const char *why, unsigned wait, int64_t age, unsigned attempts)
+{
+    return why && !strcmp(why, "start_memory") && wait < 10 &&
+           age >= 0 && age < 22 && attempts < 3;
+}
+
 static bool dns_slot(int64_t index, bool paired)
 {
     return paired ? index % 2 == 0 : index % 5 == 2;
@@ -292,24 +300,32 @@ static bool clock_ok(double now)
     return now >= mono && skew >= -3 && skew <= 3;
 }
 
-static int check(void)
+static int sample_guard(bool starting)
 {
     double now = monotonic();
     if (!clock_ok(now) || time(NULL) >= epoch + 298) reason = "clock";
     else if (!enabled()) reason = "disabled";
     if (reason) return 1;
-    if (now - last < 1) return 0;
+    if (now - last < 1) {
+        if (primary && starting) reason = "probe";
+        return reason != NULL;
+    }
     struct usage u;
     if (!storage_ok(false)) reason = "storage";
     else if (!resources(&u) || u.ticks <= prev.ticks || u.wait < prev.wait ||
              u.wait - prev.wait > u.ticks - prev.ticks) reason = "probe";
     else {
         u.iowait = (unsigned)(100 * (u.wait - prev.wait) / (u.ticks - prev.ticks));
-        reason = limit(&state, &u, now - last, (int)(epoch + 293 - time(NULL)), !state.min_ram);
+        reason = limit(&state, &u, now - last, (int)(epoch + 293 - time(NULL)), starting);
         last = now;
         prev = u;
     }
     return reason != NULL;
+}
+
+static int check(void)
+{
+    return sample_guard(!state.min_ram);
 }
 
 static bool skipped_launch(char *receipt)
@@ -426,8 +442,13 @@ static int primary_slot(void)
     struct dns_cut cut = {.stage = "setup"};
     int rc = DNS_GUARD;
     int64_t finished = 0;
-    usleep(1050000);
-    if (!check()) {
+    for (unsigned attempt = 0; ; ++attempt) {
+        usleep(1050000);
+        if (!sample_guard(true)) break;
+        if (!can_recheck(reason, state.max_wait, time(NULL) - epoch, attempt)) break;
+        reason = NULL;
+    }
+    if (!reason) {
         if (time(NULL) >= epoch + 25) return 3;
         rc = dns_capture("br0", "/proc/self/fd/3", out, epoch + 291, check, &rows, &cut);
         finished = time(NULL) - epoch;
@@ -453,7 +474,8 @@ static int primary_slot(void)
     printf("%" PRId64 " %s %u %u %u %u", epoch, reason, rows, state.min_ram, state.peak, state.max_wait);
     if (!strcmp(reason, "observer_error"))
         printf(" diag %d %s %" PRId64, rc, cut.stage, finished);
-    if (cut.rows && (!strcmp(reason, "memory") || !strcmp(reason, "iowait")) &&
+    if (cut.rows && cut.start > epoch && cut.start <= epoch + 25 &&
+        (!strcmp(reason, "memory") || !strcmp(reason, "iowait")) &&
         !stopped && enabled() && clock_ok(monotonic()) && storage_ok(false))
         printf(" cut %" PRId64 " %" PRId64 " %u %" PRIu64 " %" PRIu64 " %" PRIu64,
                cut.start - epoch, cut.end - epoch, cut.rows, cut.inode, cut.size, cut.mtime_ns);

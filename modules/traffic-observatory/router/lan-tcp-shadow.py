@@ -108,6 +108,17 @@ def matched(flows, observations, leases, final, epoch, end, protocol="tcp", *, o
     return [r for k, r in matches.items() if k not in conflicts], len(conflicts)
 
 
+def release_pages(dns):
+    # The listener has just compiled the optional helpers. Return unused libc
+    # pages once, before sampling pressure. Some Entware builds lack this API.
+    try:
+        trim = dns["ctypes"].CDLL(None).malloc_trim
+        trim.argtypes = [dns["ctypes"].c_size_t]
+        trim(0)
+    except (KeyError, AttributeError, OSError):
+        pass
+
+
 class Trial:
     def __init__(self, epoch, finish, errors, dns, plan):
         self.epoch, self.finish_at, self.errors, self.dns, self.plan = epoch, finish, errors, dns, plan
@@ -168,10 +179,13 @@ class Trial:
             reason = "load"
         elif rss > 32 * 1024:
             reason = "rss_limit"
-        elif not self.previous and ram < 180 * 1024:
+        elif not self.primary and not self.previous and ram < 180 * 1024:
             reason = "start_memory"
         elif ram < 150 * 1024:
             reason = "memory"
+        elif self.primary and not self.admitted and (now - self.clock >= 10 or time.time() >= self.epoch + 25):
+            # Leave netlink running without opening a late or unprovable TLS span.
+            reason = "iowait" if row["max_iowait_pct"] >= 10 else "start_memory"
         elif ram < 180 * 1024:
             if self.low_since is None:
                 self.low_since = now
@@ -249,6 +263,9 @@ class Trial:
         self.sock.bind(("br0", 0x0800))
         self.sock.setblocking(False)
         self.start_s = int(time.time()) - self.epoch + 1
+        if self.primary and not 1 <= self.start_s <= 25:
+            self.stop("timeout")
+            return
         self.admitted = True
 
     def ready(self, netlink, timeout):
@@ -433,6 +450,7 @@ def start_trial(start):
             return
         trial.native = runpy.run_path(source)["NativeDNS"](epoch, dns, info)
         try:
+            release_pages(dns)
             trial.native.start()
         except Exception:
             trial.native.close()

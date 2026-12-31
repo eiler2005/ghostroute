@@ -76,6 +76,44 @@ overlap other diagnostics. Do not add them to F, H, A or a device counter.
 Check the [regression cases](../tests/opportunities.test.mjs) and compare
 the reported totals with and without matching answers before changing a rule.
 
+### Following a primary day
+
+The optional `evidence` block counts only polls with the new detail.
+Missing detail stays unavailable on older polls. For TCP the replay keeps
+a verified connection host in memory for the next adjacent poll. It
+requires the same channel, client key and address, peer, port, stream key
+and birth, a single connection, a clean IP-only successor within ten
+minutes of birth and no contradictory observations. A duplicate, shared
+name, gap, hint or conflicting answer prevents reuse. The replay never
+chains a carried name. `tcpCarriedBytes` measures potential recovery.
+It cannot increase the official named or application totals.
+
+For full-tunnel UDP, `fullUdpHostBytes` and `fullUdpDnsBytes` count
+already verified names. The remaining bytes split into no same-client
+peer answer, answers outside the usable window, one candidate or conflicting
+candidates. Only trusted A answers at or before birth within ten minutes
+enter the candidate set. One candidate alone does not establish a name,
+protocol or app. The replay retains only counts in this block.
+
+Run [compare-day.py](../vps/compare-day.py) on the analysis host using
+a private directory. Supply the start in Unix seconds, then the release
+history, diagnostic export and previous report path. Write stdout to a
+temporary file and atomically replace the report only on success. Run
+at least once before the first receipt expires and once after the final
+publication. The previous report recovers an expired receipt only while
+all ten ledger totals, exact timestamp, versions and row count agree.
+The opening receipt is excluded. Each hour uses twelve closing polls
+relative to the start, including across midnight. `current` includes all
+reconciled polls, `matched` and `previous` use the intersection with
+the same time the day before. Check `expected`, actual polls and
+`detailPolls` before comparing ratios. Moscow night covers starts from
+midnight to before 06:00. A missing denominator returns null. A previous
+day can include other experiments or a different traffic mix.
+
+Check the router supervisor receipt, pressure stops and restored originals
+separately. A fresh feed alone cannot certify a live experiment. Treat
+any time after early rollback as ordinary traffic.
+
 ## Data path and operations
 
 At local midnight the router can still report up to eight receipts from the
@@ -211,6 +249,45 @@ remain independent.
 диагностическими оценками. Не прибавляйте их к F, H, A и счётчикам устройств.
 Перед изменениями запустите [регрессионные тесты](../tests/opportunities.test.mjs)
 и сравните итоги с подходящими DNS-ответами и без них.
+
+### Проверка суток в основном сборе
+
+Блок `evidence` охватывает только интервалы с новой детализацией.
+В старых интервалах она отсутствует. Для TCP анализатор сохраняет
+подтверждённое имя в памяти до соседнего интервала. Должны совпасть
+канал, ключ и адрес клиента, адрес и порт назначения, ключ потока и
+момент начала. Нужны одно соединение и следующая запись только с IP
+в пределах десяти минут от начала. Дубликат, разрыв, конфликт DNS,
+неоднозначность или подсказка исключают перенос. Повторно переносить
+имя нельзя. Поле `tcpCarriedBytes` показывает потенциальный выигрыш.
+Официальные доли доменов и приложений от этого не меняются.
+
+У UDP с полным выходом через VPS поля `fullUdpHostBytes` и
+`fullUdpDnsBytes` показывают уже подтверждённые имена. Остаток делится
+на четыре группы. Ответов для пары клиент и назначение нет, ответы вне
+окна, есть один кандидат или есть конфликт. Для кандидатов берутся
+проверенные ответы A за десять минут до начала потока, включая момент
+старта. Один кандидат сам по себе не подтверждает домен, протокол или
+приложение. В блоке сохраняются только счётчики.
+
+Запускайте [compare-day.py](../vps/compare-day.py) на сервере аналитики.
+Аргументы по порядку — начало в секундах Unix, файл истории качества,
+файл диагностики и путь предыдущего отчёта. В закрытом каталоге запишите
+вывод во временный файл и замените отчёт атомарно только после успеха.
+Нужен запуск до вытеснения первой записи и после последней публикации.
+При вытеснении результат сохраняется только при совпадении версии,
+метки времени, числа строк и десяти сумм байтов с журналом. Начальная
+запись закрывает предыдущее окно. За час учитываются двенадцать закрытий
+относительно старта, в том числе через полночь. Поле `current` охватывает
+все сверенные интервалы. В `matched` и `previous` попадают только общие
+интервалы с теми же часами накануне. До сравнения долей проверьте
+`expected`, число интервалов и `detailPolls`. Ночь выделена по началу
+интервала с полуночи до 06:00 по Москве. Если знаменатель пуст, доля
+равна null. Накануне могли идти другие замеры с другой нагрузкой.
+
+По журналу роутера отдельно проверьте фактическую длительность, паузы и
+возврат исходных файлов. Штатные данные после досрочного завершения
+выделяйте отдельно.
 
 ## Работа и откат
 

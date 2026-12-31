@@ -385,6 +385,63 @@ class TrialTests(unittest.TestCase):
                 report_path.unlink()
         self.fetch.assert_not_called()
 
+    def primary_trial(self, ram):
+        self.ram = ram * 1024
+        trial = SHADOW["Trial"](EPOCH, EPOCH + 86400, 4, self.dns, self.plan.stat())
+        trial.primary = True
+        trial.begin()
+        return trial
+
+    def test_primary_soft_start_keeps_netlink_until_safe(self):
+        trial = self.primary_trial(160)
+        self.advance(1)
+        link = object()
+        self.select.return_value = ([link], [], [])
+        self.assertTrue(trial.ready(link, 0.1))
+        self.select.assert_called_once_with([link], [], [], 0.1)
+        self.assertIsNone(trial.sock)
+        self.ram = 180 * 1024
+        self.wait = 10
+        self.advance(1)
+        trial.ready(link, 0.1)
+        self.assertFalse(trial.admitted)
+        self.wait += 9
+        self.admit(trial)
+        self.assertEqual(trial.start_s, 4)
+        self.assertEqual(trial.status["min_ram_kib"], 160 * 1024)
+
+    def test_primary_never_opens_after_deadline_or_at_hard_floor(self):
+        for ram, offset, wait, reason in [(149, 0, 0, "memory"), (175, 0, 10, "start_memory"),
+                                          (179, 23, 2, "start_memory")]:
+            with self.subTest(ram=ram):
+                self.now, self.monotonic = EPOCH + offset, 0
+                trial = self.primary_trial(ram)
+                self.advance(wait)
+                self.ram = 200 * 1024
+                self.assertFalse(trial.ready(object(), 0.1))
+                self.assertFalse(trial.active)
+                self.assertEqual(trial.status["reason"], reason)
+        self.filter.assert_not_called()
+
+    def test_primary_slow_bind_cannot_publish_late_span(self):
+        self.advance(23)
+        trial = self.primary_trial(181)
+        self.capture.bind.side_effect = lambda _: self.advance(1)
+        self.advance(1)
+        self.assertFalse(trial.ready(object(), 0.1))
+        self.assertFalse(trial.admitted)
+        self.assertEqual(trial.status["reason"], "timeout")
+        self.capture.close.assert_called_once()
+
+    def test_trim_unused_pages_is_optional(self):
+        SHADOW["release_pages"]({})
+        ffi = Mock()
+        ffi.CDLL.side_effect = OSError
+        SHADOW["release_pages"]({"ctypes": ffi})
+        ffi.CDLL.side_effect = None
+        SHADOW["release_pages"]({"ctypes": ffi})
+        ffi.CDLL.return_value.malloc_trim.assert_called_once_with(0)
+
     def test_start_rejects_resource_pressure_and_changed_storage(self):
         for field, value, reason in (
             ("ram", 179 * 1024, "start_memory"), ("rss", 33 * 1024, "rss_limit"),

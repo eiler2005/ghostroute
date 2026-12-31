@@ -55,6 +55,7 @@ case "${1:-}" in
     cd "$ROOT"
     python3 modules/traffic-intelligence/tests/test_network_catalog.py
     python3 -B modules/traffic-intelligence/tests/test_fresh_pair.py
+    python3 -B modules/traffic-intelligence/tests/test_compare_day.py
     node --test modules/traffic-intelligence/tests/*.test.mjs
     ;;
   --release-quality)

@@ -64,6 +64,162 @@ function fixture(at = now, count = 9) {
   return { facts, ledger, raw, name, udp, answer, update: previous => updateOpportunities(facts, ledger, previous, at) };
 }
 
+// Same single-stream identity across adjacent polls; caller decides which rows are named.
+function pair(count = 2) {
+  const f = fixture(now, count);
+  const birth = f.raw.flow_samples[0].connection_start_utc;
+  for (const s of f.raw.flow_samples) s.connection_start_utc = birth;
+  return f;
+}
+
+const zeroEvidence = () => ({ tcpCarriedBytes: 0, fullUdpNoPeerBytes: 0, fullUdpOnePeerBytes: 0,
+  fullUdpConflictBytes: 0, fullUdpOutsideBytes: 0, fullUdpDnsBytes: 0, fullUdpHostBytes: 0 });
+
+test("tcp replay flags a clean unnamed successor once and never touches real counts", () => {
+  const f = pair();
+  f.name(0);
+  const state = f.update(), [first, second] = state.polls;
+  assert.deepEqual(first.evidence, zeroEvidence());
+  assert.equal(second.evidence.tcpCarriedBytes, 100);
+  assert.equal(second.signals.earlierStreamBytes, 100);
+  assert.equal(second.namedBytes, 0);
+  assert.equal(second.gapBytes, 0);
+  assert.equal(second.reasons.noNameAtStart, 100);
+  const report = opportunitiesReport(state);
+  assert.equal(report.totals.flowBytes, 200);
+  assert.equal(report.totals.namedBytes, 100);
+  assert.equal(report.totals.appBytes, 0);
+  assert.deepEqual(f.update(state), state);
+  const legacy = structuredClone(state);
+  for (const p of legacy.polls) delete p.evidence;
+  const old = opportunitiesReport(legacy);
+  assert.deepEqual(report.totals, old.totals);
+  assert.deepEqual(report.observed, old.observed);
+  const bare = pair();
+  assert.equal(bare.update().polls[1].evidence.tcpCarriedBytes, 0);
+});
+
+test("tcp carry refuses hinted, named, re-identified, or non-TCP successors", () => {
+  for (const [label, change] of [
+    ["sni", f => { f.facts.traffic_facts[1].sni = "video.example.invalid"; }],
+    ["candidates", f => { f.facts.traffic_facts[1].dns_candidate_domains = ["other.example.invalid"]; }],
+    ["unverified host", f => { f.raw.flow_samples[1].connection_name = host; }],
+    ["different channel", f => { f.facts.traffic_facts[1].channel = "other"; }],
+    ["different client", f => { f.facts.traffic_facts[1].client_key = f.raw.flow_samples[1].client_key = "another"; }],
+    ["conflicting answer", f => f.answer(1, 2000, "another.example.invalid")],
+    ["dns qname", f => { f.facts.traffic_facts[1].dns_qname = host; }],
+    ["shared status", f => { f.facts.traffic_facts[1].dns_status = "shared"; }],
+    ["named successor", f => { f.name(1, "other.example.invalid"); }],
+    ["new stream", f => { f.raw.flow_samples[1].stream_key = "cafe7a66eafb093e"; }],
+    ["new birth", f => { f.raw.flow_samples[1].connection_start_utc = iso(Date.parse(f.raw.flow_samples[1].connection_start_utc) + 1000); }],
+    ["different port", f => { f.facts.traffic_facts[1].destination_port = f.raw.flow_samples[1].remote_port = 8443; }],
+    ["udp successor", f => { f.udp(1); }],
+  ]) {
+    const f = pair();
+    f.name(0);
+    change(f);
+    const state = f.update();
+    assert.equal(state.polls[1].evidence.tcpCarriedBytes, 0, label);
+    assert.equal(opportunitiesReport(state).totals.flowBytes, 200, label);
+  }
+});
+
+test("carry is refused for non-adjacent, same-poll, conflicting, or stale anchors", () => {
+  const gap = pair(3);
+  const birth = gap.raw.flow_samples[0].ts;
+  for (const s of gap.raw.flow_samples) s.connection_start_utc = birth;
+  gap.name(0);
+  const polls = gap.update().polls;
+  assert.equal(polls[1].evidence.tcpCarriedBytes, 100);
+  // Exactly 600s from birth, but the anchor poll is no longer the adjacent one.
+  assert.equal(polls[2].evidence.tcpCarriedBytes, 0);
+  assert.equal(polls[2].signals.earlierStreamBytes, 100);
+
+  const conflict = pair(3);
+  for (const s of conflict.raw.flow_samples) s.connection_start_utc = birth;
+  conflict.name(0, "a.example.invalid");
+  conflict.name(1, "b.example.invalid");
+  assert.equal(conflict.update().polls[2].evidence.tcpCarriedBytes, 0);
+
+  // An anchor in the same poll cannot authenticate a successor.
+  const same = pair();
+  same.name(0);
+  const [a, b] = same.facts.traffic_facts, [x, y] = same.raw.flow_samples;
+  a.event_ts_utc = b.event_ts_utc;
+  x.ts = y.ts;
+  same.raw.flow_poll_counts.shift();
+  same.raw.flow_poll_counts[0].facts++;
+  same.ledger.recent.shift();
+  Object.assign(same.ledger.recent[0], { flowBytes: 200, downloadBytes: 200, tcpBytes: 200, facts: 2 });
+  Object.assign(same.ledger.recent[0], { namedBytes: 100, gapBytes: 100 });
+  const p = same.update().polls[0];
+  assert.equal(p.evidence.tcpCarriedBytes, 0);
+  assert.equal(p.signals.earlierStreamBytes, 0);
+
+  const reversed = pair();
+  reversed.name(0);
+  reversed.facts.traffic_facts.reverse();
+  assert.equal(reversed.update().polls[1].evidence.tcpCarriedBytes, 100);
+
+  const stale = pair();
+  const early = iso(Date.parse(stale.raw.flow_samples[0].connection_start_utc) - 600_000);
+  for (const s of stale.raw.flow_samples) s.connection_start_utc = early;
+  stale.name(0);
+  const sp = stale.update().polls[1];
+  assert.equal(sp.evidence.tcpCarriedBytes, 0);
+  assert.equal(sp.signals.earlierStreamBytes, 100);
+});
+
+test("full UDP evidence is a strict diagnostic partition of the existing signal", () => {
+  for (const [label, field, add] of [
+    ["no answers", "fullUdpNoPeerBytes", () => {}],
+    ["one prebirth answer", "fullUdpOnePeerBytes", f => f.answer(0, 9000, host)],
+    ["window edge", "fullUdpOnePeerBytes", f => f.answer(0, 600_000, host)],
+    ["expired", "fullUdpOutsideBytes", f => f.answer(0, 600_001, host)],
+    ["future", "fullUdpOutsideBytes", f => f.answer(0, -1, host)],
+    ["other client", "fullUdpNoPeerBytes", f => f.answer(0, 9000, host, { client_ip: "192.0.2.55" })],
+    ["other address", "fullUdpNoPeerBytes", f => f.answer(0, 9000, host, { answer_ip: "198.51.100.11" })],
+    ["conflict", "fullUdpConflictBytes", f => { f.answer(0, 9000, host); f.answer(0, 1000, "other.example.invalid"); }],
+    ["same name twice", "fullUdpOnePeerBytes", f => { f.answer(0, 9000, host); f.answer(0, 1000, host); }],
+    ["mixed ages", "fullUdpOnePeerBytes", f => { f.answer(0, 9000, host); f.answer(0, 600_001, "old.example.invalid"); }],
+  ]) {
+    const f = fixture(now, 1);
+    f.udp(0);
+    add(f);
+    const p = f.update().polls[0];
+    assert.equal(p.signals.fullUdpBytes, 100, label);
+    const expected = zeroEvidence();
+    expected[field] = 100;
+    assert.deepEqual(p.evidence, expected, label);
+    const report = opportunitiesReport(f.update());
+    assert.equal(report.totals.flowBytes, 100, label);
+    assert.equal(report.totals.namedBytes, 0, label);
+    assert.equal(report.transport.udp.unnamedBytes, 100, label);
+  }
+});
+
+test("confirmed full-tunnel names, legacy absence and bad partitions are distinct", () => {
+  const f = fixture(now, 1);
+  f.udp(0);
+  f.name(0);
+  const state = f.update();
+  assert.equal(opportunitiesReport(state).evidence.fullUdpHostBytes, 100);
+  assert.equal(state.polls[0].signals.fullUdpBytes, 0);
+  const e = state.polls[0].evidence;
+  for (const patch of [{ fullUdpOnePeerBytes: 1 }, { tcpCarriedBytes: 1 }, { client: 1 },
+                       { fullUdpHostBytes: -1 }, { fullUdpDnsBytes: 1 }]) {
+    state.polls[0].evidence = { ...e, ...patch };
+    assert.throws(() => opportunitiesReport(state));
+  }
+  delete state.polls[0].evidence;
+  assert.equal(opportunitiesReport(state).evidence, null);
+  const next = fixture(now + period, 1);
+  next.ledger.recent.unshift(...f.ledger.recent);
+  const report = opportunitiesReport(next.update(state), false, now + period);
+  assert.equal(report.evidence.polls, 1);
+  assert.equal(report.polls, 2);
+});
+
 function mail() {
   const f = fixture(now, 1);
   const row = f.facts.traffic_facts[0], sample = f.raw.flow_samples[0];

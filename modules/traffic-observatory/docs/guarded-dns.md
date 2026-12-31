@@ -164,6 +164,16 @@ to both readers. Test the consumer with the text timestamp from the
 snapshot command line. Check accepted source rows in the next poll as
 well as the capture receipt. A receipt alone cannot prove attribution.
 
+Before the primary socket opens, a soft memory refusal (150 to below
+180 MiB available) can recover. Native DNS rechecks at most three times
+at 1.05-second intervals. TLS keeps draining netlink without a capture
+socket for at most ten seconds from setup. Where libc supports it, the
+listener returns unused pages once before starting the worker. The retry
+requires the same 180 MiB, measured I/O wait below 10%, valid plan,
+storage and load. Below 150 MiB the optional reader stops immediately.
+Neither reader publishes a prefix starting after second 25. An admission
+retry cannot extend the slot, the pause schedule or the experiment.
+
 Use the supervisor with `native-day --hour` for a 12-poll diagnostic or
 `native-day --day` for 288 polls. The shell, Python and C readers enforce
 the same length. At the hour boundary the next capture is already back on
@@ -261,6 +271,16 @@ Intelligence. Сохраните прежний выпуск и исходные
 40 секунд занимает последняя сверка и возврат файлов. Два технических
 сбоя подряд у одного из источников DNS или TLS вызывают досрочный откат.
 Пауза не продлевает час. Для суток нужно отдельное решение.
+
+Если перед открытием сокета доступно не менее 150 МиБ, но
+меньше 180 МиБ, DNS может повторить проверку до трёх раз с шагом
+1,05 секунды. TLS продолжает принимать события netlink без сокета захвата
+до десяти секунд от начала подготовки. Перед запуском процесса слушатель
+однократно возвращает свободные страницы, если libc это поддерживает.
+Для допуска нужны те же 180 МиБ, измеренный iowait ниже 10%, исправный
+накопитель и допустимая нагрузка. При просадке ниже 150 МиБ дополнительный
+сбор прекращается сразу. Для частичных данных начало наблюдения должно
+быть не позднее 25-й секунды. Сроки и правила паузы сохраняются.
 [Статус в Console и CLI](../../../docs/release-quality-ru.md#часовой-замер-в-основной-статистике).
 
 В закрытой

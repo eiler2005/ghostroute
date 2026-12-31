@@ -27,11 +27,79 @@ const emptySignals = () => ({ noPeerAnswerBytes: 0, ambiguousAnswerBytes: 0, pri
   fullUdpBytes: 0, fullUdpNoClientAnswerBytes: 0, fullUdpProbeBytes: 0, tcpTlsProbeBytes: 0,
   earlierStreamBytes: 0, unrankedBytes: 0 });
 
+const emptyEvidence = () => ({ tcpCarriedBytes: 0, fullUdpNoPeerBytes: 0, fullUdpOnePeerBytes: 0,
+  fullUdpConflictBytes: 0, fullUdpOutsideBytes: 0, fullUdpDnsBytes: 0, fullUdpHostBytes: 0 });
+
 function stream(row, sample) {
   if (!row.client_key || !sample.connection_start_utc || sample.connections !== 1 ||
       !/^[a-f0-9]{16}$/.test(sample.stream_key) || !(Date.parse(sample.connection_start_utc) <= Date.parse(sample.ts))) return;
   return JSON.stringify([row.channel, row.client_key, row.client_ip, row.protocol, row.destination_ip,
     row.destination_port, sample.stream_key, sample.connection_start_utc]);
+}
+
+// Only the checked export lives in memory. Carry a proven name for one
+// adjacent TCP observation, never from a DNS hint or a carried name.
+function connectionEvidence(rawRows, byPeer) {
+  const originals = new Map(rawRows.map(row => [row.sample_id, row]));
+  const streams = new Map();
+  function observe(point, row, sample, full, key, named) {
+    const evidence = point.evidence;
+    const host = named && streamProof(sample, "flow_host", row.connection_host);
+    if (full && row.protocol === "udp" && named) {
+      evidence[host ? "fullUdpHostBytes" : "fullUdpDnsBytes"] += row.bytes;
+      return;
+    }
+    if (!(key && row.protocol === "tcp") && !(full && row.protocol === "udp")) return;
+    if (key && streams.get(key) === null) return;
+    const answers = byPeer.get(JSON.stringify([row.client_ip, row.destination_ip])) ?? [];
+    const birth = Date.parse(sample.connection_start_utc);
+    const recent = new Set();
+    for (const a of answers) {
+      const age = birth - Date.parse(a.ts);
+      if (age >= 0 && age <= 600_000 && validName(a.domain)) recent.add(a.domain.toLowerCase().replace(/\.$/, ""));
+      if (recent.size > 1) break;
+    }
+    if (row.protocol === "udp") {
+      const bucket = !answers.length ? "fullUdpNoPeerBytes" : !recent.size ? "fullUdpOutsideBytes" :
+        recent.size > 1 ? "fullUdpConflictBytes" : "fullUdpOnePeerBytes";
+      evidence[bucket] += row.bytes;
+      return;
+    }
+    const original = originals.get(row.sample_id);
+    const clean = !named && !sample.name_source && !sample.connection_name && !sample.name_observed_utc &&
+      original.destination_kind === "ip" && original.destination === row.destination_ip &&
+      original.dns_status === "no_match" && !original.dns_link_id && !original.sni &&
+      !original.connection_host && !original.dns_qname && !original.dns_candidate_domains?.length &&
+      ["conntrack_event_delta", "conntrack_connection_delta"].includes(sample.source);
+    const name = host && validName(row.connection_host) && !row.dns_candidate_domains?.length
+      ? row.connection_host.toLowerCase().replace(/\.$/, "") : null;
+    if ((!name && !clean) || recent.size > 1) {
+      streams.set(key, null);
+      return;
+    }
+    const seq = streams.get(key) ?? [];
+    seq.push({ point, birth, name, clean, peer: recent.values().next().value, bytes: row.bytes });
+    streams.set(key, seq);
+  }
+  function finish() {
+    for (const seq of streams.values()) {
+      if (!seq || seq.length < 2) continue;
+      seq.sort((a,b) => a.point.time - b.point.time);
+      const names = new Set(seq.map(x => x.name).filter(Boolean));
+      if (names.size !== 1) continue;
+      const [name] = names;
+      if (seq.some((x,i) => (i && seq[i-1].point.time === x.point.time) ||
+          (x.peer && x.peer !== name))) continue;
+      for (let i = 1; i < seq.length; i++) {
+        const a = seq[i-1], b = seq[i];
+        if (a.name && b.clean && b.point.time - b.birth <= 600_000 &&
+            slot(b.point.time) === slot(a.point.time) + 1 &&
+            Math.abs(b.point.time - a.point.time - 300_000) <= 30_000)
+          b.point.evidence.tcpCarriedBytes += b.bytes;
+      }
+    }
+  }
+  return { observe, finish };
 }
 
 // A missing answer means absent from this export, not that a device never used DNS.
@@ -125,6 +193,7 @@ function replay(facts, now, stopHintsAt, verified) {
   if (!index || samples.size !== raw.flow_samples.length) throw new Error();
   index.clients = new Set([...index.byPeer.values()].map(list => list[0].client_ip));
   const points = new Map(), earlier = new Map(), details = trafficDetails();
+  const evidence = connectionEvidence(facts.traffic_facts, index.byPeer);
   const eligible = facts.traffic_facts.filter(row => Date.parse(row.event_ts_utc) < stopHintsAt);
   const services = eligible.length ? serviceObserver(eligible, index.byPeer) : null;
   let point, sample, full, key;
@@ -132,7 +201,7 @@ function replay(facts, now, stopHintsAt, verified) {
     ...details,
     observe(row, selected) {
       const time = Date.parse(row.event_ts_utc);
-      if (!points.has(time)) points.set(time, { time, reasons: emptyReasons(), signals: emptySignals(), names: new Map(),
+      if (!points.has(time)) points.set(time, { time, reasons: emptyReasons(), signals: emptySignals(), evidence: emptyEvidence(), names: new Map(),
         byTransport: { tcp: emptyReasons(), udp: emptyReasons(), other: emptyReasons() } });
       point = points.get(time);
       sample = samples.get(row.sample_id);
@@ -142,16 +211,19 @@ function replay(facts, now, stopHintsAt, verified) {
     },
     identified(row, matched, app) {
       details.identified(row, matched, app);
+      evidence.observe(point, row, sample, full, key, true);
       trackName(point, row, sample, matched, app, key, earlier);
     },
     unnamed(row) {
       details.unnamed(row);
+      evidence.observe(point, row, sample, full, key, false);
       describeMissing(point, row, sample, full, index, key, earlier);
       if (key && point.time < stopHintsAt) services.observe(row, sample, point.time);
     },
   });
   if (!result.coverage || result.reasons.some(r => !["low_volume", "poll_gap"].includes(r))) throw new Error();
   const { polls } = details.finish(result.coverage, raw.observer_intervals, facts.generated_at);
+  evidence.finish();
   const receipts = currentReceipts(facts, verified);
   if (receipts.size !== polls.length) throw new Error();
   return polls.map(poll => {
@@ -160,7 +232,7 @@ function replay(facts, now, stopHintsAt, verified) {
     const sorted = [...names.values()].sort(byVolume);
     // Bound retention per poll, always account for the omitted tail.
     for (const omitted of sorted.slice(32)) signals.unrankedBytes += omitted.bytes;
-    return { ...poll, reasons, signals, byTransport, candidates: sorted.slice(0, 32),
+    return { ...poll, reasons, signals, byTransport, evidence: points.get(poll.time).evidence, candidates: sorted.slice(0, 32),
       ...(poll.time < stopHintsAt ? { serviceHints: services.finish(poll.time) } : {}) };
   });
 }
@@ -179,6 +251,15 @@ function checkPoint(p) {
       counts(p.reasons, emptyReasons()) !== p.flowBytes - p.namedBytes) throw new Error();
   counts(p.signals, emptySignals());
   checkServiceHints(p);
+  if (p.evidence !== undefined) {
+    const e = p.evidence;
+    counts(e, emptyEvidence());
+    if (e.fullUdpNoPeerBytes + e.fullUdpOutsideBytes + e.fullUdpOnePeerBytes +
+        e.fullUdpConflictBytes !== p.signals.fullUdpBytes ||
+        e.fullUdpDnsBytes + e.fullUdpHostBytes > p.namedBytes ||
+        e.fullUdpDnsBytes + e.fullUdpHostBytes + p.signals.fullUdpBytes > p.udpBytes ||
+        e.tcpCarriedBytes > Math.min(p.tcpBytes, p.byTransport?.tcp.noNameAtStart ?? p.reasons.noNameAtStart)) throw new Error();
+  }
   if (p.byTransport !== undefined) {
     const total = emptyReasons();
     for (const [key, bytes] of Object.entries(transportBytes(p))) {
@@ -282,6 +363,8 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
   const quarantine = exclusions(state);
   const reasons = emptyReasons(), signals = emptySignals(), names = new Map();
   const totals = sumBytes(polls);
+  const evidence = emptyEvidence();
+  let covered = 0;
   const group = () => ({ flowBytes: 0, unnamedBytes: 0, reasons: emptyReasons() });
   const transport = { polls: 0, tcp: group(), udp: group(), other: group() };
   if (!balanced(totals)) throw new Error();
@@ -292,6 +375,10 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
     last = slot(p.time);
     add(reasons, p.reasons);
     add(signals, p.signals);
+    if (p.evidence) {
+      covered++;
+      add(evidence, p.evidence);
+    }
     if (p.byTransport) {
       transport.polls++;
       for (const [key, bytes] of Object.entries(transportBytes(p))) {
@@ -320,6 +407,7 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
   return { diagnosticOnly: true, generatedAt, stale, first: polls[0].time, last: polls.at(-1).time,
     polls: polls.length, quarantined: quarantine.size, missing: last - firstSlot + 1 - polls.length, totals,
     observed: sensitivity(totals, 0).observed, reasons, signals, transport: transport.polls ? transport : null,
+    evidence: covered ? { polls: covered, ...evidence } : null,
     serviceHints: serviceReport(polls, showNames),
     // These disjoint probe pools are possibilities, never extra named bytes.
     probeScenarios: [25, 50, 100].map(share => ({ share, domainPct:
