@@ -31,7 +31,8 @@ sh "${PROJECT_ROOT}/modules/dns-catalog-intelligence/router/domain-auto-add.sh" 
 WRITER_SNAPSHOT="$(find "$WRITER_DIR" -type f -name '*.tsv' | sort | tail -1)"
 [ -n "$WRITER_SNAPSHOT" ] || { echo "Writer snapshot was not created" >&2; exit 1; }
 
-assert_contains "$WRITER_SNAPSHOT" "WINDOW|2026-04-21T05|Apr 21|05:00:42|05:59:59|9|3"
+# The syslog fixture omits the year. Only the archived report has a fixed year.
+assert_contains "$WRITER_SNAPSHOT" "WINDOW|$(date +%Y)-04-21T05|Apr 21|05:00:42|05:59:59|9|3"
 assert_contains "$WRITER_SNAPSHOT" "CLIENT|1|192.168.50.34|?|5|3|aaplimg.com|3"
 assert_contains "$WRITER_SNAPSHOT" "TOPDOMAIN|192.168.50.34|1|3|stocks-data-service.v.aaplimg.com"
 assert_contains "$WRITER_SNAPSHOT" "TOPFAMILY|192.168.50.36|2|1|github.com"
