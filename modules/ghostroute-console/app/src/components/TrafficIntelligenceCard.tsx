@@ -1,7 +1,8 @@
 import { bytes } from "@/components/Widgets";
 import { UdpServiceEstimate } from "./UdpServiceEstimate";
 import type { TrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
-import { NamedTraffic, NameReaderStatus, share, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
+import { NamedTraffic, NameReaderStatus, TrafficIntelligenceEvidence, UtcTime } from "./TrafficIntelligenceBreakdown";
+import { share } from "@/lib/intelligence/share.mjs";
 import styles from "./TrafficIntelligenceCard.module.css";
 
 const confidence = [["high", "High"], ["medium", "Medium"], ["low", "Low"], ["unknown", "Unknown"]] as const;

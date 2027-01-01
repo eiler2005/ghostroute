@@ -51,6 +51,8 @@
 связано с каталогом через подтверждённое имя. Если у 10 из 100 байтов есть
 имя, а у 8 из этих 10 есть приложение, H/F равно 10%, A/H равно 80%,
 A/F равно 8%. Даже большой обмен между пирами не меняет эти числа.
+Console показывает малые доли с двумя знаками после запятой и ставит
+`<0.01%` или `>99.99%` у границ. Только точные значения дают 0% и 100%.
 
 [Классификатор на VPS](../modules/traffic-intelligence/lib/traffic-transfers.mjs)
 работает с теми же девятью пятиминутными опросами. Роутер не собирает
@@ -337,6 +339,8 @@ On the traffic page **A/F** is the share of all measured bytes linked to
 a catalog app through a verified name. For example, 10 named bytes out
 of 100 with an app for 8 of the 10 give H/F of 10%, A/H of 80% and A/F of
 8%. A large peer transfer leaves those numbers intact.
+Console shows small shares to two decimal places, using `<0.01%` or
+`>99.99%` at the edges. Only exact values display as 0% or 100%.
 
 The [VPS classifier](../modules/traffic-intelligence/lib/traffic-transfers.mjs)
 uses the same nine five-minute polls. It requires no additional router

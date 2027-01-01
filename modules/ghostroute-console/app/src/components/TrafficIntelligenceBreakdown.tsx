@@ -1,5 +1,6 @@
 import { bytes } from "@/components/Widgets";
 import type { TrafficIntelligenceModel } from "@/lib/server/selectors/traffic-intelligence";
+import { share } from "@/lib/intelligence/share.mjs";
 import styles from "./TrafficIntelligenceCard.module.css";
 
 type IntelligenceRow = {
@@ -16,8 +17,6 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
   hourCycle: "h23", timeZone: "UTC",
 });
-const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-export const share = (ratio?: number | null) => ratio == null ? "—" : percent.format(ratio);
 
 export function UtcTime({ value }: { value: string }) {
   return <time dateTime={value}>{utc.format(new Date(value))}</time>;
