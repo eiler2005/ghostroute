@@ -6,6 +6,7 @@ import { indexTrafficNames, streamProof, validName } from "./traffic-name-eviden
 import { balanced, byteFields, ratios, slot, sumBytes } from "./release-quality/criteria.mjs";
 import { releaseVersions } from "./release-quality/versions.mjs";
 import { checkServiceHints, serviceObserver, serviceReport } from "./service-hints.mjs";
+import { startServicePoll, recordService, recordUnidentifiedUdp, serviceHourReport } from "./service-hour.mjs";
 
 const day = 86_400_000;
 const byVolume = (a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name);
@@ -186,7 +187,7 @@ function currentReceipts(facts, verified) {
 
 // Reuse production's qualified rows and byte buckets. Never trust a copied name
 // on a raw fact or compare observations made at different times.
-function replay(facts, now, stopHintsAt, verified) {
+function replay(facts, now, stopHintsAt, verified, hour) {
   const raw = facts.traffic_evidence;
   const samples = new Map(raw.flow_samples.map(s => [s.sample_id, s]));
   const index = indexTrafficNames(facts.dns_links, raw.dns_queries);
@@ -204,6 +205,7 @@ function replay(facts, now, stopHintsAt, verified) {
       if (!points.has(time)) points.set(time, { time, reasons: emptyReasons(), signals: emptySignals(), evidence: emptyEvidence(), names: new Map(),
         byTransport: { tcp: emptyReasons(), udp: emptyReasons(), other: emptyReasons() } });
       point = points.get(time);
+      if (hour && !point.services) point.services = startServicePoll(hour, time);
       sample = samples.get(row.sample_id);
       full = selected;
       key = stream(row, sample);
@@ -211,11 +213,14 @@ function replay(facts, now, stopHintsAt, verified) {
     },
     identified(row, matched, app) {
       details.identified(row, matched, app);
+      if (point.services) recordService(point.services, row);
       evidence.observe(point, row, sample, full, key, true);
       trackName(point, row, sample, matched, app, key, earlier);
     },
     unnamed(row) {
       details.unnamed(row);
+      if (point.services && full && row.protocol === "udp")
+        recordUnidentifiedUdp(point.services, row, hour.catalog);
       evidence.observe(point, row, sample, full, key, false);
       describeMissing(point, row, sample, full, index, key, earlier);
       if (key && point.time < stopHintsAt) services.observe(row, sample, point.time);
@@ -228,11 +233,12 @@ function replay(facts, now, stopHintsAt, verified) {
   if (receipts.size !== polls.length) throw new Error();
   return polls.map(poll => {
     if (receipts.get(poll.time) !== poll.facts) throw new Error();
-    const { reasons, signals, names, byTransport } = points.get(poll.time);
+    const { reasons, signals, names, byTransport, services: breakdown } = points.get(poll.time);
     const sorted = [...names.values()].sort(byVolume);
     // Bound retention per poll, always account for the omitted tail.
     for (const omitted of sorted.slice(32)) signals.unrankedBytes += omitted.bytes;
     return { ...poll, reasons, signals, byTransport, evidence: points.get(poll.time).evidence, candidates: sorted.slice(0, 32),
+      ...(breakdown ? { services: breakdown } : {}),
       ...(poll.time < stopHintsAt ? { serviceHints: services.finish(poll.time) } : {}) };
   });
 }
@@ -302,7 +308,7 @@ function exclusions(state) {
   return result;
 }
 
-export function updateOpportunities(facts, ledger, previous, now = Date.now(), stopHintsAt = Infinity) {
+export function updateOpportunities(facts, ledger, previous, now = Date.now(), stopHintsAt = Infinity, hour) {
   const versions = releaseVersions(facts.traffic_evidence.collector_metrics?.revision);
   const stamp = facts.generated_at;
   if (ledger.qualitySchemaVersion !== 1 || !Number.isSafeInteger(ledger.since) ||
@@ -336,7 +342,7 @@ export function updateOpportunities(facts, ledger, previous, now = Date.now(), s
       quarantine.set(id, Object.fromEntries(measured.map(k => [k, p[k]])));
     } else slots.set(id, p);
   }
-  const fresh = replay(facts, now, stopHintsAt, verified);
+  const fresh = replay(facts, now, stopHintsAt, verified, hour);
   for (const p of fresh) {
     if (p.time <= now - day || p.time < ledger.since) continue;
     checkPoint(p);
@@ -408,7 +414,7 @@ export function opportunitiesReport(state, showNames = false, now = Date.now()) 
     polls: polls.length, quarantined: quarantine.size, missing: last - firstSlot + 1 - polls.length, totals,
     observed: sensitivity(totals, 0).observed, reasons, signals, transport: transport.polls ? transport : null,
     evidence: covered ? { polls: covered, ...evidence } : null,
-    serviceHints: serviceReport(polls, showNames),
+    serviceHints: serviceReport(polls, showNames), serviceHour: serviceHourReport(polls),
     // These disjoint probe pools are possibilities, never extra named bytes.
     probeScenarios: [25, 50, 100].map(share => ({ share, domainPct:
       metrics(totals.flowBytes, totals.namedBytes + Math.floor(probePool * share / 100), totals.appBytes).domainPct })),

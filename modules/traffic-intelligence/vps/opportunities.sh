@@ -44,6 +44,20 @@ case "$*" in
             test ! -L "$here/pilot/retired" && test ! -e "$here/pilot/first" || exit 1
             test "$(cat "$here/pilot/retired")" = closed || exit 1
             set -- --env NAMES_PILOT_PATTERN=cycle "$@"
+            plan=$here/pilot/service-hour
+            if [ -f "$plan" ] && [ ! -L "$plan" ]; then
+                first=$(cat "$plan")
+                printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'
+                test "$((first % 300))" -eq 60
+                now=$(date +%s)
+                if [ "$now" -ge "$first" ] && [ "$now" -lt "$((first + 4500))" ]; then
+                    set -- --env "TRAFFIC_SERVICE_HOUR=$first" "$@"
+                    catalog=/var/lib/ghostroute-network-catalog/networks.json
+                    if [ -f "$catalog" ] && [ ! -L "$catalog" ]; then
+                        set -- --mount "type=bind,src=$catalog,dst=/networks.json,readonly" "$@"
+                    fi
+                fi
+            fi
         elif [ -f "$here/pilot/first" ]; then
             first=$(cat "$here/pilot/first")
             printf '%s\n' "$first" | grep -Eq '^[1-9][0-9]{9}$'

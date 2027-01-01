@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { readNetworkCatalog } from "../lib/network-catalog.mjs";
 import { opportunitiesReport, updateOpportunities } from "../lib/opportunities.mjs";
 import { publish, readDiagnosticPair } from "./traffic-snapshot.mjs";
 
@@ -46,7 +47,17 @@ async function main([command, directory, input, history, ...rest]) {
   if ((paired && slots !== 288) || (slots !== 60 && !(slots === 288 && interleaved))) throw new Error();
   const quality = read(ledger);
   const cutoff = interleaved ? 0 : first ? first * 1000 : Infinity;
-  const state = updateOpportunities(facts, quality, previous, now, cutoff);
+  // Run only alongside the retired router experiment. This never requests a batch.
+  const window = process.env.TRAFFIC_SERVICE_HOUR;
+  let hour;
+  if (window !== undefined) {
+    const start = Number(window);
+    if (!/^[1-9]\d{9}$/.test(window) || start % 300 !== 60 || first ||
+        process.env.NAMES_PILOT_PATTERN !== "cycle") throw new Error();
+    if (now >= start * 1000 && now < (start + 4500) * 1000)
+      hour = { first: start * 1000, catalog: readNetworkCatalog("/networks.json", now) };
+  }
+  const state = updateOpportunities(facts, quality, previous, now, cutoff, hour);
   const report = opportunitiesReport(state);
   if (report.stale || Buffer.byteLength(JSON.stringify(state)) >= limit || !stillCurrent() ||
       read(ledger).generatedAt !== state.generatedAt) throw new Error();

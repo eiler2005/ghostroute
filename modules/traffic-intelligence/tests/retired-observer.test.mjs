@@ -26,6 +26,21 @@ test('retired reader keeps the feed, closes hints and never reads a router batch
   assert.match(result.stdout, /collect\n\/out\n\/in\n\/quality/);
   assert.doesNotMatch(result.stdout, /NAMES_PILOT_FIRST|dst=\/batch|dst=\/pilot/);
   assert.equal(result.stderr, '');
+  const services = join(root, 'pilot/service-hour');
+  const current = Math.floor((Date.now() / 1000 - 60) / 300) * 300 + 60;
+  writeFileSync(services, String(current - 300));
+  const trial = collect();
+  assert.equal(trial.status, 0, trial.stderr);
+  assert.ok(trial.stdout.includes('TRAFFIC_SERVICE_HOUR=' + (current - 300)));
+  assert.doesNotMatch(trial.stdout, /NAMES_PILOT_FIRST|dst=\/batch|dst=\/pilot/);
+  assert.equal(trial.stderr, '');
+  for (const start of [current + 600, current - 4500]) {
+    writeFileSync(services, String(start));
+    assert.doesNotMatch(collect().stdout, /TRAFFIC_SERVICE_HOUR/);
+  }
+  writeFileSync(services, String(current - 1));
+  assert.notEqual(collect().status, 0);
+  rmSync(services);
   writeFileSync(join(root, 'pilot/first'), '1800000060');
   assert.notEqual(collect().status, 0);
   rmSync(join(root, 'pilot/first'));

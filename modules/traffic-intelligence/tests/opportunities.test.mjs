@@ -546,7 +546,8 @@ test("atomic CLI on the real pair format, private output, error redaction and no
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [out, input, history] = ["out", "in", "ledger"].map(name => join(dir, name));
   for (const path of [out, input, history]) mkdirSync(path, { mode: 0o700 });
-  const f = fixture();
+  const tick = Math.floor((now - 65_000) / period) * period + 60_000;
+  const f = fixture(tick + 5000);
   f.name(3);
   const { traffic_evidence, ...facts } = f.facts;
   const stamp = facts.generated_at.replace(/[:.]/g, "-");
@@ -567,6 +568,24 @@ test("atomic CLI on the real pair format, private output, error redaction and no
   const publicView = run("report", out).stdout;
   assert.ok(!publicView.includes(host));
   assert.equal(JSON.parse(publicView).serviceHints.polls, 9);
+  const first = tick / 1000;
+  const env = { ...process.env, NAMES_PILOT_PATTERN: "cycle", TRAFFIC_SERVICE_HOUR: String(first - 2400) };
+  const ctx = args => spawnSync(process.execPath, [cli, ...collect], { encoding: "utf8", env: { ...env, ...args } });
+  assert.equal(ctx({ NAMES_PILOT_FIRST: String(first) }).status, 1);
+  assert.equal(ctx({ TRAFFIC_SERVICE_HOUR: String(first + 1) }).status, 1);
+  assert.equal(ctx({ NAMES_PILOT_PATTERN: "paired" }).status, 1);
+  assert.equal(readFileSync(path, "utf8"), saved);
+  // Admission uses slots aligned to sampler time, never an arbitrary wall time.
+  const testOut = join(dir, "trial");
+  mkdirSync(testOut, { mode: 0o700 });
+  const hour = spawnSync(process.execPath, [cli, "collect", testOut, input, history], { encoding: "utf8", env });
+  assert.equal(hour.status, 0, hour.stderr);
+  const report = JSON.parse(run("report", testOut).stdout);
+  assert.equal(report.serviceHints, null);
+  assert.deepEqual(report.observed, JSON.parse(publicView).observed);
+  assert.equal(report.serviceHour.polls, 8);
+  assert.equal(report.serviceHour.otherNamedBytes, 100);
+  assert.equal(report.serviceHour.catalogPolls, 0);
   assert.equal(JSON.parse(run("report", out, "--private").stdout).top[0].name, host);
   chmodSync(ledger, 0o644);
   for (const args of [collect, ["report", out, "--unsafe"], ["collect", out, input, out]]) {
@@ -1035,4 +1054,46 @@ test("paired day closes all 288 controls, including overnight, after the oldest 
   assert.equal(previous.final, true);
   assert.deepEqual(Object.values(previous.byPhase).map(p => p.completed), [144,144]);
   assert.equal(previous.comparison.withoutLargest.baseline.flowBytes, 287*bytes);
+});
+
+test("service hour uses qualified names and sealed flow totals without earning byte credit", () => {
+  const close = Math.floor((now - 60_000) / period) * period + 60_000;
+  const first = close - 4 * period;
+  const f = fixture(close + 5000, 5);
+  f.name(0, "swcdn.apple.com", "appBytes"); // baseline, excluded from the service window
+  f.name(1, "updates.cdn-apple.com", "backgroundBytes");
+  f.name(2, "cdn.apple-dns.net", "backgroundBytes");
+  f.udp(3);
+  f.udp(4);
+  const base = f.update();
+  const collected = updateOpportunities(f.facts, f.ledger, null, close + 5000, 0,
+    { first, catalog: { lookup: () => "apple" } });
+  const result = opportunitiesReport(collected).serviceHour;
+  assert.equal(result.polls, 4);
+  assert.equal(result.complete, false);
+  assert.equal(result.high.updates, 100);
+  assert.equal(result.medium.serviceDns, 100);
+  assert.equal(result.fullUdpNetworks.apple, 200);
+  assert.equal(result.fullUdpUnnamed, 200);
+  assert.equal(result.withoutClientDns, 200);
+  assert.equal(result.probePool, 200);
+  assert.equal(result.flowBytes, 400);
+  assert.equal(result.namedBytes, 200);
+  assert.equal(result.appBytes, 0);
+  assert.equal(collected.polls[0].services, undefined);
+  assert.deepEqual(opportunitiesReport(collected).totals, opportunitiesReport(base).totals);
+  assert.equal(opportunitiesReport(base).serviceHour, null);
+  const replay = updateOpportunities(f.facts, f.ledger, collected, close + 5000, 0, { first });
+  assert.deepEqual(opportunitiesReport(replay).serviceHour, result);
+  assert.doesNotMatch(JSON.stringify(result), /apple-dns|cdn-apple|192\.0\.2|198\.51\.100/);
+  // A corrected ledger quarantines the earlier observation and its context.
+  const row = f.ledger.recent[1];
+  row.gapBytes = row.namedBytes;
+  row.backgroundBytes = 0;
+  Object.assign(f.raw.flow_samples[1], { connection_name: host });
+  Object.assign(f.facts.traffic_facts[1], { destination: host, connection_host: host });
+  const revised = opportunitiesReport(updateOpportunities(f.facts, f.ledger, replay, close + 5000, 0, { first }));
+  assert.equal(revised.serviceHour.polls, 3);
+  assert.equal(revised.serviceHour.high.updates, 0);
+  assert.equal(revised.quarantined, 1);
 });

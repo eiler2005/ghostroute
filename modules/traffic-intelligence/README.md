@@ -17,6 +17,8 @@ on the VPS and supplies [Console](../ghostroute-console/README.md) and the CLI.
 
 [Publication](../../docs/traffic-publication.md) · [Два цикла и пример расчёта](../../docs/traffic-publication.md#ru) · [Release Quality](../../docs/release-quality.md) · [Качество релиза](../../docs/release-quality-ru.md) · [ADR 0013](../../docs/adr/0013-release-quality.md)
 
+[Service categories and UDP evidence for one hour](docs/opportunities.md#one-hour-of-service-diagnostics) · [Часовой отчёт о сервисах и UDP](docs/opportunities.md#часовая-диагностика-сервисов)
+
 ## Reading the results · Как читать результаты
 
 The worker publishes `release-quality.json` for the CLI and the two traffic

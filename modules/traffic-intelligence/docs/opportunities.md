@@ -4,6 +4,42 @@
 
 See the [five-hour or daily comparison](names-pilot.md) for the temporary reader and the cutoff for mail and UDP estimates.
 
+## One hour of service diagnostics
+
+The optional [service reader](../lib/service-hour.mjs) runs on the VPS inside
+the existing five-minute job. Verified polls feed two independent views.
+The release reader supplies domain and application totals. The private
+`report` command adds `serviceHour` without changing those totals, Console,
+routing, router logging or the application catalog.
+
+- Each named byte belongs to one category. High confidence requires a dedicated
+  update host and strong name evidence. Medium confidence covers other update
+  matches, cloud, shared CDN and service DNS endpoints. `serviceDns` measures
+  flows to a named endpoint. It does not count DNS queries. Other names and
+  unnamed bytes have separate totals. An endpoint gives no proof of a user's
+  action, download or specific application.
+- Within unnamed Full-VPS UDP, the network catalog gives an owner hint only.
+  Missing or stale data falls back to unknown. Check `catalogPolls`.
+  `withoutClientDns` and `probePool` can overlap. The latter counts potential
+  connections with a recorded start and stream key, in bytes. It measures
+  neither API coverage nor an increase in named bytes.
+- The [endpoint tests](../tests/service-hour.test.mjs) exercise exact names,
+  suffix boundaries and conflicting evidence. Reference lists include
+  [Apple](https://support.apple.com/en-us/101555),
+  [Windows](https://learn.microsoft.com/en-us/windows/privacy/windows-11-endpoints-non-enterprise-editions)
+  and [Office](https://learn.microsoft.com/en-us/microsoft-365/enterprise/network-requests-in-office-2016-for-mac).
+
+In a staged release with `pilot/retired` set to `closed` and no `pilot/first`,
+put the opening Unix second (ten digits, remainder 60 modulo 300) in a
+root-owned `pilot/service-hour`. Test with a separate output directory before
+switching `current`. The timer reads the next 12 distinct closing polls, each
+within 30 seconds of its slot. A further 15 minutes allow delayed receipts
+for those same slots. `first` and `end` in the report are milliseconds.
+Require `complete` and compare the totals with the verified ledger.
+Quarantine and 24-hour expiry remove the affected contributions.
+To end collection early, restore the previous verified `current` link.
+Keep the diagnostic state for review.
+
 ## Reading the report
 
 Run `/opt/ghostroute-traffic-opportunities/current/vps/opportunities.sh report` on
@@ -155,7 +191,7 @@ leaves the last file on disk. Remove it when retiring the job.
 and the repository coverage checks. Stage the tested revision in
 `/opt/ghostroute-traffic-opportunities/releases/<revision>`. Include
 `bin/traffic-snapshot.mjs`, `bin/traffic-opportunities.mjs`,
-`lib/opportunities.mjs`, `lib/service-hints.mjs` and the three opportunities files from `vps/`.
+`lib/opportunities.mjs`, `lib/service-hour.mjs`, `lib/service-hints.mjs` and the three opportunities files from `vps/`.
 Add the running analyzer's read-only library tree after verifying its files
 against the release manifest. Put its active revision in `source`. Keep
 program files root-owned. Create `/var/lib/ghostroute-traffic-opportunities`
@@ -172,6 +208,37 @@ directory. Reload systemd. The feed, release history, Console and router
 remain independent.
 
 <a id="ru"></a>
+
+## Часовая диагностика сервисов
+
+[Модуль на VPS](../lib/service-hour.mjs) разбирает уже проверенные пятиминутные
+интервалы. Команда `report` добавляет приватный раздел `serviceHour`.
+Основные показатели доменов и приложений, каталог, Console, маршрутизация
+и журналы роутера остаются прежними.
+
+- Каждый байт с именем попадает в одну группу. Высокая уверенность требует
+  точного совпадения с узлом доставки обновлений и надёжного подтверждения
+  имени. Средняя охватывает остальные совпадения для обновлений, облачные
+  сервисы, общие CDN и служебные DNS-имена. `serviceDns` показывает объём
+  соединений с такими именами. Запросы DNS в него не входят как отдельный
+  источник трафика. Другие имена и байты без имени учитываются отдельно.
+  По назначению узла нельзя доказать скачивание файла или запуск приложения.
+- В UDP без имени у клиентов Full-VPS виден возможный владелец сети.
+  Проверьте `catalogPolls`. Если каталог отсутствует или устарел, владелец
+  неизвестен. `withoutClientDns` и `probePool` могут пересекаться. Вторая
+  метрика показывает байты потоков с известным началом и ключом соединения.
+  Фактический прирост от API она не измеряет.
+
+Для запуска подготовьте отдельную версию с `closed` в `pilot/retired` без
+`pilot/first`. В `pilot/service-hour` от имени администратора запишите начало
+в секундах Unix из десяти цифр с остатком 60 при делении на 300. Перед сменой
+`current` проверьте сбор в отдельном каталоге результатов. Учитываются
+12 разных закрытий с допуском 30 секунд. Ещё 15 минут отведены на приём
+запоздавших подтверждений этих же интервалов. В отчёте `first` и `end` указаны
+в миллисекундах. Проверьте `complete` и сверьте суммы с журналом качества.
+При карантине или истечении суток вклад интервала исключается. Для досрочной
+остановки верните ссылку `current` на предыдущую проверенную версию. Сохраните
+результаты для разбора.
 
 ## Как читать отчёт
 
