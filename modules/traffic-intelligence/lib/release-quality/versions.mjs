@@ -16,6 +16,6 @@ export function releaseVersions(collector, release = process.env.TRAFFIC_ANALYZE
     nameEvidence: fingerprint("../traffic-name-evidence.mjs"),
     applicationCatalog: fingerprint("../app-family.mjs"),
     classifier: fingerprint("../classification.mjs"),
-    qualityPolicy: fingerprint("../traffic-quality.mjs", "../traffic-coverage.mjs", "./criteria.mjs", "./regression.mjs"),
+    qualityPolicy: fingerprint("../traffic-quality.mjs", "../traffic-coverage.mjs", "../traffic-transfers.mjs", "./criteria.mjs", "./regression.mjs"),
   };
 }

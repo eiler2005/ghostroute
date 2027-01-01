@@ -1,6 +1,7 @@
 import { BlockList, isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { classifyAppFamily, resolveApplication } from "./app-family.mjs";
+import { dedicatedUpdateHost, isUpdateHost, transferObservations } from "./traffic-transfers.mjs";
 import { classifyDestination } from "./classification.mjs";
 import { indexTrafficNames, observedDestination, qualifiedConsensus, qualifiedName, streamProof, validName } from "./traffic-name-evidence.mjs";
 
@@ -67,13 +68,18 @@ function sumTrafficTypes(byType, total) {
 
 function namedTrafficType(name, app, clientApp) {
   if (!validName(name) || /^stun[0-9]*\./i.test(name)) return null;
+  const host = name.toLowerCase().replace(/\.$/, "");
+  if (isUpdateHost(host)) return { type: "software_download", confidence: dedicatedUpdateHost(host) ? "high" : "medium" };
+  if (clientApp && classifyDestination(host).traffic_purpose === "meeting") {
+    return { type: "video_conferencing", confidence: app.app_confidence };
+  }
   if (clientApp) return { type: app.app_category, confidence: app.app_confidence };
   if (!["app_family_catalog", "connection_host"].includes(app.app_source)) return null;
   if (app.traffic_role === "service_system") {
     return { type: "service_background", confidence: app.app_confidence };
   }
   if (app.traffic_role !== "mixed_client_system") return null;
-  const destination = classifyDestination(name.toLowerCase().replace(/\.$/, ""));
+  const destination = classifyDestination(host);
   if (destination.reason_code === "cdn_provider" ||
       !["service_background", "service_system"].includes(destination.traffic_class)) return null;
   return { type: "service_background", confidence: "medium" };
@@ -180,17 +186,21 @@ export function matchesObservedFlowSample(row, sample) {
     row.bytes === sample.total_bytes && row.bytes_up === sample.out_bytes && row.bytes_down === sample.in_bytes;
 }
 
-function matchesP2pFlow(row, sample) {
-  if (row.bytes < P2P_FLOW_MINIMUM_BYTES || row.dns_status !== "no_match" ||
+function unnamedTransfer(row, sample) {
+  if (!sample || row.dns_status !== "no_match" ||
       row.dns_qname || row.sni || row.connection_host ||
       row.dns_link_id || row.dns_candidate_domains?.length || row.destination_kind !== "ip" ||
       (row.destination && row.destination !== row.destination_ip) || !row.sample_id ||
-      sample?.proto !== "udp" ||
       (sample.name_source != null && sample.name_source !== "") ||
       sample.connection_name || sample.connection_host || sample.sni) return false;
   const port = String(row.destination_port);
   return /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535 &&
-    matchesObservedFlowSample(row, sample) && row.bytes_up > 0 && row.bytes_down > 0;
+    matchesObservedFlowSample(row, sample);
+}
+
+function matchesP2pFlow(row, sample) {
+  return row.bytes >= P2P_FLOW_MINIMUM_BYTES && sample?.proto === "udp" &&
+    row.bytes_up > 0 && row.bytes_down > 0 && unnamedTransfer(row, sample);
 }
 
 // Expose the local selection without adding private fact identifiers to coverage.
@@ -214,10 +224,10 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
   const samples = report.traffic_evidence?.flow_samples;
   const byId = samples && new Map(samples.map(sample => [sample.sample_id, sample]));
   const byType = { unknown: confidenceBytes() };
-  function countType(type, confidence, bytes) {
+  function countType(type, confidence, bytes, client) {
     byType[type] ??= confidenceBytes();
     byType[type][confidence] += bytes;
-    if (type !== "possible_p2p_video") details?.type(type, confidence, bytes);
+    if (type !== "possible_p2p_video") details?.type(type, confidence, bytes, client);
   }
   const unnamed = { shared: 0, rejected: 0, noStart: 0, noNameAtStart: 0, unavailable: 0 };
   const transport = { tcp: 0, udp: 0, other: 0 };
@@ -277,6 +287,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
     || Number(Boolean(b.dns_qname)) - Number(Boolean(a.dns_qname)));
   const seen = new Set();
   const anchors = new Map();
+  const transfers = p2pAvailable ? transferObservations(rows, report.traffic_evidence.flow_poll_counts) : null;
   let total = 0, named = 0, exact = 0, continued = 0, shared = 0, noAnswer = 0, apps = 0, estimated = 0;
   let hosts = 0, hostApps = 0, consensus = 0;
   let withStart = 0, namedAtStart = 0, completeSamples = Boolean(byId);
@@ -353,6 +364,12 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
         }
       } else {
         details?.unnamed(row);
+        const answered = clientAnswers.has(JSON.stringify([row.client_ip, row.destination_ip]));
+        if (transfers && !service && !row.rejected_name && !answered && !stunQueries.has(row.client_ip) &&
+            !duplicateSamples.has(row.sample_id) && !duplicateFlowSamples.has(row.sample_id) &&
+            !duplicateFacts.has(row.fact_id) && unnamedTransfer(row, sample)) {
+          transfers.add(row, sample, clientDetail ?? null);
+        }
         const reason = row.dns_status === "shared" ? "shared" : !sample ? "unavailable"
           : sample.name_source === "invalid" ? "rejected" : !sample.connection_start_utc ? "noStart"
           : sample.name_source ? "rejected" : "noNameAtStart";
@@ -360,7 +377,6 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
         transport[protocol] += row.bytes;
         if (row.protocol === "udp") {
           if (selected) selectedFullVps.unidentifiedUdpBytes += row.bytes;
-          const answered = clientAnswers.has(JSON.stringify([row.client_ip, row.destination_ip]));
           if (!knownStart) udpWithoutStart += row.bytes;
           if (!answered) {
             udpWithoutAnswer += row.bytes;
@@ -437,6 +453,7 @@ function analyzeTrafficCoverage(report, { since = -Infinity, ranges, details }, 
       anchors.set(key, Date.parse(row.event_ts_utc));
     }
   }
+  transfers?.finish(countType);
   // Each fact belongs to at most one source. A consensus identifies an app
   // without identifying a destination and cannot increase either name ratio.
   const identified = named + hosts;

@@ -221,7 +221,8 @@ test.describe("Traffic Intelligence", () => {
     await expect(card.getByText("Current", { exact: true })).toBeVisible();
     await expect(card).toContainText("9 of 9 polls");
     for (const [label, value] of [["Verified names (H/F)", "60%"], ["Catalog apps among named (A/H)", "75%"],
-      ["Possible P2P video (low)", "12%"]]) {
+      ["Catalog apps (all traffic)", "45%"], ["Typed (high + medium)", "60%"], ["P2P / Torrents (medium)", "10%"],
+      ["All estimates (low)", "15%"], ["Unknown type", "25%"], ["Possible P2P video (low)", "12%"]]) {
       await expect(card.locator("dl > div").filter({ hasText: label }).getByText(value, { exact: true })).toBeVisible();
     }
     const named = card.getByRole("region", { name: "Traffic with a verified name · 600 B" });
@@ -242,6 +243,10 @@ test.describe("Traffic Intelligence", () => {
     await breakdown.getByText("Type breakdown").click();
     await expect(breakdown).toHaveAttribute("open", "");
     await expect(breakdown.getByText("Low 120 B", { exact: true })).toBeVisible();
+    await expect(card).toContainText("100 B medium confidence · 30 B low confidence");
+    await expect(breakdown.getByText("Possible peer transfer", { exact: true })).toBeVisible();
+    const transfers = breakdown.getByRole("listitem").filter({ hasText: "P2P / Torrents" });
+    await expect(transfers.getByText("Medium 100 B", { exact: true })).toBeVisible();
     await expect(breakdown.getByText("High 300 B", { exact: true })).toBeVisible();
     await expect(card).toContainText("Unknown app");
     await expect(card).toContainText("Download 760 B · Upload 240 B");

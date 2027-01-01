@@ -59,16 +59,19 @@ test("summary labels type and confidence in both languages and keeps unknown key
     applications: { identifiedCatalogBytes: 60 },
     trafficTypes: { typedBytes: 74, tentativeBytes: 5, unknownBytes: 21,
       byConfidence: { high: 60, medium: 14, low: 5, unknown: 21 },
-      byType: { video_streaming: { high: 60 }, [marker]: { medium: 14 },
+      byType: { video_streaming: { high: 60 }, [marker]: { medium: 4 }, p2p_transfer: { medium: 10 },
         possible_p2p_video: { low: 5 }, unknown: { unknown: 21 } } } };
   const en = formatTrafficTypeSummary(result, "en");
   assert.match(en, /Video streaming — 60 bytes \(60%\) · high/);
+  assert.match(en, /Catalog applications across all flows \(A\/F\) — 60%/);
+  assert.match(en, /P2P \/ Torrents — 10 bytes \(10%\) · medium/);
   assert.match(en, /Possible P2P video — 5 bytes \(5%\) · low/);
   assert.match(en, /Catalog applications among verified names \(A\/H\) — 81\.08%/);
   assert.ok(en.indexOf("Video streaming") < en.indexOf("Unknown type"));
   const ru = formatTrafficTypeSummary(result, "ru");
   assert.match(ru, /Потоковое видео — 60 байт \(60\s%\) · высокая/);
   assert.match(ru, /Возможное P2P-видео/);
+  assert.match(ru, /P2P \/ Торренты — 10 байт \(10\s%\) · средняя/);
   assert.equal((en + ru).includes(marker), false);
 });
 

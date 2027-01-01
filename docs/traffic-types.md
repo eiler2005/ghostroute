@@ -45,6 +45,42 @@
 ролика из такой метки не следует. Подтверждённые фоновые службы вынесены
 отдельно и не увеличивают A. Проверка WebRTC остаётся локальной и ручной.
 
+### Передачи между пирами и загрузки
+
+На странице трафика **A/F** показывает, сколько всего измеренных байтов
+связано с каталогом через подтверждённое имя. Если у 10 из 100 байтов есть
+имя, а у 8 из этих 10 есть приложение, H/F равно 10%, A/H равно 80%,
+A/F равно 8%. Даже большой обмен между пирами не меняет эти числа.
+
+[Классификатор на VPS](../modules/traffic-intelligence/lib/traffic-transfers.mjs)
+работает с теми же девятью пятиминутными опросами. Роутер не собирает
+дополнительных пакетов. Состояние анализа живёт только до конца расчёта.
+Проверка на компьютере для работы сервиса не нужна.
+
+| Тип | Что увидел анализатор | Уверенность |
+| --- | --- | --- |
+| P2P / Torrents | Устойчивый обмен с пиром, по тому же адресу и порту виден небольшой обмен по второму протоколу (TCP или UDP) | Средняя |
+| Возможная передача между пирами | Крупный поток на высоком порту на фоне обмена со многими узлами. Связи по второму протоколу не видно | Низкая |
+| Возможная крупная загрузка | Устойчивый TCP-поток, за интервал не менее 16 МиБ, входящих байтов не менее 95% | Низкая |
+| Возможный VPN | За небольшим двусторонним обменом, похожим на [IKE](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23), следует крупный обмен UDP с тем же узлом в следующем опросе | Низкая |
+| Сервисы видеоконференций и доставка обновлений | Проверенное имя соответствует существующему правилу сервиса. Оно не подтверждает конкретный звонок или установку | По источнику имени и правилу |
+
+Для средней оценки P2P нужны три последовательных полных интервала
+одного двустороннего соединения от 1 МиБ за интервал. В каждом проверяются
+клиент, канал, адреса, порт, протокол, идентификатор потока и время старта.
+Кроме того, минимум в трёх интервалах и более чем в половине серии должны
+быть видны многочисленные короткие обмены с разными адресами и портами,
+включая несколько узлов с обоими протоколами. В зачёт идут только такие
+интервалы. Пороговые значения определены в коде. Это эвристика, она не
+подтверждает содержимое файлов или конкретную программу.
+
+DNS-ответы для того же клиента по адресу назначения, имена соединения,
+конфликты, неполные данные и признаки STUN ограничивают этот расчёт.
+Возможное P2P-видео учитывается отдельно. При выходе подтверждения за
+границу окна оценка может снизиться. Доли соседних окон нельзя суммировать.
+[Тесты](../modules/traffic-intelligence/tests/traffic-transfers.test.mjs)
+проверяют границы окон, смешанную нагрузку и разделение клиентов.
+
 ### Оценка UDP-сервисов на VPS
 
 В закрытом отчёте `intelligence.udpServices` и в команде статуса есть
@@ -294,6 +330,40 @@ Levels describe evidence strength. They carry no numeric probability.
 A service category cannot establish a particular user action. A verified
 background service can have a type without adding client application bytes.
 WebRTC verification remains an optional manual check on the Mac.
+
+### Peer transfers and downloads
+
+On the traffic page **A/F** is the share of all measured bytes linked to
+a catalog app through a verified name. For example, 10 named bytes out
+of 100 with an app for 8 of the 10 give H/F of 10%, A/H of 80% and A/F of
+8%. A large peer transfer leaves those numbers intact.
+
+The [VPS classifier](../modules/traffic-intelligence/lib/traffic-transfers.mjs)
+uses the same nine five-minute polls. It requires no additional router
+capture or computer. Its working state lasts for one calculation.
+
+| Type | Evidence | Confidence |
+| --- | --- | --- |
+| P2P / Torrents | A sustained exchange with a peer and a small exchange over the other transport (TCP or UDP) at that exact address and port | Medium |
+| Possible peer transfer | A large high-port flow amid extensive peer activity without a matching second transport | Low |
+| Possible bulk download | A sustained TCP stream with at least 16 MiB in a poll and at least 95% inbound | Low |
+| Possible VPN | A small bidirectional [IKE-like exchange](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23) followed by a large UDP exchange with that same peer in the next poll | Low |
+| Conferencing services and software delivery | A verified name matches an existing service rule. A specific call or installation remains unproven | Depends on the rule and name evidence |
+
+Medium P2P requires at least three consecutive complete intervals on a
+single bidirectional stream with at least 1 MiB per poll. The client,
+channel, addresses, port, transport, stream key and start time must match.
+At least three polls and a majority of the series must also show many
+small exchanges with diverse addresses and ports, including several
+dual-transport peers. Only those dense polls earn peer credit. See the
+implementation for the exact thresholds. This heuristic cannot identify a
+specific program or file.
+
+Same-client DNS answers for the destination, connection names, conflicting
+evidence, incomplete observations and STUN signals limit these estimates.
+Possible P2P video is separate. Confidence can fall as corroboration leaves
+the window. Never add overlapping reports. The [tests](../modules/traffic-intelligence/tests/traffic-transfers.test.mjs)
+cover window boundaries, concurrent activity and client isolation.
 
 ### UDP service estimates on the VPS
 

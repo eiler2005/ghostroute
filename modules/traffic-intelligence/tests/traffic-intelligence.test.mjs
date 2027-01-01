@@ -111,3 +111,116 @@ test("the possible P2P estimate fits entirely inside the bytes without a verifie
   assert.equal(read().status, "source-problem");
   assert.equal(read().report, null);
 });
+
+test("p2p_transfer shifts unknown bytes to medium without touching identity coverage", t => {
+  const { put, read } = workspace(t);
+  const report = fixture();
+  const types = report.coverage.trafficTypes;
+  types.byType.p2p_transfer = counts(0, 16);
+  types.byType.unknown = counts(0, 0, 0, 24);
+  types.byConfidence = counts(30, 34, 12, 24);
+  types.typedBytes = 64;
+  types.unknownBytes = 24;
+  put("latest", report);
+  const model = read();
+  assert.equal(model.status, "current");
+  assert.ok(model.report.rows.some(row => row.label === "P2P / Torrents"));
+  assert.equal(model.report.shares.typed, 0.64);
+  assert.deepEqual([model.report.typedBytes, model.report.unknownBytes, model.report.p2pBytes], [64, 24, 12]);
+  assert.deepEqual([model.report.namedBytes, model.report.appBytes], [60, 45]);
+  assert.equal(model.report.shares.transfers, 0.16);
+  assert.equal(JSON.stringify(model).includes(marker), false);
+});
+
+test("p2p_transfer outside medium confidence yields a malformed report and no model report", t => {
+  const { put, read } = workspace(t);
+  for (const bad of [counts(16), counts(0, 0, 16), counts(0, 0, 0, 16)]) {
+    const report = fixture();
+    const types = report.coverage.trafficTypes;
+    types.byType.p2p_transfer = bad;
+    types.byType.unknown = counts(0, 0, 0, 24);
+    types.byConfidence = counts(30 + bad.high, 18 + bad.medium, 12 + bad.low, 24 + bad.unknown);
+    types.typedBytes = 48 + bad.high + bad.medium;
+    types.tentativeBytes = 12 + bad.low;
+    types.unknownBytes = 24 + bad.unknown;
+    put("latest", report);
+    assert.ok(!read().report);
+  }
+});
+
+test("vpn_possible and bulk_download are accepted only as low confidence", t => {
+  const { put, read } = workspace(t);
+  for (const type of ["vpn_possible", "bulk_download"]) {
+    const good = fixture();
+    const gt = good.coverage.trafficTypes;
+    gt.byType[type] = counts(0, 0, 16);
+    gt.byType.unknown = counts(0, 0, 0, 24);
+    gt.byConfidence = counts(30, 18, 28, 24);
+    gt.tentativeBytes = 28;
+    gt.unknownBytes = 24;
+    put("latest", good);
+    assert.ok(read().report);
+    for (const bad of [counts(16), counts(0, 16), counts(0, 0, 0, 16)]) {
+      const report = fixture();
+      const types = report.coverage.trafficTypes;
+      types.byType[type] = bad;
+      types.byType.unknown = counts(0, 0, 0, 24);
+      types.byConfidence = counts(30 + bad.high, 18 + bad.medium, 12 + bad.low, 24 + bad.unknown);
+      types.typedBytes = 48 + bad.high + bad.medium;
+      types.tentativeBytes = 12 + bad.low;
+      types.unknownBytes = 24 + bad.unknown;
+      put("latest", report);
+      assert.ok(!read().report);
+    }
+  }
+});
+
+test("video_conferencing and software_download accept medium and high but reject low and unknown", t => {
+  const { put, read } = workspace(t);
+  for (const type of ["video_conferencing", "software_download"]) {
+    for (const good of [counts(16), counts(0, 16)]) {
+      const report = fixture();
+      const types = report.coverage.trafficTypes;
+      types.byType[type] = good;
+      types.byType.unknown = counts(0, 0, 0, 24);
+      types.byConfidence = counts(30 + good.high, 18 + good.medium, 12, 24);
+      types.typedBytes = 64;
+      types.unknownBytes = 24;
+      put("latest", report);
+      assert.ok(read().report);
+    }
+    for (const bad of [counts(0, 0, 16), counts(0, 0, 0, 16)]) {
+      const report = fixture();
+      const types = report.coverage.trafficTypes;
+      types.byType[type] = bad;
+      types.byType.unknown = counts(0, 0, 0, 24);
+      types.byConfidence = counts(30, 18, 12 + bad.low, 24 + bad.unknown);
+      types.tentativeBytes = 12 + bad.low;
+      types.unknownBytes = 24 + bad.unknown;
+      put("latest", report);
+      assert.ok(!read().report);
+    }
+  }
+});
+
+test("unnamed P2P plus tentative bytes are capped by the unnamed share of measured volume", t => {
+  const { put, read } = workspace(t);
+  const build = p2p => {
+    const report = fixture();
+    const types = report.coverage.trafficTypes;
+    types.byType.p2p_transfer = counts(0, p2p);
+    types.byType.unknown = counts(0, 0, 0, 40 - p2p);
+    types.byConfidence = counts(30, 18 + p2p, 12, 40 - p2p);
+    types.typedBytes = 48 + p2p;
+    types.unknownBytes = 40 - p2p;
+    return report;
+  };
+  // Twelve of the forty unnamed bytes already belong to P2P video.
+  put("latest", build(28));
+  const atLimit = read();
+  assert.equal(atLimit.status, "current");
+  assert.equal(atLimit.report.transferBytes, 28);
+  assert.ok(atLimit.report.p2pBytes + atLimit.report.transferBytes <= atLimit.report.flowBytes - atLimit.report.namedBytes);
+  put("latest", build(29));
+  assert.ok(!read().report);
+});

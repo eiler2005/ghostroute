@@ -58,6 +58,13 @@ and device set.
 Свежие наблюдения доступны на компьютере, телефоне и в CLI даже во время
 пересчёта истории. Перед сравнением проверьте период и состав устройств.
 
+[Peer transfers and downloads](../../docs/traffic-types.md#peer-transfers-and-downloads)
+use existing flow evidence on the VPS. The diagnostic type cannot create a
+name, a catalog entry or credit toward a release threshold.
+[Передачи между пирами и загрузки](../../docs/traffic-types.md#передачи-между-пирами-и-загрузки)
+определяются на VPS по уже собранным потокам. Гипотезы о типе не повышают
+долю подтверждённых имён и приложений.
+
 The private worker status also includes [UDP service estimates](../../docs/traffic-types.md#udp-service-estimates-on-the-vps).
 The [tests](tests/udp-services.test.mjs) cover conflicting stream evidence,
 range overlaps, time windows and separation from the release decision.

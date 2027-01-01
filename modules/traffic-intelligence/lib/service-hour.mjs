@@ -1,12 +1,10 @@
+import { dedicatedUpdateHost, isUpdateHost } from "./traffic-transfers.mjs";
 import { validName } from "./traffic-name-evidence.mjs";
 import { NETWORKS } from "./network-catalog.mjs";
 import { slot, sumBytes } from "./release-quality/criteria.mjs";
 
 const STEP = 300_000;
-const EXACT = new Set(["swcdn.apple.com", "swdownload.apple.com", "updates.cdn-apple.com",
-  "updates-http.cdn-apple.com", "appldnld.apple.com", "officecdn-microsoft-com.akamaized.net"]);
 const SUFFIXES = [
-  ["updates", ["delivery.mp.microsoft.com", "windowsupdate.com"]],
   ["cloud", ["icloud-content.com", "icloud.apple.com", "dropboxusercontent.com", "onedrive.live.com"]],
   ["cdn", ["cloudfront.net", "fastly.net", "akamaihd.net", "edgesuite.net", "edgekey.net"]],
   ["serviceDns", ["apple-dns.net"]],
@@ -18,7 +16,7 @@ export function serviceClass(name, proof) {
   if (!["connection_host", "dns_medium", "dns_high"].includes(proof) || !validName(name)) return "other";
   const host = name.toLowerCase().replace(/\.$/, "");
   if (host.length > 253) return "other";
-  if (EXACT.has(host)) return "updates";
+  if (isUpdateHost(host)) return "updates";
   for (const [kind, suffixes] of SUFFIXES) {
     if (suffixes.some(suffix => host === suffix || host.endsWith("." + suffix))) return kind;
   }
@@ -48,7 +46,7 @@ export function recordService(poll, row) {
   const conflict = row.sni && normalize(row.sni) !== host;
   const kind = conflict ? "other" : serviceClass(name, proof);
   const strong = proof === "connection_host" || proof === "dns_high";
-  const dedicated = kind === "updates" && EXACT.has(host);
+  const dedicated = kind === "updates" && dedicatedUpdateHost(host);
   poll[strong && dedicated ? "high" : "medium"][kind] += row.bytes;
 }
 

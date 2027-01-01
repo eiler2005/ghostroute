@@ -1,4 +1,10 @@
 const TYPES = new Map([
+  ["p2p_transfer", ["P2P / Torrents", "P2P / Торренты"]],
+  ["peer_candidate", ["Possible peer transfer", "Возможная передача между пирами"]],
+  ["bulk_download", ["Possible bulk download", "Возможная крупная загрузка"]],
+  ["vpn_possible", ["Possible VPN", "Возможный VPN"]],
+  ["video_conferencing", ["Conferencing services", "Сервисы видеоконференций"]],
+  ["software_download", ["Software delivery", "Доставка обновлений"]],
   ["ai_assistant", ["AI assistants", "ИИ-ассистенты"]],
   ["apple_ecosystem", ["Apple services", "Сервисы Apple"]],
   ["collaboration", ["Collaboration", "Совместная работа"]],
@@ -102,6 +108,7 @@ export function formatTrafficTypeSummary(result, language, { check = false } = {
     `${label(["Verified destination names (H/F)", "Подтверждённые имена (H/F)"])} — ${fraction(named, total)}${criterion(result.minimumPct, result.destinationsPass)}`,
     `${label(["Catalog applications among verified names (A/H)", "Приложения из каталога среди подтверждённых имён (A/H)"])} — ${fraction(catalog, named)}${criterion(result.appsMinimumPct, result.appsPass)}`,
   );
+  lines.push(`${label(["Catalog applications across all flows (A/F)", "Приложения из каталога среди всех потоков (A/F)"])} — ${fraction(catalog, total)}`);
   const gaps = result.intelligence?.catalogGaps;
   if (!check && gaps && [named, catalog, gaps.backgroundBytes, gaps.providerBytes, gaps.gapBytes].every(bytes) &&
       catalog + gaps.backgroundBytes + gaps.providerBytes + gaps.gapBytes === named) {

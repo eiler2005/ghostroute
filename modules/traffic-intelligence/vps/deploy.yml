@@ -21,6 +21,7 @@
       - lib/app-family.mjs
       - lib/classification.mjs
       - lib/traffic-coverage.mjs
+      - lib/traffic-transfers.mjs
       - lib/network-catalog.mjs
       - lib/udp-services.mjs
       - lib/traffic-details.mjs

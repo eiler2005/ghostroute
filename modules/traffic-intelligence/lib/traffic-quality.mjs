@@ -72,6 +72,9 @@ function checkedSamples(report, now, period, details) {
     if (row.connection_host && !host) return invalid;
     selected.push(qualified || host || consensus ? row : {
       ...row, dns_qname: "", destination_kind: "ip", dns_candidate_domains: undefined,
+      // A rejected name must not make a conflicted row eligible as a bare peer.
+      ...(row.dns_qname || row.dns_candidate_domains?.length || row.destination_kind !== "ip"
+        ? { rejected_name: true } : {}),
     });
   }
   if (samples.size || !Number.isSafeInteger(totals.reduce((a,b) => a+b, 0))) return invalid;

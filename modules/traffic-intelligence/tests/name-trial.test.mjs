@@ -440,7 +440,7 @@ test("VPS capture wrapper validates and publishes both stdin snapshot formats", 
   // Only the shared runtime files are available when the CLI runs from stdin.
   const lib = join(dir, "lib");
   mkdirSync(lib);
-  for (const name of ["app-family", "classification", "traffic-coverage", "traffic-name-evidence", "network-catalog"]) {
+  for (const name of ["app-family", "classification", "traffic-coverage", "traffic-transfers", "traffic-name-evidence", "network-catalog"]) {
     copyFileSync(new URL(`../lib/${name}.mjs`, import.meta.url), join(lib, name + ".mjs"));
   }
   writeFileSync(join(dir, "docker"), `#!/bin/sh

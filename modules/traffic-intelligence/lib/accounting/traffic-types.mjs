@@ -25,6 +25,12 @@ const QUALITY = new Map([
   ["low_volume", "Measured volume was low."],
 ]);
 const LABELS = new Map([
+  ["p2p_transfer", "P2P / Torrents"],
+  ["peer_candidate", "Possible peer transfer"],
+  ["bulk_download", "Possible bulk download"],
+  ["vpn_possible", "Possible VPN"],
+  ["video_conferencing", "Conferencing services"],
+  ["software_download", "Software delivery"],
   ["ai_assistant", "AI assistants"], ["apple_ecosystem", "Apple services"], ["collaboration", "Collaboration"],
   ["developer_platform", "Developer platforms"], ["developer_saas", "Developer services"], ["education", "Education"],
   ["finance", "Finance"], ["game", "Games"], ["google_services", "Google services"],
@@ -37,6 +43,14 @@ const LABELS = new Map([
   ["social_professional", "Professional networks"], ["travel_maps", "Travel and maps"],
   ["video_streaming", "Video streaming"], ["possible_p2p_video", "Possible P2P video"], ["unknown", "Unknown type"],
 ]);
+const tentative = new Set(["possible_p2p_video", "peer_candidate", "bulk_download", "vpn_possible"]);
+const namedOnly = new Set(["video_conferencing", "software_download"]);
+function validLevel(key, level) {
+  if (key === "p2p_transfer") return level === "medium";
+  if (tentative.has(key)) return level === "low";
+  if (namedOnly.has(key)) return level === "high" || level === "medium";
+  return key === "unknown" ? level === "unknown" : level === "high" || level === "medium";
+}
 const LEVELS = ["high", "medium", "low", "unknown"];
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -169,18 +183,20 @@ function checkedDetail(raw, report, client = false) {
   const types = [];
   if (client) {
     if (!Array.isArray(raw.types) || raw.types.length > 128) throw new Error();
-    let confirmed = 0, possible = 0;
+    let confirmed = 0, possible = 0, peer = 0, named = 0;
     for (const row of raw.types) {
       const { key, confidence, bytes } = row;
       if (!count(bytes) || !["high","medium","low"].includes(confidence) || !LABELS.has(key) ||
-          key === "unknown" || (key === "possible_p2p_video") !== (confidence === "low") ||
+          key === "unknown" || !validLevel(key, confidence) ||
           seen.has(key + ":" + confidence)) throw new Error();
       seen.add(key + ":" + confidence);
       if (confidence === "low") possible += bytes;
       else confirmed += bytes;
+      if (key === "p2p_transfer") peer += bytes;
+      if (namedOnly.has(key)) named += bytes;
       types.push({ key: key + ":" + confidence, label: LABELS.get(key), bytes, confidence, share: ratio(bytes, flowBytes) });
     }
-    if (confirmed !== typedBytes || confirmed + possible > flowBytes || possible > unnamedBytes) throw new Error();
+    if (confirmed !== typedBytes || confirmed + possible > flowBytes || possible + peer > unnamedBytes || named > namedBytes) throw new Error();
   }
   const catalogAt = utc(raw.catalogAt);
   const catalogAge = Date.parse(report.processedAt) - Date.parse(catalogAt);
@@ -310,9 +326,12 @@ function checkedReport(raw, now) {
       !record(types?.byType) || !record(types.byConfidence)) throw new Error();
   const totals = emptyCounts();
   const grouped = new Map();
+  let namedTypes = 0;
   for (const [type, counts] of Object.entries(types.byType)) {
     if (!record(counts) || !LEVELS.every(level => count(counts[level]))) throw new Error();
     const key = LABELS.has(type) ? type : "other";
+    if (LEVELS.some(level => counts[level] && !validLevel(key, level))) throw new Error();
+    if (namedOnly.has(key)) namedTypes += counts.high + counts.medium;
     const group = grouped.get(key) ?? emptyCounts();
     for (const level of LEVELS) {
       totals[level] += counts[level];
@@ -325,7 +344,8 @@ function checkedReport(raw, now) {
       typedBytes !== types.typedBytes || totals.low !== types.tentativeBytes || totals.unknown !== types.unknownBytes ||
       typedBytes + totals.low + totals.unknown !== flowBytes) throw new Error();
   const p2p = grouped.get("possible_p2p_video");
-  if (p2p && (p2p.high || p2p.medium || p2p.unknown || p2p.low > flowBytes - namedBytes)) throw new Error();
+  const transferBytes = grouped.get("p2p_transfer")?.medium ?? 0;
+  if (transferBytes + totals.low > flowBytes - namedBytes || namedTypes > namedBytes) throw new Error();
   const rows = [...grouped].map(([key, counts]) => ({
     key, label: LABELS.get(key) ?? "Other types", counts,
     bytes: LEVELS.reduce((sum, level) => sum + counts[level], 0),
@@ -357,10 +377,12 @@ function checkedReport(raw, now) {
     try { collector = collectorView(raw.intelligence?.collector); }
     catch { notes.push("Reader diagnostics are inconsistent and were withheld."); }
   }
-  return { ...summary, p2pBytes, unknownBytes: totals.unknown, polls, notes, intelligence, collector,
+  const possiblePeerBytes = grouped.get("peer_candidate")?.low ?? 0;
+  return { ...summary, p2pBytes, transferBytes, possiblePeerBytes, unknownBytes: totals.unknown, polls, notes, intelligence, collector,
     video: complete ? videoView(coverage.possibleP2pVideo, p2pBytes, intelligence, summary) : null,
     shares: { named: ratio(namedBytes, flowBytes), app: ratio(appBytes, namedBytes), typed: ratio(typedBytes, flowBytes),
-      p2p: ratio(p2pBytes, flowBytes), unknown: ratio(totals.unknown, flowBytes) },
+      appTotal: ratio(appBytes, flowBytes), transfers: ratio(transferBytes, flowBytes),
+      tentative: ratio(totals.low, flowBytes), p2p: ratio(p2pBytes, flowBytes), unknown: ratio(totals.unknown, flowBytes) },
     rows: rows.map(row => ({ ...row, share: ratio(row.bytes, flowBytes) })) };
 }
 

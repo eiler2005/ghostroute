@@ -12,6 +12,13 @@ library owns byte arithmetic, domain and application attribution. The
 [Как читать время публикации](../../docs/traffic-publication.md#как-читать-время)
 · [Проверки данных и интерфейса](docs/testing.md).
 
+The [traffic panel](../../docs/traffic-types.md#peer-transfers-and-downloads)
+shows catalog coverage among named bytes and among all measured bytes.
+Peer transfers, possible P2P video and tentative estimates stay separate.
+[Панель трафика](../../docs/traffic-types.md#передачи-между-пирами-и-загрузки)
+показывает долю приложений среди именованных байтов и среди всех потоков.
+Для передач между пирами и возможного P2P-видео указаны уровни уверенности.
+
 [Traffic Intelligence stability checks](../../docs/traffic-types.md#stability-checks)
 ([Проверка стабильности](../../docs/traffic-types.md#проверка-стабильности))
 cover the paired snapshots, worker output and coverage card on desktop and mobile.

@@ -606,6 +606,7 @@
         - app-family.mjs
         - classification.mjs
         - traffic-coverage.mjs
+        - traffic-transfers.mjs
         - traffic-name-evidence.mjs
         - network-catalog.mjs
 

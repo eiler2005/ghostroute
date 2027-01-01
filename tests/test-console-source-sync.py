@@ -80,7 +80,7 @@ class ConsoleSourceSync(unittest.TestCase):
         sync_task = PLAYBOOK.split('- name: Sync the shared classification sources', 1)[1].split('    - name:', 1)[0]
         self.assertIn('tags: [never, console_ui]', sync_task)
         libraries = re.findall(r'^        - ([a-z-]+\.mjs)$', sync_task, re.M)
-        self.assertCountEqual(libraries, ['app-family.mjs', 'classification.mjs', 'traffic-coverage.mjs',
+        self.assertCountEqual(libraries, ['app-family.mjs', 'classification.mjs', 'traffic-coverage.mjs', 'traffic-transfers.mjs',
                                           'traffic-name-evidence.mjs', 'network-catalog.mjs'])
         for name in libraries:
             (shared / name).write_text('export {}')

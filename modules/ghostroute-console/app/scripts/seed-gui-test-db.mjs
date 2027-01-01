@@ -1121,16 +1121,17 @@ fs.writeFileSync(path.join(trafficTypesDir, "latest.json"), JSON.stringify({
     destinations: { identifiedBytes: 600 }, applications: { identifiedCatalogBytes: 450 },
     possibleP2pVideo: { confidence: "low", bytes: 120, upBytes: 70, downBytes: 50, clientPolls: 1 },
     trafficTypes: {
-      typedBytes: 500, tentativeBytes: 120, unknownBytes: 380, byConfidence: confidence(300, 200, 120, 380),
+      typedBytes: 600, tentativeBytes: 150, unknownBytes: 250, byConfidence: confidence(300, 300, 150, 250),
       byType: {
         video_streaming: confidence(300), messenger: confidence(0, 200),
-        possible_p2p_video: confidence(0, 0, 120), unknown: confidence(0, 0, 0, 380),
+        p2p_transfer: confidence(0, 100), possible_p2p_video: confidence(0, 0, 120),
+        peer_candidate: confidence(0, 0, 30), unknown: confidence(0, 0, 0, 250),
       },
     },
   },
   intelligence: {
     windowStart, windowEnd, catalogAt: generatedAt, flowBytes: 1000, downloadBytes: 760, uploadBytes: 240,
-    namedBytes: 600, appBytes: 450, typedBytes: 500, udpHttpsBytes: 160,
+    namedBytes: 600, appBytes: 450, typedBytes: 600, udpHttpsBytes: 160,
     catalogGaps: { backgroundBytes: 45, providerBytes: 90, gapBytes: 15 },
     udpServices: {
       diagnosticOnly: true, available: true, status: "ok", confidence: "medium",

@@ -83,7 +83,7 @@ test("v1 keeps its coverage denominators and v2 uses the same flow basis", t => 
   const { intelligence, ...legacy } = fixture();
   put("latest", legacy);
   assert.equal(latest().report.intelligence, null);
-  const shares = { named: 0.6, app: 0.75, typed: 0.5, p2p: 0.12, unknown: 0.38 };
+  const shares = { named: 0.6, app: 0.75, typed: 0.5, p2p: 0.12, unknown: 0.38, appTotal: 0.45, tentative: 0.12, transfers: 0 };
   assert.deepEqual(latest().report.shares, shares);
   assert.equal(latest().report.rows.find(row => row.key === "video_streaming").share, 0.3);
   put("latest", { ...legacy, intelligence });
@@ -228,7 +228,7 @@ test("the app ratio stays unavailable until there are named bytes", t => {
   put("latest", legacy);
   const empty = latest();
   assert.equal(empty.status, "waiting");
-  assert.deepEqual(empty.report.shares, { named: null, app: null, typed: null, p2p: null, unknown: null });
+  assert.deepEqual(empty.report.shares, { named: null, app: null, typed: null, p2p: null, unknown: null, appTotal: null, tentative: null, transfers: null });
   legacy.intelligence = { collector: fixture().intelligence.collector };
   put("latest", legacy);
   assert.equal(latest().report.collector.missing, 1);
@@ -422,4 +422,35 @@ test("contradictory newer projections disappear and a corrected pair returns", t
   }
   putClients(ago(1), [[clientKey, row]]);
   assert.equal(client().flowBytes, 250);
+});
+
+test("per-client p2p confidences stay distinct and high p2p_transfer is rejected", t => {
+  const { put, putClients, client, latest } = workspace(t);
+  const base = fixture();
+  base.coverage.trafficTypes.byType = {
+    video_streaming: counts(300), messenger: counts(0, 100),
+    p2p_transfer: counts(0, 100), peer_candidate: counts(0, 0, 50),
+    possible_p2p_video: counts(0, 0, 70), unknown: counts(0, 0, 0, 380),
+  };
+  put("latest", base);
+  assert.equal(latest().report.typedBytes, 500);
+  assert.equal(latest().report.possiblePeerBytes, 50);
+  const row = clientFixture(base);
+  row.types = [
+    { key: "video_streaming", bytes: 60, confidence: "high" },
+    { key: "p2p_transfer", bytes: 40, confidence: "medium" },
+    { key: "peer_candidate", bytes: 25, confidence: "low" },
+    { key: "possible_p2p_video", bytes: 15, confidence: "low" },
+  ];
+  putClients(base.generatedAt, [[clientKey, row]]);
+  const view = client();
+  assert.deepEqual(view.types.map(({ key, bytes }) => [key, bytes]), [
+    ["video_streaming:high", 60], ["p2p_transfer:medium", 40],
+    ["peer_candidate:low", 25], ["possible_p2p_video:low", 15],
+  ]);
+  assert.equal(view.typedBytes, 100);
+  assert.equal(client(secondKey), null);
+  row.types[1].confidence = "high";
+  putClients(base.generatedAt, [[clientKey, row]]);
+  assert.equal(client(), null);
 });

@@ -143,9 +143,9 @@ export function trafficDetails(catalog) {
       overall.consensusBytes += bytes;
       if (current) current.consensusBytes += bytes;
     },
-    type(key, confidence, bytes) {
+    type(key, confidence, bytes, client = current) {
       addType(overall, key, confidence, bytes);
-      if (current) addType(current, key, confidence, bytes);
+      if (client) addType(client, key, confidence, bytes);
     },
     p2p(client, bytes) {
       addType(overall, "possible_p2p_video", "low", bytes);
