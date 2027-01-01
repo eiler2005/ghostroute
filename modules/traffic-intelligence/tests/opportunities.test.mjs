@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { watchTrafficOnce } from "../bin/traffic-watch.mjs";
 import { opportunitiesReport, sensitivity, updateOpportunities } from "../lib/opportunities.mjs";
 import { releaseVersions } from "../lib/release-quality/versions.mjs";
 import { emptyBytes } from "../lib/release-quality/criteria.mjs";
@@ -63,6 +64,74 @@ function fixture(at = now, count = 9) {
   }
   return { facts, ledger, raw, name, udp, answer, update: previous => updateOpportunities(facts, ledger, previous, at) };
 }
+
+function capped(index) {
+  const f = fixture(now, 2);
+  const poll = f.ledger.recent[index];
+  f.name(index, "clipped.example.invalid");
+  const sample = f.raw.flow_samples[index], row = f.facts.traffic_facts[index];
+  // Prove the real count, not just a forged receipt with a large number.
+  for (let n = 1; n < 2400; n++) {
+    const id = "part-" + n;
+    f.raw.flow_samples.push({ ...sample, sample_id: id });
+    f.facts.traffic_facts.push({ ...row, sample_id: id, fact_id: id });
+  }
+  f.facts.traffic_facts.sort((a,b) => a.event_ts_utc.localeCompare(b.event_ts_utc));
+  Object.assign(f.facts.collector_metrics.source_row_counts, { flow_samples: 2401, traffic_facts: 2401 });
+  f.raw.flow_poll_counts.splice(index, 1);
+  f.ledger.recent.splice(index, 1);
+  f.ledger.clipped = [{ time: poll.time, flowBytes: 240000, namedBytes: 240000, appBytes: 0,
+    droppedGroups: 5, droppedBytes: 900 }];
+  if (index) f.raw.flow_volume_receipt = { ts: sample.ts, facts: 2400, retainedBytes: 240000,
+    droppedGroups: 5, droppedBytes: 900 };
+  return f;
+}
+
+test("clipped latest poll pauses opportunities, a complete successor resumes immediately", () => {
+  const f = capped(1);
+  assert.equal(f.update(), null);
+  const next = capped(0);
+  next.raw.flow_poll_counts.unshift({ ts: iso(now - 3 * period), facts: 42 });
+  const result = next.update();
+  assert.equal(result.polls.length, 1);
+  assert.equal(result.polls[0].flowBytes, 100);
+  assert.equal(JSON.stringify(result).includes("clipped.example.invalid"), false);
+});
+
+test("the snapshot worker publishes the observed total and the diagnostic CLI defers without a new report", t => {
+  const dir = mkdtempSync(join(tmpdir(), "limited-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [out, input, history] = ["out", "in", "ledger"].map(name => join(dir, name));
+  for (const path of [out, input, history]) mkdirSync(path, { mode: 0o700 });
+  const { traffic_evidence, ...facts } = capped(1).facts;
+  const stamp = facts.generated_at.replace(/[:.]/g, "-");
+  for (const [name, value] of Object.entries({ facts, evidence: traffic_evidence })) {
+    writeFileSync(join(input, "traffic_" + name + "-" + stamp + ".json"), JSON.stringify(value), { mode: 0o600 });
+  }
+  watchTrafficOnce(input, history, { now });
+  const model = JSON.parse(readFileSync(join(history, "release-quality.json")));
+  assert.equal(model.volume.totalBytes, 241000);
+  assert.equal(model.volume.droppedBytes, 900);
+  assert.equal(model.periods[0].flowBytes, 100);
+  assert.notEqual(model.quality.overall, "pass");
+  const cli = fileURLToPath(new URL("../bin/traffic-opportunities.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, "collect", out, input, history], { encoding: "utf8" });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /deferred/);
+  assert.equal(statSync(join(out, "opportunities.json"), { throwIfNoEntry: false }), undefined);
+});
+
+test("inconsistent cap receipt, history or latest sample cannot suppress a real diagnostic error", () => {
+  for (const corrupt of [
+    f => { f.raw.flow_volume_receipt.retainedBytes++; }, f => { f.ledger.clipped[0].droppedBytes++; },
+    f => { f.raw.flow_poll_counts.push({ ts: f.raw.flow_volume_receipt.ts, facts: 2400 }); },
+    f => { delete f.raw.flow_volume_receipt; }, f => { f.raw.flow_samples[1].total_bytes++; },
+  ]) {
+    const f = capped(1);
+    corrupt(f);
+    assert.throws(() => f.update());
+  }
+});
 
 // Same single-stream identity across adjacent polls; caller decides which rows are named.
 function pair(count = 2) {

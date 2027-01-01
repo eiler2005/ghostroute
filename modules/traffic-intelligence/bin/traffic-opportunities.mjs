@@ -58,6 +58,11 @@ async function main([command, directory, input, history, ...rest]) {
       hour = { first: start * 1000, catalog: readNetworkCatalog("/networks.json", now) };
   }
   const state = updateOpportunities(facts, quality, previous, now, cutoff, hour);
+  if (state === null) {
+    if (!stillCurrent() || read(ledger).generatedAt !== quality.generatedAt) throw new Error();
+    console.log("Diagnostic deferred. Latest poll has limited detail.");
+    return;
+  }
   const report = opportunitiesReport(state);
   if (report.stale || Buffer.byteLength(JSON.stringify(state)) >= limit || !stillCurrent() ||
       read(ledger).generatedAt !== state.generatedAt) throw new Error();

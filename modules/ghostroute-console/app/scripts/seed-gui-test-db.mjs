@@ -1156,6 +1156,8 @@ fs.writeFileSync(path.join(trafficTypesDir, "native-hour.json"), JSON.stringify(
 }), { mode: 0o600 });
 fs.writeFileSync(path.join(trafficTypesDir, "release-quality.json"), JSON.stringify({
   qualitySchemaVersion: 1, generatedAt, observedAt: windowEnd, freshness: "fresh", failure: null,
+  volume: { polls: 37, clipped: 1, last: windowEnd, totalBytes: 12000, retainedBytes: 11900,
+    droppedBytes: 100, droppedGroups: 12, namedBytes: 6600, appBytes: 4950 },
   events: [
     { time: Date.parse(observedAt(120)), kind: "activation", release: "fixture-2",
       changed: ["applicationCatalog"], rollback: "fixture-1", activatedAt: Date.parse(observedAt(120)),

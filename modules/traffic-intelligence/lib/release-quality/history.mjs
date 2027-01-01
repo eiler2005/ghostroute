@@ -87,6 +87,36 @@ function operationalHistory(previous, report, time, duration, events, slow) {
   return { samples, dailyOps, alerts, slow };
 }
 
+// Keep the bounded tail ledger separate from verified history, regression
+// windows and release comparisons. Each slot belongs to exactly one ledger.
+function keepClipped(previous, addition, recent, now) {
+  const full = new Set(recent.map(p => slot(p.time)));
+  const rows = new Map();
+  for (const p of addition ? [...previous, addition] : previous) {
+    if (![p.time, p.flowBytes, p.namedBytes, p.appBytes, p.droppedBytes, p.droppedGroups]
+      .every(v => Number.isSafeInteger(v) && v >= 0) || p.appBytes > p.namedBytes || p.namedBytes > p.flowBytes ||
+      !p.droppedGroups || p.droppedGroups > p.droppedBytes || p.time > now + 30_000) throw new Error("Invalid volume");
+    if (p.time <= now - DAY) continue;
+    const id = slot(p.time), saved = rows.get(id);
+    if (full.has(id) || (saved && ["time", "flowBytes", "droppedBytes", "droppedGroups"].some(k => saved[k] !== p[k])))
+      throw new Error("Conflicting volume slot");
+    if (!saved) rows.set(id, p);
+  }
+  return [...rows.values()].sort(byTime).slice(-288);
+}
+
+function observedVolume(state, now) {
+  const rows = [...state.recent.filter(p => p.verified === true), ...(state.clipped ?? [])]
+    .filter(p => p.time > now - DAY).sort(byTime).slice(-288);
+  if (!rows.length) return null;
+  const sum = key => rows.reduce((acc, p) => acc + (p[key] ?? 0), 0);
+  const retainedBytes = sum("flowBytes"), droppedBytes = sum("droppedBytes");
+  const totalBytes = retainedBytes + droppedBytes, droppedGroups = sum("droppedGroups");
+  if (![totalBytes, droppedGroups].every(Number.isSafeInteger)) throw new Error("Volume overflow");
+  return { polls: rows.length, clipped: rows.filter(p => p.droppedGroups).length, last: iso(rows.at(-1).time),
+    retainedBytes, droppedBytes, totalBytes, droppedGroups, namedBytes: sum("namedBytes"), appBytes: sum("appBytes") };
+}
+
 function checkState(state) {
   if (state.qualitySchemaVersion !== 1 || !Number.isFinite(Date.parse(state.generatedAt)) ||
       state.recent.length > 2017 || state.days.length > 365 || state.windows.length > 2017 ||
@@ -165,7 +195,8 @@ export function updateHistory(previous, report, now, activatedAt, processingMs =
   }
   if (quality.integrity === "invalid" && previous?.integrity !== "invalid") events.push({ time, kind: "invalid" });
   const ops = operationalHistory(previous, report, time, processingMs, events, processingSlow(sample, windows));
-  const result = { qualitySchemaVersion: 1, generatedAt, versions, since, independent, recent, days, windows: windows.slice(-2017),
+  const clipped = keepClipped(previous?.clipped ?? [], release.clipped, recent, now);
+  const result = { qualitySchemaVersion: 1, generatedAt, versions, since, independent, recent, days, clipped, windows: windows.slice(-2017),
     events: events.slice(-672), trend, integrity: quality.integrity, ...ops };
   checkState(result);
   return result;
@@ -198,6 +229,7 @@ export function qualityView(state, report, now) {
   const observed = Date.parse(report.coverage.lastSampleUtc);
   return { qualitySchemaVersion: 1, generatedAt, observedAt: Number.isFinite(observed) ? iso(observed) : null,
     versions, quality, appTotalStatus: release.appTotalStatus, current, reasons, polls: report.polls,
+    volume: observedVolume(state, now),
     activity: state.samples?.at(-1), alerts: state.alerts ?? [], trend: state.trend, periods, releases, comparison,
     events, resources: { usbErrors: null, memoryAvailable: null, ioWait: null } };
 }

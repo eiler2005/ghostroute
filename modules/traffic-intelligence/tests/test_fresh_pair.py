@@ -77,7 +77,77 @@ class TrimFlows(Base):
             fp.trim_flows(self.write([NOW + timedelta(seconds=31)]), NOW)
         fp.trim_flows(self.write([NOW + timedelta(seconds=30)]), NOW)
 
+def clipped_report():
+    report = make_report()
+    evidence = report["traffic_evidence"]
+    evidence["flow_poll_counts"] = []
+    evidence["flow_samples"] = [
+        dict(ts=TS, sample_id=str(i), source="conntrack_event_delta" if i else "conntrack_connection_delta",
+             interval_start_utc="2025-01-01T23:57:00.000Z", status="ok", in_bytes=80, out_bytes=20, total_bytes=100)
+        for i in range(2400)]
+    return report
+
+
+STATUS = ("2025-01-02T03:02:00+0300|ok|reason=sampled|rows=2011|facts=2400|duration_ms=3000"
+          "|acct=1|input_capped=0|dropped_groups=19|dropped_bytes=1011|source=conntrack"
+          "|complete_polls=2025-01-02T02:57:00+0300/899|observer=1735776120:complete\n")
+
+
+class VolumeReceipt(unittest.TestCase):
+    def test_incomplete_or_conflicting_proofs(self):
+        for old, new in (("acct=1", "acct=0"), ("input_capped=0", "input_capped=1"),
+                         ("03:02:00", "03:02:01"), ("conntrack", "other"), ("|ok|", "|partial|"),
+                         ("19|", "0|"), ("1011|", "0|"), ("1011|", "9007199254740991|"),
+                         ("|observer=", "|facts=2400|observer="), ("|rows=", "\\n|rows=")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                fp.volume_receipt(STATUS.replace(old, new), clipped_report()["traffic_evidence"])
+        for row in ({"ts": TS, "facts": 2400}, {"ts": "2025-01-02T00:07:00.000Z", "facts": 1}):
+            evidence = clipped_report()["traffic_evidence"]
+            evidence["flow_poll_counts"] = [row]
+            with self.assertRaises(ValueError):
+                fp.volume_receipt(STATUS, evidence)
+
+    def test_instant_aliases_and_ambiguous_starts_are_rejected(self):
+        for bad in ("2025-01-01T23:57:00", "2025-01-01T23:57:00Z", "2025-01-01T23:52:00.000Z"):
+            evidence = clipped_report()["traffic_evidence"]
+            for row in evidence["flow_samples"]:
+                row["interval_start_utc"] = bad
+            with self.assertRaises(ValueError):
+                fp.volume_receipt(STATUS, evidence)
+        evidence = clipped_report()["traffic_evidence"]
+        evidence["flow_poll_counts"] = [{"ts": TS.replace("Z", "+00:00"), "facts": 2400}]
+        with self.assertRaises(ValueError):
+            fp.volume_receipt(STATUS, evidence)
+
+    def test_retained_rows_must_balance_once(self):
+        for change in ({"out_bytes": 1}, {"out_bytes": True}, {"in_bytes": -1}, {"total_bytes": 0},
+                       {"status": "partial"}, {"source": "conntrack_snapshot_delta"}, {"sample_id": ""},
+                       {"sample_id": "0"}, {"interval_start_utc": "2025-01-01T23:57:01.000Z"}):
+            evidence = clipped_report()["traffic_evidence"]
+            evidence["flow_samples"][7].update(change)
+            with self.subTest(field=change), self.assertRaises(ValueError):
+                fp.volume_receipt(STATUS, evidence)
+
+
 class Publish(Base):
+    def test_clipped_pair_keeps_real_rows_without_full_proof(self):
+        report = clipped_report()
+        self.assertTrue(fp.publish(self.dir, report, NOW, STATUS))
+        evidence = json.loads((self.dir / self.pairs()[0]).read_text())
+        self.assertEqual(evidence["flow_poll_counts"], [])
+        self.assertEqual(len(evidence["flow_samples"]), 2400)
+        self.assertEqual(evidence["flow_volume_receipt"], dict(ts=TS, facts=2400,
+            retainedBytes=240000, droppedGroups=19, droppedBytes=1011))
+        self.assertFalse(fp.publish(self.dir, report, NOW, STATUS))
+
+    def test_clipped_missing_or_stale_proof_rejected_without_advancing(self):
+        for status, now in [(None, NOW), (STATUS, NOW + timedelta(minutes=11)),
+                            (STATUS.replace("facts=2400", "facts=2399"), NOW)]:
+            with self.assertRaises(ValueError):
+                fp.publish(self.dir, clipped_report(), now, status)
+            self.assertFalse((self.dir / ".published").exists())
+            self.assertEqual(self.pairs(), [])
+
 
     def test_success_names_mode_payload(self):
         self.assertTrue(fp.publish(self.dir, make_report(), NOW))

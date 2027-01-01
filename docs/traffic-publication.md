@@ -12,6 +12,11 @@ The router already publishes bounded RAM observations. Every five minutes, one m
 
 The [timer](../modules/traffic-intelligence/vps/ghostroute-traffic-feed.timer) starts at minutes 02, 07, …, 57. The [publisher](../modules/traffic-intelligence/vps/fresh-pair.py) checks matching windows, sample counts and time. It keeps two pairs in a dedicated directory and never refreshes an old measurement by changing its timestamp. A damaged or changing batch leaves the previous good result available with its original age. The read-only, network-isolated watcher checks every minute. It validates **all nine** receipts for admission and publishes quality, types and recent client evidence. Capture, processing and displayed observation time are distinct. A timer tick cannot guarantee freshness when data is missing.
 
+At the detail limit the reader passes a separate aggregate receipt to the
+watcher. The receipt covers the retained bytes and a measured tail only when
+the input was complete. This keeps [observed volume](release-quality.md#observed-flows-and-verified-polls)
+available without manufacturing a complete poll or changing SQLite counters.
+
 The full collector reads additional sources, owns SQLite writes and updates historical totals independently. A later client total on a completed accounting window can differ from a rolling LAN window. Compare timestamps, directions and populations before comparing percentages. WAN counters, application bytes and observed LAN bytes can overlap.
 
 ### One health read per full pass
@@ -152,6 +157,11 @@ Restore the scoped UI and previous compatible analyzer independently. Confirm th
 ![На VPS свежие наблюдения и качество публикуются каждые пять минут при наличии данных. Полный сбор обновляет историю в SQLite отдельно.](assets/diagrams/traffic-publication-ru.png)
 
 **Пятиминутный цикл.** В минуты 02, 07, …, 57 [таймер](../modules/traffic-intelligence/vps/ghostroute-traffic-feed.timer) запускает на VPS [чтение](../modules/traffic-intelligence/vps/fresh-pair.py) готовых потоков и DNS из RAM роутера через штатную ограниченную учётную запись. Статус до и после чтения должен совпасть. Файлы из RAM передаются целиком. Отдельно следите за объёмом служебной передачи. На VPS остаются девять целых групп, а в первый час московских суток также последний час предыдущего дня. Штатный `traffic-facts --json today --with-evidence` применяет ту же границу начала учёта. Публикация требует совпадения времени, границ и числа записей последнего опроса. Хранятся две пары.
+
+Если выходная выборка достигла лимита, считыватель передаёт анализатору
+отдельное подтверждение объёма. Для него требуются целый вход, сохранённые
+строки и измеренный остаток. Так сохраняется [наблюдаемый объём](release-quality-ru.md#наблюдаемые-потоки-и-полные-опросы).
+Счётчики SQLite не меняются. Опрос остаётся неполным для оценки релиза.
 
 Раз в минуту изолированный анализатор без доступа к сети проверяет новую пару. Для допуска нужны подтверждения **всех девяти** опросов. При сбое видны предыдущие данные с исходным временем. Проверяйте возраст наблюдения отдельно от времени обработки. Таймер не гарантирует свежих измерений при пропуске опроса.
 

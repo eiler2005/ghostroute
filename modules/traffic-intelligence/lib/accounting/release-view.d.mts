@@ -8,6 +8,9 @@ type Activity = { completeness: number | null; collectorShare: number | null; pr
 type Component = "collector" | "nameEvidence" | "applicationCatalog" | "classifier" | "qualityPolicy";
 export type ReleaseQualityModel = {
   generatedAt: string;
+  volume: { polls: number; clipped: number; totalBytes: number; retainedBytes: number; last: string;
+    droppedBytes: number; droppedGroups: number; namedBytes: number; appBytes: number;
+    detailPct: number | null; domainPct: number | null; appPct: number | null } | null;
   nativeHour?: { revision: string; first: number; checkedAt: number; verified: number;
     dnsPartial: number; tlsPartial: number;
     phase: "scheduled" | "observing" | "pending" | "finished" | "interrupted" };

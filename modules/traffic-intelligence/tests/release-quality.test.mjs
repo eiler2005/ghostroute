@@ -36,6 +36,67 @@ function fixture(end = now, options = {}) {
   return { polls, receipts, assess, report };
 }
 
+function clipped(end = now, droppedBytes = 5000) {
+  const item = fixture(end, { reasons: ["poll_limit"] });
+  item.polls.at(-1).facts = 2400;
+  item.receipts.pop();
+  item.report.intelligence.release = assessRelease(item.report, item.polls, item.receipts, versions,
+    { ts: iso(end), facts: 2400, retainedBytes: 10_000_000, droppedGroups: 12, droppedBytes });
+  return item.report;
+}
+
+test("observed bytes include the tail exactly once without passing or changing verified coverage", () => {
+  const report = clipped();
+  // Independent device counters and proxy totals must not fill a sample gap.
+  report.clients = [{ totalBytes: 240_000_000 }];
+  report.wanBytes = 500_000_000;
+  const state = updateHistory(null, report, now);
+  const model = qualityView(state, report, now);
+  assert.equal(model.volume.totalBytes, 90_005_000);
+  assert.equal(model.volume.droppedBytes, 5000);
+  assert.equal(model.volume.polls, 9);
+  assert.equal(model.volume.clipped, 1);
+  assert.equal(model.volume.namedBytes, 40_500_000);
+  assert.equal(model.volume.appBytes, 32_400_000);
+  assert.equal(model.periods[0].flowBytes, 80_000_000);
+  assert.equal(model.periods[0].polls, 8);
+  assert.equal(model.quality.overall, "unavailable");
+  assert.equal(model.quality.domains, "insufficient");
+  assert.equal(state.recent.length, 8);
+  assert.equal(updateHistory(state, report, now), state);
+  const next = now + 5 * minute, again = clipped(next);
+  const earlier = again.intelligence.release.polls.at(-2);
+  earlier.verified = false;
+  earlier.facts = 2400;
+  const saved = updateHistory(state, again, next);
+  assert.equal(qualityView(saved, again, next).volume.totalBytes, 100_010_000);
+  const future = fixture(next + day).report;
+  const expired = updateHistory(saved, future, next + day);
+  assert.equal(qualityView(expired, future, next + day).volume.clipped, 0);
+});
+
+test("inconsistent, stale, coincident or unbounded tails cannot enter history", () => {
+  for (const patch of [{ droppedGroups: 0 }, { droppedBytes: 0 }, { droppedBytes: Number.MAX_SAFE_INTEGER },
+    { retainedBytes: 7 }, { ts: iso(now - 300000) }, { facts: 2399 }, { droppedGroups: 5001 }]) {
+    const { report, polls, receipts } = fixture(now, { reasons: ["poll_limit"] });
+    polls.at(-1).facts = 2400;
+    receipts.pop();
+    const tail = { ts: iso(now), facts: 2400, retainedBytes: 10_000_000,
+      droppedGroups: 12, droppedBytes: 5000, ...patch };
+    assert.throws(() => assessRelease(report, polls, receipts, versions, tail));
+  }
+  const { report, polls, receipts } = fixture();
+  assert.throws(() => assessRelease(report, polls, receipts, versions,
+    { ts: iso(now), facts: 2400, retainedBytes: 10_000_000, droppedGroups: 12, droppedBytes: 5000 }));
+  const state = updateHistory(null, clipped(), now);
+  // A later verified replay must not take ownership of the same capped slot.
+  const overlapping = fixture(now + 5 * minute).report;
+  assert.throws(() => updateHistory(state, overlapping, now + 5 * minute));
+  const conflict = clipped(now, 6000);
+  conflict.generatedAt = iso(now + 1000);
+  assert.throws(() => updateHistory(state, conflict, now + 1000));
+});
+
 test("an overlapping receipt restores missing metadata only with identical counts and timestamp", () => {
   const state = updateHistory(null, fixture().report, now);
   for (const p of state.recent) { delete p.verified; delete p.facts; }
@@ -303,6 +364,28 @@ function workspace(t) {
   const run = (...args) => spawnSync(process.execPath, [cli, "--dir", out, ...args], { encoding: "utf8", timeout: 5000 });
   return { dir, out, watch, run, path: join(out, "release-quality.json"), history: join(out, "release-history.json") };
 }
+
+test("GUI and CLI keep volume apart from verified rates, even after an incomplete publication", t => {
+  const { dir, path, watch, run } = workspace(t);
+  const end = Date.now() - 15000;
+  watch(clipped(end), end);
+  const model = loadReleaseQuality(dir, end);
+  assert.equal(model.volume.domainPct, 100 * 40_500_000 / 90_005_000);
+  assert.equal(model.volume.appPct, 80);
+  assert.equal(model.volume.detailPct, 100 * 90_000_000 / 90_005_000);
+  assert.equal(model.current.domains, 45);
+  assert.deepEqual(JSON.parse(run("status", "--json").stdout).volume, model.volume);
+  assert.match(run("status", "--lang", "ru").stdout, /9\/288.*90005000 B.*5000 B/);
+  const original = JSON.parse(readFileSync(path));
+  for (const patch of [{ polls: 289 }, { clipped: 0 }, { appBytes: 44_000_000 }, { totalBytes: 1 },
+    { last: iso(end + minute) }, { droppedBytes: -1 }, { droppedGroups: 0 }]) {
+    writeFileSync(path, JSON.stringify({ ...original, volume: { ...original.volume, ...patch } }));
+    assert.equal(loadReleaseQuality(dir, end).volume, null);
+  }
+  original.volume.extra = "private";
+  writeFileSync(path, JSON.stringify(original));
+  assert.equal(loadReleaseQuality(dir, end).volume.extra, undefined);
+});
 
 test("the optional primary hour is bounded, advisory and identical for the GUI and CLI", t => {
   const { dir, out, watch, run } = workspace(t);

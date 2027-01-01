@@ -194,7 +194,7 @@ function snapshot() {
   if (latest && latest > generatedAt) return 2;
   const { intelligence, clients, polls } = details.finish(result.coverage, facts.traffic_evidence.observer_intervals, generatedAt);
   intelligence.release = assessRelease(result, polls, facts.traffic_evidence.flow_poll_counts,
-    releaseVersions(facts.traffic_evidence.collector_metrics?.revision));
+    releaseVersions(facts.traffic_evidence.collector_metrics?.revision), facts.traffic_evidence.flow_volume_receipt);
   if (facts.previous_day) intelligence.release.late = lateReleasePolls(facts);
   intelligence.udpServices = media;
   // Reader checks the stamp against latest.json. A partial pair cannot identify a client.

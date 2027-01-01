@@ -152,6 +152,13 @@ any time after early rollback as ordinary traffic.
 
 ## Data path and operations
 
+When the latest poll reaches the detail limit, the reader reconciles its
+volume receipt against the separate aggregate in release history and defers
+the comparison. Its last report keeps the original time. A complete successor
+can resume immediately, skipping limited polls in the overlapping input.
+A conflicting receipt is still an error. Check [observed flows](../../../docs/release-quality.md#observed-flows-and-verified-polls)
+to distinguish an active feed from a delayed candidate report.
+
 At local midnight the router can still report up to eight receipts from the
 previous day. During the first hour, the worker requires an exact time and
 row-count match in verified history for each older receipt. It replays only
@@ -357,6 +364,13 @@ remain independent.
 выделяйте отдельно.
 
 ## Работа и откат
+
+При достижении лимита детализации считыватель сверяет подтверждение объёма
+с отдельной сводкой в истории релизов. Сравнение откладывается, время
+последнего отчёта сохраняется. Следующий полный опрос возобновляет анализ.
+В перекрывающемся окне пропускаются опросы с ограниченной детализацией.
+Противоречивое подтверждение остаётся ошибкой. Проверить работу сбора при
+задержке анализа можно в [сводке объёма](../../../docs/release-quality-ru.md#наблюдаемые-потоки-и-полные-опросы).
 
 При переходе через полночь остаётся до восьми подтверждений за предыдущий день.
 В первый час VPS сверяет время и число строк каждого из них с проверенным

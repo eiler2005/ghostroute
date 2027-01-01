@@ -76,6 +76,42 @@ measures additional TLS names on identical v3 flow samples.
 [Парное сравнение TCP](../traffic-observatory/docs/tcp-shadow.md#русский)
 отделяет прирост распознавания от изменений объёма трафика.
 
+<a id="volume"></a>
+### Flow volume · Объём потоков
+
+The read-only feed can attach one private `flow_volume_receipt` to the latest
+evidence. Only a sampled output cap with intact input qualifies. The watcher
+checks the count and retained bytes against the corresponding facts. It saves
+at most 288 clipped aggregates in a separate section of the existing private
+history. The worker combines them by slot with verified polls for the rolling
+`volume` view. It never writes a synthetic fact or a complete poll receipt.
+A retry cannot add bytes twice. Conflicting slots fail closed. No new router
+process, persistent write or SSH command is required.
+
+Deploy the matching feed, watcher, diagnostic reader and Console from the
+tested revision. Keep a versioned copy of each program and the preceding
+private diagnostic state. Verify the feed timestamp, `release-quality status`,
+the last verified poll and both traffic pages. To roll back, restore the prior
+feed unit, activate the preceding analyzer and its matching diagnostic reader,
+then restore the prior Console image. Preserve the history and SQLite files.
+Older readers ignore optional fields. [Example and limits](../../docs/release-quality.md#observed-flows-and-verified-polls).
+
+Считыватель на VPS передаёт объём исключённых групп в отдельном подтверждении
+`flow_volume_receipt` только для последнего опроса с целым входом. Анализатор
+сверяет количество строк и байты с фактами. В отдельной части закрытой истории
+хранится до 288 сводок с ограниченной детализацией. В `volume` каждый интервал
+учтён один раз. При конфликте публикация останавливается. Фиктивные факты и
+подтверждения полных опросов не создаются. Процессы роутера, команды SSH
+и запись на USB остаются прежними.
+
+Устанавливайте проверенные версии считывателя, анализатора, диагностики
+и Console вместе. Сохраните версии программ и предыдущую историю диагностики.
+Проверьте время поступления данных, `release-quality status`, последний полный
+опрос и обе страницы трафика. Для отката верните прежний сервис сбора,
+анализатор, совместимую диагностику и предыдущий образ Console. Сохраните
+историю и SQLite. Старые версии пропускают дополнительные поля.
+[Пример и ограничения](../../docs/release-quality-ru.md#наблюдаемые-потоки-и-полные-опросы).
+
 ## Profile activity · Активность профилей
 
 [Profile activity](lib/accounting/profile-activity.mjs) groups verified

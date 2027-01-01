@@ -39,6 +39,14 @@ function format(model, cmd, language, selection) {
       t("Different samples. Check the traffic mix.", "Разные выборки. Учитывайте состав трафика."));
   } else {
     if (cmd === "status") {
+      const volume = model.volume;
+      if (volume) lines.push(
+        t("Observed flows over 24h", "Наблюдаемые потоки за 24 ч") + " · " + volume.polls + "/288 · " +
+          volume.totalBytes + " B · " + t("without detail", "без детализации") + " " + volume.droppedBytes + " B · " +
+          t("clipped polls", "неполных опросов") + " " + volume.clipped + " · " + volume.last,
+        t("Confirmed domains of observed bytes", "Подтверждённые домены от наблюдаемых байтов") + " " +
+          pct(volume.domainPct) + " · A/H " + pct(volume.appPct));
+      if (model.reasons.includes("poll_limit")) lines.push(t("Current rates use retained rows only", "Текущие доли рассчитаны по сохранённым строкам"));
       const hour = model.nativeHour;
       if (hour) {
         const phase = { scheduled: "ожидается запуск", observing: "идёт замер", pending: "ожидается сверка",

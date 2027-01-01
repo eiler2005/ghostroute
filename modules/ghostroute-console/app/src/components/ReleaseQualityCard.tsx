@@ -91,8 +91,8 @@ function NamedTrafficMix({ period, ru }: { period: Period; ru: boolean }) {
         ))}
       </dl>
       {recent && <p>{ru
-        ? "Доли рассчитаны от трафика с подтверждённым доменом. Общие сети и фоновые службы учитываются отдельно от приложений."
-        : "Shares use traffic with a verified domain. Shared infrastructure and background services count separately from apps."}</p>}
+        ? "Здесь учтены только полные опросы. Доли рассчитаны от трафика с подтверждённым доменом. Общие сети и фоновые службы учитываются отдельно от приложений."
+        : "Only complete polls are included here. Shares use traffic with a verified domain. Shared infrastructure and background services count separately from apps."}</p>}
     </section>
   );
 }
@@ -110,7 +110,7 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
       <p>{t("Release report unavailable. Waiting for verified observations.", "Отчёт недоступен. Ожидаются проверенные наблюдения.")}</p>
     </section>
   );
-  const { quality, current, freshness, failure, versions, trend, comparison, nativeHour } = model;
+  const { quality, current, freshness, failure, versions, trend, comparison, nativeHour, volume } = model;
   const status = {
     pass: t("Pass", "Норма"), below_minimum: t("Below minimum", "Ниже минимума"),
     insufficient: t("Insufficient data", "Мало данных"), invalid: t("Invalid", "Ошибка данных"),
@@ -202,9 +202,31 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
           </p>
         );
       })}
+      {freshness === "fresh" && volume && (
+        <section className="quality-mix" data-observed-volume="" aria-label={t("Observed flows", "Наблюдаемые потоки")}>
+          <div className="mix-heading">
+            <h3>{t("Observed flows", "Наблюдаемые потоки")}</h3>
+            <b>{bytes(volume.totalBytes)}</b>
+            <span>{t("24h", "24 ч")} · {volume.polls}/288 {t("polls", "опросов")} · {stamp(volume.last)} UTC</span>
+          </div>
+          <dl>
+            <div><dt>{t("With detail", "С детализацией")}</dt>
+              <dd>{bytes(volume.retainedBytes)} <span>· {percent(volume.detailPct)}</span></dd></div>
+            <div><dt>{t("Without detail", "Без детализации")}</dt><dd>{bytes(volume.droppedBytes)}</dd></div>
+            <div><dt>{t("Confirmed domains", "Подтверждённые домены")}</dt>
+              <dd>{bytes(volume.namedBytes)} <span>· {percent(volume.domainPct)}</span></dd></div>
+            <div><dt>{t("Apps of named traffic", "Приложения среди доменов")}</dt>
+              <dd>{bytes(volume.appBytes)} <span>· {percent(volume.appPct)}</span></dd></div>
+          </dl>
+          <p>{t("Gaps are excluded. Domain coverage includes bytes without detail in its denominator.",
+            "Пропуски исключены. Доля доменов считается от всего наблюдаемого объёма, включая байты без детализации.")}
+            {volume.clipped > 0 && <> {t("Polls excluded from release checks", "Опросов вне оценки релиза из-за лимита")} · {volume.clipped}.</>}</p>
+        </section>
+      )}
       {freshness === "fresh" && <NamedTrafficMix period={model.periods[0]} ru={ru} />}
       <details>
-        <summary>{t("Coverage and history", "Покрытие и история")} · {t("Latest polls", "Последние опросы")} ({model.polls}) · {names.domains} {percent(current.domains)} · {names.applications} {percent(current.applications)}</summary>
+        <summary>{t("Coverage and history", "Покрытие и история")} · {model.reasons.includes("poll_limit")
+          ? t("Retained rows only", "Только сохранённые строки") : t("Latest polls", "Последние опросы")} ({model.polls}) · {names.domains} {percent(current.domains)} · {names.applications} {percent(current.applications)}</summary>
         <p>{t("Network-wide, independent of filters. Domains use sampled bytes. Apps use bytes with a verified name.",
           "Вся сеть, независимо от фильтров. Домены считаются от объёма выборки, приложения — от байтов с подтверждённым именем.")}</p>
         <div className="quality-checks">

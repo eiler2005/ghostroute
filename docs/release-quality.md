@@ -24,6 +24,31 @@ F excludes WAN counters and diagnostic estimates. H excludes IP hints and consen
 - `unavailable` means missing proof, unknown revision or an expired source. `invalid` means conflicting evidence. Inspect sample identities, timestamps and byte conservation first.
 - Check **both** generation and observation ages. More than ten minutes prevents a current pass. After 45 minutes the view is stale. A successful full run counts toward its scheduled interval. Inspect [stage timings and actual rest](../modules/ghostroute-console/docs/operator-runbook.md#collection-cadence) before diagnosing an outage. A failed generation shows the prior report with an explicit failure. A legacy installation has no quality history until the new worker publishes.
 
+### Observed flows and verified polls
+
+**Observed flows** adds two disjoint sets of five-minute polls over the last
+24 hours. One set contains verified polls. The other contains polls where the
+router measured every input but retained only the 2,400 largest groups. The
+card shows the number of observed intervals out of 288 and the most recent
+one in UTC. Missing intervals contribute no estimate. These sampled flows
+can overlap WAN, proxy and device counters. Never add those counters here.
+
+For example, a poll with 990 KB of detail, 10 KB of omitted groups and 450 KB
+of confirmed domains contributes 1,000 KB to observed volume. Its confirmed
+share is 45%. Applications still use confirmed domain bytes as their base.
+The omitted 10 KB has no direction, client, domain or app. The latest detail
+rates cover retained rows only. **Named traffic**, release trends and catalog
+review keep using complete polls. A clipped interval cannot qualify a release.
+
+The reader checks the status on both sides of the export. It requires the
+latest timestamp, a single bounded interval, unique sample IDs, matching
+directions and a positive tail. A truncated input, missing proof or failed
+reader leaves a gap. The worker reconciles the receipt with the facts before
+saving the aggregate. The opportunity report keeps its original timestamp
+during clipping and resumes on a complete successor. A missing historical
+tail cannot be reconstructed. See [the module](../modules/traffic-intelligence/README.md#volume)
+for deployment and rollback.
+
 ### Application coverage within the catalog's scope
 
 **Excluding background and shared infrastructure** is an additional reading in

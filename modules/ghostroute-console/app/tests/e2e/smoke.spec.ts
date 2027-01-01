@@ -82,6 +82,12 @@ test.describe("Release Quality", () => {
     await expect(hour).toContainText("Partial observations · DNS 2 · TLS 1");
     await expect(report.locator("header")).toContainText("Below minimum");
     await expect(report.locator("header")).toContainText("Fresh");
+    const volume = report.locator("[data-observed-volume]");
+    await expect(volume.getByRole("heading", { name: "Observed flows" })).toBeVisible();
+    await expect(volume).toContainText("37/288 polls");
+    await expect(volume.locator("dd")).toHaveText(["11.6 KB · 99.17%", "100 B", "6.4 KB · 55%", "4.8 KB · 75%"]);
+    await expect(volume).toContainText("Polls excluded from release checks · 1");
+    expect(await volume.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     const mix = report.locator('[data-quality-mix="1"]');
     await expect(mix).toBeVisible();
     await expect(mix.getByRole("heading", { name: "Named traffic" })).toBeVisible();
@@ -159,6 +165,11 @@ test.describe("Release Quality in Russian", () => {
     await expect(report.locator('[data-native-hour="finished"]')).toContainText(
       "штатный сбор восстановлен · Подтверждено 12/12");
     await expect(report.getByRole("status")).toContainText("Падение подтверждено");
+    const volume = report.locator("[data-observed-volume]");
+    await expect(volume.getByRole("heading", { name: "Наблюдаемые потоки" })).toBeVisible();
+    await expect(volume).toContainText("37/288 опросов");
+    await expect(volume).toContainText("Без детализации");
+    expect(await volume.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     const mix = report.locator('[data-quality-mix="1"]');
     await expect(mix.getByRole("heading", { name: "Трафик с доменом" })).toBeVisible();
     await expect(mix.locator("dl")).toHaveCSS("display", "grid");

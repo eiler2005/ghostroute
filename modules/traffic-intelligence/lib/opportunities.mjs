@@ -3,7 +3,7 @@ import { unmatchedCatalogBucket } from "./app-family.mjs";
 import { checkTrafficQuality } from "./traffic-quality.mjs";
 import { trafficDetails } from "./traffic-details.mjs";
 import { indexTrafficNames, streamProof, validName } from "./traffic-name-evidence.mjs";
-import { balanced, byteFields, ratios, slot, sumBytes } from "./release-quality/criteria.mjs";
+import { balanced, byteFields, clippedVolume, ratios, slot, sumBytes } from "./release-quality/criteria.mjs";
 import { releaseVersions } from "./release-quality/versions.mjs";
 import { checkServiceHints, serviceObserver, serviceReport } from "./service-hints.mjs";
 import { startServicePoll, recordService, recordUnidentifiedUdp, serviceHourReport } from "./service-hour.mjs";
@@ -187,7 +187,7 @@ function currentReceipts(facts, verified) {
 
 // Reuse production's qualified rows and byte buckets. Never trust a copied name
 // on a raw fact or compare observations made at different times.
-function replay(facts, now, stopHintsAt, verified, hour) {
+function replay(facts, now, stopHintsAt, verified, hour, clipped = []) {
   const raw = facts.traffic_evidence;
   const samples = new Map(raw.flow_samples.map(s => [s.sample_id, s]));
   const index = indexTrafficNames(facts.dns_links, raw.dns_queries);
@@ -226,12 +226,34 @@ function replay(facts, now, stopHintsAt, verified, hour) {
       if (key && point.time < stopHintsAt) services.observe(row, sample, point.time);
     },
   });
-  if (!result.coverage || result.reasons.some(r => !["low_volume", "poll_gap"].includes(r))) throw new Error();
+  if (!result.coverage || result.reasons.some(r => !["low_volume", "poll_gap", "poll_limit"].includes(r))) throw new Error();
   const { polls } = details.finish(result.coverage, raw.observer_intervals, facts.generated_at);
   evidence.finish();
+  const latest = polls.at(-1), tail = raw.flow_volume_receipt;
+  if (tail !== undefined) {
+    // Defer this diagnostic only after checking the exact published volume.
+    // Never advance its clock or construct candidates from an incomplete poll.
+    const expected = clippedVolume(tail, latest);
+    if (!isDeepStrictEqual(clipped.filter(p => p.time === latest.time), [expected]) ||
+        raw.flow_poll_counts.some(r => Date.parse(r.ts) >= latest.time)) throw new Error();
+    return null;
+  }
   const receipts = currentReceipts(facts, verified);
-  if (receipts.size !== polls.length) throw new Error();
-  return polls.map(poll => {
+  const bounded = p => p.facts === 1200 || p.facts === 2400;
+  if (result.reasons.includes("poll_limit")) {
+    // The sampler remembers the last eight complete polls, so older proofs
+    // can now precede the rolling export. Keep the midnight checks above.
+    for (const time of receipts.keys()) if (time < polls[0].time) receipts.delete(time);
+    for (const p of polls.filter(bounded)) {
+      if (receipts.has(p.time) && receipts.get(p.time) !== p.facts) throw new Error();
+      if (p === latest && !receipts.has(p.time)) throw new Error();
+      receipts.delete(p.time);
+    }
+    if (bounded(latest)) return null;
+  }
+  const complete = polls.filter(p => !bounded(p));
+  if (receipts.size !== complete.length) throw new Error();
+  return complete.map(poll => {
     if (receipts.get(poll.time) !== poll.facts) throw new Error();
     const { reasons, signals, names, byTransport, services: breakdown } = points.get(poll.time);
     const sorted = [...names.values()].sort(byVolume);
@@ -342,7 +364,8 @@ export function updateOpportunities(facts, ledger, previous, now = Date.now(), s
       quarantine.set(id, Object.fromEntries(measured.map(k => [k, p[k]])));
     } else slots.set(id, p);
   }
-  const fresh = replay(facts, now, stopHintsAt, verified, hour);
+  const fresh = replay(facts, now, stopHintsAt, verified, hour, ledger.clipped);
+  if (fresh === null) return null;
   for (const p of fresh) {
     if (p.time <= now - day || p.time < ledger.since) continue;
     checkPoint(p);

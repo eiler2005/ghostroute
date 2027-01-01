@@ -34,7 +34,19 @@ export function ratios(row) {
 // deduplication but require an exact timestamp to prove the sampler receipt.
 export const slot = time => Math.round((time - 60_000) / 300_000);
 
-export function assessRelease(result, rows, receipts, versions) {
+// This receipt covers only the latest sampled output cap. There is no
+// direction, client, route or name evidence for the omitted groups.
+export function clippedVolume(tail, latest) {
+  if (!latest || !balanced(latest) || latest.facts !== 2400 || tail?.facts !== latest.facts ||
+      new Date(latest.time).toISOString() !== tail.ts || tail.retainedBytes !== latest.flowBytes ||
+      !Number.isSafeInteger(tail.droppedGroups) || !Number.isSafeInteger(tail.droppedBytes) ||
+      tail.droppedGroups < 1 || tail.droppedBytes < tail.droppedGroups ||
+      !Number.isSafeInteger(latest.flowBytes + tail.droppedBytes)) throw new Error("Invalid volume receipt");
+  const { time, flowBytes, namedBytes, appBytes } = latest;
+  return { time, flowBytes, namedBytes, appBytes, droppedBytes: tail.droppedBytes, droppedGroups: tail.droppedGroups };
+}
+
+export function assessRelease(result, rows, receipts, versions, tail) {
   const reasons = new Set(result.reasons);
   const proof = new Map(), slots = new Set();
   let invalid = false;
@@ -54,6 +66,12 @@ export function assessRelease(result, rows, receipts, versions) {
     if (!balanced(row)) reject("invalid_totals");
     if (!proof.has(row.time)) reasons.add("missing_receipts");
     else if (proof.get(row.time) !== row.facts) reject("receipt_mismatch");
+  }
+  let clipped;
+  if (tail !== undefined) {
+    const latest = polls.at(-1);
+    if (invalid || !reasons.has("poll_limit") || proof.has(latest?.time)) throw new Error("Conflicting volume proof");
+    clipped = clippedVolume(tail, latest);
   }
   const totals = sumBytes(polls);
   const { flowBytes: f, namedBytes: h, appBytes: a } = totals;
@@ -76,7 +94,7 @@ export function assessRelease(result, rows, receipts, versions) {
   const overall = integrity !== "pass" ? integrity : reasons.has("unknown_revision") ? "unavailable" :
     [domains, applications].includes("insufficient") ? "insufficient" :
     domains === "pass" && applications === "pass" ? "pass" : "below_minimum";
-  return { qualitySchemaVersion: 1, versions, quality: { integrity, domains, applications, overall },
+  return { qualitySchemaVersion: 1, versions, ...(clipped && !invalid ? { clipped } : {}), quality: { integrity, domains, applications, overall },
     appTotalStatus: stage(f, 100n * BigInt(a) >= 36n * BigInt(f)),
     current: { ...ratios(totals), typedShare: types && !invalid ? share(types.typedBytes, f) : null },
     reasons: [...reasons], polls: invalid ? [] : polls.map(p => ({

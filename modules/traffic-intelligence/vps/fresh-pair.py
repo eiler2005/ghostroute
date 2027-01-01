@@ -69,7 +69,56 @@ def trim_flows(path, now):
     path.write_bytes(retained)
 
 
-def publish(folder, report, now):
+# Only an output limit leaves an independently measured tail. A truncated
+# input, a baseline or a failed poll has no usable total.
+CAPPED = re.compile(
+    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4})\|ok\|reason=sampled\|rows=\d{1,9}"
+    r"\|facts=2400\|duration_ms=\d{1,9}\|acct=1\|input_capped=0"
+    r"\|dropped_groups=([1-9]\d{0,8})\|dropped_bytes=([1-9]\d{0,15})\|source=conntrack"
+    r"(?:\|complete_polls=[0-9T:+,/-]{1,260})?(?:\|observer=[0-9a-z_:,]{1,480})?\n?", re.ASCII)
+
+
+def utc_stamp(text):
+    if not isinstance(text, str) or not text.endswith("Z"):
+        raise ValueError("ambiguous timestamp")
+    parsed = datetime.fromisoformat(text)
+    if parsed.isoformat(timespec="milliseconds").replace("+00:00", "Z") != text:
+        raise ValueError("noncanonical timestamp")
+    return parsed
+
+
+def volume_receipt(status, evidence):
+    match = CAPPED.fullmatch(status or "")
+    if not match:
+        raise ValueError("unproven tail")
+    end = datetime.strptime(match[1], "%Y-%m-%dT%H:%M:%S%z")
+    stamp = end.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    groups, dropped = int(match[2]), int(match[3])
+    samples = evidence["flow_samples"]
+    rows = [s for s in samples if s["ts"] == stamp]
+    if (len(rows) != 2400 or stamp != max(s["ts"] for s in samples) or groups > dropped
+            or any(utc_stamp(r["ts"]) >= end for r in evidence["flow_poll_counts"])):
+        raise ValueError("mismatched volume receipt")
+    start = rows[0].get("interval_start_utc")
+    if not 270 <= (end - utc_stamp(start)).total_seconds() <= 330:
+        raise ValueError("unbounded volume interval")
+    seen, retained = set(), 0
+    for row in rows:
+        identity = row.get("sample_id")
+        up, down, total = (row.get(k) for k in ("out_bytes", "in_bytes", "total_bytes"))
+        if (not isinstance(identity, str) or not identity or identity in seen or row.get("status") != "ok"
+                or row.get("interval_start_utc") != start
+                or row.get("source") not in ("conntrack_connection_delta", "conntrack_event_delta")
+                or not all(type(v) is int and v >= 0 for v in (up, down, total)) or not total or up + down != total):
+            raise ValueError("inconsistent retained sample")
+        seen.add(identity)
+        retained += total
+    if retained + dropped >= 2**53:
+        raise ValueError("unsafe volume total")
+    return dict(ts=stamp, facts=len(rows), retainedBytes=retained, droppedGroups=groups, droppedBytes=dropped)
+
+
+def publish(folder, report, now, status=None):
     evidence = report["traffic_evidence"]
     stamp = report["generated_at"]
     generated = datetime.fromisoformat(stamp)
@@ -83,10 +132,18 @@ def publish(folder, report, now):
             or not -30 <= (now - generated).total_seconds() <= 180):
         raise ValueError("invalid generation")
     samples = Counter(row["ts"] for row in evidence["flow_samples"])
-    latest = max(samples)
+    latest = max(samples, key=utc_stamp)
     proof = [row["facts"] for row in evidence["flow_poll_counts"] if row["ts"] == latest]
-    if proof != [samples[latest]] or not -30 <= (now - datetime.fromisoformat(latest)).total_seconds() <= 600:
-        raise ValueError("missing or stale last receipt")
+    if not -30 <= (now - utc_stamp(latest)).total_seconds() <= 600:
+        raise ValueError("stale last receipt")
+    if "flow_volume_receipt" in evidence:
+        raise ValueError("unexpected upstream volume receipt")
+    if not proof or (status is not None and "|dropped_groups=0|dropped_bytes=0|source=conntrack" not in status):
+        # Keep the original proof list untouched. No synthetic flow, client,
+        # direction or destination is created for the unclassified bytes.
+        evidence = {**evidence, "flow_volume_receipt": volume_receipt(status, evidence)}
+    elif proof != [samples[latest]]:
+        raise ValueError("mismatched last receipt")
     mark = folder / ".published"
     key = stamp.replace(":", "-").replace(".", "-")
     if mark.exists():
@@ -154,7 +211,11 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory() as work:
             snapshot = collect(Path(work))
-            changed = publish(FEED, snapshot, datetime.now(timezone.utc))
+            with (Path(work) / "lan-flow-facts.status").open("r", encoding="ascii") as source:
+                status = source.read(4097)
+            if len(status) > 4096:
+                raise ValueError("oversized sampler status")
+            changed = publish(FEED, snapshot, datetime.now(timezone.utc), status)
             print("LAN observation published" if changed else "LAN observation unchanged")
     except Exception as error:
         print("LAN observation unavailable", type(error).__name__, file=sys.stderr)

@@ -46,6 +46,20 @@ function activity(row) {
   return projection(row, ["completeness", "collectorShare", "processingMs", "errors", "regressions"]);
 }
 
+function volumeView(v, generatedAt) {
+  if (v == null) return null;
+  const keys = ["totalBytes", "retainedBytes", "namedBytes", "appBytes", "droppedBytes",
+    "droppedGroups", "polls", "clipped"];
+  if (!keys.every(k => count(v[k])) || !iso(v.last) || Date.parse(v.last) > Date.parse(generatedAt) + 30_000 ||
+      Date.parse(v.last) <= Date.parse(generatedAt) - 86_400_000 || !v.polls || v.polls > 288 ||
+      v.clipped > v.polls || v.droppedGroups < v.clipped || v.droppedBytes < v.droppedGroups ||
+      Boolean(v.clipped) !== Boolean(v.droppedBytes) || v.appBytes > v.namedBytes ||
+      v.namedBytes > v.retainedBytes || v.retainedBytes + v.droppedBytes !== v.totalBytes) return null;
+  const ratio = (bytes, total) => total ? 100 * bytes / total : null;
+  return { ...projection(v, [...keys, "last"]), detailPct: ratio(v.retainedBytes, v.totalBytes),
+    domainPct: ratio(v.namedBytes, v.totalBytes), appPct: ratio(v.appBytes, v.namedBytes) };
+}
+
 function publicFields(r) {
   if (r.appTotalStatus !== undefined && !statuses.includes(r.appTotalStatus)) throw new Error();
   for (const field of metrics) {
@@ -80,6 +94,7 @@ function publicFields(r) {
   return {
     ...projection(r, ["qualitySchemaVersion", "generatedAt", "observedAt", "polls", "reasons"]),
     versions: projection(r.versions, identifiers),
+    volume: volumeView(r.volume, r.generatedAt),
     quality: projection(r.quality, ["integrity", "overall", ...metrics]),
     appTotalStatus: r.appTotalStatus ?? "unavailable",
     current: projection(r.current, [...metrics, ...extraRates, "udpShare", "typedShare"]),
