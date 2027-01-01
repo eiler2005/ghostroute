@@ -35,6 +35,19 @@ retention can make this review partial. Keep the requested window explicit.
 Пропуски или исключённые строки дают `partial`. Наличие данных во всех интервалах
 само по себе не доказывает полноту опросов.
 
+The release reader validates each window in bytes before returning
+`periods[].namedTraffic` to Console. Catalog apps, shared infrastructure
+(including CDNs), background services and other named traffic must add up
+to the named total without overlap. Each share uses that total. The reader
+omits the breakdown for zero named bytes or an incomplete partition. The
+release thresholds and the recent poll sample are independent of this view.
+
+Для каждого периода Traffic Intelligence сверяет байты до округления.
+Приложения из каталога, общая инфраструктура (включая CDN), фоновые службы
+и прочий трафик с доменом в сумме дают весь объём с доменом. Он же служит
+знаменателем долей. При нулевом объёме или неполной разбивке Console
+скрывает диаграмму. Условия выпуска и выборка последних опросов сохраняются.
+
 [Traffic Intelligence on the VPS](../../docs/traffic-types.md#english) ·
 [Архитектура и эксплуатация](../../docs/traffic-types.md#русский)
 

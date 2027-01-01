@@ -2,6 +2,7 @@ type QualityStatus = "pass" | "below_minimum" | "insufficient" | "invalid" | "un
 type Coverage = { domains: number | null; applications: number | null };
 type Rates = { appTotal?: number | null; unknownShare?: number | null; infrastructureShare?: number | null;
   applicationScopePct?: number | null };
+type NamedTraffic = Record<"apps" | "shared" | "background" | "other", { bytes: number; share: number }>;
 type Activity = { completeness: number | null; collectorShare: number | null; processingMs: number | null;
   errors: number; regressions: number };
 type Component = "collector" | "nameEvidence" | "applicationCatalog" | "classifier" | "qualityPolicy";
@@ -36,10 +37,12 @@ export type ReleaseQualityModel = {
     lastSeen?: number | null;
   }>;
   periods: (Coverage & Rates & { days: number; polls: number; expected?: number; completeness?: number | null;
+    namedBytes?: number; namedTraffic: NamedTraffic | null;
     points: (Coverage & Rates & { at: string; release: string })[]; activity: (Activity & { at: string })[] })[];
   releases: (Coverage & Rates & { release: string; polls: number; flowBytes?: number })[];
   comparison: (Coverage & { before: string; after: string }) | null;
 };
 
+export function namedTraffic(row: unknown, partition?: unknown): NamedTraffic | null;
 export function loadReleaseQuality(dataDir: string, now?: number): ReleaseQualityModel | null;
 export function readReleaseQuality(base: string, now?: number): ReleaseQualityModel | null;

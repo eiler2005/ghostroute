@@ -399,6 +399,14 @@ test("app coverage excluding background and shared networks is byte weighted and
   assert.equal(model.quality.applications, "below_minimum");
   assert.equal(model.current.appTotal, 40);
   assert.equal(model.periods[0].applicationScopePct, 80);
+  // Both observations contribute their bytes, independent of the current window.
+  assert.deepEqual(model.periods.map(p => p.days), [1, 7, 14, 30, 90]);
+  for (const p of model.periods) {
+    assert.deepEqual(p.namedTraffic, {
+      apps: { bytes: 36_000_000, share: 0.4 }, shared: { bytes: 22_500_000, share: 0.25 },
+      background: { bytes: 22_500_000, share: 0.25 }, other: { bytes: 9_000_000, share: 0.1 },
+    });
+  }
   assert.equal(JSON.parse(run("history", "--days", "1", "--json").stdout).applicationScopePct, 80);
   assert.match(run("status").stdout, /Excluding background and shared infrastructure · 100%/);
   assert.equal(loadReleaseQuality(dir, time + 11 * minute).current.applicationScopePct, null);
@@ -406,11 +414,25 @@ test("app coverage excluding background and shared networks is byte weighted and
   damaged.periods[0].gapBytes++;
   writeFileSync(path, JSON.stringify(damaged));
   assert.equal(loadReleaseQuality(dir, time).periods[0].applicationScopePct, null);
+  const damagedModel = loadReleaseQuality(dir, time);
+  assert.equal(damagedModel.periods[0].namedTraffic, null);
+  assert.equal(damagedModel.periods[1].namedTraffic.apps.bytes, 36_000_000);
+  const original = damaged.periods[1];
+  for (const changes of [
+    { backgroundBytes: undefined }, { namedBytes: undefined }, { flowBytes: 1 },
+    { namedBytes: 0, appBytes: 0, gapBytes: 0, backgroundBytes: 0, providerBytes: 0 },
+  ]) {
+    damaged.periods[0] = { ...original, days: 1, ...changes };
+    writeFileSync(path, JSON.stringify(damaged));
+    assert.equal(loadReleaseQuality(dir, time).periods[0].namedTraffic, null);
+  }
   r.intelligence.catalogGaps.gapBytes++;
   writeFileSync(join(out, "latest.json"), JSON.stringify(r));
   assert.equal(loadReleaseQuality(dir, time).current.applicationScopePct, null);
   watch(make(time + 300_000, 0, 0, 1_000_000, 1_000_000), time + 300_000);
   assert.equal(loadReleaseQuality(dir, time + 300_000).current.applicationScopePct, null);
+  // Eight conflicting replays are quarantined. Only one original app poll survives.
+  assert.equal(loadReleaseQuality(dir, time + 300_000).periods[0].namedTraffic.apps.bytes, 4_000_000);
 });
 
 test("a single private writer publishes the same result for CLI and GUI, recovering interrupted output", t => {

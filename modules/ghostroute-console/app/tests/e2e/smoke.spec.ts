@@ -82,8 +82,24 @@ test.describe("Release Quality", () => {
     await expect(hour).toContainText("Partial observations · DNS 2 · TLS 1");
     await expect(report.locator("header")).toContainText("Below minimum");
     await expect(report.locator("header")).toContainText("Fresh");
+    const mix = report.locator('[data-quality-mix="1"]');
+    await expect(mix).toBeVisible();
+    await expect(mix.getByRole("heading", { name: "Named traffic" })).toBeVisible();
+    await expect(mix).toContainText("24h · Whole network · 36/288 polls");
+    for (const [key, label, amount] of [
+      ["apps", "Apps", "4.7 KB · 81%"],
+      ["shared", "Shared infrastructure / CDN", "600 B · 10.17%"],
+      ["background", "Background services", "211 B · 3.58%"],
+      ["other", "Other named traffic", "310 B · 5.25%"],
+    ]) {
+      const row = mix.locator(`[data-bucket="${key}"]`);
+      await expect(row.locator("dt")).toHaveText(label);
+      await expect(row.locator("dd")).toHaveText(amount);
+    }
+    await expect(mix.locator(".mix-bar span")).toHaveCount(4);
+    expect(await mix.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     const summary = report.locator("summary").first();
-    await expect(summary).toContainText("Domains 60% · Apps 75%");
+    await expect(summary).toContainText("Latest polls (9) · Domains 60% · Apps 75%");
     await summary.press("Enter");
     await expect(report.getByText("Integrity · Pass", { exact: true })).toBeVisible();
     await expect(report.getByText(/Excluding background and shared infrastructure · 96\.77%/)).toBeVisible();
@@ -95,6 +111,7 @@ test.describe("Release Quality", () => {
     await expect(report.getByText("Processing · 1.2 s", { exact: true })).toBeVisible();
     const periods = report.locator(".quality-period");
     await expect(periods.locator("summary b")).toHaveText(["24h", "7d", "14d", "30d", "90d"]);
+    await expect(periods.first().locator("[data-quality-mix]")).toHaveCount(0);
     // The static proxy must receive the full SVG text even without React.
     const markers = await report.locator("line[data-event]").evaluateAll(lines =>
       lines.map(line => ({ kind: line.getAttribute("data-event"), text: line.querySelector("title")?.textContent })));
@@ -103,8 +120,15 @@ test.describe("Release Quality", () => {
       expect(text?.split(" · ")[0]).toBe(kind);
       expect(text).toMatch(/ · \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     }
-    for (const period of await periods.all()) {
+    for (const [index, period] of (await periods.all()).entries()) {
       await period.locator("summary").click();
+      if (index > 0) {
+        const periodMix = period.locator(`[data-quality-mix="${[1, 7, 14, 30, 90][index]}"]`);
+        await expect(periodMix).toBeVisible();
+        await expect(periodMix.locator("[data-bucket]")).toHaveCount(4);
+        await expect(periodMix.locator('[data-bucket="shared"]')).toContainText("600 B · 10.17%");
+        expect(await periodMix.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      }
       await expect(period.getByRole("img")).toHaveCount(4);
       await expect(period.getByText(/Excluding background and shared infrastructure · 93\.91%/)).toBeVisible();
       for (const key of ["appTotal", "unknownShare", "infrastructureShare", "completeness", "collectorShare", "processingMs"]) {
@@ -135,6 +159,14 @@ test.describe("Release Quality in Russian", () => {
     await expect(report.locator('[data-native-hour="finished"]')).toContainText(
       "штатный сбор восстановлен · Подтверждено 12/12");
     await expect(report.getByRole("status")).toContainText("Падение подтверждено");
+    const mix = report.locator('[data-quality-mix="1"]');
+    await expect(mix.getByRole("heading", { name: "Трафик с доменом" })).toBeVisible();
+    await expect(mix.locator("dl")).toHaveCSS("display", "grid");
+    await expect(mix.locator(".mix-bar")).toHaveCSS("display", "flex");
+    await expect(mix.locator('[data-bucket="shared"]')).toContainText("Общие сети и CDN");
+    await expect(mix.locator('[data-bucket="shared"] dd')).toHaveText("600 B · 10,17 %");
+    await expect(mix.locator('[data-bucket="background"] dd')).toHaveText("211 B · 3,58 %");
+    expect(await mix.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await report.locator("summary").first().click();
     await expect(report.locator(".quality-checks")).toHaveCSS("display", "grid");
     await expect(report.locator('[data-quality="pass"]').first()).toHaveCSS("color", "rgb(98, 230, 188)");

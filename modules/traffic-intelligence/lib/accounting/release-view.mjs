@@ -20,15 +20,24 @@ const extraRates = ["appTotal", "unknownShare", "infrastructureShare"];
 const directions = ["improving", "stable", "declining", "regression", "unknown"];
 const timestamp = n => count(n) && n <= 8.64e15;
 
-// Advisory only. A complete partition is necessary even when the denominator
-// could be obtained by subtraction. Use measured bytes, never rounded rates.
-function applicationScopePct(row, partition = row) {
+// A period and the recent snapshot use the same disjoint, named-byte buckets.
+// Older snapshots may have only a total. Do not invent a zero for missing data.
+export function namedTraffic(row, partition = row) {
   const { flowBytes, namedBytes, appBytes } = row ?? {};
   const { backgroundBytes, providerBytes, gapBytes } = partition ?? {};
   if (![flowBytes, namedBytes, appBytes, backgroundBytes, providerBytes, gapBytes].every(count) ||
-      namedBytes > flowBytes || appBytes + gapBytes + backgroundBytes + providerBytes !== namedBytes) return null;
-  const eligible = appBytes + gapBytes;
-  return eligible ? 100 * appBytes / eligible : null;
+      !namedBytes || namedBytes > flowBytes ||
+      appBytes + gapBytes + backgroundBytes + providerBytes !== namedBytes) return null;
+  const bucket = bytes => ({ bytes, share: bytes / namedBytes });
+  return { apps: bucket(appBytes), shared: bucket(providerBytes),
+    background: bucket(backgroundBytes), other: bucket(gapBytes) };
+}
+
+// Advisory only. Never change the release check or average rounded rates.
+function applicationScopePct(groups) {
+  if (!groups) return null;
+  const eligible = groups.apps.bytes + groups.other.bytes;
+  return eligible ? 100 * groups.apps.bytes / eligible : null;
 }
 
 function activity(row) {
@@ -80,9 +89,10 @@ function publicFields(r) {
     periods: r.periods.map(p => {
       if ((p.expected !== undefined && !count(p.expected)) || (p.completeness !== undefined && !pct(p.completeness)) ||
           !extraRates.every(k => p[k] === undefined || pct(p[k])) || (p.activity?.length ?? 0) > 365) throw new Error();
+      const groups = namedTraffic(p);
       return {
         ...projection(p, ["days", "polls", "expected", "completeness", ...metrics, ...extraRates, ...counters]),
-        applicationScopePct: applicationScopePct(p),
+        namedTraffic: groups, applicationScopePct: applicationScopePct(groups),
         points: p.points.map(point => {
           if (!extraRates.every(k => point[k] === undefined || pct(point[k]))) throw new Error();
           return projection(point, ["at", "release", ...metrics, ...extraRates]);
@@ -185,7 +195,7 @@ export function readReleaseQuality(base, now = Date.now()) {
       r.polls === latest.polls && detail?.flowBytes === coverage.flowBytes &&
       detail?.namedBytes === coverage.destinations?.identifiedBytes &&
       detail?.appBytes === coverage.applications?.identifiedCatalogBytes
-      ? applicationScopePct(detail, detail?.catalogGaps ?? null) : null;
+      ? applicationScopePct(namedTraffic(detail, detail?.catalogGaps ?? null)) : null;
     if (freshness === "delayed" || freshness === "stale") {
       const firstSeen = now - age + 600_000;
       view.alerts.push({ field: "freshness", severity: freshness === "stale" ? "critical" : "warning", firstSeen, lastSeen: now });

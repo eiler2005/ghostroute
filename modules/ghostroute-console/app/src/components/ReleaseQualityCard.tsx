@@ -1,3 +1,4 @@
+import { bytes } from "@/components/Widgets";
 import type { ReleaseQualityModel } from "@/lib/server/selectors/traffic-intelligence";
 
 type Period = ReleaseQualityModel["periods"][number];
@@ -55,6 +56,44 @@ function Plot({ period, label, keys, events, limit = 100, activity = false }: {
           strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />;
       })}
     </svg>
+  );
+}
+
+function NamedTrafficMix({ period, ru }: { period: Period; ru: boolean }) {
+  const groups = period.namedTraffic;
+  if (!groups || period.namedBytes == null) return null;
+  const rows = [
+    ["apps", ru ? "Приложения" : "Apps"],
+    ["shared", ru ? "Общие сети и CDN" : "Shared infrastructure / CDN"],
+    ["background", ru ? "Фоновые службы" : "Background services"],
+    ["other", ru ? "Без приложения" : "Other named traffic"],
+  ] as const;
+  const percent = new Intl.NumberFormat(ru ? "ru" : "en", { style: "percent", maximumFractionDigits: 2 });
+  const title = ru ? "Трафик с доменом" : "Named traffic";
+  const recent = period.days === 1;
+  return (
+    <section className="quality-mix" aria-label={title} data-quality-mix={period.days}>
+      <div className="mix-heading">
+        <h3>{title}</h3>
+        <b>{bytes(period.namedBytes)}</b>
+        {recent && <span>{ru ? "24 ч · Вся сеть" : "24h · Whole network"}
+          {period.expected != null && ` · ${period.polls}/${period.expected} ${ru ? "опросов" : "polls"}`}</span>}
+      </div>
+      <div className="mix-bar" aria-hidden="true">
+        {rows.map(([key]) => <span key={key} data-color={key} style={{ flexGrow: groups[key].share }} />)}
+      </div>
+      <dl>
+        {rows.map(([key, label]) => (
+          <div key={key} data-bucket={key}>
+            <dt><i data-color={key} aria-hidden="true" />{label}</dt>
+            <dd>{bytes(groups[key].bytes)} <span>· {percent.format(groups[key].share)}</span></dd>
+          </div>
+        ))}
+      </dl>
+      {recent && <p>{ru
+        ? "Доли рассчитаны от трафика с подтверждённым доменом. Общие сети и фоновые службы учитываются отдельно от приложений."
+        : "Shares use traffic with a verified domain. Shared infrastructure and background services count separately from apps."}</p>}
+    </section>
   );
 }
 
@@ -163,8 +202,9 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
           </p>
         );
       })}
+      {freshness === "fresh" && <NamedTrafficMix period={model.periods[0]} ru={ru} />}
       <details>
-        <summary>{t("Coverage and history", "Покрытие и история")} · {names.domains} {percent(current.domains)} · {names.applications} {percent(current.applications)}</summary>
+        <summary>{t("Coverage and history", "Покрытие и история")} · {t("Latest polls", "Последние опросы")} ({model.polls}) · {names.domains} {percent(current.domains)} · {names.applications} {percent(current.applications)}</summary>
         <p>{t("Network-wide, independent of filters. Domains use sampled bytes. Apps use bytes with a verified name.",
           "Вся сеть, независимо от фильтров. Домены считаются от объёма выборки, приложения — от байтов с подтверждённым именем.")}</p>
         <div className="quality-checks">
@@ -236,6 +276,11 @@ export function ReleaseQualityCard({ report: model, ru }: { report: ReleaseQuali
                 {metrics.map(key => <span key={key} data-metric={key} aria-label={names[key]}>{percent(period[key])}</span>)}
                 <span aria-label={t("Polls", "Опросов")}>{period.polls}</span>
               </summary>
+              {period.days === 1 && period.namedTraffic && (freshness === "delayed" || freshness === "stale") && (
+                <p>{t("Last report", "Последний отчёт")} · {stamp(model.generatedAt)} UTC</p>
+              )}
+              {(period.days !== 1 || freshness === "delayed" || freshness === "stale") &&
+                <NamedTrafficMix period={period} ru={ru} />}
               {points.length ? (
                 <>
                   <p>{labels.completeness} · {percent(period.completeness)} ({period.polls}/{period.expected ?? "—"})</p>

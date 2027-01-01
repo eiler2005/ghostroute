@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { NETWORKS } from "../network-catalog.mjs";
 import { canonicalDeviceKey } from "./device-attribution.mjs";
+import { namedTraffic } from "./release-view.mjs";
 export { loadReleaseQuality } from "./release-view.mjs";
 
 const MAX_FILE_BYTES = 64 * 1024;
@@ -126,19 +127,6 @@ function mediaView(raw, unnamedBytes, uploadBytes, downloadBytes) {
     ambiguous: { bytes: ambiguous.bytes }, byService: { zoom: { bytes: zoom.bytes }, teams: { bytes: teams.bytes } } };
 }
 
-// Optional on older snapshots. A partial partition must not look like zero traffic.
-function namedTraffic(raw, namedBytes, appBytes) {
-  if (!record(raw) || !namedBytes) return null;
-  const { backgroundBytes, providerBytes, gapBytes } = raw;
-  if (![backgroundBytes, providerBytes, gapBytes].every(count) ||
-      backgroundBytes + providerBytes + gapBytes + appBytes !== namedBytes) return null;
-  const bucket = bytes => ({ bytes, share: ratio(bytes, namedBytes) });
-  return {
-    apps: bucket(appBytes), shared: bucket(providerBytes),
-    background: bucket(backgroundBytes), other: bucket(gapBytes),
-  };
-}
-
 function checkedDetail(raw, report, client = false) {
   if (!raw || !report.flowBytes) return null;
   const { flowBytes, namedBytes, appBytes, typedBytes, uploadBytes, downloadBytes,
@@ -221,7 +209,7 @@ function checkedDetail(raw, report, client = false) {
     networkBytes, unresolvedBytes: unnamedBytes - networkBytes, networks: networks.sort(bySize), fullVps,
     shares: { named: ratio(namedBytes, flowBytes), app: ratio(appBytes, namedBytes), typed: ratio(typedBytes, flowBytes),
       network: catalogAvailable ? ratio(networkBytes, flowBytes) : null },
-    namedTraffic: client ? null : namedTraffic(raw.catalogGaps, namedBytes, appBytes),
+    namedTraffic: client ? null : namedTraffic(raw, raw.catalogGaps ?? null),
     udpServices: client ? null : mediaView(raw.udpServices, unnamedBytes, uploadBytes, downloadBytes),
     types: types.sort(bySize), collector: client ? null : collectorView(raw.collector) };
 }

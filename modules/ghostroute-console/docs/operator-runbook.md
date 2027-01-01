@@ -1006,6 +1006,24 @@ Check the page size, selected row and inline detail after following a link.
 
 ## Traffic Intelligence card
 
+In Release Quality on desktop and mobile, check **Named traffic** against
+the 24-hour row in the published report. The poll count shows how much
+of the window was observed. Expand **Coverage and history** for 7, 14, 30
+and 90 days. The recent polls have their own time span. A delayed or stale
+report moves the 24-hour chart into history with its timestamp. Failed reads
+hide the daily chart. A missing partition hides only the affected chart.
+Console uses the
+Traffic Intelligence reader and does not query raw flows for this view.
+
+В разделе качества релиза на компьютере и телефоне сравните **Трафик с
+доменом** со строкой за 24 часа в опубликованном отчёте. Число опросов
+показывает полноту наблюдения. В разделе **Покрытие и история** доступны
+периоды 7, 14, 30 и 90 дней. Последние опросы относятся к отдельному окну.
+При задержке обновления суточная диаграмма остаётся в истории с отметкой
+времени. При ошибке чтения она скрыта. Если для периода нет согласованной
+разбивки, остаются доступные показатели. Console получает
+готовые данные Traffic Intelligence без чтения исходных потоков.
+
 On both traffic pages, **Traffic with a verified name** shows a partition
 prepared by Traffic Intelligence. Check that the four byte counts add up to
 named bytes (H) before rounding. **Shared infrastructure / CDN** includes
