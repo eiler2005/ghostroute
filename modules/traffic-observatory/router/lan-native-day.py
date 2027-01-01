@@ -152,11 +152,17 @@ class NativeDNS:
         self.tsv = self.slot + "/lan-dns-shadow.tsv"
         self.guard = dns["GuardedDNS"](epoch)
 
+    def active(self):
+        try:
+            current = os.lstat(SHADOW + "/plan")
+        except OSError:
+            return False
+        return (version(self.plan) == version(current)
+                and not os.path.lexists(SHADOW + "/stop") and not os.path.lexists(ROOT + "/stop"))
+
     def verify(self):
         self.guard.configuration()
-        if (not os.path.samestat(self.plan, os.lstat(SHADOW + "/plan"))
-                or self.plan.st_ctime_ns != os.lstat(SHADOW + "/plan").st_ctime_ns
-                or os.path.lexists(SHADOW + "/stop") or os.path.lexists(ROOT + "/stop")):
+        if not self.active():
             raise ValueError("inactive")
 
     def start(self):
@@ -280,7 +286,9 @@ class NativeDNS:
             try:
                 if not os.waitpid(self.pid, os.WNOHANG)[0]:
                     os.kill(self.pid, signal.SIGKILL)
-                    os.waitpid(self.pid, 0)
+                    # Never hold the baseline lock waiting for a stalled
+                    # worker. The listener exits after this handoff.
+                    os.waitpid(self.pid, os.WNOHANG)
             except (ChildProcessError, ProcessLookupError):
                 pass
             self.pid = None
@@ -296,7 +304,10 @@ class NativeDNS:
                     os.unlink(path)
                 except FileNotFoundError:
                     pass
-            os.rmdir(self.slot)
+            try:
+                os.rmdir(self.slot)
+            except FileNotFoundError:
+                pass  # The supervisor already removed this slot on rollback.
 
     created = False
 
@@ -306,6 +317,10 @@ class NativeDNS:
         lock = self.dns["directory_fd"](self.dns["STATE"])
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # A retired listener can still finish its netlink slot. Do not
+            # let it open the publisher or replace the restored DNS receipt.
+            if not self.active():
+                return
             self.guard.capture = self.capture
             self.guard.run()
         finally:

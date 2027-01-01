@@ -3,7 +3,6 @@
 # guarded-dns-consumer-v1
 # guarded-name-consumer-v2
 import fcntl
-import hashlib
 import ipaddress
 import os
 import re
@@ -13,7 +12,6 @@ import stat
 import struct
 import sys
 import time
-from datetime import datetime
 
 STATE = "/tmp/ghostroute-lan-flow"
 if "GHOSTROUTE_LAB_STATE" in os.environ:
@@ -149,6 +147,8 @@ def complete_batch(events, baseline, now):
 
 def valid_shared(key, born, stream, digest, descriptor, previous):
     """Recheck the complete birth set before accepting a late direct proof."""
+    import hashlib
+
     if not 2 <= len(previous) <= 32 or len(descriptor) > 384:
         return False
     for domain, stamp in previous.items():
@@ -198,6 +198,8 @@ def wire_owners(path, now, leases="/var/lib/misc/dnsmasq.leases"):
 
 
 def current_wire_owners(prefix, tokens, now, leases, *, per_ip=False):
+    import hashlib
+
     seen, verified = set(), set()
     with open(leases) as source:
         for row in map(str.split, source):
@@ -604,6 +606,8 @@ def native_plan(now, epoch, opt_in):
 
 
 def native_host_rows(now, witnessed, starts, opt_in, events, baseline):
+    import hashlib
+
     base = NATIVE_SHADOW
     offset = (int(now) - 60) % 300
     slot = int(now) - offset
@@ -700,6 +704,9 @@ def wire_row(row):
 
 def bindings(events, dns_path, hosts_path, now, baseline=""):
     """Resolve each witnessed start before any grouping by destination."""
+    import hashlib
+    from datetime import datetime
+
     lab = "GHOSTROUTE_LAB_STATE" in os.environ and baseline == BASELINE
     promote = lab and complete_batch(events, baseline, now)
     starts, pinned, shared, expired_starts = {}, {}, {}, {}

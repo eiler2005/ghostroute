@@ -450,6 +450,64 @@ class Contract(unittest.TestCase):
                 self.save()
                 self.assertEqual(self.host_rows(), [])
 
+    def test_retired_primary_leaves_the_current_dns_publisher_alone(self):
+        worker, path = self.dns_worker()
+        status = self.root / "lan-dns-guard.status.json"
+        status.write_text('{"outcome":"complete","batch":null}\n')
+        status.chmod(0o600)
+        previous = status.read_bytes()
+        time.time.return_value = self.epoch + 294
+        time.monotonic.return_value = 294
+        for reason in ("stopped", "removed", "replaced"):
+            with self.subTest(reason=reason):
+                if reason == "stopped":
+                    (self.root / "stop").touch()
+                elif reason == "removed":
+                    (self.root / "stop").unlink()
+                    self.plan.unlink()
+                else:
+                    self.plan.write_text("native 360 12 0 300\n")
+                worker.finish()
+                self.assertEqual(status.read_bytes(), previous)
+                self.assertFalse((self.root / "lan-dns-guard.history.jsonl").exists())
+                self.assertFalse(Path(str(path) + ".lock").exists())
+
+    def test_stopped_tls_reader_does_not_leave_a_late_receipt(self):
+        worker, _ = self.dns_worker()
+        trial = shadow["Trial"](self.epoch, self.epoch+3600, 0, worker.dns, self.plan.stat())
+        trial.native, trial.primary = worker, True
+        trial.stop("memory")
+        (self.root / "stop").touch()
+        time.time.return_value = self.epoch+294
+        previous = self.history.read_bytes()
+        with patch.dict(trial.finish_names.__globals__, ROOT=str(self.root)):
+            trial.finish({}, self.epoch+294)
+            self.assertEqual(self.history.read_bytes(), previous)
+            self.history.unlink()
+            trial.finish({}, self.epoch+294)
+        self.assertFalse(self.history.exists())
+
+    def test_unresponsive_worker_cannot_block_event_handoff(self):
+        worker, _ = self.dns_worker()
+        worker.pid = 48
+        with patch.object(os, "waitpid", return_value=(0, 0)) as wait, patch.object(os, "kill") as kill:
+            worker.close()
+        kill.assert_called_once()
+        self.assertEqual(wait.call_count, 2)
+        for call in wait.call_args_list:
+            self.assertEqual(call.args, (48, os.WNOHANG))
+
+    def test_listener_defers_publication_imports(self):
+        code = """
+import runpy, sys
+before = set(sys.modules)
+for name in ('lan-flow-events.py', 'lan-tcp-shadow.py', 'lan-native-day.py', 'lan-dns-answers.py', 'lan-flow-hosts.py'):
+    runpy.run_path(name)
+assert not ({'hashlib', 'json', 'datetime'} & (set(sys.modules) - before))
+"""
+        import sys
+        subprocess.run([sys.executable, "-ISB", "-c", code], cwd=ROUTER, check=True)
+
     def test_unavailable_missing_late_or_killed_native_child(self):
         worker, path = self.dns_worker()
         time.time.return_value = self.epoch+295
@@ -557,6 +615,141 @@ class Contract(unittest.TestCase):
             data = f"native {first} 12 {errors} 300\n".encode()
             with self.subTest(errors=errors), self.assertRaises(ValueError):
                 shadow["schedule"](data, first, 300)
+
+    def _run_health(self, tail):
+        body = (ROUTER / "native-day").read_text().split("run() {")[0]
+        for src, name in (("/proc/uptime", "uptime"), ("/proc/meminfo", "meminfo"),
+                          ("/sys/fs/ext4/sda1/errors_count", "errors"),
+                          ("/jffs/configs/traffic-name-observer", "observer")):
+            body = body.replace(src, str(self.root / name))
+        (self.root / "errors").write_text("0\n")
+        (self.root / "observer").write_text("dns\n")
+        (self.root / "shadow").mkdir()
+        harness = """
+root=$(pwd -P)
+shadow=$root/shadow
+first=1000 boot=100 slots=12 low=0 down= epoch=1100
+date() { printf '%s\\n' "$epoch"; }
+pidof() { [ "$1" != "$down" ] || return 1; printf '7\\n'; }
+setup() {
+    printf '%s.00 1.00\\n' "$1" >"$root/uptime"
+    printf 'MemAvailable: %s kB\\nSwapTotal: %s kB\\n' "$2" "$3" >"$root/meminfo"
+    epoch=$((first + $1 - boot))
+}
+fail() {
+    if check_health; then exit 1; fi
+    [ "$cause" = "$1" ] || { echo "unexpected cause $cause vs $1" >&2; exit 1; }
+}
+ok() { check_health && [ -z "$cause" ]; }
+setup 200 200000 0
+ok baseline
+"""
+        probe = subprocess.run(["sh", "-ec", body + harness + tail], cwd=self.root, capture_output=True)
+        self.assertEqual(probe.returncode, 0, probe.stderr[-200:])
+
+    def test_health_memory_sustained_swap_boundaries(self):
+        self._run_health("""
+setup 200 102399 0
+fail memory
+[ "$ram" = 102399 ]
+setup 200 102400 0
+ok memory
+[ "$low" = 200 ]
+setup 209 131071 0
+ok sustained
+setup 210 131071 0
+fail sustained
+[ "$low" = 200 ]
+setup 210 131072 0
+ok sustained
+[ "$low" = 0 ]
+setup 210 131071 0
+ok sustained
+setup 219 131071 0
+ok sustained
+setup 220 131071 0
+fail sustained
+setup 220 200000 0
+ok sustained
+setup 220 200000 1
+fail swap
+setup 220 200000 0
+ok swap
+""")
+
+    def test_health_meminfo_unreadable_or_invalid(self):
+        self._run_health("""
+printf 'SwapTotal: 0 kB\\n' >"$root/meminfo"
+fail meminfo
+printf 'MemAvailable: 200000 kB\\n' >"$root/meminfo"
+fail meminfo
+: >"$root/meminfo"
+fail meminfo
+printf 'MemAvailable: bad kB\\nSwapTotal: 0 kB\\n' >"$root/meminfo"
+fail meminfo
+rm "$root/meminfo"
+fail meminfo
+setup 200 200000 0
+ok meminfo
+""")
+
+    def test_health_clock_storage_policy_service2_stop(self):
+        self._run_health("""
+epoch=$((first + 200 - boot - 5))
+ok clock
+epoch=$((first + 200 - boot - 6))
+fail clock
+epoch=$((first + 200 - boot + 5))
+ok clock
+epoch=$((first + 200 - boot + 6))
+fail clock
+setup 3789 200000 0
+ok clock
+setup 3790 200000 0
+fail deadline
+setup 200 200000 0
+printf '1\\n' >"$root/errors"
+fail storage
+printf '0\\n' >"$root/errors"
+ok storage
+printf 'dot\\n' >"$root/observer"
+fail policy
+printf 'dns\\n' >"$root/observer"
+ok policy
+down=dnscrypt-proxy
+fail service2
+down=
+ok service2
+: >"$root/stop"
+fail stop
+rm "$root/stop"
+ok stop
+ln -s missing "$root/stop"
+fail stop
+rm "$root/stop"
+ok stop
+""")
+
+    def test_beat_publishes_alive_and_heartbeat_failure(self):
+        self._run_health("""
+setup 205 200000 0
+beat
+[ "$(cat "$shadow/alive")" = 205 ]
+[ ! -e "$shadow/new" ]
+down=xray
+if beat; then printf 'beat passed while unhealthy\\n' >&2; exit 1; fi
+down=
+[ "$(cat "$shadow/alive")" = 205 ]
+shadow=$root/missing
+[ "$cause" = service5 ]
+if beat; then printf 'expected fail: %s\\n' "$cause" >&2; exit 1; fi
+[ "$cause" = heartbeat ]
+check_health
+shadow=$root/shadow
+beat
+[ "$(cat "$shadow/alive")" = 205 ]
+""")
+
     def test_rollback_thresholds(self):
         code = (ROUTER / "native-day").read_text().split("run() {")[0]
         script = code + """
@@ -603,7 +796,11 @@ admit
         actual = (ROUTER / "native-day").read_text()
         fixtures = r"""
 mount() { mv "$4" "$4.bak"; ln "$3" "$4"; }
-umount() { rm "$1"; mv "$1.bak" "$1"; }
+umount() {
+    # A second shutdown signal must not interrupt rollback.
+    if [ "$model" = "health" ]; then kill -TERM "$$"; fi
+    rm "$1"; mv "$1.bak" "$1"
+}
 sleep() { :; }
 date() {
     if [ "$model" = "late" ]; then echo "$((now+3))"; else echo "$now"; fi
@@ -612,7 +809,10 @@ check_health() { now=$((first-90)); up=$((boot-90)); ram=220000; }
 wait_to() {
     now=$1
     [ "$now" -ge "$((first+298))" ] || return 0
-    [ "$model" != "health" ] || return 1
+    if [ "$model" = "health" ]; then
+        cause=sustained ram=120000 low=100 up=110
+        return 1
+    fi
     if [ "$model" = "paused_loss" ] && [ -f "$shadow/pause" ] && [ "$now" -gt "$((first+1840))" ]; then
         return 0
     fi
@@ -679,6 +879,8 @@ wait_to() {
                 self.assertEqual(run.returncode, int(result != "finished"), run.stderr[-300:])
                 log = (d/f"ghostroute-native-day-{self.epoch}.log").read_text().splitlines()
                 self.assertTrue(log[-1].endswith(f" {result} restored=1"), log[-1])
+                if model == "health":
+                    self.assertEqual(log.pop(-2), "cause sustained ram_kib=120000 low_s=10")
                 self.assertEqual(len(log), slots+2)
                 if model == "hour":
                     self.assertEqual(log[0], f"start {self.epoch} {self.epoch + 3600}")

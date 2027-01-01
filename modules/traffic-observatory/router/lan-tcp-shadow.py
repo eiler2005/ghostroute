@@ -1,7 +1,5 @@
 #!/opt/bin/python3
 """One-shot diagnostic attached to the existing conntrack reader. No byte writer."""
-import hashlib
-import json
 import os
 import runpy
 import select
@@ -73,6 +71,8 @@ def unchanged(plan):
 
 
 def matched(flows, observations, leases, final, epoch, end, protocol="tcp", *, owners=False):
+    import hashlib
+
     # The key includes the client port, kernel ID and witnessed birth.
     # Neither the local port nor a kernel ID leaves the router.
     matches = {}
@@ -342,6 +342,8 @@ class Trial:
                                start_s=self.start_s, cut_s=self.cut_s)
 
     def finish_names(self, flows, end):
+        import json
+
         # Runs only after the parent has atomically published its normal batch.
         try:
             if self.active and not self.admitted:
@@ -381,7 +383,8 @@ class Trial:
             self.status["starts"] = sum(1 for k, f in flows.items() if k[3] == self.protocol and (self.protocol != "udp" or
                                          (k[0] in getattr(self, "leases", {}) and k[2] == 443)) and f and f[0] in ("open", "close"))
             body = json.dumps(self.status, separators=(",", ":")).encode("ascii") + b"\n"
-            if len(body) > 256 * 1024 or time.time() >= self.epoch + SLOT:
+            if (len(body) > 256 * 1024 or time.time() >= self.epoch + SLOT
+                    or (self.native is not None and not self.native.active())):
                 return
             path = ROOT + "/" + str(self.epoch) + ".json"
             with open(path + ".tmp", "xb", opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as f:
@@ -402,6 +405,10 @@ def paused(data, epoch):
 
 
 def start_trial(start):
+    # Avoid compiling the optional reader for a stopped plan. Recheck
+    # after authenticating the plan in case it changed during loading.
+    if os.path.lexists(ROOT + "/stop"):
+        return
     dns = module("lan-dns-answers.py")
     os.close(dns["directory_fd"](ROOT))
     data, info = dns["read_private"](PLAN, 96)
@@ -483,6 +490,8 @@ def arm(dns, now, slots, expected_errors):
 
 def journal(dns, now):
     """Include skipped edges, and keep the next poll's receipt separate."""
+    import json
+
     os.close(dns["directory_fd"](ROOT))
     plan = PLAN if os.path.lexists(PLAN) else ROOT + "/expired"
     payload, info = dns["read_private"](plan, 96)
@@ -516,6 +525,8 @@ def journal(dns, now):
 
 
 def main(args):
+    import json
+
     os.umask(0o077)
     if os.geteuid() or sys.platform != "linux" or "GHOSTROUTE_LAB_STATE" in os.environ:
         return 1

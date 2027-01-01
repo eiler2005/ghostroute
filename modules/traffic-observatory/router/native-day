@@ -20,7 +20,8 @@ release() {
     [ ! "$1" -ef "$2" ]
 }
 cleanup() {
-    trap - EXIT INT TERM
+    trap '' INT TERM
+    trap - EXIT
     set +e
     : >stop
     [ ! -e own-shadow ] || ! private "$shadow" || : >"$shadow/stop"
@@ -30,6 +31,13 @@ cleanup() {
         release "$name" "$scripts/$name" || ok=0
     done
     sha256sum -c original.sha >/dev/null 2>&1 || ok=0
+    if [ -n "$cause" ]; then
+        duration=-
+        if [ -n "$ram" ] && [ "$low" != 0 ] && [ "$up" -ge "$low" ]; then
+            duration=$((up-low))
+        fi
+        printf 'cause %s ram_kib=%s low_s=%s\n' "$cause" "${ram:--}" "$duration" >>report
+    fi
     printf 'end %s %s restored=%s\n' "$(date +%s)" "$why" "$ok" >>report
     if [ "$ok" != 1 ]; then exit 1; fi
     sleep 3
@@ -54,29 +62,44 @@ cleanup() {
     rmdir "$root"
 }
 check_health() {
-    now=$(date +%s)
-    IFS=' .' read -r up rest </proc/uptime
+    # Never report a previous heartbeat's memory reading as the failing one.
+    cause= ram=
+    now=$(date +%s) || { cause=clock; return 1; }
+    IFS=' .' read -r up rest </proc/uptime || { cause=clock; return 1; }
     skew=$((now-first-(up-boot)))
-    [ "$skew" -ge -5 ] && [ "$skew" -le 5 ] && [ "$up" -lt "$((boot+slots*300+90))" ] || return 1
-    [ ! -e stop ] && [ ! -L stop ] && [ "$root" -ef . ] || return 1
-    [ "$(cat /sys/fs/ext4/sda1/errors_count)" = 0 ] || return 1
-    [ "$(cat /jffs/configs/traffic-name-observer)" = dns ] || return 1
+    [ "$skew" -ge -5 ] && [ "$skew" -le 5 ] || { cause=clock; return 1; }
+    [ "$up" -lt "$((boot+slots*300+90))" ] || { cause=deadline; return 1; }
+    [ ! -e stop ] && [ ! -L stop ] || { cause=stop; return 1; }
+    [ "$root" -ef . ] || { cause=directory; return 1; }
+    [ "$(cat /sys/fs/ext4/sda1/errors_count)" = 0 ] || { cause=storage; return 1; }
+    [ "$(cat /jffs/configs/traffic-name-observer)" = dns ] || { cause=policy; return 1; }
+    service=0
     for name in dnsmasq dnscrypt-proxy sing-box sing-box-atls xray caddy-channel-d-naiveproxy; do
+        service=$((service+1))
         pidof "$name" >/dev/null || {
-            [ "$name" = caddy-channel-d-naiveproxy ] && grep -qx caddy-channel-d /proc/[0-9]*/comm 2>/dev/null || return 1
+            [ "$name" = caddy-channel-d-naiveproxy ] && grep -qx caddy-channel-d /proc/[0-9]*/comm 2>/dev/null ||
+                { cause=service$service; return 1; }
         }
     done
-    ram=$(awk '/^MemAvailable:/{ram=$2} /^SwapTotal:/{ok=$2==0} END{if (!ok || ram<102400) exit 1; print ram}' /proc/meminfo) || return 1
+    reading=$(awk '
+        /^MemAvailable:/ && $2~/^[0-9]+$/ {ram=$2; seen++}
+        /^SwapTotal:/ && $2~/^[0-9]+$/ {swap=$2; found++}
+        END {if (seen!=1 || found!=1) exit 1; print ram,swap}
+    ' /proc/meminfo) || { cause=meminfo; return 1; }
+    ram=${reading% *}
+    [ "${reading#* }" = 0 ] || { cause=swap; return 1; }
+    [ "$ram" -ge 102400 ] || { cause=memory; return 1; }
     if [ "$ram" -lt 131072 ]; then
         [ "$low" != 0 ] || low=$up
-        [ "$((up-low))" -lt 10 ] || return 1
+        [ "$((up-low))" -lt 10 ] || { cause=sustained; return 1; }
     else
         low=0
     fi
 }
 beat() {
     check_health || return 1
-    printf '%s\n' "$up" >"$shadow/new" && mv -f "$shadow/new" "$shadow/alive"
+    printf '%s\n' "$up" >"$shadow/new" && mv -f "$shadow/new" "$shadow/alive" ||
+        { cause=heartbeat; return 1; }
 }
 wait_to() {
     while :; do
@@ -142,7 +165,7 @@ run() {
     private . && [ "$(pwd -P)" = "$root" ] && [ ! -e stop ] || exit 1
     read -r first boot expected <start
     [ "$((first%300))" = 60 ] && [ "$expected" = "$(cat /proc/sys/kernel/random/boot_id)" ] || exit 1
-    low=0 faults=0 pressure=0 tls_faults=0
+    low=0 faults=0 pressure=0 tls_faults=0 cause= ram=
     check_health && [ "$now" -ge "$((first-290))" ] && [ "$now" -lt "$((first-35))" ] || exit 1
     admit || exit 1
     for path in "$native" "$shadow" /tmp/ghostroute-name-trial /tmp/ghostroute-name-v2 /tmp/ghostroute-names-pilot /tmp/ghostroute-paired-next "/tmp/ghostroute-native-day-$first.log"; do

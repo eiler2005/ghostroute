@@ -1,7 +1,6 @@
 #!/opt/bin/python3
 """Optional LAN name observer. Never exports frames, byte counters or URLs."""
 from collections import namedtuple
-from datetime import datetime
 import ctypes
 import fcntl
 import ipaddress
@@ -339,6 +338,8 @@ def hello_filter(sock, udp=False, pending=None, *, selected=None, https_only=Fal
 
 
 def log_time(line):
+    from datetime import datetime
+
     try:
         zone, day, clock = line.split()[:3]
         return int(datetime.strptime(day + clock + zone, "%Y-%m-%d%H:%M:%S%z").timestamp())

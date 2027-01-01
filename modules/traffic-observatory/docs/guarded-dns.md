@@ -215,6 +215,26 @@ original hashes and keeps only aggregate status lines in a private RAM log.
 Check `restored=1`, normal publication, the channel checks and the next
 regular receipt. Never leave the diagnostic and replacement modes armed together.
 
+A failed health check adds one optional line immediately before the final
+`end` record. Its format is `cause <code> ram_kib=<value> low_s=<value>`.
+Exclude it from the count of closed polls. `memory` means an immediate
+stop below 100 MiB. `sustained` means at least ten seconds below 128 MiB.
+`low_s` is the duration since the first consecutive low reading. A dash
+means unavailable. Other codes distinguish missing memory data, swap,
+clock drift, deadline, requested stop, working directory, storage, policy,
+service (one-based position in the supervisor list) and heartbeat failure.
+No additional file or periodic write is required.
+
+The listener defers hashing, timestamp parsing and JSON imports until the
+corresponding operation. Check resident memory during capture separately
+from the publication peak. After a rollback the listener can finish the
+ordinary flow batch. It checks the original plan generation and stop flags
+before entering the DNS publisher, so an expired worker cannot replace
+the regular receipt simply by reaching the end of its slot. The same
+check gates the TLS receipt. Cleanup ignores repeated termination signals,
+and the listener never waits on a stalled child while holding the baseline
+lock.
+
 ## Native observer qualification
 
 The [paired day](../../traffic-intelligence/docs/names-pilot.md) gives the
@@ -330,11 +350,29 @@ DNS. Процессу нужны 180 МиБ для запуска, при сни
 десяти секунд) или двух ошибках сборщика подряд. После шести отказов
 по ресурсам подряд дополнительный сбор DNS и TLS пропускает три опроса
 (15 минут) и повторяет попытку с теми же порогами. Основной учёт и контроль
-состояния продолжаются. Паузы не продлевают срок в 288 опросов.
+состояния продолжаются. Паузы не продлевают выбранный срок в 12 или 288 опросов.
 Если сигнал наблюдателя устарел более чем на 45 секунд, очередной опрос
 использует прежний механизм. После возврата проверьте `restored=1` в закрытой
 сводке в RAM, целостность исходных файлов, каналы, следующий опрос и данные
 VPS. Уже опубликованная история сохраняется.
+
+При сбое проверки перед итоговой строкой `end` может появиться одна запись
+`cause <код> ram_kib=<значение> low_s=<значение>`. Исключайте её из числа
+закрытых интервалов. Код `memory` означает немедленную остановку ниже
+100 МиБ, `sustained` — не менее десяти секунд ниже 128 МиБ. Поле `low_s`
+отсчитывается от первого подряд низкого показания. Прочерк означает, что
+данных нет. Другие коды различают сбой чтения памяти, swap, рассинхронизацию
+часов, истечение срока, ручную остановку, каталог, накопитель, настройку,
+отсутствие службы (номер по порядку в контроллере, начиная с единицы)
+и сбой обновления сигнала. Дополнительных файлов и регулярных записей нет.
+
+Обработчик загружает библиотеки хеширования, разбора времени и JSON
+при первом использовании. Измеряйте память во время сбора отдельно от пика
+публикации. После отката обработчик завершает обычный учёт потоков.
+Перед входом в модуль публикации DNS он проверяет поколение плана и признаки
+остановки. Та же проверка защищает запись TLS. При возврате штатных
+файлов повторный сигнал завершения игнорируется. Обработчик освобождает
+блокировку основной выборки без ожидания зависшего дочернего процесса.
 
 [Пилот v2](traffic-intelligence-v2.md#русский) на время меняет запуск
 дополнительного сборщика. Вне окна действуют описанные ниже пороги.
