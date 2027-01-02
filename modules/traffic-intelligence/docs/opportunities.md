@@ -84,6 +84,24 @@ Use the normal release report for decisions.
    this breakdown remain in the main totals. Use `transport.polls` for the
    sample size. A null breakdown means no compatible observations.
 
+### Investigating missing UDP starts
+
+`noStart` counts unnamed bytes without a witnessed start. It does not
+count lost datagrams. `noNameAtStart` means a start was recorded without
+a qualifying name. Separate these reasons before testing another DNS source.
+
+1. Choose one retained export. Match its poll timestamps, row counts, total
+   bytes and UDP bytes against verified polls. Never add overlapping exports.
+2. In memory, rank UDP by client, peer and destination port. Compare direction,
+   route and contributions from new events and counter deltas. A large
+   download can be one long-running exchange. A shared subnet or port
+   alone cannot identify the service.
+3. Check earlier samples for the same stream key and start. A quiet interval
+   can retain the start when the event handoff, kernel identity and counters
+   remain consistent. An unverified handoff loses that proof. A returning
+   endpoint alone cannot recover it. The [handoff tests](../../../tests/test-lan-flow-events.py)
+   exercise both cases. Keep only aggregate findings outside the raw export.
+
 ### Mail and shared UDP estimates
 
 `serviceHints` covers only verified polls collected since this diagnostic
@@ -295,6 +313,26 @@ remain independent.
    и остальных протоколов. Их сумма равна объёму без имени в каждой группе.
    Старые опросы без разбивки входят только в общие итоги. Число опросов
    с разбивкой указано в `transport.polls`. При их отсутствии поле равно null.
+
+### Как расследовать отсутствие начала UDP
+
+`noStart` показывает объём без имени и подтверждённого начала соединения.
+По нему нельзя судить о потере пакетов. В `noNameAtStart` начало известно,
+но достоверного имени нет. Разделите эти две причины до проверки нового
+источника DNS.
+
+1. Возьмите одну сохранённую выгрузку. Сверьте время, число строк, общий
+   объём и байты UDP для каждого опроса. Не суммируйте пересекающиеся выгрузки.
+2. В памяти сгруппируйте UDP по клиенту, адресу и порту назначения. Сравните
+   направление, маршрут и вклад новых событий и дельт счётчиков. Большой
+   объём может приходиться на один длительный обмен данными. Совпадения
+   подсети или порта недостаточно для определения сервиса.
+3. Ищите в предыдущих наблюдениях тот же ключ потока и время старта.
+   В интервале без новых байтов отметку можно сохранить, пока согласованы
+   данные слушателя событий, идентификатор ядра и счётчики. При разрыве
+   подтверждения возвращение того же адреса не восстанавливает отметку.
+   Оба случая проверяют [тесты передачи событий](../../../tests/test-lan-flow-events.py).
+   Вне исходной выгрузки сохраняйте только сводные результаты.
 
 ### Оценка почты и совпадений UDP
 

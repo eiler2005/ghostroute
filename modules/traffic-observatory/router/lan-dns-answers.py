@@ -529,10 +529,35 @@ def guard_resources():
     return ram, swap, rss, max(one, five), sum(ticks), ticks[4]
 
 
+def launch_budget(preflight, epoch, now):
+    """Only the current cron slot may account for the reader's own startup."""
+    match = re.fullmatch(r"([0-9]{10}):([0-9]{1,10})", preflight or "")
+    if not match:
+        return 0, 0
+    stamp, available = map(int, match.groups())
+    if not epoch <= stamp <= now <= stamp + 5 or available < 200 * MIB:
+        return 0, 0
+    # VmRSS includes shared code pages. Only consider anonymous resident
+    # memory, once, before capture. Older kernels keep the strict threshold.
+    try:
+        with open(PROC + "/self/status", "rb") as source:
+            for line in source:
+                if line.startswith(b"RssAnon:"):
+                    value = re.fullmatch(rb"RssAnon:\s+([0-9]{1,10})\s+kB\n", line)
+                    if value:
+                        return stamp + 5, int(value[1])
+                    break
+    except OSError:
+        pass
+    return 0, 0
+
+
 class GuardedDNS:
     start_minimum = 200 * MIB
 
-    def __init__(self, epoch, clock=time):
+    def __init__(self, epoch, clock=time, *, preflight=None):
+        self.preflight = preflight
+        self.credit_until = self.startup_anon = 0
         self.epoch, self.clock = epoch, clock
         self.wall, self.mono = clock.time(), clock.monotonic()
         self.sample_time = None
@@ -643,7 +668,13 @@ class GuardedDNS:
         if self.low_since is not None and now - self.low_since >= (5 if handoff else 10):
             raise GuardStopped("memory")
         if starting:
-            if ram < self.start_minimum:
+            credit = 0
+            # A small backward clock correction must never prolong the receipt.
+            checked_at = max(wall, self.wall + (now - self.mono))
+            if checked_at <= self.credit_until and 0 < self.startup_anon <= rss <= 30 * MIB:
+                credit = min(self.startup_anon, 10 * MIB)
+                self.row["admission"]["credit_kib"] = credit
+            if ram + credit < self.start_minimum:
                 return "start_memory"
             if load > 6:
                 return "load"
@@ -656,6 +687,7 @@ class GuardedDNS:
         return ""
 
     def admission(self):
+        self.credit_until, self.startup_anon = launch_budget(self.preflight, self.epoch, self.wall)
         launch_until = self.epoch + 25
         reason = "start_window_elapsed"
         while self.clock.time() <= launch_until:
@@ -1023,7 +1055,7 @@ def guarded_main(v2=False):
             os.close(directory_fd(controller["ROOT"]))
             guard = GuardedV2(epoch, controller)
         else:
-            guard = GuardedDNS(epoch)
+            guard = GuardedDNS(epoch, preflight=os.environ.get("GHOSTROUTE_DNS_PREFLIGHT"))
         signal.signal(signal.SIGTERM, guard.stop)
         signal.signal(signal.SIGINT, guard.stop)
         os.nice(10)

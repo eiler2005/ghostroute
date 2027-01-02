@@ -93,8 +93,14 @@ class Exchange(unittest.TestCase):
             clock.time.return_value = 361
             guard.return_value.run.return_value = 0
             self.assertEqual(dns.guarded_main(), 0)
-            guard.assert_called_once_with(360)
+            guard.assert_called_once_with(360, preflight=None)
             self.assertEqual([call.args for call in operating.close.call_args_list], [(12,), (11,)])
+
+            guard.reset_mock()
+            directory.side_effect = [13, 14]
+            operating.environ["GHOSTROUTE_DNS_PREFLIGHT"] = "360:204800"
+            self.assertEqual(dns.guarded_main(), 0)
+            guard.assert_called_once_with(360, preflight="360:204800")
 
     def test_idle_imports(self):
         probe = """

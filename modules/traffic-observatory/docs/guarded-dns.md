@@ -64,13 +64,29 @@ The reader defers socket and address handling until capture and hashing
 until publication. A poll that stops during admission avoids loading these
 modules. The same memory checks apply during capture and publication.
 
-The shell checks for 200 MiB available before starting Python. Between
+The shell requires 200 MiB available before starting Python. Between
 180 and 200 MiB it can retry once after three seconds when the primary
-poll finishes early. A memory skip records `start_memory` in RAM. By
-second 25 the reader requires at least 200 MiB available, no swap,
-one- and five-minute load averages at most six and I/O wait below 10%.
-It checks pressure during capture and before publication. RSS above
+poll finishes early. Only the ordinary DNS child receives the final
+check time and KiB reading in `GHOSTROUTE_DNS_PREFLIGHT`. Both values
+are local to this invocation. Never set or replay them manually.
+
+For at most five seconds from that check in the same slot, the reader
+can count up to 10 MiB of its own anonymous resident memory towards
+the 200 MiB startup budget. It samples `RssAnon` once before capture.
+At least 190 MiB must remain available. Shared mappings earn no credit.
+The allowance requires a plausible measurement within RSS and total
+RSS at most 30 MiB. A missing, stale or invalid reading, a kernel
+without that field or an older scheduler keeps the full 200 MiB check.
+A backward clock adjustment cannot extend the allowance. The ordinary
+reader still has until second 25 to start. A memory skip records
+`start_memory` in RAM. The admission record keeps raw available memory
+and, when applicable, the separate `credit_kib` allowance.
+
+Admission requires zero swap, one- and five-minute load averages at most
+six and measured I/O wait below 10%. Only admission uses the allowance.
+Capture, checkpoints and publication use real available memory. RSS above
 32 MiB, available memory below 150 MiB or excess load stops capture.
+Below 100 MiB the guard records a separate critical stop reason.
 Below 180 MiB the grace period is ten seconds, five in the last 20
 seconds. Sustained I/O wait at 10%, 35% or 60% stops capture after
 20, 15 or 10 seconds respectively, reduced to 12, 8 or 7 near handoff.
@@ -196,7 +212,7 @@ Stage the reviewed files in root-only tmpfs under
 source and payload manifests and a `start` record containing the first epoch,
 projected boot uptime and boot ID. Use a five-minute sampler boundary and
 180 MiB available for the shell supervisor. The regular additional Python
-reader retains its separate 200 MiB admission. The supervisor temporarily binds the cron script and
+reader retains its separate 200 MiB preflight. The supervisor temporarily binds the cron script and
 the three listener helpers. The cron schedule and persistent scripts stay
 unchanged. The native worker requires 180 MiB to start, stops below 150 MiB
 or on sustained pressure, and limits its own peak RSS to 5 MiB. Check the
@@ -283,8 +299,8 @@ Intelligence. Сохраните прежний выпуск и исходные
 сборку ARM64 и проверенные файлы в закрытом каталоге tmpfs
 `/tmp/ghostroute-native-day`. Файл `start` содержит первую границу опроса,
 ожидаемое время работы с загрузки и идентификатор загрузки. Перед стартом
-`native-day --day` нужны 180 МиБ доступной памяти. Порог отдельного штатного
-процесса Python остаётся 200 МиБ. Для диагностики используйте `native-day --hour` на 12 опросов.
+`native-day --day` нужны 180 МиБ доступной памяти. До запуска штатного процесса
+Python по-прежнему нужны 200 МиБ. Для диагностики используйте `native-day --hour` на 12 опросов.
 Сценарии shell, Python и C ограничивают час двенадцатью интервалами.
 Сверяются опросы с пятой по шестидесятую минуту. Первый опрос на входе
 относится к предыдущему окну. Через час начинается штатный сбор, ещё до
@@ -476,15 +492,32 @@ Linux ARM64. Нужны свежий отказ оболочки `start_memory`,
 эти модули не загружаются. При сборе и публикации действуют те же проверки
 памяти.
 
-До запуска Python проверяется наличие 200 МиБ доступной памяти. Если
+Перед запуском Python планировщик требует 200 МиБ доступной памяти. Если
 основной опрос завершился рано и доступно от 180 до 200 МиБ, проверка
-повторяется один раз через три секунды. При нехватке памяти в RAM
-остаётся отметка `start_memory`. К 25-й секунде
-интервала для начала наблюдения нужно минимум 200 МиБ, отсутствие swap,
-средняя нагрузка за одну и пять минут до шести и ожидание ввода-вывода
-ниже 10%. Защита действует при сборе и перед публикацией. При RSS выше
-32 МиБ, доступной памяти ниже 150 МиБ или превышении лимита нагрузки
-наблюдение прекращается сразу. Ниже 180 МиБ допустимы десять секунд,
+повторяется один раз через три секунды. Время и результат последней
+проверки получает только штатный процесс дополнительного DNS через
+`GHOSTROUTE_DNS_PREFLIGHT`. Не задавайте переменную вручную и не
+используйте значение повторно.
+
+В течение первых пяти секунд после проверки в том же интервале читатель
+может включить в стартовый бюджет 200 МиБ до 10 МиБ собственной анонимной
+памяти. Для этого он один раз читает `RssAnon` до начала наблюдения.
+Доступными должны оставаться минимум 190 МиБ. Общие страницы не учитываются.
+Значение должно быть положительным и не превышать RSS, а сам RSS должен
+укладываться в 30 МиБ. Старый планировщик, отсутствие поля в ядре,
+ошибка или устаревший замер сохраняют проверку полных 200 МиБ. Перевод
+часов назад не продлевает срок. Условия запуска можно выполнить до 25-й
+секунды интервала. При нехватке памяти в RAM остаётся `start_memory`.
+В записи допуска хранится фактический объём доступной памяти, а при
+применении поправки отдельно указывается её размер `credit_kib`.
+
+Для допуска также нужны отсутствие swap, средняя нагрузка за одну
+и пять минут не выше шести и измеренное ожидание ввода-вывода ниже 10%.
+При сборе, промежуточном сохранении и публикации учитывается только
+фактически доступная память. При RSS выше 32 МиБ, снижении доступной
+памяти ниже 150 МиБ или превышении лимита нагрузки наблюдение прекращается
+сразу. Ниже 100 МиБ журнал отмечает отдельную критическую причину.
+Ниже 180 МиБ допустимы десять секунд,
 в последние 20 секунд интервала — пять. При ожидании ввода-вывода
 от 10%, 35% или 60% остановка произойдёт через 20, 15 или 10 секунд
 соответственно, перед публикацией — через 12, 8 или 7 секунд.

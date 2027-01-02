@@ -131,7 +131,7 @@ class CadenceTests(unittest.TestCase):
                        'recovered': 190000, 'removed': 190000}.get(case, 240000)
                 (folder / 'meminfo').write_text(f'MemAvailable: {ram} kB\n')
                 py = folder / 'python'
-                py.write_text('#!/bin/sh\nprintf "%s %s %s\\n" "${4##*/}" "$5" "$GHOSTROUTE_EVIDENCE_DEADLINE" >> "' + str(calls) + '"\n')
+                py.write_text('#!/bin/sh\nprintf "%s %s %s [%s]\\n" "${4##*/}" "$5" "$GHOSTROUTE_EVIDENCE_DEADLINE" "$GHOSTROUTE_DNS_PREFLIGHT" >> "' + str(calls) + '"\n')
                 py.chmod(0o700)
                 for script, tag in [('lan-flow-events.py', 'guarded-dns-consumer-v1'),
                                     ('lan-dns-answers.py', 'guarded-dns-v1'), ('lan-flow-hosts.py', '')]:
@@ -165,9 +165,10 @@ class CadenceTests(unittest.TestCase):
                     calls.write_text('')
                     subprocess.run(['sh', '-c', '. "$0"; wait', str(job)], check=True,
                                    timeout=5, capture_output=True)
-                    expected = [] if case in ('events.disabled', 'failed_poll') else ['lan-flow-events.py  1800000355']
+                    expected = [] if case in ('events.disabled', 'failed_poll') else ['lan-flow-events.py  1800000355 []']
                     if case in ('enabled', 'at_admission', 'recovered'):
-                        expected.append('lan-dns-answers.py --guarded 1800000353')
+                        checked = 215040 if case == 'recovered' else ram
+                        expected.append(f'lan-dns-answers.py --guarded 1800000353 [1800000062:{checked}]')
                     self.assertCountEqual(calls.read_text().splitlines(), expected)
         self.assertIn('# guarded-dns-v1\n', (R / 'lan-dns-answers.py').read_text())
         self.assertIn('# guarded-dns-consumer-v1\n', (R / 'lan-flow-events.py').read_text())

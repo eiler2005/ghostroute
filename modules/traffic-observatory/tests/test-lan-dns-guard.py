@@ -232,6 +232,79 @@ class GuardedDNSTest(unittest.TestCase):
         self.assertEqual(self.status()["stop_s"], 25)
         self.assertFalse(self.output.exists())
 
+    def preflight_reader(self, receipt, anon=b"8192 kB", ram=192, wait=0):
+        self.reset_slot(EPOCH)
+        directory = self.state / "proc" / "self"
+        directory.mkdir(parents=True, exist_ok=True)
+        self.write(directory / "status", b"VmRSS:\t12288 kB\nRssAnon:\t" + anon + b"\n")
+        self.clock.health = lambda at: (ram, 0, 12, 1, wait if at <= 7 else 0)
+        self.guard = DNS.GuardedDNS(EPOCH, self.clock, preflight=receipt)
+        with patch.object(DNS, "PROC", str(directory.parent)):
+            return self.run_reader()
+
+    def test_credit_is_limited_to_anonymous_memory_and_the_fresh_launch(self):
+        receipt = f"{EPOCH + 2}:204800"
+        self.assertEqual(self.preflight_reader(receipt), (0, 1))
+        status = self.status()
+        self.assertEqual(status["start_s"], 5)
+        self.assertEqual(status["min_ram_kib"], 192 * 1024)
+        self.assertEqual(status["admission"]["credit_kib"], 8192)
+        self.assertFalse(self.guard.prefix_headroom)
+        self.assertEqual(self.preflight_reader(receipt, b"12288 kB", 190), (0, 1))
+        self.assertEqual(self.status()["admission"]["credit_kib"], 10240)
+        for anon, ram in ((b"12288 kB", 189), (b"8191 kB", 192), (b"12289 kB", 192),
+                          (b"0 kB", 199), (b"8192 MB", 192), (b"?", 192)):
+            with self.subTest(anon=anon, ram=ram):
+                self.assertEqual(self.preflight_reader(receipt, anon, ram), (1, 0))
+                self.assertEqual(self.status()["reason"], "start_memory")
+
+    def test_unverified_preflight_falls_back_to_the_unadjusted_threshold(self):
+        for receipt in (None, "", "garbage", f"{EPOCH}:204799", f"{EPOCH - 1}:204800",
+                        f"{EPOCH + 5}:204800", f"{EPOCH + 1}:204800\n", f"{EPOCH}:204800:0"):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(self.preflight_reader(receipt), (1, 0))
+                self.assertEqual(self.status()["reason"], "start_memory")
+        self.assertEqual(self.preflight_reader("invalid", ram=200), (0, 1))
+
+    def test_absent_status_or_kernel_without_anonymous_rss_never_gets_credit(self):
+        receipt = f"{EPOCH + 1}:204800"
+        directory = self.state / "self"
+        directory.mkdir()
+        with patch.object(DNS, "PROC", str(self.state)):
+            self.assertEqual(DNS.launch_budget(receipt, EPOCH, EPOCH + 3), (0, 0))
+            self.write(directory / "status", b"VmRSS: 12288 kB\n")
+            self.assertEqual(DNS.launch_budget(receipt, EPOCH, EPOCH + 3), (0, 0))
+
+    def test_launch_credit_expires_and_cannot_override_resource_guards(self):
+        receipt = f"{EPOCH + 2}:204800"
+        # I/O pressure clears after the receipt expires. Do not retain the credit.
+        self.assertEqual(self.preflight_reader(receipt, wait=10), (1, 0))
+        self.assertEqual(self.status()["reason"], "start_memory")
+        self.assertEqual(self.preflight_reader(receipt, ram=99), (1, 0))
+        self.assertEqual(self.status()["reason"], "memory_below_100_mib")
+        self.assertEqual(self.preflight_reader(receipt, ram=149), (1, 0))
+        self.assertEqual(self.status()["reason"], "memory")
+
+    def test_clock_correction_and_capture_do_not_extend_launch_credit(self):
+        directory = Path(DNS.STATE) / "proc" / "self"
+        directory.mkdir(parents=True)
+        self.write(directory / "status", b"RssAnon: 8192 kB\n")
+        with patch.object(DNS, "PROC", str(directory.parent)):
+            for delayed in (True, False):
+                self.reset_slot(EPOCH)
+                self.guard = DNS.GuardedDNS(EPOCH, self.clock, preflight=f"{EPOCH + 1}:204800")
+                if delayed:
+                    self.clock.time = lambda: EPOCH + self.clock.elapsed - (2 if self.clock.elapsed >= 6 else 0)
+                    self.clock.health = lambda at: (192, 0, 12, 1, 10 if at <= 6 else 0)
+                    self.assertEqual(self.run_reader(), (1, 0))
+                    self.assertEqual(self.status()["reason"], "start_memory")
+                else:
+                    self.clock.health = lambda at: (192 if at < 12 else 175, 0, 12, 1, 0)
+                    self.assertEqual(self.run_reader(), (1, 1))
+                    self.assertEqual(self.status()["reason"], "memory")
+                    self.assertEqual(self.status()["stop_s"], 22)
+                    self.assertFalse(self.output.exists())
+
     def test_late_wakeup_preserves_the_last_admission_failure(self):
         for reason, sample in (("start_memory", (199, 0, 12, 1, 0)),
                                ("iowait", (220, 0, 12, 1, 12)),

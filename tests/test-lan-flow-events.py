@@ -1181,6 +1181,34 @@ class Handoff(unittest.TestCase):
         f.sample(1000)
         self.assertEqual(f.facts.read_text().split("|")[21:24], ["", "conflict", ""])
 
+    def test_udp_quiet_poll_requires_proven_continuity_for_the_next_delta(self):
+        self.use_bindings()
+        f = self.fixture
+        # The same client and peer can keep sending or reopen after an idle
+        # poll. Never infer a new start from renewed byte activity.
+        f.stub("conntrack", """sed 's/tcp 6 100 ESTABLISHED/udp 17 100/; s/443/50000/g' "$FIXTURE" """)
+        born = int(time.time()) - 4
+        key = (CLIENT, PEER, 50000, "udp", 10001)
+        f.env["IDENTITIES"] = f"{CLIENT}|{PEER}|50000|udp|10001|000000aa"
+        self.stage({key: ("open", "000000aa", born)}, duration=10)
+        f.sample(200)
+        self.stage({})
+        f.sample(200)
+        self.assertIn("no_new_deltas", f.status.read_text())
+        self.stage({})
+        f.sample(350)
+        # Now lose the event handoff while the counters are idle.
+        f.sample(350)
+        self.stage({})
+        f.sample(450)
+        rows = [r.split("|") for r in f.facts.read_text().splitlines()]
+        self.assertEqual([int(row[8]) for row in rows], [1100, 150, 100])
+        self.assertEqual([row[20] for row in rows[:2]], [str(born)] * 2)
+        self.assertTrue(rows[0][24])
+        self.assertEqual(rows[1][24], rows[0][24])
+        self.assertEqual(len(rows[2]), 21)
+        self.assertTrue(rows[2][20].startswith("i1:"))
+
     def test_verified_active_stream_survives_hour_without_a_new_lookup(self):
         self.use_bindings()
         f = self.fixture
